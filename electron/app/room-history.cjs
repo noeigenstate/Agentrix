@@ -161,7 +161,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     const activeRecords = active && (!cursor || start.activeBefore) ? await roomRecords(project, terminalId, active, start?.activeBefore, 101) : null;
     const activeRows = activeRecords?.rows ?? [];
     const activeEntries = activeRows.slice(0, 100).map(row => recorded(row, active)).reverse();
-    const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at, seq: activeRows[99].seq } : null;
+    const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at ?? -1, seq: activeRows[99].seq } : null;
     if (activeRecords) timelineAvailable &&= activeRecords.available === true;
     for (; !activeBefore && index >= 0 && remaining > 0; index--, before = null) {
       const segment = prior[index];

@@ -499,7 +499,7 @@ test('an offline member fades and wears a clock where its dot was, says why on i
   const css = readCss('src/features/agents/team-directory.css');
   assertRule(css, '.team-member.is-offline .team-member-avatar > svg:not(.team-member-clock)', { opacity: '.45' }, 'the avatar fades');
   assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--bg-sidebar)' }, 'a grey clock on the bar’s colour');
-  assertRule(css, '.team-member.is-stuck .team-member-preview', { 'white-space': 'normal' }, 'a stuck reason wraps instead of being cut');
+  assertRule(css, '.team-member:is(.is-stuck, .is-offline) .team-member-preview', { 'white-space': 'normal' }, 'a stuck or offline reason wraps instead of being cut');
 });
 
 test('the Orchestrator’s card wears the members’ clock and why while main says it is offline, and a round or its return shows as before', async t => {

@@ -148,11 +148,12 @@ function newestRecords(groups: readonly RoomGroup[], count: number): readonly Ro
 // held: the conversation below is not shown yet (still starting or restoring) or still has earlier pages of its own to show first, so the history
 // waits above it and asks nothing. autoLoad: the owner has scrolled up from the end; only then does the top coming near ask page after page. At
 // the end (or on an empty view, whose top is always in view) only the first page is asked by itself, and the next ones by the button.
+// A page that stayed unreadable (stalled) is asked again only by the button, by scrolling up to the top anew, or when a paused view is shown again.
 export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, paused = false, onError, onOpenLink }: {
   projectId: string; terminalId: string; session: string | null; scroller: RefObject<HTMLElement | null>; held?: boolean; autoLoad?: boolean;
   paused?: boolean; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
-  const room = useRoomHistory(projectId, terminalId, session, paused), { more, loading, done, pages } = room;
+  const room = useRoomHistory(projectId, terminalId, session, paused), { more, loading, done, stalled, pages } = room;
   // The pages as read, with main's newest word on their records since (a receipt, a run's end, an answer); frozen while paused.
   const live = usePaneEntries(projectId, terminalId, paused), paneScope = JSON.stringify([projectId, terminalId, session]);
   const heldGroups = useRef<{ scope: string; room: readonly RoomGroup[]; live: ReadonlyMap<string, LiveEntry>; groups: readonly RoomGroup[] } | null>(null);
@@ -175,18 +176,28 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   const hidden = pages ? Math.min(undrawn, total) : 0;
   useLayoutEffect(() => { if (!pages) setUndrawn(0); }, [pages]);
   const drawn = useMemo(() => hidden ? newestRecords(groups, total - hidden) : groups, [groups, total, hidden]);
-  const reveal = () => { if (hidden) setUndrawn(Math.max(0, hidden - ROOM_PAGE)); else more(); };
+  // Whether the owner came back (from further down, or to a paused view) since the last ask: only then is a stalled page asked again by itself.
+  const returned = useRef(false);
+  const reveal = () => {
+    if (hidden) { setUndrawn(Math.max(0, hidden - ROOM_PAGE)); return; }
+    returned.current = false; more();
+  };
   useLayoutEffect(() => { if (!paused && !autoLoad && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [paused, autoLoad, total, hidden]);
   useEffect(() => {
-    if (paused || held || loading || done && !hidden || !autoLoad && pages > 0) return;
-    if (typeof IntersectionObserver === 'undefined') { reveal(); return; }
+    if (paused) { returned.current = true; return; }
+    const resting = () => stalled && !hidden && !returned.current;
+    if (held || loading || done && !hidden || !autoLoad && (pages > 0 || resting())) return;
+    if (typeof IntersectionObserver === 'undefined') { if (!resting()) reveal(); return; }
     const area = scroller.current, edge = top.current;
     if (!area || !edge) return;
     // A new observer after each page: one whose edge is still in view asks for the next page at once.
-    const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) reveal(); }, { root: area, rootMargin: '200px 0px 0px' });
+    const observer = new IntersectionObserver(([seen]) => {
+      if (!seen.isIntersecting) returned.current = true;
+      else if (!resting()) reveal();
+    }, { root: area, rootMargin: '200px 0px 0px' });
     observer.observe(edge);
     return () => observer.disconnect();
-  }, [paused, held, autoLoad, loading, done, pages, hidden, more, scroller]);
+  }, [paused, held, autoLoad, loading, done, stalled, pages, hidden, more, scroller]);
   const pausedRef = useRef(paused), placer = useRef<KeepPlace | null>(null);
   pausedRef.current = paused;
   useLayoutEffect(() => {
@@ -210,7 +221,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   }, [projectId, terminalId, shownIds, paused]);
   return <div ref={root} className={`room-history${groups.length ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
-    {!held && (!done || hidden > 0) && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
+    {!held && (!done || hidden > 0) && (pages > 0 || stalled) && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
     {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={handleError} onOpenLink={handleOpenLink} />}
   </div>;
 }

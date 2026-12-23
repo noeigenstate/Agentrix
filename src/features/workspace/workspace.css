@@ -171,7 +171,8 @@
 
 /* Split terminals: divided by 1px, with no bars; each split draws its lines in the gaps around it, so a place with no split keeps the area's own colour.
    The split in use has no frame, and a click on a card or split draws no outline;
-   a small cluster (drag grip, restart, close) shows in its corner while the pointer or the keyboard is in it. */
+   a small cluster (drag grip, restart, close) lies over its corner, so it shows only with the pointer at the split's top edge (split-tools.ts), the keyboard on one of its buttons,
+   or the split being dragged. Hidden, it takes no click. */
 .terminal-grid { display: grid; grid-template-columns: repeat(var(--terminal-columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--terminal-rows), minmax(0, 1fr)); }
 .terminal-grid.has-splits { gap: 1px; padding: 0; overflow: auto; grid-template-rows: repeat(var(--terminal-rows), minmax(170px, 1fr)); }
 .has-splits > .terminal-slot { box-shadow: 0 0 0 1px var(--divider); }
@@ -180,9 +181,10 @@
 .terminal-slot { position: relative; display: flex; min-width: 0; min-height: 0; }
 .terminal-slot > .terminal-split { flex: 1; }
 .terminal-split-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.terminal-split-tools { position: absolute; top: 6px; right: 16px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--bg-card) 88%, transparent); opacity: 0; pointer-events: none; transition: opacity .12s linear; }
-.focus-mode .terminal-split-tools { background: color-mix(in srgb, var(--bg-app) 88%, transparent); }
-.terminal-split:hover .terminal-split-tools, .terminal-split:focus-within .terminal-split-tools { opacity: 1; pointer-events: auto; }
+.terminal-split-tools { position: absolute; top: 6px; right: 16px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); opacity: 0; pointer-events: none; transition: opacity .12s linear; }
+.focus-mode .terminal-split-tools { background: var(--bg-app); }
+.terminal-split:is([data-tools-near], .drag-source) > .terminal-split-tools, .terminal-split-tools:has(:focus-visible) { opacity: 1; pointer-events: auto; }
 .terminal-split-tools .icon-button { width: 24px; height: 24px; }
 .terminal-split-grip { display: grid; place-items: center; width: 20px; height: 24px; color: var(--text-3); cursor: grab; touch-action: none; user-select: none; }
 .terminal-split-grip:hover { color: var(--text-1); }

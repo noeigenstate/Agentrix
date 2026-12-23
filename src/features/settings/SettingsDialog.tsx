@@ -14,7 +14,7 @@ import { commandShortcut, isMac } from '../../shared/platform';
 import { TerminalFontSettings } from './TerminalFontSettings';
 import { UserAvatarSetting } from './UserAvatarSetting';
 import { ThemeSetting } from './ThemeSetting';
-import { showModalHeld, spread } from '../workspace/held-turns.ts';
+import { showModalHeld, spread } from '../../shared/held-turns.ts';
 import { Select } from '../../shared/Select';
 import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
@@ -81,16 +81,20 @@ function terminalRows({ settings, update, localShell }: PageProps & { localShell
 }
 
 // A hidden page is never styled or laid out, so the first look at one did both for all its rows in the click's frame. Its first row shows at once and
-// the others follow one in each frame; from then on the page shows whole. One left before its last row came starts over at the next look.
+// the others follow in the coming frames, as many in each as make up one frame's load; from then on the page shows whole. One left before its last row came starts over at the next look.
+// A page that is one block (更新与关于) shows its frame at once instead: its parts marked data-drawn-later have their room from the start and are drawn in turn.
 function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string) {
   const seen = useRef(new Set([page]));
   useLayoutEffect(() => {
     const section = pane.current?.querySelector(`#settings-${page}`);
     if (!section || seen.current.has(page)) return;
-    const rows = [...section.children].slice(1) as HTMLElement[];
-    const show = (row: HTMLElement) => { row.style.removeProperty('display'); };
-    rows.forEach(row => { row.style.display = 'none'; });
-    const stop = spread(rows, show, { done: () => seen.current.add(page) });
+    const [first, ...rest] = section.children as Iterable<HTMLElement>;
+    const [rows, property, unseen] = rest.length ? [rest, 'display', 'none'] as const
+      : [[...first?.querySelectorAll<HTMLElement>('[data-drawn-later]') ?? []], 'visibility', 'hidden'] as const;
+    const show = (row: HTMLElement) => { row.style.removeProperty(property); };
+    rows.forEach(row => { row.style[property] = unseen; });
+    const load = property === 'display' ? (row: HTMLElement) => row.getElementsByTagName('*').length : undefined;
+    const stop = spread(rows, show, { load, done: () => seen.current.add(page) });
     return () => { stop(); rows.forEach(show); };
   }, [pane, page]);
 }

@@ -2313,7 +2313,7 @@
   "历史预览": "History preview",
   "未运行": "Not running",
   "按设置只用 API": "Using the API only, as set",
-  "按 {key} 或点击输入框旁的麦克风说话，按回车识别并插入输入框，Esc 取消": "Press {key} or click the microphone beside the message box to speak; Enter transcribes into the box, Esc cancels",
+  "按 {key} 或点击输入框旁的麦克风说话，按回车识别并插入输入框，Esc 取消": "Press {key} or click the microphone beside the message box to speak; Enter transcribes into the box, Esc cancels.",
   "终端 worker": "Terminal workers",
   "架构师": "Architect",
   "构建": "Build",
@@ -3262,7 +3262,7 @@
   "第 {count} 次": "Time {count}",
   "{phase} · 第 {count} 次": "{phase} · time {count}",
   "停在这里": "Stopped here",
-  "终点": "End",
+  "终点": "Finish",
   "{count} 步": "Steps: {count}",
   "改了 {count} 个文件": "Files edited: {count}",
   "检查 {count} 项 · {failed} 项没过": "Checks: {count} · {failed} failed",
@@ -4084,5 +4084,7 @@
   "备份文件一时读不了会稍后重试，不会换成更旧的内容。": "A backup that cannot be read for a moment is tried again later, never replaced by older content.",
   "语言即时切换": "Language changes at once",
   "切换界面语言后，对话和群聊立刻跟着变，英文界面里的角色名和按钮完整显示。": "Conversations and the group chat follow a language change right away, and role names and buttons show in full in English.",
-  "排队中：{who} 正在改文件": "Queued: {who} is changing files"
+  "排队中：{who} 正在改文件": "Queued: {who} is changing files",
+  "无效的补丁。": "Invalid patch.",
+  "文件类型已改变，这一处不能单独处理，请对整个文件一起操作。": "The file type changed, so this part cannot be handled on its own. Use the whole file instead."
 }

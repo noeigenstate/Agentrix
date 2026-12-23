@@ -861,10 +861,12 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
   let common, root;
   try {
     [common, root] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
-      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: gitExecEnv({ LC_ALL: 'C' }),
+      ...gitExecOptions({ LC_ALL: 'C' }), cwd, stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5_000, // A write that comes while the place is unknown is lost, so a slow Git gets longer here than for the checks below.
     }).replace(/\r?\n$/, '').split(/\r?\n/);
+    if (!common || !root) return null;
   } catch (error) {
-    if (!/not a git repository/.test(error.stderr || '')) return null;
+    if (error.code || error.signal || error.killed || !/not a git repository/.test(String(error.stderr || ''))) return null;
   }
   const teamDir = common && path.join(common, 'agentrix');
   const teamDb = teamDir && path.join(teamDir, 'memory.db');
@@ -890,8 +892,8 @@ function gitExecEnv(extra = {}) {
   return env;
 }
 
-function gitExecOptions() {
-  return { env: gitExecEnv(), encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
+function gitExecOptions(extraEnv) {
+  return { env: gitExecEnv(extraEnv), encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
 }
 
 function resolveGitDir(db) {

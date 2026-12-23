@@ -39,6 +39,8 @@ async function fileDiff(run, prefix, { path, staged, untracked }) {
   if (first < 0 || !output.startsWith(name, first)) throw new Error('无效的文件路径。');
   return output.slice(first + name.length);
 }
+// A type change (a file that became a symbolic link, or back) is two sections of one path: a deletion, then an addition.
+const SECTION_START = /(?<=\n)(?=diff --git )/, HUNK_START = /(?<=\n)(?=@@ )/;
 const normalizeHunk = hunk => hunk.replace(/(?<=\n)(?=\r?\n)/g, ' ');
 const GIT_ESCAPES = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
 
@@ -69,8 +71,8 @@ function parseDiffGitPath(names) {
 function parsePatchPaths(patch, prefix = '') {
   if (typeof patch !== 'string' || !patch) return [];
   const found = new Set();
-  for (const section of patch.split(/(?<=\n)(?=diff --git )/)) {
-    const header = section.split(/(?<=\n)(?=@@ )/)[0];
+  for (const section of patch.split(SECTION_START)) {
+    const header = section.split(HUNK_START)[0];
     let sectionPath = null;
     for (const line of header.split(/\r?\n/)) {
       if (!line.startsWith('--- ') && !line.startsWith('+++ ')) continue;
@@ -125,12 +127,17 @@ async function applyPatch(run, prefix, { path, patch, cached, reverse }) {
   const staged = cached && reverse;
   let output = await fileDiff(run, prefix, { path: target, staged });
   if (!staged && !output) output = await fileDiff(run, prefix, { path: target, untracked: true });
-  if (patch !== output) {
-    // Match the window's raw hunk. Git can omit the space on empty context lines.
-    const [header, ...hunks] = output.split(/(?<=\n)(?=@@ )/);
-    if (!patch.startsWith(header)) throw new Error('无效的补丁。');
-    const body = normalizeHunk(patch.slice(header.length));
-    if (body !== normalizeHunk(hunks.join('')) && !hunks.some(hunk => normalizeHunk(hunk) === body)) throw new Error('无效的补丁。');
+  // Match the window's raw patch: the whole file, one section or one hunk. Git can omit the space on empty context lines.
+  const wanted = normalizeHunk(patch), actual = normalizeHunk(output);
+  if (wanted !== actual) {
+    const sections = actual.split(SECTION_START);
+    const at = sections.findIndex(section => {
+      const [header, ...hunks] = section.split(HUNK_START);
+      return section === wanted || hunks.some(hunk => header + hunk === wanted);
+    });
+    if (at < 0) throw new Error('无效的补丁。');
+    // Each half of a type change needs the path free: the addition after the deletion, and the other way round in reverse.
+    if (at !== (reverse ? sections.length - 1 : 0)) throw new Error('文件类型已改变，这一处不能单独处理，请对整个文件一起操作。');
   }
   await run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { input: patch });
 }
@@ -238,16 +245,20 @@ function parseFiles(raw) {
 // patch could not be rebuilt from decoded text.
 function parseDiff(raw) {
   const result = { repository: raw.repository, binary: false, text: !raw.output.includes('\uFFFD'), added: 0, removed: 0, hunks: [], patch: raw.output };
-  const lines = raw.output.split('\n');
+  for (const section of raw.output.split(SECTION_START)) parseSection(section, result);
+  return result;
+}
+// Adds one file section's hunks and counts to the result; each hunk carries its own section's header.
+function parseSection(section, result) {
+  const lines = section.split('\n'), header = [], hunks = [];
   if (lines.at(-1) === '') lines.pop();
-  const header = [];
   let hunk = null;
   for (const line of lines) {
     if (line.startsWith('@@ ')) {
       const range = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
       if (!range) throw new Error('无法解析 Git 差异。');
       hunk = { header: line, oldStart: Number(range[1]), oldLines: range[2] === undefined ? 1 : Number(range[2]), newStart: Number(range[3]), newLines: range[4] === undefined ? 1 : Number(range[4]), lines: [], patch: '' };
-      result.hunks.push(hunk);
+      hunks.push(hunk);
     } else if (!hunk) {
       header.push(line);
       if (/^Binary files .* differ$/.test(line)) result.binary = true;
@@ -259,8 +270,8 @@ function parseDiff(raw) {
       hunk.lines.push({ type, text: marker === '+' || marker === '-' || marker === ' ' ? line.slice(1) : line });
     }
   }
-  for (const item of result.hunks) item.patch = [...header, item.header, ...item.lines.map(line => (line.type === '\\' ? '\\ ' : line.type) + line.text)].join('\n') + '\n';
-  return result;
+  for (const item of hunks) item.patch = [...header, item.header, ...item.lines.map(line => (line.type === '\\' ? '\\ ' : line.type) + line.text)].join('\n') + '\n';
+  result.hunks.push(...hunks);
 }
 class ProjectGit {
   constructor(remote) { this.remote = remote; this.pending = new Map(); this.prefixes = new Map(); }

@@ -3,7 +3,7 @@ import { X } from '@phosphor-icons/react';
 import type { Project, ProjectImageCandidate, ProjectImageMode } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { AVATAR_MAX_BYTES, AVATAR_TYPES, avatarFromFile } from '../settings/avatar-image';
-import { showModalHeld } from './held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 import './project-image.css';
 
 const SVG_MAX_BYTES = 100 * 1024;

@@ -11,13 +11,15 @@ const LINE_PAGE = 2000;
 async function readChanges(projectId: string, filePath: string, mode: GitDiffMode) {
   const status = mode === 'untracked' ? await window.agentrix.gitStatus(projectId) : null;
   // A list that cannot be read (too long for the main process) says no more of this file than a cut-off one.
-  const modes = status ? newFileModes(status.ok ? status.value : { files: [], truncated: true }, filePath) : [mode];
+  // Keeping only the deletion of a type change takes the file out of the index: what is on disk is then a new file.
+  const modes = status ? newFileModes(status.ok ? status.value : { files: [], truncated: true }, filePath) : mode === 'worktree' ? [mode, 'untracked' as const] : [mode];
   let value: Shown | null = null;
   for (const actual of modes) {
     const result = await window.agentrix.gitDiff(projectId, filePath, { staged: actual === 'staged', untracked: actual === 'untracked' });
     if (!result.ok) return result;
-    value = { diff: fileDiff(result.value, filePath), mode: actual };
-    if (value.diff.patch) break;
+    const diff = fileDiff(result.value, filePath);
+    value = { diff, mode: diff.patch || status ? actual : mode };
+    if (diff.patch) break;
   }
   return { ok: true as const, value };
 }

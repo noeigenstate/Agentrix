@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
@@ -31,6 +32,7 @@ import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { SettingsDialog } from './features/settings/SettingsDialog';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
+import type { EditorGuard } from './features/files/FilePreview';
 const FilePreview = lazy(() => import('./features/files/FilePreview').then(module => ({ default: module.FilePreview })));
 const FilePopup = lazy(() => import('./features/files/FilePopup').then(module => ({ default: module.FilePopup })));
 const GitDiffView = lazy(() => import('./features/git/GitDiffView').then(module => ({ default: module.GitDiffView })));
@@ -108,14 +110,20 @@ export function App() {
   // diff: the file is shown as its Git changes (from the Git sidebar) instead of its contents.
   const [previewFile, setPreviewFile] = useState<{ projectId: string; path: string; diff?: 'worktree' | 'staged' | 'untracked' } | null>(null);
   const [changeRevision, setChangeRevision] = useState(0);
-  const editorGuard = useRef<(() => Promise<boolean>) | null>(null);
+  const editorGuard = useRef<EditorGuard | null>(null);
   const navigationGuard = useRef<Promise<boolean> | null>(null);
-  const registerEditorGuard = useCallback((guard: (() => Promise<boolean>) | null) => { editorGuard.current = guard; }, []);
+  const registerEditorGuard = useCallback((guard: EditorGuard | null) => { editorGuard.current = guard; }, []);
   const allowNavigation = useCallback(() => {
     if (navigationGuard.current) return navigationGuard.current;
     const promise = Promise.resolve(editorGuard.current?.() ?? true).finally(() => { navigationGuard.current = null; });
     navigationGuard.current = promise; return promise;
   }, []);
+  // Leaves the open file once its editor allows it. The editor goes in the same step as its answer: drawn later, it would still take keys that nothing saves.
+  const leave = useCallback(async (go: () => void) => {
+    if (!await allowNavigation()) return false;
+    if (editorGuard.current) flushSync(go); else go();
+    return true;
+  }, [allowNavigation]);
   const queryInput = useRef<HTMLInputElement>(null);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportError = useCallback((message: string) => {
@@ -129,20 +137,19 @@ export function App() {
   }, [reportError]);
   const reorder = useProjectReorder(!focusedId && !addOpen && !settingsOpen && !sshAuth.length && (workspace?.projects.length || 0) > 1, query,
     workspace?.projects.map(project => project.id) || [], ids => perform(api.reorderProjects(ids)));
-  const focusProject = useCallback(async (id: string) => {
-    if (!await allowNavigation()) return false;
-    setPreviewFile(null);
-    setFocusedId(id);
+  // file: shown with the project, in one step, so an editor already open on it stays.
+  const focusProject = useCallback(async (id: string, file?: string) => {
+    if (!await leave(() => { setPreviewFile(file === undefined ? null : { projectId: id, path: file }); setFocusedId(id); })) return false;
     perform(api.acknowledge(id));
     return true;
-  }, [perform, setFocusedId, allowNavigation]);
-  const returnToGrid = useCallback(async () => { if (!await allowNavigation()) return; setFocusedId(null); setPreviewFile(null); }, [setFocusedId, allowNavigation]);
+  }, [perform, setFocusedId, leave]);
+  const returnToGrid = useCallback(async () => { await leave(() => { setFocusedId(null); setPreviewFile(null); }); }, [setFocusedId, leave]);
   // The Agent tab's group chat and @ ask for the room: the file or change preview closes, after the unsaved-edits question.
-  const showRoom = useCallback(async () => { if (!await allowNavigation()) return false; setPreviewFile(null); return true; }, [allowNavigation]);
+  const showRoom = useCallback(() => leave(() => setPreviewFile(null)), [leave]);
   // A folder of the project open in the workbench is shown in its file tree; what is open beside the tree stays.
   const showProjectLocation = useCallback(async (id: string, result: ProjectLocation | undefined) => {
-    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path, true) || !await focusProject(id)) return;
-    if (result.kind === 'file') setPreviewFile({ projectId: id, path: result.path });
+    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path, true)) return;
+    await focusProject(id, result.kind === 'file' ? result.path : undefined);
   }, [focusProject]);
   const openTerminalLink = useCallback(async (id: string, target: string) => {
     await showProjectLocation(id, await perform(api.openLink(id, target)));
@@ -376,15 +383,15 @@ export function App() {
         onFilesRemoved={paths => setPreviewFile(current => current?.projectId === focus.id && paths.some(path => current.path === path || current.path.startsWith(path + '/')) ? null : current)}
         onPathRenamed={(oldPath, newPath) => setPreviewFile(current => current?.projectId === focus.id && (current.path === oldPath || current.path.startsWith(oldPath + '/')) ? { projectId: focus.id, path: newPath + current.path.slice(oldPath.length) } : current)}
         expandedPaths={expandedByProject[focus.id] ?? ['']} selectedFile={previewFile?.projectId === focus.id ? previewFile.path : null} changeRevision={changeRevision}
-        onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; if (await allowNavigation()) setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode }); }}
+        onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
         onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
-        onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; if (await allowNavigation()) setPreviewFile({ projectId: focus.id, path }); }} />}</AgentSidebar></AgentTabScope.Provider>}
+        onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>}
       <main className="main-workspace">
         <ProjectSwitchHud target={projectSwitch && switchProject && switchPosition > 0 ? { name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition, total: navigation.current.length, sequence: projectSwitch.sequence } : null} />
         {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={15} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={14} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={15} />{t(workspace.warning)}</div>}
         {focusedId && previewFile?.projectId === focusedId && previewFile.diff && <Suspense fallback={null}><GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`} projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)} onOpenFile={() => setPreviewFile({ projectId: focusedId, path: previewFile.path })} onError={reportError} onChanged={() => setChangeRevision(value => value + 1)} /></Suspense>}
-        {focusedId && previewFile?.projectId === focusedId && !previewFile.diff && <Suspense fallback={null}><FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId} filePath={previewFile.path} onClose={async () => { if (await allowNavigation()) setPreviewFile(null); }} autoSave={settings.autoSave} onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} /></Suspense>}
+        {focusedId && previewFile?.projectId === focusedId && !previewFile.diff && <Suspense fallback={null}><FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId} filePath={previewFile.path} onClose={() => void leave(() => setPreviewFile(null))} autoSave={settings.autoSave} onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} /></Suspense>}
         <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>
           {!projects.length ? <div className="empty-workspace">
             <span className="eyebrow">{t('你的多项目工作台')}</span><h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import type { RunStep } from '../../shared/types';
+import { showModalHeld } from '../../shared/held-turns.ts';
 import { t } from '../../shared/i18n';
 import { stuckMinutes, stuckWords, type MemberStuck } from '../../shared/member-state.ts';
 import type { CallRow } from './subagent-splits.ts';
@@ -31,7 +32,7 @@ export function StuckDialog({ projectId, member, stuck, now, onClose }: {
   projectId: string; member: Member; stuck: { row: CallRow; stuck: MemberStuck }; now: number; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null), [busy, setBusy] = useState<Busy>(null), [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (dialog.current?.open === false) dialog.current.showModal(); }, []);
+  useEffect(() => showModalHeld(dialog.current), []);
   // A modal dialog keeps the rest of the page inert while it is open, so it closes before the card takes focus back.
   const close = () => { dialog.current?.close(); onClose(); };
   const read = useRunView(projectId, stuck.stuck.runId), view = read.view && 'steps' in read.view ? read.view : null;

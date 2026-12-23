@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const katexFont = /[/\\]katex[/\\]dist[/\\]fonts[/\\][^/\\]+\.woff2$/;
+const katexStyles = /[/\\]katex[/\\]dist[/\\]katex\.min\.css$/;
 const legacyFontSources = /(url\([^)]*\.woff2\)\s*format\("woff2"\))(?:,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("[^"]*"\))+/g;
 
 export default defineConfig(({ command }) => ({
@@ -15,7 +16,7 @@ export default defineConfig(({ command }) => ({
     name: 'katex-woff2-only',
     enforce: 'pre',
     transform(css, id) {
-      if (/[/\\]katex[/\\]dist[/\\]katex\.min\.css$/.test(id)) return css.replace(legacyFontSources, '$1');
+      if (katexStyles.test(id)) return css.replace(legacyFontSources, '$1');
     },
   }],
   base: './',
@@ -28,6 +29,11 @@ export default defineConfig(({ command }) => ({
     target: 'es2022',
     chunkSizeWarningLimit: 750,
     assetsInlineLimit(filePath) { if (katexFont.test(filePath)) return false; },
-    rollupOptions: { input: { main: 'index.html', dashboard: 'dashboard.html', lab: 'lab.html' } },
+    rollupOptions: {
+      input: { main: 'index.html', dashboard: 'dashboard.html', lab: 'lab.html' },
+      // KaTeX's fonts in a sheet of their own: a window that crosses a width of the app's @media rules rebuilds the sheet that holds them, and a rebuilt
+      // sheet with @font-face rules lays out every text of the page again (70 to 110 ms with one long conversation).
+      output: { manualChunks: id => katexStyles.test(id) ? 'katex-styles' : undefined },
+    },
   },
 }));

@@ -81,7 +81,7 @@ function fixture(t, initial = reordered, { deferCommit = false, refuseCapture = 
   const { useProjectReorder } = rendererLoader({
     react, 'react-dom': { flushSync(fn) { flushes++; fn(); render(); } },
     './motion': { motionReduced: () => reduced, observeMotion(fn) { motionChange = fn; return () => {}; } },
-    './held-turns': { holdTurns() { held++; return () => { held--; }; } },
+    './held-turns.ts': { holdTurns() { held++; return () => { held--; }; } },
   })('src/features/workspace/useProjectReorder.ts');
   function commit(next) {
     commits.push(Array.from(next));

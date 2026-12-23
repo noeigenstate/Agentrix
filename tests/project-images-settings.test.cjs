@@ -167,11 +167,11 @@ test('Home and End go to the first and the last category, and any other key is l
   assert.equal(prevented, 4);
 });
 
-test('the first look at a page shows its first row at once and the others one in each frame; left early it starts over, and seen whole it stays whole', t => {
+test('the first look at a page shows its first row at once and the others, long ones here, one in each frame; left early it starts over, and seen whole it stays whole', t => {
   let frames = [];
   stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: () => { frames = []; } });
   const h = settingsDialogFixture(t), tick = () => { const due = frames; frames = []; due.forEach(run => run()); };
-  const row = () => ({ style: { removeProperty(name) { delete this[name]; } } });
+  const row = () => ({ style: { removeProperty(name) { delete this[name]; } }, getElementsByTagName: () => ({ length: 120 }) });
   const pages = Object.fromEntries(['appearance', 'terminal', 'about'].map(id => [`#settings-${id}`, { children: [row(), row(), row()] }]));
   h.find(node => node.props.className === 'settings-pane').props.ref.current = { scrollTo() {}, querySelector: id => pages[id] };
   const look = id => { h.tab(id).props.onClick(); h.render(); }, shown = id => pages[`#settings-${id}`].children.map(({ style }) => style.display !== 'none');

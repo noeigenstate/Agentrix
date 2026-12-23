@@ -8,8 +8,12 @@ const { TextDecoder } = require('node:util');
 // Claude Code 2.1.312's plain usage read. Never run its refresh/auth recovery path.
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const POLL_INTERVAL = 60000;
+const MAX_BACKOFF = 900000;
+// The server's own wait is kept up to this long; a longer one (a wrong clock, a wrong number) would stop the readings for days.
+const MAX_RETRY_AFTER = 3600000;
 const DIRECT_USAGE_FRESH_MS = 2 * POLL_INTERVAL;
 const MAX_OUTPUT = 1024 * 1024;
+const MAX_STATE_FILE = 16 * 1024 * 1024;
 const ROUTE_ENV = new Set([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_UNIX_SOCKET',
   'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY',
@@ -132,11 +136,11 @@ function claudeUsageResult(body, at) {
   return limits.length && Number.isFinite(at) ? { limits, at, source: 'Claude' } : null;
 }
 
-async function readJson(file, readFile, signal) {
+async function readJson(file, readFile, signal, maxSize = MAX_OUTPUT) {
   try {
     const text = await readFile(file, { encoding: 'utf8', signal });
     if (text === '') return undefined;
-    if (text.length > MAX_OUTPUT) return null;
+    if (text.length > maxSize || Buffer.byteLength(text, 'utf8') > maxSize) return null;
     const value = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch (error) {
@@ -184,7 +188,8 @@ async function credentialsFrom({ env, home, platform, readFile, execute, nativeR
   if (platform === 'win32' && !windowsSecure) {
     const legacy = await readJson(path.join(config, '.config.json'), readFile, signal);
     if (signal.aborted) return null;
-    const state = legacy === undefined ? await readJson(path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json'), readFile, signal) : legacy;
+    const state = legacy === undefined
+      ? await readJson(path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json'), readFile, signal, MAX_STATE_FILE) : legacy;
     if (state === null) return null;
     windowsSecure = state?.cachedGrowthBookFeatures?.tengu_windows_credman === true;
   }
@@ -199,10 +204,13 @@ async function credentialsFrom({ env, home, platform, readFile, execute, nativeR
   return signal.aborted ? null : readJson(path.join(folder, '.credentials.json'), readFile, signal);
 }
 
+const clampRetry = value => Number.isFinite(value) ? Math.min(MAX_RETRY_AFTER, Math.max(0, value)) : undefined;
+
 function retryAfter(value, now) {
   if (typeof value !== 'string' || !value.trim()) return undefined;
-  const seconds = /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - now;
-  return Number.isFinite(seconds) ? Math.max(0, seconds) : undefined;
+  const trimmed = value.trim();
+  const ms = /^\d+(?:\.\d+)?$/.test(trimmed) ? Math.min(MAX_RETRY_AFTER, Number(trimmed) * 1000) : Date.parse(trimmed) - now;
+  return clampRetry(ms);
 }
 
 // Only sanitized outcomes leave this function, including errors thrown by fetch,
@@ -270,7 +278,7 @@ function createClaudeReadSchedule(now = Date.now) {
         if (!result || result.reason === 'cancelled') return;
         failures = transientRead(result) ? failures + 1 : 0;
         const backoff = Math.min(300000, POLL_INTERVAL * 2 ** Math.min(Math.max(0, failures - 1), 3));
-        const delay = transientRead(result) ? result.retryAfterMs ?? backoff : 0;
+        const delay = transientRead(result) ? clampRetry(result.retryAfterMs) ?? backoff : 0;
         nextAt = Math.max(nextAt, now() + delay);
       };
     },
@@ -314,7 +322,8 @@ class ClaudeAccountUsage {
       if (generation !== this.generation || controller.signal.aborted || !this.active || this.disposed) return;
       if (!this.schedule) {
         this.failures = transientRead(result) ? this.failures + 1 : 0;
-        const delay = Math.max(Math.min(900000, POLL_INTERVAL * 2 ** Math.min(Math.max(0, this.failures - 1), 4)), result?.retryAfterMs || 0);
+        const backoff = Math.min(MAX_BACKOFF, POLL_INTERVAL * 2 ** Math.min(Math.max(0, this.failures - 1), 4));
+        const delay = Math.max(backoff, clampRetry(result?.retryAfterMs) ?? 0);
         this.nextAt = Math.max(this.nextAt, this.now() + delay);
       } else if (result?.state === 'skipped' && result.reason === 'throttled') this.nextAt = this.schedule.nextAt;
       if (result?.state === 'ready' && result.account) { this.account = result.account; this.changed(this.account); }
@@ -326,4 +335,4 @@ class ClaudeAccountUsage {
   dispose() { this.setActive(false); this.disposed = true; }
 }
 
-module.exports = { ClaudeAccountUsage, createClaudeReadSchedule, readClaudeAccount, claudeUsageResult, POLL_INTERVAL, DIRECT_USAGE_FRESH_MS };
+module.exports = { ClaudeAccountUsage, createClaudeReadSchedule, readClaudeAccount, claudeUsageResult, POLL_INTERVAL, MAX_RETRY_AFTER, DIRECT_USAGE_FRESH_MS };

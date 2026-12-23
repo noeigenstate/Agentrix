@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../shared/i18n';
-import { showModalHeld } from '../workspace/held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 import { BETA_AGREEMENT_VERSION, betaAgreementClauses } from './beta-agreement';
 
 // The modal the beta channel waits behind. It sits inside the Settings dialog's React tree, where a synthetic cancel bubbles up to that dialog's own onCancel, so Esc stops here. The parent calls the switch from onAgree and closes this on success; a refusal comes back as `error` and the dialog stays.

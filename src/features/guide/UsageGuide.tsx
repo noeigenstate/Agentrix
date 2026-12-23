@@ -3,7 +3,7 @@ import { DownloadSimple, Keyboard } from '@phosphor-icons/react';
 import { SHORTCUT_ACTIONS, shortcut } from '../shortcuts/shortcuts';
 import { ReleaseNotes } from './ReleaseNotes';
 import { t } from '../../shared/i18n';
-import { showModalHeld } from '../workspace/held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 import './guide.css';
 
 type Page = { id: string; badge: ReactNode; title: string; body: ReactNode };

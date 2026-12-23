@@ -65,7 +65,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-section .shortcut-settings { padding-top: 0; }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin-top: 12px; }
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 12px; }
-.shortcut-key { min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
+.shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
 .shortcut-key:hover { border-color: var(--border-hover); }
 .shortcut-key.is-recording { border-color: var(--text-1); color: var(--text-1); font-family: inherit; }
 .shortcut-settings .form-error { margin: 12px 0 0; }

@@ -6,7 +6,7 @@ import type { DirectoryListing, FileEntry, FileProgress, Project, Result, Transf
 import { fileIcon, folderIcon } from './file-icons';
 import { t } from '../../shared/i18n';
 import { commandShortcut } from '../../shared/platform';
-import { showModalHeld } from '../workspace/held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 import {
   carriesFiles, conflictNames, isTextField, localPaths, moveSelection, parentOf, pasteGuard, progressPercent, selectRow, shortcutOf,
   type PendingConflict, type Selection,

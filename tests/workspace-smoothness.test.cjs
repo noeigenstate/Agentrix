@@ -3,15 +3,16 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
-const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { settingsView } = require('./helpers/settings-view.cjs');
 
-const HELD = 'src/features/workspace/held-turns.ts', noop = () => {};
+const HELD = 'src/shared/held-turns.ts', noop = () => {};
 // A window with one conversation of two turns, and its frames.
 function page(t, globals = {}) {
   let frames = [];
   const turns = [0, 1].map(() => ({ dataset: {}, getElementsByTagName: () => ({ length: 500 }), querySelectorAll: () => [] }));
   const conversation = { checkVisibility: () => true, querySelectorAll: () => turns };
-  const shell = { dataset: {}, querySelectorAll: selector => selector === '.reading-content' ? [conversation] : turns.filter(turn => 'turnSettled' in turn.dataset) };
+  const shell = { dataset: {}, style: {}, querySelectorAll: selector => selector === '.reading-content' ? [conversation] : turns.filter(turn => 'turnSettled' in turn.dataset) };
   stubGlobals(t, { document: { body: {}, activeElement: null }, requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: () => { frames = []; }, ...globals });
   return { shell, held: () => 'turnsHeld' in shell.dataset, tick() { const due = frames; frames = []; due.forEach(run => run()); } };
 }
@@ -49,7 +50,9 @@ test('a closed dialog gives the focus back where it was, without scrolling; not 
 });
 
 test('the activity pane shown or hidden holds the turns in that frame, before the conversation has its new width', t => {
-  const { shell, held, tick } = page(t, { document: { documentElement: { dataset: {} }, querySelector: selector => (selector === '.app-shell' ? shell : null) } });
+  const document = { documentElement: { dataset: {} }, querySelector: selector => (selector === '.app-shell' ? shell : null) };
+  const window = { visualViewport: { width: 1280, height: 800 }, addEventListener: noop, removeEventListener: noop };
+  const { shell, held, tick } = page(t, { document, window });
   const view = hookHarness('src/features/workspace/useWorkspaceAppearance.ts', { './UserAvatar': { setUserAvatar: noop }, './motion': { applyMotion: noop },
     './themes': { applyTheme: noop }, './terminal-renderer': { setTerminalRenderer: noop, warmGpuRenderer: noop }, './terminal-font': { terminalFontFamily: noop } });
   const show = (activityPane, more) => { view.render('useWorkspaceAppearance', { settings: { activityPane, ...more } }); return held(); };
@@ -77,6 +80,47 @@ test('the frame of a project in use is drawn once while the window is idle, and 
   open = true; start()(); idle.shift()(); assert.equal(body.length, 0);
   const { opacity, contain, 'pointer-events': pointer } = readCss('src/features/workspace/workspace.css').rule('.frame-warmup');
   assert.deepEqual([Number(opacity) > 0 && Number(opacity) < .002, contain, pointer], [true, 'strict', 'none'], 'drawn, unseen and out of the way');
+});
+
+test('the first look at 更新与关于 draws its card and name at once and the parts in it one in each frame, each in the place it has from the start', t => {
+  const about = hookHarness('src/features/settings/AboutSettings.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Select': {},
+    './i18n': { t: text => text }, './ReleaseNotes': {}, './BetaAgreementDialog': {}, './beta-agreement': {} });
+  const updates = { supported: true, status: 'idle', distribution: 'installed', channel: 'stable', currentVersion: '1.0.0' };
+  const marked = (name, props) => elements(about.render(name, props).result).filter(node => 'data-drawn-later' in node.props).map(node => node.props.className);
+  assert.deepEqual(marked('AboutSettings', { updates }), ['update-module', 'about-rows']); about.dispose();
+  for (const supported of [true, false]) {
+    const channel = hookHarness('src/features/settings/AboutSettings.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Select': {},
+      './i18n': { t: text => text }, './ReleaseNotes': {}, './BetaAgreementDialog': {}, './beta-agreement': {} });
+    assert.equal(elements(channel.render('UpdateChannel', { updates: { ...updates, supported } }).result)[0].props['data-drawn-later'], true); channel.dispose();
+  }
+  const { tick } = page(t), part = () => ({ style: { removeProperty(name) { delete this[name]; } } }), parts = [part(), part(), part()];
+  const block = { ...part(), querySelectorAll: selector => (selector === '[data-drawn-later]' ? parts : []) };
+  const { render } = settingsView(t), show = () => render({ settings: { language: 'zh' }, initialSection: 'appearance', updates: null });
+  show().find(node => node.props.className === 'settings-pane').props.ref.current = { scrollTo: noop, querySelector: id => (id === '#settings-about' ? { children: [block] } : null) };
+  const look = id => { show().find(node => node.props['data-settings-tab'] === id).props.onClick(); show(); };
+  const seen = () => parts.map(({ style }) => style.visibility !== 'hidden');
+  look('about'); assert.deepEqual([block.style.display, block.style.visibility, seen()], [undefined, undefined, [false, false, false]]);
+  assert.ok(parts.every(({ style }) => !('display' in style)), 'each keeps its room, so nothing moves as it is drawn');
+  tick(); tick(); assert.deepEqual(seen(), [true, false, false]);
+  look('terminal'); assert.deepEqual(seen(), [true, true, true], 'left early, no part stays unseen');
+  look('about'); for (let frame = 0; frame < 4; frame++) tick();
+  assert.deepEqual(seen(), [true, true, true]);
+  look('terminal'); look('about'); assert.deepEqual(seen(), [true, true, true], 'seen whole, it shows whole');
+});
+
+test('the first look at a settings page shows as many rows in each frame as make up its load, not one by one', t => {
+  const { tick } = page(t);
+  const row = inside => ({ style: { removeProperty(name) { delete this[name]; } }, querySelectorAll: () => [], getElementsByTagName: () => ({ length: inside }) });
+  const { render } = settingsView(t), show = () => render({ settings: { language: 'zh' }, initialSection: 'appearance', updates: null });
+  const rows = Array.from({ length: 13 }, () => row(30)), pane = { scrollTo: noop, querySelector: id => (id === '#settings-terminal' ? { children: rows } : null) };
+  show().find(node => node.props.className === 'settings-pane').props.ref.current = pane;
+  const look = id => { show().find(node => node.props['data-settings-tab'] === id).props.onClick(); show(); };
+  look('terminal');
+  const seen = () => rows.filter(({ style }) => style.display !== 'none').length;
+  assert.equal(seen(), 1, 'its first row shows at once');
+  tick(); assert.equal(seen(), 1); tick(); assert.equal(seen(), 5);
+  tick(); tick(); assert.equal(seen(), 13, '13 rows of 30 elements take 3 frames of their own');
+  look('appearance');
 });
 
 test('a text box’s resize corner is not Chromium’s own, whose first drawing held a frame for some 90 ms', () => {

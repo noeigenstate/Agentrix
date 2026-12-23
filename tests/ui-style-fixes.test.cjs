@@ -225,7 +225,8 @@ const pane = `<div class="project-panel has-activity" style="position:relative;h
   <span class="activity-routing-rows">
   <span class="activity-routing-row"><span class="activity-routing-role">产品经理</span><strong class="activity-routing-model"><span class="activity-routing-model-name">GPT-6.2-Sol</span>
   <svg class="activity-routing-hammer" width="14" height="14"></svg></strong>
-  <span class="activity-routing-setting">high<span class="activity-routing-fast"> · 快速</span></span></span></span></section></aside></div>`;
+  <span class="activity-routing-setting">high<span class="activity-routing-fast"> · Fast</span><svg class="activity-routing-fast-icon" width="14" height="14"></svg></span>
+  </span></span></section></aside></div>`;
 
 test('drawn: the activity pane shows a working role’s model whole from its narrowest, in a wider font too, its columns stay in line and its rows one distance apart', browserTest, async t => {
   const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
@@ -240,7 +241,7 @@ test('drawn: the activity pane shows a working role’s model whole from its nar
       const tops = all('.api-agent').map(agent => [...agent.querySelectorAll('.api-agent-title, .api-row, .activity-metric')].map(row => box(row).top))
         .map(rows => rows.slice(1).map((top, at) => Math.round(top - rows[at])));
       return { pane: Math.round(box(document.querySelector('.activity-pane')).width), cut:
-        all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name')
+        all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name, .activity-routing-setting')
           .filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
         columns: new Set(left).size, tops, end: Math.round(box(document.querySelector('.activity-routing-setting')).right - box(document.querySelector('.activity-routing-row')).right) };
     }, [width, spacing]);

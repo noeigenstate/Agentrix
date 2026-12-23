@@ -138,7 +138,7 @@ test('a record that stays unreadable shows what came once the retries are spent,
   assert.deepEqual([loader.state.groups.map(item => item.entries[0].id), loader.state.loading], [['a'], true], 'what could be read is shown while the rest is asked again');
   for (let round = 0; round < RETRY_MS.length; round++) { await timers.queue.shift().run(); }
   assert.deepEqual(loader.state.groups.map(item => item.entries.map(entry => entry.id)), [['a']], 'never twice');
-  assert.equal(loader.state.done, true);
+  assert.deepEqual([loader.state.done, loader.state.stalled], [false, true], 'the beginning was not reached');
   const failing = createRoomLoader(async () => ({ ok: false, error: 'x' }), 20, () => {}, timers);
   await failing.more();
   assert.equal(timers.queue.length, 1);

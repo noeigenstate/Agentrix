@@ -60,7 +60,7 @@ export function UpdateChannel({ updates, onChanged }: { updates: AppUpdateState;
     opener.current = null;
     target?.focus();
   }, [dialog]);
-  if (!updates.supported) return <p className="about-channel-note">{t('只有 Windows 安装版可以选择更新通道。')}</p>;
+  if (!updates.supported) return <p className="about-channel-note" data-drawn-later>{t('只有 Windows 安装版可以选择更新通道。')}</p>;
   const apply = async (channel: AppUpdateState['channel'], agreementVersion?: string) => {
     setBusy(true); setError('');
     try {
@@ -70,7 +70,7 @@ export function UpdateChannel({ updates, onChanged }: { updates: AppUpdateState;
     } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   };
-  return <div className="about-channel" ref={root}>
+  return <div className="about-channel" ref={root} data-drawn-later>
     <div className="setting-row">
       <span><ArrowsClockwise size={19} /><span><b>{t('更新通道')}</b><small>{t('稳定版只收正式版；测试版更早更新，需先同意测试协议。')}</small></span></span>
       <Select label={t('更新通道')} value={updates.channel} disabled={busy} onChange={value => value === 'beta' ? openDialog() : void apply('stable')}
@@ -86,6 +86,7 @@ export function UpdateChannel({ updates, onChanged }: { updates: AppUpdateState;
   </div>;
 }
 
+// The parts marked data-drawn-later are drawn just after the page's frame at its first look (useRowsInTurn in SettingsDialog.tsx).
 export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownloadPage }: { updates: AppUpdateState | null; onCheck: () => void; onInstall: () => void; onDownloadPage: () => void }) {
   const [page, setPage] = useState<Page | null>(null);
   // The state a channel change returned, shown until main broadcasts a newer one (the prop then no longer equals the one it was returned against).
@@ -119,7 +120,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
         <span className="about-product-name"><b>Agentrix</b><small>{version ? t('版本 v{version}', { version }) : ''}</small></span>
         {updates && <span className="about-chip">{distributionName(updates.distribution)}</span>}
       </div>
-      {block && updates && <section className="update-module" aria-label={t('应用更新')}>
+      {block && updates && <section className="update-module" data-drawn-later aria-label={t('应用更新')}>
         <div className="update-module-title"><DownloadSimple size={18} /><b>{t('应用更新')}</b></div>
         <p role="status">{block.line}</p>
         {block.progress && <progress aria-label={t('更新下载进度')} max={100} value={updates.percent} />}
@@ -129,7 +130,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
       </section>}
       {updates && <UpdateChannel updates={updates} onChanged={state => setReturned({ against: broadcast, state })} />}
     </section>
-    <div className="about-rows">
+    <div className="about-rows" data-drawn-later>
       <EntryRow icon={<ListBullets size={19} />} title={t('更新日志')} hint={t('了解最近的版本改进与修复')} onClick={() => setPage('changelog')} />
       <EntryRow icon={<Info size={19} />} title={t('关于 Agentrix')} hint={t('产品信息、文档与开源许可')} onClick={() => setPage('info')} />
     </div>

@@ -407,11 +407,15 @@ test('splits have no title or status bars: a corner cluster (grip, restart, clos
   assert.doesNotMatch(single, /terminal-split-tools|terminal-split-restart/, 'a lone terminal has neither (its header already restarts it)');
   const css = readCss('src/features/workspace/workspace.css');
   assert.deepEqual(css.blocks.filter(({ selector }) => /terminal-split-header|terminal-split-footer|split-status/.test(selector)), []);
-  assertRule(css, '.terminal-split-tools', { position: 'absolute', opacity: '0', 'pointer-events': 'none' }, 'hidden until hover, and then out of the way of the pointer');
-  assertRule(css, '.terminal-split:hover .terminal-split-tools, .terminal-split:focus-within .terminal-split-tools', {
-    opacity: '1', 'pointer-events': 'auto',
-  }, 'shown by the pointer or by keyboard focus');
-  const { TERMINAL_SPLITS } = loadUI('workspace/useProjectReorder.ts', { motion: {}, 'held-turns': {} });
+  assertRule(css, '.terminal-split-tools', { position: 'absolute', opacity: '0', 'pointer-events': 'none',
+    border: '1px solid var(--border)', background: 'var(--bg-card)' }, 'hidden, it takes no click; shown, no words come through it');
+  assertRule(css, '.focus-mode .terminal-split-tools', { background: 'var(--bg-app)' });
+  const shows = css.blocks.filter(({ selector, properties }) => selector.includes('.terminal-split-tools') && properties.opacity === '1');
+  assert.deepEqual(shows.map(({ selectors, properties }) => [selectors, properties]), [[
+    ['.terminal-split:is([data-tools-near], .drag-source) > .terminal-split-tools', '.terminal-split-tools:has(:focus-visible)'],
+    { opacity: '1', 'pointer-events': 'auto' },
+  ]], 'shown at the split’s top edge, while it is dragged or with the keyboard on a button; not by a hover or a focus elsewhere in the split');
+  const { TERMINAL_SPLITS } = loadUI('workspace/useProjectReorder.ts', { motion: {}, 'held-turns.ts': {} });
   const split = { dataset: { terminalId: 'codex' } }, grip = { closest: selector => selector === '[data-terminal-id]' ? split : null };
   assert.deepEqual(TERMINAL_SPLITS.item({ closest: selector => selector === '.terminal-split-grip' ? grip : null }), { element: split, id: 'codex' });
   assert.equal(TERMINAL_SPLITS.item({ closest: () => null }), null, 'only the grip picks a split up');

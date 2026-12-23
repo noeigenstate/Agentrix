@@ -3,7 +3,7 @@ import { ClockCounterClockwise, FolderSimple, Globe, X } from '@phosphor-icons/r
 import type { RecentProject, RecentSSH, Result, SSHInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
-import { showModalHeld } from './held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 
 function openedAt(timestamp: number) {
   if (!timestamp) return '';

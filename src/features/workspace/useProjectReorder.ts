@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { motionReduced, observeMotion } from '../../shared/motion';
-import { holdTurns } from './held-turns';
+import { holdTurns } from '../../shared/held-turns.ts';
 
 type Drag = { id: string; targetId: string | null };
 type Rect = { left: number; top: number };

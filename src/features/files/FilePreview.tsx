@@ -88,14 +88,18 @@ const editorText = (preview: Preview | null) => preview && 'content' in preview 
 // turn counts the saves: one whose turn is over ends by itself, and its answer changes nothing here.
 type Session = {
   live: boolean; preview: Preview | null; draft: string; held: { base: string; ended: Promise<void>; end: () => void } | null;
-  task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; resources: Set<string>;
+  task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; closing: boolean; resources: Set<string>;
 };
 const unsaved = ({ preview, draft }: Session) => { const saved = editorText(preview); return saved !== null && draft !== saved; };
+
+// Whether the open file may be left. A yes locks nothing: main may ask a question of its own after it (the running terminals), and once that is cancelled
+// the owner types on. What is typed after a yes counts as unsaved, which keeps the window open.
+export type EditorGuard = () => Promise<boolean>;
 
 export function FilePreview({ projectId, filePath, autoSave, onClose, onError, registerGuard, onOpenLink }: {
   // autoSave: edits are written after a short pause in typing, and before leaving the file.
   projectId: string; filePath: string; autoSave: boolean; onClose: () => void; onError: (message: string) => void;
-  registerGuard: (guard: (() => Promise<boolean>) | null) => void;
+  registerGuard: (guard: EditorGuard | null) => void;
   onOpenLink: (target: string) => void;
 }) {
   const [loaded, setLoaded] = useState<{ key: string; result: Result<Preview> } | null>(null);
@@ -112,11 +116,11 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false);
   const [writing, setWriting] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
-  const guard = useRef<() => Promise<boolean>>(async () => true);
+  const guard = useRef<EditorGuard>(async () => true);
   const editor = useRef<HTMLTextAreaElement>(null);
   // A save owns its file/page and revision until it finishes, independently of React rendering.
   const session = useMemo<Session>(() => ({
-    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, resources: new Set(),
+    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, closing: false, resources: new Set(),
   }), [key, request]);
   const sessionRef = useRef(session); sessionRef.current = session;
   // A new text put into the open editor sends the caret to its end, so its place is noted before and set again once the text is in.
@@ -134,6 +138,13 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     node.setSelectionRange(caretIn(was.text, was.start, node.value), caretIn(was.text, was.end, node.value), was.direction);
     node.scrollTop = was.top; node.scrollLeft = was.left;
   });
+  // A box disabled by a save loses the focus; the owner types on in it afterwards.
+  const typing = useRef(false);
+  useLayoutEffect(() => {
+    const node = editor.current;
+    if (saving) typing.current = !!node && document.activeElement === node;
+    else if (typing.current) { typing.current = false; if (document.activeElement === document.body) node?.focus({ preventScroll: true }); }
+  }, [saving]);
   const autoSaveRef = useRef(autoSave); autoSaveRef.current = autoSave;
   const currentSession = () => session.live && sessionRef.current === session;
   const preview = loaded?.key === key && loaded.result.ok ? loaded.result.value : null;
@@ -154,14 +165,19 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const [diff, setDiff] = useState<GitDiff | null>(null);
   const conflicts = useMemo(() => editing ? findConflicts(draft) : [], [editing, draft]), conflictCount = conflicts.length;
 
-  // Every change the owner makes to the text. One that arrives while the file is read again is refused: React puts the text shown back.
+  // No text is taken while the file is read again or the window goes.
+  const locked = () => loading || session.closing || !session.preview;
+  // At once, before React draws anything. A word being composed is not cut off: its box stays open, and the word counts as unsaved.
+  const lock = () => { if (sessionRef.current.held) return; sessionRef.current.closing = true; if (editor.current) editor.current.readOnly = true; };
+  const unlock = () => { if (!session.closing) return; session.closing = false; if (editor.current) editor.current.readOnly = loading; };
+  // Every change the owner makes to the text. One that arrives while it is locked is refused: React puts the text shown back.
   const edit = (value: string) => {
-    if (loading || !session.preview) return;
+    if (locked()) return;
     place.current = null; setSaveMessage(''); setDraft(value);
     if (!session.held) session.draft = value;
   };
   const beginComposing = () => {
-    if (session.held || loading || !session.preview) return;
+    if (session.held || locked()) return;
     let end = () => {};
     const ended = new Promise<void>(resolve => { end = resolve; });
     session.held = { base: session.draft, ended, end };
@@ -274,7 +290,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   };
   useEffect(() => {
     registerGuard(() => guard.current());
-    const beforeUnload = (event: BeforeUnloadEvent) => { if (unsaved(sessionRef.current) || sessionRef.current.task) { event.preventDefault(); event.returnValue = ''; } };
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (unsaved(sessionRef.current) || sessionRef.current.task) { event.preventDefault(); event.returnValue = ''; } else lock(); };
     window.addEventListener('beforeunload', beforeUnload);
     return () => { registerGuard(null); window.agentrix.editorDirty(false); window.removeEventListener('beforeunload', beforeUnload); };
   }, [registerGuard]);
@@ -357,7 +373,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
 
   // A conflict is resolved only when the user picks a side; it is an ordinary edit (Ctrl+Z undoes it) saved with Ctrl+S.
   const resolve = (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => {
-    const node = editor.current; if (!node || loading || !session.preview) return;
+    const node = editor.current; unlock(); if (!node || locked()) return;
     const { from, to, replacement } = resolveConflict(node.value, conflict, choice);
     node.focus(); node.setSelectionRange(from, to);
     if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) edit(node.value.slice(0, from) + replacement + node.value.slice(to));
@@ -365,10 +381,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const editorField = <CodeEditor editor={editor} text={draft} diff={diff} conflicts={conflicts} locked={loading} onResolve={resolve}>
     <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving} readOnly={loading} aria-busy={loading}
     onChange={event => edit(event.target.value)} onCompositionStart={beginComposing} onCompositionEnd={event => endComposing(event.currentTarget.value)}
-    onFocus={() => { window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
+    onPointerDown={unlock} onFocus={() => { unlock(); window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); }
-      else if (!loading && session.preview) runEditorKey(event.nativeEvent, event.currentTarget, filePath);
+      else if (!locked()) runEditorKey(event.nativeEvent, event.currentTarget, filePath);
     }} /></CodeEditor>;
   const markdownBody = markdown && previewUrl ? <Suspense fallback={<div className="file-preview-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={editing ? draft : text || ''} baseUrl={previewUrl} onOpenLink={onOpenLink} /></Suspense> : null;
   let body;

@@ -44,8 +44,7 @@ export function fileDiff(diff: GitDiff, filePath: string): GitDiff {
     read += bodies.length;
     if (name !== own) return [];
     if (!bodies.length) return diff.binary ? [] : [wholeFile(text)];
-    // The reader takes a following section's header for lines of the hunk before it.
-    return found.map((hunk, at) => ({ ...hunk, patch: header + bodies[at], lines: hunk.lines.slice(0, bodies[at].replace(/\n$/, '').split('\n').length - 1) }));
+    return found.map((hunk, at) => ({ ...hunk, patch: header + bodies[at] }));
   });
   const count = (type: string) => hunks.reduce((sum, hunk) => sum + hunk.lines.filter(line => line.type === type).length, 0);
   return { ...diff, hunks, added: count('+'), removed: count('-'), patch: sections.filter(({ name }) => name === own).map(({ text }) => text).join('') };

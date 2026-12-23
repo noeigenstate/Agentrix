@@ -42,6 +42,7 @@ function addPaste(s, pasteId, view, text, send) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const place = s.gate.reserve(PASTE_WAIT_MS, (written, error = pasteFailed()) => {
     s.pastes.delete(pasteId);
+    s.heldPastes?.delete(pasteId);
     if (written) return resolve();
     if (paste.text !== '') paste.warn?.(error);
     reject(error);
@@ -71,9 +72,12 @@ function livePaste(s, pasteId) {
 // even across a gap between views. Only a successor needs a push.
 function keepPasteWarnings(s, id, send) {
   const warnings = s.pasteWarnings = new Map();
-  s.terminal?.onExit?.(() => { if (!s.views.size) warnings.clear(); });
+  s.terminal?.onExit?.(() => {
+    s.heldPastes?.clear();
+    if (!s.views.size) warnings.clear();
+  });
   s.tellWarnings = () => {
-    if (!s.replyView && s.status === 'exited') return warnings.clear();
+    if (!s.replyView && s.status === 'exited') { s.heldPastes?.clear(); return warnings.clear(); }
     for (const [pasteId, notice] of warnings) {
       if (notice.reading || s.views.has(notice.replyView)) continue;
       notice.replyView = s.replyView;
@@ -82,6 +86,15 @@ function keepPasteWarnings(s, id, send) {
       catch { } // The warning still belongs to this session.
     }
   };
+}
+
+// View paste numbers grow monotonically per view (`viewId:N`); tracking the latest number keeps ended numbers spent in O(1) space.
+function pasteSeq(viewId, pasteId) {
+  if (!pasteId.startsWith(viewId + ':')) return null;
+  const suffix = pasteId.slice(viewId.length + 1);
+  if (!/^[1-9]\d*$/.test(suffix)) return null;
+  const seq = Number(suffix);
+  return Number.isSafeInteger(seq) ? seq : null;
 }
 
 function registerPaste({ handle, getSession, send, connected }) {
@@ -103,16 +116,20 @@ function registerPaste({ handle, getSession, send, connected }) {
     const s = getSession(id), entry = connected(s, view);
     if (!entry) return false;
     if (s.status !== 'exited') s.gate.advance(); // A number used again also ends what is out of time.
+    else s.heldPastes?.clear();
     if (typeof pasteId !== 'string' || !pasteId || pasteId.length > 128 || s.heldPastes?.has(pasteId)) return false;
-    (s.heldPastes ??= new Set()).add(pasteId);
+    const seq = pasteSeq(view.viewId, pasteId);
+    if (seq !== null && seq <= (entry.lastPaste ?? 0)) return false;
     const warn = (error, reading) => {
       const replyView = s.views.get(view.viewId) === entry ? view.viewId : undefined;
       if (replyView && view.pasteErrors !== true) return;
       s.pasteWarnings.set(pasteId, { replyView, reading, error: error instanceof PasteTooLong ? error.message : NOT_READY });
       s.tellWarnings();
     };
+    if (seq !== null) entry.lastPaste = seq;
     if (!acceptsInput(s)) { warn(); return false; }
     const { paste, promise } = add(id, s, pasteId, view.viewId);
+    if (s.pastes.has(pasteId)) (s.heldPastes ??= new Set()).add(pasteId);
     paste.warn = error => warn(error, s.replyView || paste.text !== undefined ? undefined : paste.reading);
     return promise.then(() => true, error => {
       if (error instanceof PasteTooLong) throw error;
@@ -376,13 +393,14 @@ function registerTerminalIpc({
       return terminalId;
     } catch (error) { if (!primary) removeTerminal(terminalId); throw error; }
   });
+  const clearHeld = id => { getSession?.(id)?.heldPastes?.clear(); };
   handle('terminal:close', async id => {
     if (!await confirmTerminalClose(id, '关闭')) return false;
-    try { forgetRestorePlan(id); disposeTerminal(id); removeTerminal(id); clearStartupError(id); return true; }
+    try { clearHeld(id); forgetRestorePlan(id); disposeTerminal(id); removeTerminal(id); clearStartupError(id); return true; }
     finally { broadcast(); } // A failed save can restore the pane record, but its shell has already stopped.
   });
   // One pane's restart, also each pane of 重启当前项目: its dispatched calls are kept.
-  const restart = restartPane || (id => { forgetRestorePlan(id); disposeTerminal(id, { preserveCalls: true }); startTerminal(id); });
+  const restart = restartPane || (id => { clearHeld(id); forgetRestorePlan(id); disposeTerminal(id, { preserveCalls: true }); startTerminal(id); });
   handle('terminal:restart', async id => {
     if (!await confirmTerminalClose(id, '重启')) return false;
     await restart(id); return true;

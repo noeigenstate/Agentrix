@@ -177,3 +177,15 @@ test('a file without changes still says so', async t => {
   const v = await view(t, 'worktree', { output: () => '' });
   assert.match(v.draw().text, /这个文件没有待处理的更改了。/);
 });
+
+test('after only the deletion of a type change is kept, the file on disk is offered as new', async t => {
+  const removal = 'diff --git a/src/a.ts b/src/a.ts\ndeleted file mode 120000\nindex 1111111..0000000\n--- a/src/a.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n';
+  const repo = { output: options => options.untracked ? '' : removal + raw.added };
+  const v = await view(t, 'worktree', repo);
+  assert.match(v.draw().text, /\+1 −1/);
+  repo.apply = () => { repo.output = options => options.untracked ? raw.added : ''; };
+  await v.click('git-keep', 0);
+  assert.deepEqual(v.calls.apply, [{ patch: removal, path: 'src/a.ts', cached: true }]);
+  assert.match(v.draw().text, /新文件/);
+  assert.equal(v.count('git-revert'), 1);
+});

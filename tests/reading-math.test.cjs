@@ -286,6 +286,10 @@ test('Vite keeps every KaTeX font as a local WOFF2 and leaves other assets on th
   assert.deepEqual(sources.filter(({ value }) => /\.(?:woff|ttf)\)/.test(value)), []);
   assert.equal(build.assetsInlineLimit(path.join(path.dirname(cssFile), 'fonts/KaTeX_Size3-Regular.woff2')), false);
   assert.equal(build.assetsInlineLimit('/src/icons/small.svg'), undefined);
+  // In a sheet of its own: with these @font-face rules beside the app's @media rules, a window crossing one of their widths laid out the whole page again.
+  const { manualChunks } = build.rollupOptions.output;
+  assert.equal(manualChunks(cssFile), 'katex-styles');
+  assert.deepEqual([path.join(path.dirname(cssFile), 'katex.mjs'), '/src/shared/styles/styles.css'].map(id => manualChunks(id)), [undefined, undefined]);
 });
 
 const browserPath = [

@@ -67,7 +67,7 @@ function renderer() {
     const key = `${where}/${type}`, host = { type, props, children: [expand(props.children, key)].flat(Infinity).filter(child => child != null) };
     if (props.ref) {
       if (!nodes.has(key)) {
-        nodes.set(key, { scrollTop: 0, scrollHeight: 1000, clientHeight: 300, querySelector: () => null, querySelectorAll: () => [],
+        nodes.set(key, { closest: () => null, scrollTop: 0, scrollHeight: 1000, clientHeight: 300, querySelector: () => null, querySelectorAll: () => [],
           open: false, showModal() { this.open = true; }, close() { this.open = false; } });
       }
       props.ref.current = nodes.get(key);

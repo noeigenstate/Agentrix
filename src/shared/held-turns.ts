@@ -46,6 +46,28 @@ export function holdTurns(shell: HTMLElement) {
   };
 }
 
+// The browser lays the whole page out at a window's new size before it tells the page ('resize'): with one long conversation 80 to 120 ms, at every step of a
+// drag. So the shell keeps its own size until that event, and takes the new one with the turns out of sight held, still in the frame that shows it.
+const RESIZE_REST_MS = 150;
+export function followWindowSize(shell: HTMLElement) {
+  let release: (() => void) | undefined, rest: ReturnType<typeof setTimeout> | undefined;
+  const settled = () => { release?.(); release = undefined; };
+  // Not innerWidth, which rounds: on a scaled screen a strip of the window would stay empty.
+  const roomSize = () => ({ width: `${window.visualViewport!.width}px`, height: `${window.visualViewport!.height}px` });
+  const resized = () => {
+    const size = roomSize();
+    release ??= holdTurns(shell);
+    Object.assign(shell.style, size);
+    clearTimeout(rest); rest = setTimeout(settled, RESIZE_REST_MS);
+  };
+  Object.assign(shell.style, roomSize());
+  window.addEventListener('resize', resized);
+  return () => {
+    window.removeEventListener('resize', resized); clearTimeout(rest); settled();
+    Object.assign(shell.style, { width: '', height: '' });
+  };
+}
+
 // A modal dialog makes the rest of the window inert, and taking it away undoes that: each restyled every element of every conversation on the page (6,000
 // with one long one, 40 to 60 ms in the click's frame). The turns out of sight are held while it shows. For an effect: opens the dialog, returns what lets go.
 // A dialog taken off the page (never closed by the browser) leaves the focus on the page itself, so it goes back to what had it, unless the owner put it

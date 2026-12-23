@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, X } from '@phosphor-icons/react';
 import type { GitDiff } from '../../shared/types';
-import { findMatches, lineAt, matchFrom, stepMatch, type Match } from './editor-find';
+import { findMatches, matchFrom, stepMatch, type Match } from './editor-find';
+import { rowOf, textLines, widthsTo, type TextLines } from './find-lines.ts';
 import { lineMarks, type Conflict } from '../git/editor-git';
 export { findConflicts, resolveConflict, type Conflict } from '../git/editor-git';
 import { t } from '../../shared/i18n';
@@ -12,16 +13,17 @@ import { t } from '../../shared/i18n';
 // a search (Ctrl+F), measured in the textarea's own font.
 type EditorView = { top: number; left: number; height: number; line: number; padding: number; paddingLeft: number; caret: number };
 
-function useEditorView(editor: RefObject<HTMLTextAreaElement | null>): EditorView {
+function useEditorView(editor: RefObject<HTMLTextAreaElement | null>, lines: TextLines): EditorView {
   const [view, setView] = useState({ top: 0, left: 0, height: 0, line: 24, padding: 0, paddingLeft: 0 });
-  const [caret, setCaret] = useState(0);
+  const [caret, setCaret] = useState(0), shown = useRef(lines);
+  shown.current = lines;
   useEffect(() => {
     const node = editor.current; if (!node) return;
     const measure = () => { const style = getComputedStyle(node); setView({ top: node.scrollTop, left: node.scrollLeft, height: node.clientHeight, line: parseFloat(style.lineHeight) || 24, padding: parseFloat(style.paddingTop) || 0, paddingLeft: parseFloat(style.paddingLeft) || 0 }); };
     // One redraw a frame however many scroll events arrive in it.
     let frame = 0;
     const scroll = () => { frame ||= requestAnimationFrame(() => { frame = 0; setView(value => ({ ...value, top: node.scrollTop, left: node.scrollLeft })); }); };
-    const select = () => { if (document.activeElement === node) setCaret(lineAt(node.value, node.selectionStart)); };
+    const select = () => { if (document.activeElement === node) setCaret(rowOf(shown.current, node.selectionStart)); };
     measure(); select();
     const resize = new ResizeObserver(measure); resize.observe(node);
     node.addEventListener('scroll', scroll); node.addEventListener('focus', select); document.addEventListener('selectionchange', select);
@@ -38,8 +40,7 @@ const visibleRows = (view: EditorView, count: number) => {
   return { first, last: Math.min(count, first + Math.ceil(view.height / view.line) + 4) };
 };
 
-function EditorGutter({ view, text, diff }: { view: EditorView; text: string; diff: GitDiff | null }) {
-  const count = useMemo(() => lineAt(text, text.length) + 1, [text]);
+function EditorGutter({ view, count, diff }: { view: EditorView; count: number; diff: GitDiff | null }) {
   const marks = useMemo(() => lineMarks(diff, count), [diff, count]);
   const { first, last } = visibleRows(view, count);
   return <div className="editor-gutter" aria-hidden="true" style={{ width: `calc(${Math.max(2, String(count).length)}ch + 30px)` }}>
@@ -59,41 +60,23 @@ export function CodeEditor({ editor, text, diff, conflicts, locked, onResolve, c
   editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[]; locked: boolean;
   onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode;
 }) {
-  const view = useEditorView(editor);
-  const find = useEditorFind(editor, text);
-  return <div className="file-editor">
-    <EditorGutter view={view} text={text} diff={diff} />
-    <div className="editor-surface">{find.matches.length > 0 && <FindLayer view={view} text={text} matches={find.matches} current={find.index} editor={editor} />}
-      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} locked={locked} onResolve={onResolve} />}{children}{find.bar}</div>
-  </div>;
+  const lines = useMemo(() => textLines(text), [text]);
+  const view = useEditorView(editor, lines);
+  const find = useEditorFind(editor, lines);
+  return <>{find.bar}<div className="file-editor">
+    <EditorGutter view={view} count={lines.starts.length} diff={diff} />
+    <div className="editor-surface">{find.matches.length > 0 && <FindLayer view={view} lines={lines} matches={find.matches} current={find.index} editor={editor} />}
+      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} locked={locked} onResolve={onResolve} />}{children}</div>
+  </div></>;
 }
 
-// The widths of texts as the textarea draws them: a hidden copy of its text styles beside it lays them out with the
-// same fonts (Chinese ones included), spacing and tab stops, one block per text. All are written before any is read,
-// so a whole screen of find marks costs one layout, and the styles are copied only when they change.
-const MIRRORED = ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontVariantLigatures', 'fontFeatureSettings', 'fontKerning', 'letterSpacing', 'wordSpacing', 'tabSize', 'textRendering'] as const;
-const mirrors = new WeakMap<HTMLTextAreaElement, HTMLSpanElement>();
-function measureWidths(node: HTMLTextAreaElement, texts: readonly string[]) {
-  let mirror = mirrors.get(node);
-  if (!mirror?.isConnected) {
-    mirror = document.createElement('span'); mirror.className = 'editor-measure'; mirror.setAttribute('aria-hidden', 'true');
-    node.parentElement?.append(mirror); mirrors.set(node, mirror);
-  }
-  const style = getComputedStyle(node), copy = mirror.style;
-  for (const name of MIRRORED) if (copy[name] !== style[name]) copy[name] = style[name];
-  mirror.replaceChildren(...texts.map(text => { const line = document.createElement('span'); line.textContent = text; return line; }));
-  const widths = Array.from(mirror.children, line => line.getBoundingClientRect().width);
-  mirror.replaceChildren();
-  return widths;
-}
-const lineStarts = (text: string) => { const starts = [0]; for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) starts.push(index + 1); return starts; };
-const rowOf = (starts: readonly number[], position: number) => { let low = 0, high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= position) low = middle; else high = middle - 1; } return low; };
-
-// Ctrl+F: a bar over the editor's top right finds the words in the file (Enter the next, Shift+Enter the one before,
-// F3 too from the text); the match shown is selected in the text and scrolled into view, and Escape returns there.
-function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: string) {
+// Ctrl+F: a bar in a row of its own above the editor finds the words in the file (Enter the next, Shift+Enter the one before,
+// F3 too from the text); the match shown is selected in the text and scrolled into view, and Escape gives the text the focus back.
+// Opening and closing it leave the text scrolled where it is.
+function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: TextLines) {
+  const { text } = lines;
   const [open, setOpen] = useState(false), [query, setQuery] = useState(''), [matchCase, setMatchCase] = useState(false), [index, setIndex] = useState(-1);
-  const input = useRef<HTMLInputElement>(null), from = useRef(0);
+  const input = useRef<HTMLInputElement>(null), from = useRef(0), heightBefore = useRef(0);
   const matches = useMemo(() => open ? findMatches(text, query, matchCase) : [], [open, text, query, matchCase]);
   // Only a search and a step to another match select it. An edit finds the matches anew and leaves the caret where the owner types: selected, a match
   // was overwritten by the next key. The one at or after the caret is then the next to show (`unseen`).
@@ -102,18 +85,28 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
     const node = editor.current;
     if (!node || !match) return;
     node.setSelectionRange(match.start, match.end);
-    const style = getComputedStyle(node), line = parseFloat(style.lineHeight) || 24, y = (parseFloat(style.paddingTop) || 0) + rowOf(lineStarts(text), match.start) * line;
+    const style = getComputedStyle(node), line = parseFloat(style.lineHeight) || 24, y = (parseFloat(style.paddingTop) || 0) + rowOf(lines, match.start) * line;
     if (y < node.scrollTop || y + line > node.scrollTop + node.clientHeight) node.scrollTop = y - node.clientHeight / 2;
-    const x = (parseFloat(style.paddingLeft) || 0) + measureWidths(node, [text.slice(text.lastIndexOf('\n', match.start - 1) + 1, match.start)])[0];
+    const x = (parseFloat(style.paddingLeft) || 0) + widthsTo(node, lines, [match.start])[0];
     if (x < node.scrollLeft + 24 || x > node.scrollLeft + node.clientWidth - 80) node.scrollLeft = Math.max(0, x - node.clientWidth / 3);
   };
+  // The bar's row comes off the editor's bottom: a caret line that was in view there is brought back by just what was cut off.
+  useLayoutEffect(() => {
+    const node = editor.current; if (!node || !open) return;
+    const style = getComputedStyle(node), line = parseFloat(style.lineHeight) || 24;
+    const cut = (parseFloat(style.paddingTop) || 0) + (rowOf(lines, node.selectionStart) + 1) * line - node.scrollTop - node.clientHeight;
+    if (cut > 0 && cut <= heightBefore.current - node.clientHeight) node.scrollTop += cut;
+  }, [open]);
   useEffect(() => {
-    const search = open ? `${matchCase}:${query}` : '', edited = search === searched.current;
-    searched.current = search; unseen.current = edited;
+    const search = open ? `${matchCase}:${query}` : '', edited = search === searched.current, reopened = open && !searched.current;
+    searched.current = search;
     if (edited) from.current = editor.current?.selectionStart ?? 0;
     const next = matchFrom(matches, from.current);
     setIndex(next);
-    if (!edited) select(matches[next]);
+    // Opened with the words of the last search, the bar shows no match until asked; the words selected in the text are shown already.
+    const node = editor.current, match = matches[next];
+    unseen.current = edited || reopened && (match?.start !== node?.selectionStart || match?.end !== node?.selectionEnd);
+    if (!edited && !reopened) select(match);
   }, [matches]);
   const step = (direction: 1 | -1) => {
     const next = unseen.current && direction > 0 ? index : stepMatch(index, matches.length, direction);
@@ -123,6 +116,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
   const show = () => {
     const node = editor.current;
     if (node) {
+      heightBefore.current = node.clientHeight;
       const selected = node.value.slice(node.selectionStart, node.selectionEnd);
       if (selected && !selected.includes('\n') && selected.length <= 200) setQuery(selected);
       from.current = node.selectionStart;
@@ -130,7 +124,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
     setOpen(true);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
   };
-  const close = () => { setOpen(false); editor.current?.focus(); };
+  const close = () => { setOpen(false); editor.current?.focus({ preventScroll: true }); };
   useEffect(() => {
     const node = editor.current; if (!node) return;
     const key = (event: KeyboardEvent) => {
@@ -160,16 +154,15 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
 }
 
 // Every match in view marked behind the text, the one shown brighter.
-function FindLayer({ view, text, matches, current, editor }: { view: EditorView; text: string; matches: readonly Match[]; current: number; editor: RefObject<HTMLTextAreaElement | null> }) {
-  const starts = useMemo(() => lineStarts(text), [text]);
-  const node = editor.current;
+function FindLayer({ view, lines, matches, current, editor }: { view: EditorView; lines: TextLines; matches: readonly Match[]; current: number; editor: RefObject<HTMLTextAreaElement | null> }) {
+  const { text, starts } = lines, node = editor.current;
   if (!node) return null;
   const { first, last } = visibleRows(view, starts.length);
   const from = starts[first] ?? 0, to = last < starts.length ? starts[last] : text.length + 1;
   let low = 0, high = matches.length;
   while (low < high) { const middle = (low + high) >> 1; if (matches[middle].start < from) low = middle + 1; else high = middle; }
-  const shown = matches.slice(low, low + 400).filter(match => match.start < to), rows = shown.map(match => rowOf(starts, match.start));
-  const widths = measureWidths(node, shown.flatMap((match, at) => [text.slice(starts[rows[at]], match.start), text.slice(starts[rows[at]], match.end)]));
+  const shown = matches.slice(low, low + 400).filter(match => match.start < to), rows = shown.map(match => rowOf(lines, match.start));
+  const widths = widthsTo(node, lines, shown.flatMap(match => [match.start, match.end]));
   const bands = shown.map((match, at) => {
     const left = widths[2 * at], right = widths[2 * at + 1], top = view.padding + rows[at] * view.line - view.top;
     return <i key={match.start} className={low + at === current ? 'is-current' : ''}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motionReduced, observeMotion } from '../../shared/motion';
-import { holdTurns, spread } from './held-turns';
+import { holdTurns, spread } from '../../shared/held-turns.ts';
 
 type Bounds = { left: number; top: number; width: number; height: number };
 type Flight = { id: string; from: Bounds; opening: boolean };

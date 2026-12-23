@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
 import { LeadStart } from './LeadStart';
 import { TerminalPane } from './TerminalPane';
+import { watchSplitEdges } from './split-tools.ts';
 import { terminalInUse, visibleTerminals } from './terminal-visibility.ts';
 import { NativePathNote } from '../native-session/NativePathNote';
 import { NativeToast } from '../native-session/NativeToast';
@@ -88,6 +89,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
     const observer = new ResizeObserver(() => setCap(columnCap(node.clientWidth)));
     observer.observe(node); return () => observer.disconnect();
   }, []);
+  useEffect(() => area.current ? watchSplitEdges(area.current) : undefined, []);
   // The splits are dragged by their grip to another place, the way project cards are on the grid; each keeps its
   // terminal, and the order is saved for the project.
   const reorder = useReorder(multiple, project.id, terminals.map(terminal => terminal.id), ids => onAction(window.agentrix.reorderTerminals(project.id, ids)), TERMINAL_SPLITS);
@@ -105,7 +107,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
         roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink, language, shortcuts];
       return <div key={terminal.id} className={`terminal-slot ${reorder.drag?.id === terminal.id ? 'drag-placeholder' : ''}`} data-terminal-slot={terminal.id} style={{ display: visibleIds.has(terminal.id) ? undefined : 'none' }}>
       <section className={`terminal-split ${selected === terminal.id ? 'is-active-terminal' : ''} ${reorder.drag?.id === terminal.id ? 'drag-source' : ''} ${reorder.drag?.targetId === terminal.id ? 'drop-target' : ''}`} data-terminal-id={terminal.id} data-session-id={terminal.sessionId || ''} data-codex-active={terminal.cliActive} aria-label={name} onPointerDownCapture={() => setActiveId(terminal.id)} onFocusCapture={() => setActiveId(terminal.id)}>
-        {/* Only with several splits, and only while the pointer or the keyboard is in one: its drag grip (splits are reordered by it), restart and close, in its corner. */}
+        {/* Only with several splits: the drag grip (splits are reordered by it), restart and close, in the corner. They lie over the conversation, so they show only
+            with the pointer at the split's top edge, the keyboard on one of them, or the split being dragged. */}
         {multiple && <div className="terminal-split-tools">
           <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={14} /></span>
           <button className="icon-button" title={t('重启此终端')} aria-label={t('重启 {name}', { name })}

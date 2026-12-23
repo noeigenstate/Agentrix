@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Copy, Clipboard, FilePlus, FolderOpen, FolderPlus, PencilSimple, Trash, X, SpinnerGap } from '@phosphor-icons/react';
 import type { FileEntry, FileProgress, Project, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { showModalHeld } from '../workspace/held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 
 type Edit = { kind: 'file' | 'directory' | 'rename'; directory: string; entry?: FileEntry };
 const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';

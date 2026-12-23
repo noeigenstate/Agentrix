@@ -211,12 +211,15 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
   display: inline-block; margin-inline-start: 4px; vertical-align: middle;
 }
 
-/* In a narrow pane (a zoomed or small window) the label columns give the models' names the room they need, all by the same width so they stay in line. */
+/* In a narrow pane (a zoomed or small window) the label columns give the models' names the room they need, all by the same width so they stay in line;
+   the word for fast becomes its icon, as in a compact row. */
 @container activity (max-width: 280px) {
   .activity-metric { grid-template-columns: 68px minmax(0, 1fr) 48px; }
   .api-row { grid-template-columns: 68px minmax(0, 1fr); }
   .activity-routing-rows { --routing-label-width: 68px; }
   .activity-routing-rows:lang(en) { --routing-label-width: 80px; }
+  .activity-routing-fast { display: none; }
+  .activity-routing-fast-icon { display: inline-block; margin-inline-start: 4px; vertical-align: middle; }
 }
 /* Keep quota values and warnings visible. Secondary usage details give up their lines before the routing rows change columns. */
 @container activity (max-height: 820px) {

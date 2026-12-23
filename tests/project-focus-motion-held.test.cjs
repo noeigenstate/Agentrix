@@ -6,7 +6,7 @@ const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const noop = () => {};
-const HELD = 'src/features/workspace/held-turns.ts';
+const HELD = 'src/shared/held-turns.ts';
 
 // The display: tick() draws one frame.
 function display(t) {
@@ -65,7 +65,7 @@ test('going back, the other cards come in one in each frame and fade in at the s
     window: { innerWidth: 1280, innerHeight: 800, addEventListener: noop, removeEventListener: noop }, getComputedStyle: () => ({ visibility: 'visible' }) }, () => view?.dispose());
   const page = overview(log);
   view = hookHarness('src/features/workspace/useProjectFocusMotion.ts',
-    { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': rendererLoader()(HELD) });
+    { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns.ts': rendererLoader()(HELD) });
   const render = () => view.render('useProjectFocusMotion', 'smooth').result;
   const step = id => { render().focus(id); log.length = 0; render(); };
   render().root.current = page.shell;
@@ -86,7 +86,7 @@ test('what the side panes of an opening project hold waits until the card is on 
     window: { innerWidth: 1280, innerHeight: 800, addEventListener: noop, removeEventListener: noop }, getComputedStyle: () => ({ visibility: 'visible' }) }, () => view?.dispose());
   const { shell } = overview([]);
   view = hookHarness('src/features/workspace/useProjectFocusMotion.ts',
-    { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': rendererLoader()(HELD) });
+    { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns.ts': rendererLoader()(HELD) });
   const render = () => view.render('useProjectFocusMotion', 'smooth').result;
   const marks = () => [shell.dataset.focusMotion, 'panesIn' in shell.dataset];
   render().root.current = shell;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { LockKey, X } from '@phosphor-icons/react';
 import type { SSHAuthPrompt } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { showModalHeld } from '../workspace/held-turns.ts';
+import { showModalHeld } from '../../shared/held-turns.ts';
 
 export function SSHAuthDialog({ request }: { request: SSHAuthPrompt }) {
   const dialog = useRef<HTMLDialogElement>(null);

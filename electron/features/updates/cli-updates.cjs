@@ -56,7 +56,7 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
   const offline = !!env.AGENTRIX_DATA_DIR;
   const entries = new Map(adapters().map(({ manifest: { id, install } }) => [id, { check: offline ? 'off' : install.npm ? 'pending' : 'unsupported',
     latest: null, checkedAt: null, updating: false, error: null, command: null, message: null }]));
-  let checking = null, updating = null;
+  let checking = null, rechecking = null, updating = null;
   const state = () => Object.fromEntries([...entries].map(([id, entry]) => [id, { ...entry }]));
   const changed = () => { const value = state(); onChange(value); return value; };
 
@@ -69,17 +69,25 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
     return version;
   }, timeoutMs);
 
-  // Each CLI is asked once per run; `force` (the owner's 检查更新) asks again. A failure is kept on the row, never raised.
+  // Each CLI is asked once per run; `force` (the owner's 检查更新) asks again, queuing one follow-up round if a check is already running.
   function check(force = false) {
     if (offline) return Promise.resolve(state());
-    if (checking) return checking;
+    if (checking) {
+      if (!force) return checking;
+      return (rechecking ??= Promise.withResolvers()).promise;
+    }
     const due = [...entries].filter(([, entry]) => entry.check !== 'unsupported' && (force || entry.check === 'pending'));
     if (!due.length) return Promise.resolve(state());
     for (const [, entry] of due) entry.check = 'checking';
     changed();
     checking = Promise.all(due.map(([id, entry]) => readLatest(adapterOf(id).manifest.install.npm).then(
       version => { entry.latest = version; entry.check = 'done'; }, () => { entry.check = 'failed'; }).then(() => { entry.checkedAt = now(); })))
-      .then(() => { checking = null; return changed(); });
+      .then(() => {
+        checking = null;
+        const value = changed();
+        if (rechecking) { const next = rechecking; rechecking = null; next.resolve(check(true)); }
+        return value;
+      });
     return checking;
   }
   let startTimer = null;

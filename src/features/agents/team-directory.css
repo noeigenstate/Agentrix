@@ -33,8 +33,8 @@
 .team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 /* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour. */
 .team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: var(--fw-strong); }
-/* A stuck member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its red dot says it is stuck). */
-.team-member.is-stuck .team-member-preview { white-space: normal; }
+/* A stuck or offline member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its dot or clock says which it is). */
+.team-member:is(.is-stuck, .is-offline) .team-member-preview { white-space: normal; }
 
 /* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right, three buttons of one height
    and in one row in either language, which sets the width. */

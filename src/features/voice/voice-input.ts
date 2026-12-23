@@ -22,9 +22,9 @@ const listeners = new Set<() => void>();
 const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...patch }; listeners.forEach(listener => listener()); };
 
 const capture = new MicrophoneCapture();
-type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions; cancelled?: boolean };
+type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions; cancelled?: boolean; drop?: () => void };
 let target: Target | null = null;
-// The recording that was ended and whose last samples are still on their way: it can still be cancelled.
+// The recording that was ended and whose words are not in yet, from its last samples to the end of its recognition: it can still be cancelled.
 let stopping: Target | null = null;
 // One recording recognized in phrases: each phrase cut at a pause goes to the recognizer at once, the rest on Enter.
 type Phrases = { id: string; options: VoiceTranscribeOptions; sent: Promise<void>[]; drafts: string[] };
@@ -158,9 +158,10 @@ function start() {
     if (id) lastTerminal = id;
   });
   // While recording, Enter and Escape belong to dictation and never reach the terminal. Enter ends the recording
-  // and puts the words in, as a second click does; sending is always the owner's own.
+  // and puts the words in, as a second click does; sending is always the owner's own. Escape also drops one still being recognized.
   document.addEventListener('keydown', event => {
-    if (!snapshot.recording || event.isComposing || (event.key !== 'Escape' && event.key !== 'Enter')) return;
+    const taken = event.key === 'Escape' ? snapshot.recording || stopping : event.key === 'Enter' && snapshot.recording;
+    if (!taken || event.isComposing) return;
     event.preventDefault(); event.stopPropagation();
     void (event.key === 'Escape' ? cancelDictation() : finish());
   }, true);
@@ -209,20 +210,22 @@ function dropPhrases() {
 }
 
 async function cancelDictation() {
-  // One being ended is still finish()'s, which clears the window's state once the microphone is released.
-  if (stopping) { stopping.cancelled = true; stopping = null; dropPhrases(); return capture.close(); }
+  // One being ended is still finish()'s, which stops waiting for the words and clears the window's state once the microphone is released.
+  if (stopping) { stopping.cancelled = true; stopping.drop?.(); stopping = null; dropPhrases(); return capture.close(); }
   target = null; measuredLevel = 0; dropPhrases(); await capture.close(); set({ recording: null, opening: false, label: null, draft: '' });
 }
 
 // progressive: a box that can swap words takes the draft at once and its correction later; a terminal gets one paste of the finished
-// words and never a key to take any back.
-async function recognize(wav: ArrayBuffer | null, current: Phrases | null, options: VoiceTranscribeOptions, progressive: boolean): Promise<Result<VoiceTranscript>> {
+// words and never a key to take any back. null: cancelled before its phrases were all recognized.
+async function recognize(wav: ArrayBuffer | null, current: Phrases | null, options: VoiceTranscribeOptions,
+  progressive: boolean): Promise<Result<VoiceTranscript> | null> {
   if (!current) {
     if (!wav) throw new Error('未检测到声音，请检查麦克风后重试。');
     const result = await window.agentrix.transcribe(wav, options);
     return result.ok ? { ok: true, value: typeof result.value === 'string' ? { text: result.value } : result.value } : result;
   }
   await Promise.all(current.sent);
+  if (phrases !== current) return null;
   if (!wav && !current.sent.length) throw new Error('未检测到声音，请检查麦克风后重试。');
   const result = await window.agentrix.finishVoiceSession!(current.id, wav, { ...current.options, progressive });
   if (phrases === current) phrases = null;
@@ -234,18 +237,21 @@ async function finish() {
   const current = target; if (!current) return;
   // Ended before the microphone was ready: nothing was heard, so nothing is recognized.
   if (snapshot.opening) return cancelDictation();
-  const spoken = phrases;
+  const spoken = phrases, dropped = new Promise<null>(resolve => { current.drop = () => resolve(null); });
   target = null; stopping = current; measuredLevel = 0; set({ recording: null, busy: current.id });
   // Cancelled, or its box gone, it is dropped without a word.
   const currentComposer = () => !current.cancelled && (!current.composer || composers.get(current.id) === current.composer && current.composer.available());
   try {
-    const wav = await capture.stopRecording(); stopping = null; await capture.close();
+    const wav = await capture.stopRecording(); await capture.close();
     if (!currentComposer()) return;
-    const heard = await recognize(wav, spoken, current.options, !!current.composer?.write);
+    const heard = await Promise.race([recognize(wav, spoken, current.options, !!current.composer?.write), dropped]);
+    if (!heard) return;
     if (!heard.ok) throw new Error(heard.error);
     if (!heard.value.text.trim()) throw new Error(t('没有识别出文字，请再说一遍。'));
     const composer = composers.get(current.id);
     if (!currentComposer() || composer && (!composer.available() || composer.sessionId && composer.sessionId !== current.sessionId)) return;
+    // The words go in now: there is nothing left to cancel.
+    stopping = null;
     if (composer) { put(current.id, composer, heard.value); return; }
     const pasted = await window.agentrix.pasteTerminal(current.id, heard.value.text, current.sessionId);
     if (!pasted.ok) throw new Error(pasted.error);

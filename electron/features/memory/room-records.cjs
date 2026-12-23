@@ -153,7 +153,8 @@ function readRoomRecords(db, query) {
     addStopNext(db, entries);
     return { available: true, entries, ...(row && { recordId: row.id }), ...(query.replyTo && row?.replyDecisionKey && { replyDecisionKey: row.replyDecisionKey }) };
   }
-  const cutoff = before ? 'WHERE (at, first_seq) < (?, ?)' : '';
+  const sortAt = 'COALESCE(at, -1)';
+  const cutoff = before ? `WHERE (${sortAt}, first_seq) < (?, ?)` : '';
   const identity = `CASE WHEN kind='owner_ask' THEN lower(${value('roomEntry.id')}) ELSE ${value('roomEntry.id')} END`;
   const rows = db.prepare(`WITH revisions AS (
     SELECT ${value('roomEntry')} AS entry, ${value('roomEntry.at')} AS at,
@@ -161,7 +162,7 @@ function readRoomRecords(db, query) {
       ROW_NUMBER() OVER (PARTITION BY ${identity} ORDER BY seq DESC) AS revision
     FROM timeline WHERE ${entryScope} AND ${value('roomEntry.segmentId')}=?
   ) SELECT entry, at, first_seq AS seq FROM (SELECT * FROM revisions WHERE revision=1) ${cutoff}
-    ORDER BY at DESC, first_seq DESC LIMIT ?`).all(terminalId, segmentId, ...(before ? [before.at, before.seq] : []), limit);
+    ORDER BY ${sortAt} DESC, first_seq DESC LIMIT ?`).all(terminalId, segmentId, ...(before ? [before.at ?? -1, before.seq] : []), limit);
   const page = rows.map(row => ({ entry: JSON.parse(row.entry), at: row.at, seq: row.seq }));
   addStopNext(db, page.map(row => row.entry));
   return { available: true, rows: page, ...(earlierSegments && { earlier: earlierFailures(db, terminalId, earlierSegments) }) };

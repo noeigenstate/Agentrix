@@ -4,6 +4,8 @@ const { joinTranscripts } = require('../../voice.cjs');
 
 // A session the window never finished or cancelled (closed window, crash) is forgotten after this long.
 const SESSION_TTL = 10 * 60 * 1000;
+// Only this many cancelled sessions are remembered; the oldest is forgotten first.
+const CANCELLED_KEPT = 100;
 const invalidRequest = () => new Error('无效的语音分段请求。');
 const cancelled = () => new Error('识别已取消。');
 const validSession = id => typeof id === 'string' && id.length > 0 && id.length <= 64;
@@ -13,6 +15,8 @@ const validSession = id => typeof id === 'string' && id.length > 0 && id.length 
 const asHeard = text => ({ text, rawText: text, corrected: false });
 function createVoiceSegments({ recognize, finalize = asHeard, ttl = SESSION_TTL }) {
   const sessions = new Map();
+  // The ids of cancelled sessions, so a segment that arrives after its session's cancel is dropped too, whether or not any came before.
+  const cancelledIds = new Set();
   function drop(sessionId) { clearTimeout(sessions.get(sessionId)?.timer); sessions.delete(sessionId); }
   function open(sessionId) {
     let session = sessions.get(sessionId);
@@ -24,9 +28,8 @@ function createVoiceSegments({ recognize, finalize = asHeard, ttl = SESSION_TTL 
 
   async function segment(sessionId, seq, audio, options) {
     if (!validSession(sessionId) || !Number.isSafeInteger(seq) || seq < 0) throw invalidRequest();
+    if (cancelledIds.has(sessionId)) return { sessionId, seq, text: '' };
     const session = open(sessionId);
-    // A cancelled session stays as a marker until it expires, so its late segments are dropped too.
-    if (session.cancelled) return { sessionId, seq, text: '' };
     if (session.finishing || session.parts.has(seq)) throw invalidRequest();
     session.parts.set(seq, '');
     const work = recognize(audio, options, () => session.cancelled);
@@ -39,33 +42,38 @@ function createVoiceSegments({ recognize, finalize = asHeard, ttl = SESSION_TTL 
 
   async function finish(sessionId, tailAudio, options) {
     if (!validSession(sessionId)) throw invalidRequest();
+    if (cancelledIds.has(sessionId)) throw cancelled();
     const session = open(sessionId);
-    if (session.cancelled) throw cancelled();
     if (session.finishing) throw invalidRequest();
     session.finishing = true;
     try {
       const settled = await Promise.allSettled(session.pending);
-      const tail = tailAudio == null || !tailAudio.byteLength ? '' : await recognize(tailAudio, options, () => session.cancelled);
       if (session.cancelled) throw cancelled();
       const failed = settled.find(result => result.status === 'rejected');
       if (failed) throw failed.reason;
+      const tail = tailAudio == null || !tailAudio.byteLength ? '' : await recognize(tailAudio, options, () => session.cancelled);
+      if (session.cancelled) throw cancelled();
       const text = joinTranscripts([...[...session.parts].sort(([a], [b]) => a - b).map(([, part]) => part), tail]);
       if (!text) throw new Error('没有识别到文字，请靠近麦克风重试。');
-      return await finalize(text, options);
+      const transcript = await finalize(text, options);
+      if (session.cancelled) throw cancelled();
+      return transcript;
     } finally { if (!session.cancelled) drop(sessionId); }
   }
 
   function cancel(sessionId) {
     if (!validSession(sessionId)) throw invalidRequest();
-    const session = open(sessionId);
-    session.cancelled = true; session.parts.clear(); session.pending = [];
+    const session = sessions.get(sessionId);
+    if (session) { session.cancelled = true; drop(sessionId); }
+    cancelledIds.add(sessionId);
+    if (cancelledIds.size > CANCELLED_KEPT) cancelledIds.delete(cancelledIds.values().next().value);
     return true;
   }
 
   // Shutdown: every session ends as cancelled, so its queued recognitions are skipped and its timer is cleared.
-  function close() { for (const [sessionId, session] of [...sessions]) { session.cancelled = true; drop(sessionId); } }
+  function close() { for (const [sessionId, session] of [...sessions]) { session.cancelled = true; drop(sessionId); } cancelledIds.clear(); }
 
-  return { segment, finish, cancel, close, get size() { return sessions.size; } };
+  return { segment, finish, cancel, close, get size() { return sessions.size + cancelledIds.size; } };
 }
 
 module.exports = { createVoiceSegments, SESSION_TTL };

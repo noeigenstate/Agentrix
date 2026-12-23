@@ -298,7 +298,7 @@ try {
   assert.equal(await remoteRestart.evaluate(node => document.activeElement === node), true, 'Shift+Tab returns to the split restart button');
   await remoteMenu.focus();
   await waitFor(async () => remoteFirst.locator('.terminal-split-tools').evaluate(node => getComputedStyle(node).pointerEvents === 'none'), 'split tools hide again before pointer close');
-  await page.locator('section.terminal-split[aria-label="SSH 分屏验证 终端 1"]').hover();
+  await page.locator('section.terminal-split[aria-label="SSH 分屏验证 终端 1"]').hover({ position: { x: 30, y: 20 } }); // its tools show at its top edge
   await page.getByRole('button', { name: '关闭 SSH 分屏验证 终端 1', exact: true }).click();
   await waitFor(async () => (await remoteState()).terminals.length === 1, 'one SSH terminal closes');
   assert.equal((await remoteState()).terminals[0].sessionId, remoteSecond);

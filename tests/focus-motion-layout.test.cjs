@@ -38,7 +38,7 @@ function motion(t, scroll, box, observers = []) {
     getComputedStyle: () => ({ visibility: 'visible' }),
   }, () => view?.dispose());
   view = hookHarness('src/features/workspace/useProjectFocusMotion.ts', {
-    './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': { holdTurns: () => noop, spread: () => noop },
+    './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns.ts': { holdTurns: () => noop, spread: () => noop },
   });
   view.render('useProjectFocusMotion', 'smooth').result.root.current = page(log, scroll, box);
   const step = id => { view.render('useProjectFocusMotion', 'smooth').result.focus(id); log.length = 0; view.render('useProjectFocusMotion', 'smooth'); return [...log]; };
@@ -85,7 +85,7 @@ function dragWrites(t) {
     getComputedStyle: () => ({ transform: 'none' }), requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop,
   }, () => view?.dispose());
   view = hookHarness('src/features/workspace/useProjectReorder.ts', {
-    './motion': { motionReduced: () => false, observeMotion: () => noop }, 'react-dom': { flushSync: run => run() }, './held-turns': { holdTurns: () => noop },
+    './motion': { motionReduced: () => false, observeMotion: () => noop }, 'react-dom': { flushSync: run => run() }, './held-turns.ts': { holdTurns: () => noop },
   });
   const pointer = at => ({ pointerId: 1, button: 0, isPrimary: true, clientX: at, clientY: at, preventDefault: noop });
   const target = { closest: selector => (selector === '.panel-header' ? { closest: () => panel } : null) };

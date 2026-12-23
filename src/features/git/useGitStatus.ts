@@ -8,10 +8,10 @@ function sameStatus(a: GitStatus | null, b: GitStatus) {
 }
 
 export function useGitStatus(projectId: string, enabled: boolean, revision: number) {
-  const [status, setStatus] = useState<GitStatus | null>(null);
-  const [error, setError] = useState('');
+  // What was read, with the project it is of: another project's is never returned, not even in the render that switches.
+  const [held, setHeld] = useState<{ projectId: string; status: GitStatus | null; error: string }>({ projectId, status: null, error: '' });
   const [loading, setLoading] = useState(false);
-  const refreshRef = useRef<((force?: boolean) => void) | null>(null);
+  const refreshRef = useRef<((force?: boolean) => void) | null>(null), askedRevision = useRef(revision);
   useEffect(() => {
     if (!enabled) return;
     let active = true, running = false, queued = false, forceQueued = false, retryAt = 0;
@@ -28,14 +28,22 @@ export function useGitStatus(projectId: string, enabled: boolean, revision: numb
         // a remote host), automatic refreshes rest ten times as long as it took; the refresh button still acts at once.
         const took = Date.now() - started;
         // A poll that found nothing new keeps the object held, so nothing worked out from it is worked out again.
-        setStatus(held => sameStatus(held, result.value) ? held : result.value); setError(''); retryAt = took > 300 ? Date.now() + Math.min(60000, took * 10) : 0;
-      } catch (error) { if (active) { retryAt = Date.now() + 15000; setStatus(null); setError(String(error instanceof Error ? error.message : error)); } }
+        setHeld(held => held.projectId === projectId && sameStatus(held.status, result.value) ? held : { projectId, status: result.value, error: '' });
+        retryAt = took > 300 ? Date.now() + Math.min(60000, took * 10) : 0;
+      } catch (error) { if (active) { retryAt = Date.now() + 15000; setHeld({ projectId, status: null, error: String(error instanceof Error ? error.message : error) }); } }
       finally { running = false; if (active) { setLoading(false); if (queued) { const force = forceQueued; queued = false; forceQueued = false; void refresh(force); } } }
     };
     refreshRef.current = force => { void refresh(force); };
+    askedRevision.current = revision;
     void refresh();
-    return () => { active = false; refreshRef.current = null; };
+    return () => { active = false; refreshRef.current = null; setLoading(false); };
   }, [projectId, enabled]);
-  useEffect(() => { refreshRef.current?.(); }, [revision]);
-  return { status, error, loading, refresh: () => refreshRef.current?.(true) };
+  // The effect above already asked at the revision it began with.
+  useEffect(() => {
+    if (askedRevision.current === revision) return;
+    askedRevision.current = revision;
+    refreshRef.current?.();
+  }, [revision]);
+  const current = held.projectId === projectId;
+  return { status: current ? held.status : null, error: current ? held.error : '', loading, refresh: () => refreshRef.current?.(true) };
 }
