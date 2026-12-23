@@ -254,7 +254,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await split(ownerId).locator('.xterm-helper-textarea').waitFor({ state: 'attached' });
   assert.equal(await split(ownerId).locator('.reading-view').count(), 0);
-  await split(leadId).hover();
+  await split(leadId).hover({ position: { x: 30, y: 20 } }); // its tools show at its top edge
   await page.getByRole('button', { name: `关闭 ${project.name} 终端 1`, exact: true }).click();
   await waitFor(async () => (await state()).terminals.length === 1, 'close one split');
   assert.equal((await state()).terminals[0].sessionId, secondSession);

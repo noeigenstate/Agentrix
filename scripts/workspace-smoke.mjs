@@ -214,7 +214,7 @@ try {
   assert.equal((await projectState()).terminals[0].sessionId, shellSession);
   assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), project.id)).value.data.includes('GRID_HIDDEN_SHELL_BUFFER'));
   await waitFor(async () => (await shell.locator('.xterm-rows').innerText()).includes('GRID_HIDDEN_SHELL_BUFFER'), 'the original shell buffer renders after refit');
-  await agent.hover();
+  await agent.hover({ position: { x: 30, y: 20 } }); // its tools show at its top edge
   await agent.getByRole('button', { name: `关闭 ${project.name} ${(await projectState()).terminals.find(terminal => terminal.id === agentId).title}`, exact: true }).click();
   await waitFor(async () => (await projectState()).terminals.length === 1, 'closing the conversation leaves only the original shell');
   await page.evaluate(() => window.agentrix.settings({ fontSize: 12 })); await terminalsSettled(page);
