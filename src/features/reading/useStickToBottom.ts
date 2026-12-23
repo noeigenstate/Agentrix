@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { MESSAGE_JUMP } from '../../shared/message-jump.ts';
 
 type ScrollMetrics = { scrollTop: number; scrollHeight: number; clientHeight: number };
 type FollowState = { stuck: boolean; unseen: number };
@@ -156,12 +157,14 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       scroll.touchY = y ?? null;
     };
     const endTouch = () => { userInput(false); scroll.touchY = null; };
+    const onJump = () => userInput(true);
     const onScrollEnd = () => { scroll.smooth = false; if (current.current.stuck) pin(); };
     node.addEventListener('scroll', onScroll, { passive: true });
     node.addEventListener('scrollend', onScrollEnd);
     node.addEventListener('wheel', onWheel, { passive: true });
     node.addEventListener('keydown', onKey);
     node.addEventListener('click', heldByFold);
+    node.addEventListener(MESSAGE_JUMP, onJump);
     node.addEventListener('pointerdown', onPointer);
     node.addEventListener('touchstart', onTouchStart, { passive: true });
     node.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -178,6 +181,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       node.removeEventListener('wheel', onWheel);
       node.removeEventListener('keydown', onKey);
       node.removeEventListener('click', heldByFold);
+      node.removeEventListener(MESSAGE_JUMP, onJump);
       node.removeEventListener('pointerdown', onPointer);
       node.removeEventListener('touchstart', onTouchStart);
       node.removeEventListener('touchmove', onTouchMove);

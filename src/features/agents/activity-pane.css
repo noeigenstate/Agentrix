@@ -5,7 +5,7 @@
 .activity-pane { container: activity / size; gap: 8px; padding: 8px 12px; overflow: hidden; }
 .activity-card { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .activity-pane .activity-card { gap: 4px; }
-/* The pane's first line (the usage title, the not-started note or the routing title) keeps --activity-head-end clear at its end, for a control the host lays over that corner. */
+/* The pane's first line (the usage title, the not-started card's title or the routing title) keeps --activity-head-end clear at its end, for a control the host lays over that corner. */
 .activity-pane > :first-child > :first-child { padding-inline-end: var(--activity-head-end, 0px); }
 .activity-main { gap: 0; margin-bottom: 16px; }
 .activity-main:has([data-expanded]) { flex: 0 1 auto; min-height: 0; }
@@ -13,7 +13,7 @@
 .activity-calls { flex: 0 1 auto; min-height: 0; }
 .activity-card-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
 .activity-note { margin: 0; font-size: 12px; line-height: 16px; color: var(--flow-faint); overflow-wrap: anywhere; }
-.activity-empty { margin: 0; font-size: 12px; line-height: 18px; color: var(--flow-muted); }
+.activity-empty { margin: 0; font-size: 12px; line-height: 18px; color: var(--flow-muted); text-wrap: pretty; }
 
 /* Each task, and each called model and its calls, is a 32px row on a 16 | text | end grid, rows touching: the icon is the state (the spinner the only colour; a queued task an empty circle, a finished one its check),
    the subject is one line with an ellipsis, the time or state is quiet at the right. The hover fill reaches 8px past the text, into the group's own padding, so the left edge never moves. */
@@ -218,6 +218,10 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
   .api-row { grid-template-columns: 68px minmax(0, 1fr); }
   .activity-routing-rows { --routing-label-width: 68px; }
   .activity-routing-rows:lang(en) { --routing-label-width: 80px; }
+  /* A column as wide as “Orchestrator Agent” (110px) would take the setting's fast icon: the longer English label takes a second line instead. */
+  .activity-routing-rows:lang(en):not([data-compact]) .activity-routing-role {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--lh-ui); overflow-wrap: anywhere; white-space: normal;
+  }
   .activity-routing-fast { display: none; }
   .activity-routing-fast-icon { display: inline-block; margin-inline-start: 4px; vertical-align: middle; }
 }

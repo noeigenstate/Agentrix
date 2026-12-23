@@ -20,13 +20,15 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
    A list that scrolls in a dialog is positioned, so it is painted after the words around it: painted among them, it cuts them off from this ground. */
 .dialog-content { padding: 24px; background: var(--bg-card); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
-.dialog-heading h2 { margin: 8px 0 0; font-size: 20px; font-weight: 600; }
+.dialog-heading h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--divider); }
 .setting-row > span { display: flex; align-items: center; gap: 12px; }
 .setting-row svg { flex: none; color: var(--text-2); }
 .setting-row b { display: block; font-size: 14px; font-weight: 600; }
-/* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters. */
+/* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters, and only after punctuation or a space (keep-all): Chinese may otherwise
+   break between any two characters, in the middle of 项目 or 运行. A stretch longer than the line still breaks. */
+.setting-row small, .theme-option-text small, .settings-note, .settings-section .agents-intro, .about-channel-note { word-break: keep-all; overflow-wrap: anywhere; }
 .setting-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 .setting-group { border-bottom: 1px solid var(--divider); }
 .setting-group > .setting-row { border-bottom: 0; }
@@ -62,7 +64,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 
 /* Keyboard shortcuts: one row per action, the key shown as a key cap you click to record a new one. */
 .shortcut-settings { padding: 16px 0; border-bottom: 1px solid var(--divider); }
-.settings-section .shortcut-settings { padding-top: 0; }
+.settings-section .shortcut-settings { padding-top: var(--space-2); }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin-top: 12px; }
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 12px; }
 .shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
@@ -70,15 +72,17 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .shortcut-key.is-recording { border-color: var(--text-1); color: var(--text-1); font-family: inherit; }
 .shortcut-settings .form-error { margin: 12px 0 0; }
 .shortcut-note { margin: 12px 0 0; font-size: 12px; color: var(--text-2); }
+.update-heading .shortcut-note { margin: 0; }
 
 /* Updates, spoken summaries, the voice model. */
 .update-module progress, .voice-model-setting progress { display: block; width: 100%; height: 6px; accent-color: var(--text-1); }
 .voice-model-setting { display: flex; flex: none; align-items: center; gap: 12px; min-width: 0; }
-/* A voice model row holds a long dropdown and its state: when they leave the words less than 360px they go on a line of their own, at the right edge as
-   every other row's control, so the description keeps its width and the dropdown its whole label. */
+/* A voice model row holds a long dropdown and its state, at the right edge as every other row's control. When they leave the words less than 300px they go on a line of their own,
+   under the words (31px in: the row's icon and its gap), so the dropdown keeps its whole label: the words take the free space of a shared line, and alone on theirs the controls fill it
+   from the left. */
 .setting-row.voice-model-row { flex-wrap: wrap; row-gap: 8px; }
-.voice-model-row > span:first-child { flex: 1 1 360px; min-width: 0; }
-.voice-model-row > .voice-model-setting { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+.voice-model-row > span:first-child { flex: 999 1 300px; min-width: 0; }
+.voice-model-row > .voice-model-setting { flex: 1 0 auto; flex-wrap: wrap; max-width: calc(100% - 31px); margin-left: 31px; }
 .voice-model-setting .select-trigger { width: auto; min-width: 200px; max-width: 100%; }
 .voice-model-status { font-size: 12px; white-space: nowrap; color: var(--text-2); }
 .voice-model-status.is-ready { color: var(--success-text); }
@@ -122,9 +126,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-close { position: absolute; top: 16px; right: 24px; }
 .settings-pane { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; border-bottom-right-radius: 15px; background: var(--bg-card); }
 .settings-pane > * { max-width: 800px; margin-inline: auto; }
-/* Buttons in Settings are 36px (the app's own are 32); the categories' rows already are. */
-.settings-paned .button { height: 36px; }
-.settings-paned .button.small { height: 28px; }
+/* A row's controls share one height, a small button's too: the dropdowns' and the app's own buttons'. */
+.settings-paned .button.small { height: var(--h-control); }
 .settings-pane > .settings-section:first-child > .setting-row:first-child { margin-top: 8px; }
 @media (max-width: 900px) {
   .settings-shell { grid-template-columns: 216px minmax(0, 1fr); }
@@ -213,7 +216,6 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 /* The beta agreement: a card whose text scrolls on its own, so the checkbox and the buttons stay in view in a short window. */
 .beta-agreement-dialog[open] { display: flex; flex-direction: column; }
 .beta-agreement-dialog form { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; }
-.beta-agreement-dialog .dialog-heading h2 { margin: 0; }
 .beta-agreement-version { margin: 0; font-size: 12px; line-height: 20px; color: var(--text-2); }
 .beta-agreement-text { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
 .beta-agreement-text ol { margin: 0; padding-left: 20px; font-size: 13px; line-height: 20px; }
@@ -244,4 +246,4 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .about-link:hover { background: var(--bg-hover); }
 .about-link svg { color: var(--text-2); }
 .about-page > .about-link { height: 36px; align-self: flex-start; width: auto; gap: 8px; padding: 0; border: 0; }
-.update-heading { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.update-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }

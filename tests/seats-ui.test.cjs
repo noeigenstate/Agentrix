@@ -2290,6 +2290,10 @@ test('the library displays both limits and the orchestrator lock beside their co
     assert.ok(children.some(node => node.props['data-edit-role'] === id));
     assert.equal(children.find(node => node.props['data-toggle-role'] === id).props.disabled, true);
     assert.match(textOf(byAttr(card, 'data-role-lock', 'membership')), reason);
+    // The reason takes no line of the card: it is the button's hover and its spoken description.
+    const toggle = byAttr(card, 'data-toggle-role', id), spoken = byAttr(card, 'id', toggle.props['aria-describedby']);
+    assert.match(toggle.props.title, reason);
+    assert.equal(spoken.props.className, 'seats-sr-only');
   }
   assert.match(textOf(byAttr(library, 'data-library-role', 'x-dev-0')), /项目角色/);
 });

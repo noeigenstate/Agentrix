@@ -92,8 +92,9 @@
 .tree-loading { display: flex; align-items: center; gap: 6px; height: 28px; }
 .tree-loading .loading-spinner { color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: 11px; line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
-.tree-load-more { display: block; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1);
-  font-size: 11px; }
+.tree-load-more { display: block; min-height: 28px; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--bg-input); color: var(--text-1);
+  font-size: var(--fs-meta); }
 /* Indent guides: each open folder draws a hairline under its chevron, down through its children. Rows indent 8 + 14 x depth px. */
 .tree-children { background: linear-gradient(var(--divider), var(--divider)) no-repeat; background-size: 1px 100%; background-position: -9px 0; }
 .file-tree > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 14px 0; }
@@ -110,7 +111,7 @@
 /* An SSH project's remote files (RemoteFilesDialog.tsx): the place and its actions, a scrolling list, a status line. */
 .remote-files-dialog { width: min(760px, calc(100vw - 40px)); }
 .remote-files-dialog .dialog-content { display: flex; flex-direction: column; gap: 12px; height: min(560px, calc(100vh - 80px)); }
-.remote-files-dialog .dialog-heading h2 { margin: 0; font-size: 16px; }
+.remote-files-dialog .dialog-heading h2 { font-size: 16px; }
 .remote-files-place { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .remote-files-place .icon-button { flex-shrink: 0; width: 32px; height: 32px; }
 .remote-files-crumbs { display: flex; flex: 1; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--text-2); }
@@ -209,6 +210,9 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 
 /* The editor: a textarea on the app colour with a gutter; code and diff text keep their own colours. */
 .file-text-editor { display: block; flex: 1; min-width: 0; min-height: 0; width: 100%; resize: none; padding: 18px 22px; border: 0; outline: 0; font: 400 14px/1.7 var(--font-mono); tab-size: 2; color: var(--text-1); caret-color: var(--text-1); background: var(--bg-app); }
+/* The editor fills the view, so the shared ring would frame all of it: its focus is the caret and the gutter's line, which takes the ring's colour. */
+textarea.file-text-editor:focus-visible { outline: none; }
+.file-editor:has(.file-text-editor:focus) .editor-gutter { border-right-color: var(--focus-ring); }
 .file-text-editor::selection { background: var(--bg-selected); }
 .file-editor { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--bg-app); }
 .file-editor .file-text-editor { padding-left: 14px; background: transparent; }

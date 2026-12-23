@@ -22,11 +22,11 @@
 .result-menu { position: fixed; z-index: 500; width: 224px; }
 .result-menu button { white-space: nowrap; }
 
-/* Level 2 of a round that wrote files: the checks it ran, plain rows. */
+/* Level 2 of a round that wrote files and closed on no answer, and what an answer's tags open (reply-lead.css): the checks it ran, plain rows. */
 .result-evidence { display: flex; flex-direction: column; gap: 12px; }
 .result-list-head { margin: 0 0 4px; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
 .result-list { margin: 0; padding: 0; list-style: none; }
-.result-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 28px; font-size: calc(var(--fs-ui) * var(--reading-text)); }
+.result-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 28px; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .result-list li > svg { color: var(--text-3); }
 .result-list li > svg.result-check { color: var(--success); }
 .result-list li.is-failed > svg.result-check { color: var(--danger); }
@@ -38,10 +38,10 @@
 /* Level 3: what next. Soft buttons (a control's 32px, its radius, the interface size, no edge) and the ··· on one line in every language: closer
    set where the longest English words with the ··· need it (268px for two, 410px for three), icon-only with a tooltip where the row cannot hold their words (244px, 340px),
    and a word still too long is cut in its button. */
-.result-actions { container-type: inline-size; display: flex; gap: var(--space-2); margin-top: var(--space-1); }
+.result-actions { container-type: inline-size; display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 .result-button { display: inline-flex; align-items: center; min-width: 32px; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
   background: var(--soft); color: var(--text-2);
-  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
 .result-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); }
 .result-button:disabled { color: var(--text-disabled); cursor: default; }
 .result-button > svg { flex: none; width: 14px; height: 14px; }

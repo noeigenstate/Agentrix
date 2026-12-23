@@ -5,7 +5,7 @@ import type { ConversationEntry, GitChange } from '../../shared/types';
 export const CHECKS = new Set(['运行测试', '检查类型', '构建项目', '检查代码格式']);
 
 type Round = { goal: string; reply: string; written: string[] };
-function lastWhere<T>(items: readonly T[], test: (item: T) => unknown): T | undefined {
+export function lastWhere<T>(items: readonly T[], test: (item: T) => unknown): T | undefined {
   for (let index = items.length - 1; index >= 0; index--) if (test(items[index])) return items[index];
 }
 // Something asked of the agent that a round answers: an answer you gave the agent's question, a message still queued and one main sent the agent on its
@@ -37,6 +37,21 @@ export const turnOpen = (entries: readonly ConversationEntry[]) => {
 // The flag is set only by that source; a failed step is a failure whatever else it says.
 export const unconfirmed = (tool?: ConversationEntry['tool']) => !!tool && !tool.failed && (tool as { unconfirmed?: boolean }).unconfirmed === true;
 export const writtenBy = (round: readonly ConversationEntry[]) => [...new Set(round.flatMap(entry => entry.tool?.done && !entry.tool.failed && !unconfirmed(entry.tool) ? entry.tool.written ?? [] : []))];
+// The steps of a round that check work, in the order they ran.
+const checksOf = (round: readonly ConversationEntry[]) => round.flatMap(({ id, tool }) =>
+  tool?.kind === 'command' && tool.phrase && CHECKS.has(tool.phrase) ? [{ id, tool, phrase: tool.phrase }] : []);
+export type RoundCheck = { id: string; phrase: string; target: string; done: boolean; failed: boolean; unconfirmed?: boolean };
+// What a round's own steps prove: its checks by how each one last ended, and how many files it changed. The same command run again is the same check; one
+// whose last run is still going or could not be confirmed is neither passed nor failed. Never read from the agent's words.
+export type RoundFacts = { passed: number; failed: number; files: number; checks: readonly RoundCheck[] };
+export function roundFacts(steps: readonly ConversationEntry[]): RoundFacts {
+  const last = new Map(checksOf(steps).map(({ id, tool, phrase }) => [`${phrase}\n${tool.target.trim()}`, { id, phrase, target: tool.target, done: tool.done, failed: tool.failed,
+    ...(unconfirmed(tool) || !tool.done && !tool.failed ? { unconfirmed: true } : {}) }]));
+  const checks: RoundCheck[] = [...last.values()], failed = checks.filter(check => check.failed).length;
+  return { passed: checks.filter(check => !check.failed && !check.unconfirmed).length, failed, files: writtenBy(steps).length, checks };
+}
+// Whether a round's last record is its answer: words, shown whole. One that ended on anything else has none.
+export const isAnswer = (last: ConversationEntry | undefined) => last?.role === 'assistant' && !!last.text && !last.omitted;
 const replyOf = (round: readonly ConversationEntry[]) => lastWhere(round, entry => entry.role === 'assistant' && entry.text);
 
 // What the round was asked: nothing for a round a message main sent began, whose words are not the owner's to show or send again.
@@ -55,7 +70,6 @@ export const changeLabel = (change: Pick<GitChange, 'untracked' | 'index' | 'wor
   change.untracked ? STATE['?'] : STATE[(change.worktree.trim() || change.index.trim())[0]] ?? change.worktree;
 
 export type ResultKind = 'picture' | 'code' | 'text' | 'failed';
-export type RoundCheck = { id: string; phrase: string; target: string; done: boolean; failed: boolean; unconfirmed?: boolean };
 // What the source of a round said about how it ended, in the words the row shows (a native session's turn.completed; a terminal session has none):
 // how long the round took in milliseconds, the spend and the tokens as text, and the sentence for a round that did not complete. A fact the source did
 // not give is absent, never zero.
@@ -86,6 +100,8 @@ export type LatestResult = {
   // The step a failed round ended on, with the first line it printed: the conversation shows no step, so the result says it.
   failedStep?: { target: string; reason: string };
   facts?: ResultFacts;
+  // The round closed on its answer, whose tags open the checks (reply-lead.ts).
+  answered?: true;
 };
 
 // The first line a step printed, cut to one short sentence: why it failed.
@@ -100,13 +116,12 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   if (!idle || start < 0) return null;
   const round = entries.slice(start + 1), last = round.at(-1);
   if (!last) return null;
-  const tools = round.filter(entry => entry.tool);
   const reply = replyOf(round);
   const base = {
     request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
-    checks: tools.filter(entry => entry.tool!.kind === 'command' && entry.tool!.phrase && CHECKS.has(entry.tool!.phrase))
-      .map(({ id, tool }) => ({ id, phrase: tool!.phrase!, target: tool!.target, done: tool!.done, failed: tool!.failed, ...(unconfirmed(tool) ? { unconfirmed: true } : {}) })),
-    ...(facts ? { facts } : {}),
+    checks: checksOf(round).map(({ id, tool, phrase }) => ({ id, phrase, target: tool.target, done: tool.done, failed: tool.failed,
+      ...(unconfirmed(tool) ? { unconfirmed: true } : {}) })),
+    ...(facts ? { facts } : {}), ...(isAnswer(last) ? { answered: true as const } : {}),
   };
   const failedStep = !stopped && last.tool?.failed ? { target: last.tool.target, reason: failureReason(last.tool.output || '') } : null;
   const failure = failedStep?.target ?? (stopped ? '' : reported);

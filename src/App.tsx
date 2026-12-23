@@ -397,7 +397,7 @@ export function App() {
             <span className="eyebrow">{t('你的多项目工作台')}</span><h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>
             <p className="agents-empty-note">{t('需要已安装 {agents} 中的一个；可在设置的「编码助手」里查看和安装。', { agents: cliNames() })}</p>
             <button className="button primary" onClick={() => setAddOpen(true)}><FolderSimplePlus size={18} />{t('添加第一个项目')}</button>
-            <div className="empty-hints"><span><Circle weight="fill" size={7} />{t('白色呼吸光 · 等待查看')}</span><span><CheckCircle weight="fill" size={12} />{t('不发光 · 已查看')}</span></div>
+            <div className="empty-hints"><span><Circle weight="fill" size={7} />{t('呼吸光 · 等待查看')}</span><span><CheckCircle weight="fill" size={12} />{t('不发光 · 已查看')}</span></div>
           </div> : <>
             {!focusedId && !visible.length && <div className="no-results"><MagnifyingGlass size={30} weight="light" /><h2>{t('没有找到匹配项目')}</h2><p>{t('试试其他项目名称或目录。')}</p><button className="button secondary small" onClick={() => setQuery('')}>{t('重置搜索')}</button></div>}
             <div className={`agentrix ${reorder.drag ? 'is-reordering' : ''}`} onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture} style={{ '--columns': columns, '--rows': rows, display: !focusedId && !visible.length ? 'none' : undefined } as CSSProperties}>

@@ -5,7 +5,8 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { withoutDelivery } = require('../src/features/home/delivery.ts');
-const { reportUnits, leadReport, leadCut, LEAD_SENTENCES, LEAD_WIDTH } = require('../src/features/room/report-units.ts');
+const { reportUnits, leadReport } = require('../src/features/room/report-units.ts');
+const { leadCut, LEAD_SENTENCES, LEAD_WIDTH } = require('../src/features/reading/lead-cut.ts');
 
 // A role's report as the room shows it: split into pieces that are each the role's own Markdown, never rewritten, its opening (one short sentence)
 // first and every other piece whole under it: nothing is folded or dropped.

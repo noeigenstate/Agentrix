@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCounterClockwise, ArrowsOutSimple, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
+import { ArrowCounterClockwise, ArrowsOutSimple, CaretDown, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
   XCircle } from '@phosphor-icons/react';
 import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -11,7 +11,7 @@ import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
 import { useNow } from '../../shared/useNow.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
-import { resultActions, type LatestResult, type ResultAction } from './result-round';
+import { resultActions, type LatestResult, type ResultAction, type RoundCheck, type RoundFacts } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
 import { onReaderScroll } from './message-menu.ts';
@@ -84,18 +84,37 @@ export function RunningStatus({ at }: { at: number | null | undefined }) {
     <span className="result-when"><time dateTime={at ? new Date(at).toISOString() : undefined}>{stepTime(at)}</time>{` ${t('开始 · 进行中')}`}</span></span>;
 }
 
-// Level 2 of a round that wrote files: the checks the round actually ran.
+// Checks a round actually ran, a line each: what was run, and how it ended.
+function CheckList({ checks }: { checks: readonly RoundCheck[] }) {
+  return <ul className="result-list">{checks.map(check => <li key={check.id} className={check.failed ? 'is-failed' : check.unconfirmed ? 'is-unconfirmed' : 'is-passed'}>
+    {check.failed ? <XCircle size={16} className="result-check" aria-hidden="true" />
+      : check.unconfirmed ? <Question size={16} className="result-check" aria-hidden="true" />
+      : <CheckCircle size={16} className="result-check" aria-hidden="true" />}
+    <span className="result-check-name">{t(check.phrase)}<small><PathText text={check.target} /></small></span>
+    <span className="result-state-text">{check.failed ? t('失败') : check.unconfirmed ? t('结果未能确认') : t('通过')}</span>
+  </li>)}</ul>;
+}
+
+// Level 2 of a round that wrote files and closed on no answer: its checks. An answer has them behind its tags (ReplyFacts).
 export function ResultChecks({ result }: { result: LatestResult }) {
   if (!result.checks.length) return null;
-  return <div className="result-evidence">
-    <div><p className="result-list-head">{t('验证')}</p>
-      <ul className="result-list">{result.checks.map(check => <li key={check.id} className={check.failed ? 'is-failed' : check.unconfirmed ? 'is-unconfirmed' : 'is-passed'}>
-        {check.failed ? <XCircle size={16} className="result-check" aria-hidden="true" /> : check.unconfirmed ? <Question size={16} className="result-check" aria-hidden="true" /> : <CheckCircle size={16} className="result-check" aria-hidden="true" />}
-        <span className="result-check-name">{t(check.phrase)}<small><PathText text={check.target} /></small></span>
-        <span className="result-state-text">{check.failed ? t('失败') : check.unconfirmed ? t('结果未能确认') : t('通过')}</span>
-      </li>)}</ul>
+  return <div className="result-evidence"><div><p className="result-list-head">{t('验证')}</p><CheckList checks={result.checks} /></div></div>;
+}
+
+// What a round's steps prove, as the row of tags with its answer: nothing it did not do is said. The tags of its checks open the one list under the row;
+// whether it is open is the caller's to keep, as the row may be drawn anew.
+export function ReplyFacts({ facts, open, onToggle }: { facts: RoundFacts; open: boolean; onToggle: () => void }) {
+  const list = useId(), { passed, failed, files, checks } = facts, shown = open && passed + failed > 0;
+  const tag = (tone: string, text: string) => <button type="button" className={`soft-tag is-${tone}`} aria-expanded={shown} aria-controls={shown ? list : undefined}
+    onClick={onToggle}>{text}<CaretDown size={12} aria-hidden="true" /></button>;
+  return <>
+    <div className="reading-facts">
+      {passed > 0 && tag('done', t('{count} 项检查通过', { count: passed }))}
+      {failed > 0 && tag('failed', t('{count} 项检查没通过', { count: failed }))}
+      {files > 0 && <span className="soft-tag is-plain">{t('改了 {count} 个文件', { count: files })}</span>}
     </div>
-  </div>;
+    {shown && <div id={list} className="result-evidence"><CheckList checks={checks} /></div>}
+  </>;
 }
 
 const ACTIONS: Record<ResultAction, { icon: ReactNode; label: string }> = {

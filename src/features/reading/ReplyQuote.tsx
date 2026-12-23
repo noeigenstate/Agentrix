@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { Image as ImageIcon } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
-import { motionReduced } from '../../shared/motion.ts';
+import { jumpToMessage } from '../../shared/message-jump.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
 import { placePictures, quoteExcerpt } from './message-quote';
@@ -25,7 +25,7 @@ export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!as
 function jumpTo(from: Element, id: string) {
   const target = from.closest('.conversation-feed')?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(id)}"]`);
   if (!target) return;
-  target.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'instant' : 'smooth' });
+  jumpToMessage(target);
   target.classList.add('is-flash');
   setTimeout(() => target.classList.remove('is-flash'), FLASH_MS);
 }

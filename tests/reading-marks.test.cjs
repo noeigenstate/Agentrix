@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readCss } = require('./helpers/css-rules.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { Tokenizer } = require('marked');
 const { THEMES } = require('../src/shared/themes.ts');
 const { markdownTitle, readingMarked } = require('../src/features/reading/markdown-escape.ts');
@@ -33,9 +33,11 @@ test('bold and the marks take words that begin or end with Chinese punctuation, 
   }
 });
 
-test('a callout has a 3px edge, a 0 10px 10px 0 radius, 8px 14px of padding, and an icon before its title', () => {
-  const callout = sheet.rule('.reading-markdown blockquote.reading-alert');
-  assert.deepEqual([callout['border-left'], callout['border-radius'], callout.padding], ['3px solid var(--mark-tone)', '0 10px 10px 0', '8px 14px']);
+test('a callout stands on the quiet ground without an edge, its title with an icon beside its words, over them only in a narrow conversation', () => {
+  assertRule(sheet, '.reading-markdown blockquote.reading-alert', { border: '0', 'border-radius': 'var(--radius-control)', padding: 'var(--space-3) var(--space-4)',
+    background: 'var(--quiet-ground)', 'grid-template-columns': 'max-content minmax(0, 1fr)' });
+  assert.equal(sheet.rule('.reading-markdown .reading-alert > *')['grid-column'], '2');
+  assert.equal(sheet.rule('.reading-markdown .reading-alert > *', '@container reading-scroll (max-width: 300px)')['grid-column'], '1');
   assert.equal(sheet.rule('.reading-alert-title::before').background, 'currentColor');
   for (const kind of ['note', 'tip', 'important', 'warning', 'caution']) assert.match(sheet.rule(`.reading-alert.is-${kind}`)['--alert-icon'], /^url\("data:image\/svg\+xml,/);
 });
@@ -153,10 +155,18 @@ const rgb = (value, tokens) => {
 const luminance = color => color.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test('every tone reads at 4.5:1 or more on the reply surfaces and its callout tint in both themes, and is bold', () => {
+test('a cell that is one state and nothing else is a small tag with the state’s icon', () => {
+  const tag = sheet.rule('.reading-markdown .is-whole > .reading-mark:is(.is-done, .is-open, .is-risk)');
+  assert.deepEqual([tag.height, tag['border-radius'], tag['white-space']], ['var(--h-tag)', 'var(--radius-pill)', 'nowrap']);
+  for (const tone of ['done', 'open', 'risk']) assert.match(sheet.rule(`.reading-mark.is-${tone}`)['--state-icon'], /^url\("data:image\/svg\+xml,/);
+});
+
+test('every tone reads at 4.5:1 or more on the reply surfaces, on a callout and on its own tag in both themes; a marked word has its colour only, a callout’s title is bold', () => {
   const tones = ['.reading-mark.is-key', '.reading-mark.is-risk', '.reading-mark.is-done', '.reading-mark.is-open', '.reading-alert.is-note']
     .map(selector => sheet.rule(selector)['--mark-tone']);
-  const tint = Number(/(\d+)%/.exec(sheet.rule('.reading-markdown blockquote.reading-alert').background)[1]) / 100;
+  const quiet = Number(/var\(--text-1\) (\d+)%/.exec(readCss('src/features/reading/reading.css').rule('.reading-markdown')['--quiet-ground'])[1]) / 100;
+  const mix = (over, under, share) => under.map((channel, index) => channel * (1 - share) + over[index] * share), states = [sheet.rule('.reading-mark.is-risk'),
+    sheet.rule('.reading-mark.is-done'), sheet.rule('.reading-mark.is-open')].map(rule => rule['--mark-tone']);
   for (const { id } of THEMES) {
     const theme = `:root[data-theme="${id}"]`;
     for (const tokens of [{ ...themes.rule(':root'), ...themes.rule(theme) },
@@ -164,14 +174,15 @@ test('every tone reads at 4.5:1 or more on the reply surfaces and its callout ti
       for (const tone of tones) {
         for (const surface of ['--bg-card', '--bg-app', '--bg-input', '--bg-hover']) {
           const ground = rgb(tokens[surface], tokens), ink = rgb(tone, tokens);
-          const tinted = ground.map((channel, index) => channel * (1 - tint) + ink[index] * tint);
+          const callout = mix(rgb(tokens['--text-1'], tokens), ground, quiet), tag = mix(ink, rgb(tokens['--bg-card'], tokens), parseFloat(tokens['--tag-mix']) / 100);
           assert.ok(contrast(ink, ground) >= 4.5, `${id} ${tone} on ${surface}`);
           // A callout stands in a reply or a message bubble: the input grey in the dark theme, the hover grey in the light one.
-          if (surface !== '--bg-hover' || id === 'light') assert.ok(contrast(ink, tinted) >= 4.5, `${id} ${tone} on the ${surface} callout`);
+          if (surface !== '--bg-hover' || id === 'light') assert.ok(contrast(ink, callout) >= 4.5, `${id} ${tone} on the ${surface} callout`);
+          if (states.includes(tone)) assert.ok(contrast(ink, tag) >= 4.5, `${id} ${tone} tag: ${contrast(ink, tag)}`);
         }
       }
     }
   }
-  assert.equal(sheet.rule('.reading-markdown mark.reading-mark')['font-weight'], 'var(--fw-strong)');
-  assert.equal(sheet.rule('.reading-markdown .reading-alert-title')['font-weight'], 'var(--fw-strong)');
+  assert.equal(sheet.rule('.reading-markdown mark.reading-mark')['font-weight'], undefined, 'it takes the weight of its line');
+  assert.equal(sheet.rule('.reading-markdown .reading-alert > .reading-alert-title')['font-weight'], 'var(--fw-strong)');
 });

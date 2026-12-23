@@ -10,6 +10,9 @@ button:disabled { opacity: .45; cursor: default; }
 /* A disabled .button shows muted text on the control fill instead of fading: opacity pulled its text under 4.5:1. A primary one gives up its fill.
    Written as button.button so it outranks the variants that set their own colour (.button.primary, .dash .button). */
 button.button:disabled { opacity: 1; border-color: var(--border); color: var(--text-3); background: var(--bg-control); }
+/* A disabled text button or menu item takes the same muted text, still readable; its icon fades and nothing answers the pointer. */
+:is(.text-button, .dropdown button):disabled { opacity: 1; color: var(--text-3); }
+:is(.text-button, .dropdown button):disabled > svg { opacity: .45; }
 button, input, select { -webkit-tap-highlight-color: transparent; }
 :is(button, select, input, textarea, [role="menuitem"], [role="treeitem"]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 input { color: var(--text-1); }
@@ -86,7 +89,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 :is(.button, .icon-button):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); }
 .text-button { display: inline-flex; gap: 5px; align-items: center; padding: 4px 0; border: 0; background: transparent; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .text-button:hover:not(:disabled) { color: var(--text-1); }
-.danger-text { color: var(--danger-text) !important; }
+.danger-text:not(:disabled) { color: var(--danger-text) !important; }
 .search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-2); background: var(--bg-input); }
 .search-input:focus-within { border-color: var(--focus-ring); }
 /* The field's focus is one 2px ring on the rounded box: its border and this outline. The shared :focus-visible ring would draw a square one inside. */
@@ -106,26 +109,26 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
 
 /* Menus and pop-ups: the popup colour with a border, radius 16; hover is a fill. */
-.dropdown { position: absolute; top: 36px; right: 0; z-index: 50; width: 182px; padding: 8px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-menu); }
+.dropdown { position: absolute; top: 36px; right: 0; z-index: 50; width: 182px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  background: var(--bg-menu); }
 .dropdown { transform-origin: top right; animation: dropdown-in var(--motion-fast) var(--ease-out); }
 @keyframes dropdown-in { from { opacity: 0; transform: translate3d(0, -4px, 0) scale(.97); } }
-.dropdown button { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 12px; text-align: left; background: transparent; color: var(--text-1); }
-.dropdown button:hover { background: var(--bg-hover); }
+.dropdown button { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
+  font-size: 12px; text-align: left; background: transparent; color: var(--text-1); }
+.dropdown button:hover:not(:disabled) { background: var(--bg-hover); }
 .menu-divider { height: 1px; margin: 4px 0; background: var(--divider); }
-/* A card's 更多 menu: ProjectPanel.tsx places it in the window's room as it opens (to either side, under or over its button, 8px off every edge). */
-.panel-menu { width: 224px; max-width: calc(100vw - 16px); }
-.dropdown .menu-shortcut { margin-left: auto; font-size: 11px; white-space: nowrap; color: var(--text-3); }
-/* The app menu hangs from the logo and title (AppMenu.tsx); it is drawn on the page body above everything, as wide as its longest row. */
-.app-menu { position: fixed; z-index: 500; width: max-content; min-width: 224px; }
-.app-menu button { white-space: nowrap; }
-.app-menu button:disabled:hover { background: transparent; }
-.terminal-context-menu { position: fixed; z-index: 120; width: 218px; }
+/* These menus are as wide as their longest row, on one line in either language, and never wider than the window less its 8px edges. Each is placed by its drawn width
+   as it opens; a card's 更多 menu by ProjectPanel.tsx, to either side, under or over its button. */
+.panel-menu, .app-menu, .terminal-context-menu, .explorer-context-menu { width: max-content; max-width: calc(100vw - 16px); }
+.panel-menu button, .app-menu button, .terminal-context-menu button, .explorer-context-menu button { white-space: nowrap; }
+.dropdown .menu-shortcut { margin-left: auto; padding-left: var(--space-6); font-size: 11px; white-space: nowrap; color: var(--text-3); }
+/* The app menu hangs from the logo and title (AppMenu.tsx); it is drawn on the page body above everything. */
+.app-menu { position: fixed; z-index: 500; min-width: 224px; }
+.terminal-context-menu { position: fixed; z-index: 120; min-width: 218px; }
 .terminal-context-menu button { justify-content: space-between; }
 .terminal-context-menu button > span { font-size: 11px; color: var(--text-3); }
-.terminal-context-menu button:disabled { cursor: default; }
-.explorer-context-menu { position: fixed; z-index: 130; width: 200px; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; }
+.explorer-context-menu { position: fixed; z-index: 130; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; }
 .explorer-context-menu button > span { margin-left: auto; font-size: 11px; color: var(--text-3); }
-.explorer-context-menu button:disabled { opacity: .4; cursor: default; }
 
 /* Messages: the popup colour, the text in primary ink; the icon says what it is.
    Place, one rule for every view: above the chat input, never over it. The conversation area ends where the input area begins (pictures, unsent

@@ -8,7 +8,6 @@
 
 .project-image-dialog { width: 440px; }
 .project-image-dialog .dialog-content { padding: 24px; }
-.project-image-dialog .dialog-heading h2 { margin: 0; font-size: 20px; }
 .project-image-name { margin: 4px 0 24px; color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }
 .project-image-preview { display: grid; place-items: center; width: 128px; height: 128px; margin: 0 auto; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .project-image-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }

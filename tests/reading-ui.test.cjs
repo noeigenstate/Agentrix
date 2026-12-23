@@ -625,7 +625,8 @@ test('a quote goes back to its message at once when motion is off, or reduced by
   let reduce = false;
   const root = { dataset: {} }, scrolled = [], lit = [];
   stubGlobals(t, { CSS: { escape: text => text }, document: { documentElement: root }, matchMedia: () => ({ matches: reduce }) });
-  const message = { scrollIntoView: ({ behavior }) => scrolled.push(behavior), classList: { add: name => lit.push(name), remove: name => lit.push(`-${name}`) } };
+  const message = { dispatchEvent() {}, scrollIntoView: ({ behavior }) => scrolled.push(behavior),
+    classList: { add: name => lit.push(name), remove: name => lit.push(`-${name}`) } };
   const feed = { querySelector: selector => selector === '[data-reading-entry="u"]' ? message : null };
   const hooks = { useState: initial => [initial, () => {}], useRef: initial => ({ current: initial }), useLayoutEffect() {} };
   const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', { ...noTeam, react: hooks });
@@ -700,7 +701,7 @@ test('the reading view keeps two vertical lines: the avatars and the reply text 
   assert.equal(card.rule('.result-sub, .result-evidence, .result-actions')['padding-right'], undefined, 'the result rows end on the column\'s right edge too');
   assertRule(card, '.result-failure', { margin: '0 0 0 var(--turn-pad)' });
   assertRule(css, '.reading-content', { gap: '16px' }, 'rounds are told apart by space');
-  assertRule(css, '.reading-step.is-user:not(:first-child)', { 'margin-top': '16px' });
+  assertRule(css, '.reading-step.is-user:not(:first-child)', { 'margin-top': 'var(--space-6)' });
 });
 
 test('the save-as channel is registered in the main process, the preload and the types', async () => {
@@ -919,12 +920,14 @@ test('a long reply reads at a comfortable measure, its headings by size and spac
   const heading = css.rule('.reading-markdown :is(h1, h2, h3, h4, h5, h6)');
   assert.deepEqual([heading.border, heading.padding], ['0', '0'], 'a heading has no left line: that is the quote\'s mark');
   assert.match(css.rule('.reading-markdown blockquote')['border-left'], /^2px solid/);
-  const sizes = ['h1', 'h2', 'h3'].map(level => parseFloat(css.rule(`.reading-markdown ${level}`)['font-size']));
-  assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > parseFloat(heading['font-size']), `h1 > h2 > h3 > h4-h6: ${sizes}`);
-  assertRule(css, '.reading-markdown :not(pre) > code', { color: 'inherit', padding: '0 .3em' }, 'inline code is a quiet tint in the words\' ink');
+  const size = token => `calc(var(--fs-${token}) * var(--reading-text))`;
+  assert.deepEqual([css.rule('.reading-markdown h1'), css.rule('.reading-markdown h2'), heading].map(rule => rule['font-size']), [size('verdict'), size('body'), size('ui')],
+    'a section’s heading is no larger than the words, so the conclusion is the largest line');
+  assertRule(css, '.reading-markdown :is(h4, h5, h6)', { color: 'var(--text-2)' });
+  assertRule(css, '.reading-markdown :not(pre) > code', { color: 'inherit', padding: '0 .3em', background: 'var(--quiet-ground)' }, 'inline code is a quiet tint in the words\' ink');
   assertRule(css, '.reading-markdown a', { 'overflow-wrap': 'anywhere' });
   assertRule(css, '.reading-markdown', { 'overflow-wrap': 'anywhere', 'min-width': '0' });
-  assertRule(css, '.reading-markdown table', { display: 'block', 'max-width': '100%', 'overflow-x': 'auto' });
+  assertRule(css, '.reading-markdown table', { display: 'block', 'container-type': 'inline-size', 'overflow-x': 'auto' });
   assertRule(css, '.reading-code pre', { 'overflow-x': 'auto' });
   assertRule(css, '.reading-markdown .reading-math-display', { 'max-width': '100%', 'overflow-x': 'auto' });
   const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
@@ -932,15 +935,13 @@ test('a long reply reads at a comfortable measure, its headings by size and spac
   assert.match(readingMarked.parse(url), new RegExp(`href="${url.replace(/[?&]/g, match => match === '&' ? '&amp;' : '\\?')}"`), 'a bare address keeps its whole href');
 });
 
-test('a reply’s gaps come from one scale: 4 in a group, 8 under a heading, 12 between blocks, 16 above a small heading, 24 above a section', () => {
+test('a reply’s gaps come from one scale: 4 in a group and under a small heading, 8 under a section’s, 12 between blocks, 16 above a small heading, 24 above a section', () => {
   const css = readCss('src/features/reading/reading.css'), reply = name => `.reading-markdown ${name}`;
   const gaps = { p: '0 0 var(--space-3)', ul: '0 0 var(--space-3)', ol: '0 0 var(--space-3)', li: '0 0 var(--space-1)', 'li > p': '0 0 var(--space-1)',
     'li > :is(ul, ol)': 'var(--space-1) 0 0', table: 'var(--space-3) 0', blockquote: 'var(--space-3) 0', hr: 'var(--space-4) 0',
-    ':is(h1, h2, h3, h4, h5, h6)': 'var(--space-4) 0 var(--space-2)' };
+    ':is(h1, h2, h3, h4, h5, h6)': 'var(--space-4) 0 var(--space-1)', h1: 'var(--space-6) 0 var(--space-2)', h2: 'var(--space-6) 0 var(--space-2)' };
   for (const [name, margin] of Object.entries(gaps)) assertRule(css, reply(name), { margin });
   assertRule(css, '.reading-code', { margin: 'var(--space-3) 0' });
-  for (const section of ['h1', 'h2']) assertRule(css, reply(section), { 'margin-top': 'var(--space-6)' });
-  assertRule(readCss('src/features/reading/reading-marks.css'), '.reading-markdown .reading-alert-title', { 'margin-bottom': 'var(--space-1)' });
   // The room's report, talk and questions set their own gaps at these weights, in sheets that come later: a heavier selector here would undo them.
   assert.deepEqual(css.blocks.filter(({ selectors, properties }) => properties.margin && selectors.some(name => /^\.reading-markdown .*:is\(li\b/.test(name))), []);
 });
@@ -970,42 +971,34 @@ test('every scroller of words paints an opaque background that scrolls with its 
   assert.equal(reading.rule('.focus-mode .reading-view')['--reading-surface'], 'var(--bg-app)');
 });
 
-test('a table and a code block are one kind of well: the same edge and radius, a head band, aligned digits, and words at 4.5:1 in every theme', () => {
-  const reading = readCss('src/features/reading/reading.css'), themes = readCss('src/shared/styles/themes.css');
-  const table = reading.rule('.reading-markdown table'), code = reading.rule('.reading-code');
-  assert.deepEqual([table.border, table['border-radius']], [code.border, code['border-radius']]);
-  assertRule(reading, '.reading-markdown table', { width: 'fit-content', 'overflow-x': 'auto', 'border-collapse': 'separate', 'font-variant-numeric': 'tabular-nums' });
-  assertRule(reading, '.reading-markdown th', { 'font-weight': 'var(--fw-strong)', 'white-space': 'nowrap', background: 'var(--table-head)' });
-  assert.match(table['--table-head'], /^color-mix\(in srgb, var\(--accent-fill\) \d+%, var\(--reading-surface, var\(--bg-card\)\)\)$/);
-  assert.equal(reading.rule('.reading-markdown th')['text-align'], undefined, 'a head keeps its column\'s alignment (align="right" over numbers)');
-  assertRule(reading, '.reading-code-bar', { background: 'var(--bg-hover)' });
+test('a table is lines only, as wide as the reply; a code block is a soft ground without an edge, its words at 4.5:1 in every theme; lists are grey', () => {
+  const reading = readCss('src/features/reading/reading.css'), themes = readCss('src/shared/styles/themes.css'), reply = name => reading.rule(`.reading-markdown ${name}`);
+  assert.deepEqual([reply('table').border, reply('table')['border-radius'], reply('tbody tr:hover > td')], [undefined, undefined, undefined]);
+  assertRule(reading, '.reading-markdown table', { 'border-collapse': 'separate', 'font-variant-numeric': 'tabular-nums' });
+  assertRule(reading, '.reading-markdown table::before', { display: 'table-caption', width: '100cqi' }, 'its lines reach the reply’s right edge');
+  assertRule(reading, '.reading-user .reading-markdown table', { 'container-type': 'normal', width: 'fit-content' }, 'your message still hugs its table');
+  assertRule(reading, '.reading-markdown :is(th, td)', { 'border-bottom-width': '1px' });
+  assertRule(reading, '.reading-markdown :is(th, td):first-child', { 'padding-left': '0' });
+  assertRule(reading, '.reading-markdown th', { 'font-weight': 'var(--fw-regular)', color: 'var(--text-2)', 'white-space': 'nowrap' });
+  assert.deepEqual([reply('th').background, reply('th')['text-align']], [undefined, undefined], 'a head keeps its column\'s alignment (align="right" over numbers)');
+  assert.equal(reading.rule('.reading-code').border, undefined);
+  assertRule(reading, '.reading-code pre', { padding: '0 var(--space-4) var(--space-3)' }, 'a diff’s rows are counted from the top (code-paint.ts)');
+  assert.deepEqual([reply('ul > li::before').background, reply('ol > li::marker').color], ['var(--text-3)', 'var(--text-2)']);
+  assert.deepEqual(reading.declarations.filter(({ property }) => /^--list-/.test(property)), [], 'no agent colours its lists');
   const hex = (value, tokens) => { const name = /^var\((--[\w-]+)\)$/.exec(value)?.[1]; return name ? hex(tokens[name], tokens) : value; };
-  const lum = value => value.slice(1).match(/../g).map(c => parseInt(c, 16) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const rgb = value => value.slice(1).match(/../g).map(c => parseInt(c, 16) / 255);
+  const lum = color => color.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const [, share] = /^color-mix\(in srgb, var\(--text-1\) (\d+)%, var\(--reading-surface, var\(--bg-card\)\)\)$/.exec(reading.rule('.reading-markdown')['--quiet-ground']);
   const workbench = '.workspace-layout:not(:has(> .home-layer))';
   for (const theme of ['', ':root[data-theme="light"] ']) {
-    const tokens = { ...themes.rule(':root'), ...themes.rule(theme.trim() || ':root'), ...themes.rule(theme + workbench) };
-    for (const [ink, ground] of [['--text-1', '--bg-hover'], ['--text-2', '--bg-hover'], ['--text-1', '--bg-app'], ['--text-1', '--bg-card']]) {
-      const value = ratio(hex(`var(${ink})`, tokens), hex(`var(${ground})`, tokens));
-      assert.ok(value >= 4.5, `${theme || 'dark '}${ink} on ${ground}: ${value.toFixed(2)}:1`);
+    const tokens = { ...themes.rule(':root'), ...themes.rule(theme.trim() || ':root'), ...themes.rule(theme + workbench) }, colour = name => rgb(hex(`var(${name})`, tokens));
+    for (const surface of ['--bg-card', '--soft', '--bg-hover']) {
+      const under = colour(surface), ground = under.map((c, i) => c * (1 - share / 100) + colour('--text-1')[i] * share / 100);
+      assert.ok(ratio(ground, under) > 1.04, `${theme || 'dark '}shows on ${surface}`);
+      for (const ink of ['--text-1', '--text-2', '--accent-text']) assert.ok(ratio(colour(ink), ground) >= 4.5, `${theme || 'dark '}${ink} on ${surface}: ${ratio(colour(ink), ground).toFixed(2)}:1`);
     }
   }
-});
-
-test('in the light theme a code block stands out from the white reply: its ground, its head band and its edge a step deeper; the dark one is as before', () => {
-  const reading = readCss('src/features/reading/reading.css'), light = readCss('src/shared/styles/themes.css').rule(':root[data-theme="light"]');
-  const rgb = name => light[name].slice(1).match(/../g).map(c => parseInt(c, 16));
-  const lum = color => color.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-  const mixed = value => { const [, over, share, under] = /^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, var\((--[\w-]+)\)\)$/.exec(value);
-    return rgb(over).map((c, i) => c * share / 100 + rgb(under)[i] * (1 - share / 100)); };
-  const code = reading.rule(':where(:root[data-theme="light"]) .reading-code'), ground = mixed(code.background), edge = mixed(code['border-color']), white = rgb('--bg-card');
-  assert.ok(ratio(ground, white) >= 1.12 && ratio(ground, white) <= 1.2, `ground ${ratio(ground, white).toFixed(2)}:1`);
-  assert.ok(ratio(edge, white) >= 1.45 && ratio(edge, white) <= 1.7, `edge ${ratio(edge, white).toFixed(2)}:1`);
-  assert.ok(ratio(rgb('--text-1'), ground) >= 4.5 && ratio(rgb('--text-2'), rgb('--bg-selected')) >= 4.5);
-  assertRule(reading, ':where(:root[data-theme="light"]) .reading-code-bar', { background: 'var(--bg-selected)' });
-  assertRule(reading, '.reading-code', { border: '1px solid var(--border)', background: 'var(--bg-app)' });
 });
 
 test('the type stacks put each system\'s Latin face before its Chinese one, and a reply spaces Chinese from Latin written against it', () => {
@@ -1042,7 +1035,7 @@ test('drawn: a reply keeps its gaps at every width, is 14px in a focused project
     return { size: getComputedStyle(words).fontSize, edge: Math.round(box(words).left - box(document.querySelector('.reading-node')).left),
       gaps: [...words.children].slice(1).map((node, at) => gap(words.children[at], node)), items: gap(items[0], items[1]), dot: getComputedStyle(nested, '::before').width };
   }, [width, focus]);
-  const laid = { gaps: [8, 12, 12, 12, 12, 16, 12], items: 4, dot: '6px' };
+  const laid = { gaps: [8, 12, 12, 12, 12, 16, 12], items: 4, dot: '4px' };
   assert.deepEqual(await draw(440, false), { size: '13px', edge: 0, ...laid });
   assert.deepEqual(await draw(620, false), { size: '13px', edge: 48, ...laid });
   assert.deepEqual(await draw(1240, true), { size: '14px', edge: 48, ...laid });

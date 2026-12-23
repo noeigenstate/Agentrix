@@ -1597,6 +1597,9 @@ test('重新连接此对话 resumes the same agent and conversation, shows it is
   const props = { terminalId: 't1', agent: 'agy', name: 'Antigravity', reason: 'process_exited', conversation: CONVERSATION };
   const tree = () => elements(harness.render('NativeCutOff', props).result), button = () => tree().find(node => node.type === 'button');
   const text = () => renderToStaticMarkup(harness.render('NativeCutOff', props).result);
+  assert.match(renderToStaticMarkup(harness.render('NativeCutOff', { ...props, children: 'NEW' }).result), /<\/span><div><button[^>]*>[^<]*<\/button>NEW<\/div><\/div>$/, 'two ways on stand together');
+  const told = reason => renderToStaticMarkup(harness.render('NativeCutOff', { ...props, reason }).result).match(/role="status">([^<]*?) *对话内容还在/)[1];
+  assert.deepEqual(['这个会话已经结束', 'This session has ended', '它停下了。'].map(told), ['这个会话已经结束。', 'This session has ended.', '它停下了。'], 'the reason ends as a sentence');
   try {
     assert.match(text(), /Antigravity 的后台程序意外退出了。 对话内容还在，可以重新连接后接着聊。/);
     assert.equal(button().props.children, '重新连接此对话');
@@ -4374,7 +4377,7 @@ test('a Codex reset the app used is an ordinary reply in words: no JSON, no outc
   assert.ok(html.includes(text)); assert.doesNotMatch(html, /resetCredit|nothingToReset|noCredit|alreadyRedeemed|consumed|"remaining"|\{"|\bnull\b|undefined/, 'no JSON and no machine code');
 });
 
-test('a command’s phrase comes from main and the checks it names are listed under a round that wrote files; a Claude Bash command is read from its input', async () => {
+test('a command’s phrase comes from main; the checks it names are listed under a round that wrote files and closed on no answer; a Claude Bash command is read from its input', async () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'npm test', phrase: '运行测试', exitCode: 0 } }, { itemId: 'k1' }),
@@ -4382,12 +4385,14 @@ test('a command’s phrase comes from main and the checks it names are listed un
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'ls' } }, { itemId: 'k3' }),
   ]).model, by = nativeEntries(model);
   assert.deepEqual(by.map(entry => [entry.tool.target, entry.tool.phrase]), [['npm test', '运行测试'], ['npx tsc --noEmit', '检查类型'], ['ls', undefined]], 'no phrase from main, none made up here');
-  const html = await endedRound({ status: 'completed', error: null }, { extra: [
-    e => e('item.upsert', { kind: 'file-change', status: 'completed', content: { path: 'src/a.ts', diff: '+x' } }, { itemId: 'f1' }),
+  const extra = [
     e => e('item.upsert', { kind: 'command', status: 'completed', content: { command: 'npm test', phrase: '运行测试', exitCode: 0 } }, { itemId: 'k1' }),
-    e => e('item.upsert', { kind: 'command', status: 'failed', content: { name: 'Bash', input: '{"command":"npx tsc"}', phrase: '检查类型' } }, { itemId: 'k2' })] });
+    e => e('item.upsert', { kind: 'command', status: 'failed', content: { name: 'Bash', input: '{"command":"npx tsc"}', phrase: '检查类型' } }, { itemId: 'k2' }),
+    e => e('item.upsert', { kind: 'file-change', status: 'completed', content: { path: 'src/a.ts', diff: '+x' } }, { itemId: 'f1' })];
+  const html = await endedRound({ status: 'completed', error: null }, { reply: false, extra }), answered = await endedRound({ status: 'completed', error: null }, { extra });
   assert.match(html, /<p class="result-list-head">验证<\/p>/); assert.match(html, /运行测试<small>[\s\S]*?npm test/); assert.match(html, /检查类型<small>[\s\S]*?npx tsc/);
   assert.match(html, /<li class="is-failed">[\s\S]*?检查类型/, 'a check that failed is listed as failed');
+  assert.match(answered, /here is the answer/); assert.doesNotMatch(answered, /class="result-list|验证</, 'no list stands under an answer');
 });
 
 test('the usage block tells the provider’s notice with its recovery time only if it gave one, and offers the console’s billing page for Claude’s API spend only', async () => {

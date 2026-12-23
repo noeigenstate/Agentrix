@@ -22,6 +22,7 @@ export function ActivityPane({ terminal, terminals = [terminal], projectId, inst
   }
   return <aside className="activity-pane" aria-label={t('活动')}>
     {!terminal.cliActive && !terminal.nativeRuntimeSessionId && <section className="activity-card">
+      <h3 className="activity-card-title">{t('活动')}</h3>
       <p className="activity-empty">{t('总指挥启动后（{agents} 都可以），这里显示它的运行方式、用量和模型路由。', { agents: cliNames() })}</p>
     </section>}
     <ApiUsage terminal={terminal} terminals={terminals} projectId={projectId} installations={installations} />

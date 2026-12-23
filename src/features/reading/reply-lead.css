@@ -1,0 +1,30 @@
+/* A finished answer led by its conclusion (reply-lead.ts): one line at the verdict size, as a role's report opens, then what the round's steps prove as
+   one row of tags. A role's report has neither, so nothing here reaches it. */
+.reading-markdown > .reading-lead { margin-bottom: var(--space-3); font-size: calc(var(--fs-verdict) * var(--reading-text)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
+/* The tags stand close to the conclusion, and the words apart from both. */
+.reading-markdown > .reading-lead.has-facts { margin-bottom: var(--space-2); }
+/* All of it is strong already: a mark in it keeps the line's own ink, so the line reads as one. */
+.reading-markdown > .reading-lead mark.reading-mark { color: inherit; }
+/* The tags and the list they open are not the agent's words: a selection over the reply leaves them out, so what is copied or quoted is the reply.
+   They stand under the conclusion, or under all the words of an answer that has none. */
+.reading-proof { margin-top: var(--space-3); user-select: none; }
+.reading-markdown > .reading-proof { margin: 0 0 var(--space-6); }
+.reading-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* A tag of checks is a button as small as any tag, pressed within a control's 32px. */
+.reading-facts > button { position: relative; border: 0; font-family: inherit; cursor: pointer; }
+.reading-facts > button::after { content: ''; position: absolute; inset: -5px 0; }
+.reading-facts > button:hover { background: color-mix(in srgb, var(--tone) calc(var(--tag-mix) + 8%), transparent); }
+.reading-facts > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.reading-facts > button[aria-expanded="true"] > svg { transform: rotate(180deg); }
+/* The list keeps its own look among the reply's words, no longer than a line of them. */
+.reading-proof > .result-evidence { max-width: calc(52 * var(--fs-body) * var(--reading-text)); margin-top: var(--space-2); padding: 0; }
+/* A path in the words is selected even where they are not (reading.css); in the list it is none of them. */
+.reading-proof .result-list [data-reading-path] { user-select: none; }
+.reading-proof .result-list { margin: 0; padding: 0; }
+.reading-proof .result-list > li { margin: 0; }
+.reading-proof .result-list > li::before { content: none; }
+.reading-facts > .is-done { --tone: var(--success); --tone-text: var(--success-text); }
+.reading-facts > .is-failed { --tone: var(--danger); --tone-text: var(--danger-text); }
+/* The shape tells a pass from a failure without colour; the words say it to a screen reader. */
+.reading-facts > .is-done::before { content: '✓' / ''; }
+.reading-facts > .is-failed::before { content: '✕' / ''; }

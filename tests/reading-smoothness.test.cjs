@@ -164,3 +164,12 @@ test('the focused project search draws one ring, on its rounded box, and the fie
   assert.equal(sheet.rule('.search-input:has(input:focus-visible)')?.outline, '1px solid var(--focus-ring)', 'with the box’s own 1px border in that colour: 2px');
   assert.equal(sheet.rule('.search-input:focus-within')['border-color'], 'var(--focus-ring)');
 });
+
+test('the line under an ended session keeps its two buttons together under its words, without a rule that restyles every message', () => {
+  const sheet = readCss('src/features/native-session/native-session.css');
+  const weighed = sheet.blocks.flatMap(({ selectors }) => selectors).filter(selector => selector.includes('.native-ended') && selector.includes(':has('));
+  assert.deepEqual(weighed, [], ':has() with a sibling in it is weighed for every element put on the page');
+  assert.equal(sheet.rule('.native-ended')['flex-wrap'], 'wrap');
+  assert.equal(sheet.rule('.native-ended > span').flex, '1 1 240px', 'the words are not squeezed beside the buttons');
+  assert.equal(sheet.rule('.native-ended > div').display, 'flex', 'two buttons go to the next line together');
+});

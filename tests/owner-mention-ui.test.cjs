@@ -80,7 +80,7 @@ test('the shared owner-mention rule imported by the renderer is native ESM (.mjs
   mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
   mod.require = name => { asked.push(path.resolve(path.dirname(file), name)); return name.endsWith('.mjs') ? esm : {}; };
   mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
-  assert.deepEqual(asked, [ruleFile, path.resolve(path.dirname(file), 'motion.ts')], 'the window loads the rule from the .mjs file, beside only its own motion setting');
+  assert.deepEqual(asked, [ruleFile, path.resolve(path.dirname(file), 'message-jump.ts')], 'the window loads the rule from the .mjs file, beside only its own way to a message');
   assert.deepEqual(mod.exports.ownerAskParts('@主人 请确认').map(part => [part.token, part.text]), [['@主人', '请确认']], 'and runs it');
 });
 
@@ -172,7 +172,7 @@ test('where the message waiting on the owner is drawn: a reading or native entry
 test('a click on 需要你决定 scrolls that message of that project into view and lights it a moment; a pane still opening is looked in again', async t => {
   const { revealDecision } = owner();
   const lit = [], scrolled = [], asked = [];
-  const message = { scrollIntoView: options => scrolled.push(options), classList: { add: name => lit.push(['add', name]), remove: name => lit.push(['remove', name]) } };
+  const message = { dispatchEvent() {}, scrollIntoView: options => scrolled.push(options), classList: { add: name => lit.push(['add', name]), remove: name => lit.push(['remove', name]) } };
   let drawn = false;
   const panel = { querySelector: selector => { asked.push(selector); return drawn && selector === '[data-room-entry="run:run1"]' ? message : null; } };
   const previous = globalThis.document;

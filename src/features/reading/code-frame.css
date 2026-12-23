@@ -1,0 +1,22 @@
+/* A code block's bar and its folding (code-frame.ts); the block itself is reading.css's, as other sheets build on it. */
+/* At the left the language in quiet words with the count of its lines, or a diff's file in the code's own face with its counts; a long path gives way first. */
+.reading-code-title { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reading-code-title > * { flex: none; }
+.reading-code-title > .is-file { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-1); font-family: var(--font-mono); }
+.reading-code-title > :is(.is-rows, .is-none) { color: var(--code-comment); }
+.reading-code-title > .is-added { color: var(--success-text); }
+.reading-code-title > .is-removed { color: var(--danger-text); }
+
+/* A folded block shows its first eight lines (SHOWN). The code is cut, not the scroller: a long line still scrolls, its bar under the eighth line, and the
+   rows of a diff's ground keep their places. */
+.reading-code.is-folded > pre > code { display: block; max-height: 8lh; overflow-y: clip; }
+/* A diff whose bar names its file starts at its first hunk: the lines that name it (--code-head of them, code-paint.ts) stand over the block's top edge,
+   where the scroller cuts them, so a copy of the block still has them. The eight lines are counted from there. */
+.reading-code.has-head > pre > code { display: block; margin-top: calc(var(--code-head) * -1lh); }
+.reading-code.has-head.is-folded > pre > code { max-height: calc((8 + var(--code-head)) * 1lh); }
+/* The line that opens and closes it, as high as the bar, takes the place of the space under the code. */
+.reading-code.is-long > pre { padding-bottom: 0; }
+.reading-code > [data-code-more] { display: block; width: 100%; height: var(--h-control); padding: 0 var(--space-4); border: 0; background: none; color: var(--text-2);
+  font-size: calc(var(--fs-meta) * var(--reading-text)); text-align: left; }
+.reading-code > [data-code-more]:hover { background: var(--bg-hover); color: var(--text-1); }
+.reading-code > [data-code-more]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control); }

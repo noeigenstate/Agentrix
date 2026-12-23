@@ -251,7 +251,7 @@ test('drawn: the activity pane shows a working role’s model whole from its nar
 });
 
 test('a menu’s red words are readable on the menu and on its hovered row, in both themes', () => {
-  assertRule(readCss('src/shared/styles/styles.css'), '.danger-text', { color: 'var(--danger-text) !important' });
+  assertRule(readCss('src/shared/styles/styles.css'), '.danger-text:not(:disabled)', { color: 'var(--danger-text) !important' });
   const themes = readCss('src/shared/styles/themes.css'), dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
   const light = { ...dark, ...themes.rule(':root[data-theme="light"]') }, workbench = themes.rule('.workspace-layout:not(:has(> .home-layer))');
   const value = (set, name) => { const found = set[name]; return found.startsWith('var(') ? value(set, found.slice(4, -1)) : found; };

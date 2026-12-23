@@ -1,0 +1,14 @@
+/* The colors of a reply's code (code-paint.ts), each 4.5:1 or more on the block's ground in both themes: keywords, strings, numbers with the constants, and
+   comments (a diff's heads too); every other word is the block's own ink. In the light theme --text-3 is 4.3:1 on that ground, so a comment takes the next grey. */
+.reading-code { --code-comment: var(--text-3); --code-added: color-mix(in srgb, var(--success) 8%, transparent); --code-removed: color-mix(in srgb, var(--danger) 8%, transparent); }
+:where(:root[data-theme="light"]) .reading-code { --code-comment: var(--text-2); }
+.reading-code code::highlight(code-keyword) { color: var(--accent-text); }
+.reading-code code::highlight(code-string) { color: var(--success-text); }
+.reading-code code::highlight(code-number) { color: var(--warning); }
+.reading-code code::highlight(code-comment) { color: var(--code-comment); }
+/* The sign of an added row, on its tint: a tenth of the ink keeps it at 4.5:1 in a report too. A removed row's sign needs none. */
+.reading-code pre > code::highlight(code-more) { color: color-mix(in srgb, var(--success-text) 90%, var(--text-1)); }
+/* A count of changed lines (+12 −3) that is all a cell or a code span says; a zero stays grey. */
+.reading-markdown :is(td, th, code)::highlight(code-more) { color: var(--success-text); }
+.reading-markdown :is(td, th, code)::highlight(code-fewer) { color: var(--danger-text); }
+.reading-markdown :is(td, th, code)::highlight(code-none) { color: var(--text-2); }

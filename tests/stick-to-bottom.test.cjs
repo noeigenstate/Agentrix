@@ -93,6 +93,19 @@ test('PageUp from a focused button is the reader scrolling: content growing afte
   assert.equal(h.box.top, 600);
 });
 
+test('the app going to an earlier message is no pull back to the end: not as the glide ends, nor as content grows; a message by the end keeps following it', t => {
+  const h = follow(t);
+  h.render(); h.frame();
+  h.handlers['agentrix-jump']({}); h.handlers.scroll();
+  h.box.height = 1100; h.resize(); h.frame();
+  assert.equal(h.box.top, 900, 'nothing moved: the end is still followed');
+  h.handlers['agentrix-jump']({}); h.box.top = 870; h.handlers.scroll(); h.box.top = 100; h.handlers.scroll(); h.handlers.scrollend();
+  assert.equal(h.box.top, 100, 'the glide ended on the message');
+  h.box.height = 1400; h.resize(); h.frame();
+  assert.equal(h.box.top, 100, 'what arrives below leaves the reader there');
+  assert.equal(h.render().stuck, false, 'and the way back to the end is offered');
+});
+
 test('pinning and stopping a smooth jump read the layout before writing it, never right after; a click in the content reads none', t => {
   const h = follow(t), view = h.render(); h.frame(); h.reads.back = 0;
   h.box.height = 1400; h.resize(); h.frame();

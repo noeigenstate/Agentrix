@@ -318,7 +318,8 @@ test('a root file with its line keeps its Markdown link and reveals; javascript 
   assert.deepEqual(links.map(link => link.dataset.readingPath), ['README.md:10', 'package.json:5:2', undefined, undefined, undefined]);
   let options;
   const { sanitizeReadingHtml } = load('Markdown.tsx', undefined, { dompurify: { default: () => ({ isSupported: true, sanitize: (_html, given) => { options = given; return ''; } }) },
-    './useLongMarkdown': { QUICK: 0 }, './PathText': {}, './owner-ask.css': {}, './reading-marks.css': {}, './markdown-escape': {} });
+    './useLongMarkdown': { QUICK: 0 }, './PathText': {}, './owner-ask.css': {}, './reading-marks.css': {}, './code-paint.css': {}, './code-frame.css': {},
+    './reply-lead.ts': {}, './markdown-escape': {} });
   sanitizeReadingHtml('<a href="README.md:10">f</a>');
   assert.deepEqual(targets.map(href => options.ALLOWED_URI_REGEXP.test(href)), [true, true, false, false, false]);
   assert.ok(options.ALLOWED_URI_REGEXP.test('src/App.tsx:142') && options.ALLOWED_URI_REGEXP.test('https://example.com'), 'the usual links still pass');

@@ -62,10 +62,10 @@ test('the reading view keeps its own small buttons at 12px/32px', () => {
   assertRule(css, '.reading-view .button.small', { height: 'var(--h-control)', 'font-size': 'var(--fs-meta)' });
 });
 
-test('Settings small buttons are 28px and the standard ones stay 36px', () => {
+test('Settings buttons share the one control height, the small ones too, so a row of controls lines up', () => {
   const css = readCss('src/features/settings/settings.css');
-  assertRule(css, '.settings-paned .button', { height: '36px' });
-  assertRule(css, '.settings-paned .button.small', { height: '28px' });
+  assert.equal(css.rule('.settings-paned .button'), undefined, 'the standard button keeps the height it has everywhere');
+  assertRule(css, '.settings-paned .button.small', { height: 'var(--h-control)' });
 });
 
 test('a Select option\'s description is its own element, not part of the option\'s name, and the title carries both', t => {

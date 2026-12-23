@@ -16,12 +16,13 @@
 .native-error { margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); }
 
 /* A finished session: what ended it and the way to start another. */
-.native-ended { display: flex; align-items: center; gap: 12px; flex: none; margin: 4px var(--reading-edge-right) 0 var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
+.native-ended { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; flex: none; margin: 4px var(--reading-edge-right) 0 var(--reading-edge-left);
+  font-size: calc(var(--fs-meta) * var(--reading-text));
   color: var(--text-2); }
-.native-ended > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-/* Two ways on (a failed session whose conversation is known): in a narrow card they go under the words instead of squeezing them. */
-.native-ended:has(> button + button) { flex-wrap: wrap; }
-.native-ended:has(> button + button) > span { flex-basis: 240px; }
+/* The words keep room to read: in a narrow card the way on goes under them instead of squeezing them, and two ways (a failed session whose conversation is
+   known) go together. No :has() here: one with a sibling in it made the page weigh the style of every message again at each new word of a reply. */
+.native-ended > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.native-ended > div { display: flex; flex-wrap: wrap; gap: 12px; }
 
 /* The notice over a card whose Claude session went to the terminal. */
 .native-path-note { position: absolute; z-index: 3; top: 8px; right: 12px; display: flex; flex-direction: column; max-width: calc(100% - 24px); border: 1px solid var(--border);

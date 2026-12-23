@@ -2,7 +2,7 @@
 // owner is main's own rule (electron/features/agents/owner-mention.mjs: a line start outside code and quotes), so the window marks exactly what
 // main recognised; a marked paragraph runs from that line to the next blank line.
 import { detectOwnerMention } from '../../electron/features/agents/owner-mention.mjs';
-import { motionReduced } from './motion.ts';
+import { jumpToMessage } from './message-jump.ts';
 import type { OwnerDecision, Project } from './types';
 
 // token: the @ word the paragraph opens with (null for the text around it); text: the rest, as Markdown.
@@ -66,7 +66,7 @@ export function revealDecision(projectId: string, decision: OwnerDecision, tries
   const panel = document.querySelector(attribute('data-project-id', projectId));
   const target = panel && decisionAnchors(decision).map(selector => panel.querySelector<HTMLElement>(selector)).find(Boolean);
   if (!target) { if (tries > 0) setTimeout(() => revealDecision(projectId, decision, tries - 1), STEP_MS); return; }
-  target.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'instant' : 'smooth' });
+  jumpToMessage(target);
   target.classList.add('is-flash');
   setTimeout(() => target.classList.remove('is-flash'), FLASH_MS);
 }

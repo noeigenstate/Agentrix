@@ -144,6 +144,8 @@ type ConversationView = {
   restoring: boolean; newRequests: ReadonlySet<string>;
   // The first block drawn, whether the room's history above waits, and whether the conversation has earlier blocks or pages of its own.
   start: number; earlier: boolean; morePages: boolean; ready: boolean; content: RefObject<HTMLDivElement | null>;
+  // Whether the owner follows the end, and how the view stops following it, under one identity.
+  reader: { atEnd: () => boolean; hold: () => void };
   onError: (message: string) => void; onOpenLink: (target: string) => void; setError: (message: string | null) => void;
   quoteMessage: (who: string, words: string) => void; continueWith: (prefill?: string) => void; retry: (request: string) => void;
   resendPrompt: (prompt: PendingPrompt) => void; discardPrompt: (prompt: PendingPrompt) => void; sendNow: () => void; showEarlier: () => void;
@@ -164,9 +166,10 @@ function conversationOf(view: ConversationView) {
       label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
+  // An answer has its round's checks behind its tags; a round that closed on none lists them here.
   // A round a "!" line drove has no message to send again, so it offers no retry (nor any other action under it).
   const resultActions = result && !shellRound(entries) && <>
-    {result.kind === 'code' && <ResultChecks result={result} />}
+    {result.kind === 'code' && !result.answered && <ResultChecks result={result} />}
     <ResultActions result={result} projectId={projectId} canSend={open} onContinue={view.continueWith} onRetry={() => view.retry(result.request)} onError={view.setError} />
   </>;
   // A notice is a line of its own after the turn, so the working line under it is drawn after it too.
@@ -195,7 +198,7 @@ function conversationOf(view: ConversationView) {
   const pages = model.history, opening = view.restoring && !entries.length && !pending.prompts.length;
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
     status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
-    asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
+    unfinished: view.stopped || view.unknown || result?.kind === 'failed', reader: view.reader, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
     quote: { disabled: view.writable ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
@@ -320,6 +323,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
   const { stuck, unseen, toBottom, ready, holdPosition } = useStickToBottom(scroller, content, entries, sessionId);
+  const atEnd = useSteady(() => stuck), hold = useSteady(() => holdPosition()), reader = useMemo(() => ({ atEnd, hold }), [atEnd, hold]);
   // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
   // pages (an older main has none: the window shows what it holds), and only then the room's history above. The feed draws the same groups, so a
   // change of a long conversation is grouped once.
@@ -577,7 +581,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, grouped, pending, change, decision, roleAwaiting, speaker,
     open, writable, locked, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
-    newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
+    newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, reader, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
     discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
   // its working line's clock waits, and then not until it shows.

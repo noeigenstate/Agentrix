@@ -26,13 +26,15 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-2);
   font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
 .seats-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-hover); }
-.seats-btn:disabled { color: var(--text-disabled); cursor: not-allowed; }
+/* A disabled button keeps words that read (4.5:1 or more on every ground of the dialog); the regular weight and the pointer say it cannot be pressed.
+   The shared fade of a disabled button (styles.css) is off here: it takes any text colour under 4.5:1. */
+.seats-btn:disabled { opacity: 1; color: var(--text-2); font-weight: var(--fw-regular); cursor: not-allowed; }
 .seats-btn[aria-pressed="true"], [data-palette-toggle][aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
 .seats-btn.is-icon { width: 32px; padding: 0; }
 .seats-btn.is-small { padding: 0 8px; }
 .seats-btn.is-primary { background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); }
 .seats-btn.is-primary:hover:not(:disabled) { background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); opacity: .88; }
-.seats-btn.is-primary:disabled { background: transparent; border-color: var(--border); color: var(--text-disabled); }
+.seats-btn.is-primary:disabled { background: transparent; border-color: var(--border); color: var(--text-2); }
 .seats-dialog select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; font-size: 14px; }
 .seats-tag, .seats-chg { display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 14px; line-height: 20px; white-space: nowrap; }
 .seats-tag { background: var(--bg-selected); color: var(--text-2); }
@@ -184,10 +186,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   background: transparent; color: var(--text-1); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .seats-menu-item:hover:not(:disabled, [aria-disabled="true"]) { background: var(--bg-hover); }
 .seats-menu-item[aria-checked="true"] { background: var(--bg-selected); font-weight: 600; }
-.seats-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--text-disabled); cursor: not-allowed; }
+.seats-menu-item:is(:disabled, [aria-disabled="true"]) { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .seats-menu-item small { margin-left: auto; font-size: 14px; color: var(--text-3); white-space: nowrap; }
 /* On the current row's fill the third text colour is 4.1:1. */
-.seats-menu-item[aria-checked="true"] small { color: var(--text-2); }
+.seats-menu-item[aria-checked="true"]:is(:disabled, [aria-disabled="true"]), .seats-menu-item[aria-checked="true"] small { color: var(--text-2); }
 .seats-menu-item > * { pointer-events: none; }
 .seats-menu-model { min-width: 0; overflow-wrap: anywhere; }
 .seats-menu-details { display: grid; margin-inline-start: auto; max-width: 48%; text-align: end; }
@@ -208,7 +210,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-custom input:focus-visible { outline: 2px solid var(--border-hover); outline-offset: 1px; }
 .seats-menu-error { flex-basis: 100%; font-size: 14px; line-height: 20px; color: var(--danger); }
 .seats-menu-note { flex-basis: 100%; font-size: 14px; line-height: 20px; color: var(--text-3); }
-.seats-switch:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.seats-switch:disabled { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .seats-menu-item small[data-unlisted] { font-style: italic; }
 
 /* The model tray becomes a drawer at the same breakpoint as the toolbar control. */
@@ -300,7 +302,6 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog .seats-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; white-space: nowrap; }
 .seats-role-toggle { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .seats-role-reason, .seats-library-limits { color: var(--text-2); font-size: 14px; }
-.seats-role-actions > .seats-role-reason { flex-basis: 100%; }
 .seats-library-limits { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; }
 .seats-menu-list > .seats-role-reason { padding-inline: 8px; }
 .seats-role-scrim { position: absolute; inset: 0; display: flex; justify-content: flex-end; z-index: 20; background: color-mix(in srgb, var(--bg-app) 72%, transparent); }

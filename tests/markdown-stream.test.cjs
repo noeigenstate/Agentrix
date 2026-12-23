@@ -20,6 +20,7 @@ const stands = parse => ({
   './i18n': { t: text => text, currentLanguage: () => 'zh' }, './reading-paths': { FILE_POSITION: /^$/, markReadingPaths: noop }, './PathText': { PathText: noop },
   './owner-mention.ts': { ownerAskParts: () => null }, './themes.ts': { subscribeTheme: () => noop }, './diagram-guard.ts': { SHOWN: 3 },
   './markdown-diagram.ts': { drawDiagrams: noop, hasDiagrams: () => false, keepFont: noop, leaveDiagrams: noop },
+  './reply-lead.ts': { leadText: () => null, placeLead: noop },
 });
 function markdownView(t, { parse = text => `<p>${text}</p>`, long = () => null, reply = { querySelectorAll: () => [] }, stand = {},
   document = { createElement: () => ({ innerHTML: '', querySelectorAll: () => [] }) } } = {}) {
@@ -152,9 +153,20 @@ class Node {
   }
   get className() { return / class="([^"]*)"/.exec(this.attributes)?.[1] ?? ''; }
   set className(name) { this.setAttribute('class', name); }
-  get classList() { return { contains: name => this.className.split(' ').includes(name), add: name => { this.className = `${this.className} ${name}`.trim(); } }; }
+  get classList() { return { contains: name => this.className.split(' ').includes(name), add: name => { this.className = `${this.className} ${name}`.trim(); },
+    remove: (...names) => { this.className = this.className.split(' ').filter(name => !names.includes(name)).join(' '); },
+    toggle: (name, on) => { this.classList.remove(name); if (on) this.classList.add(name); } }; }
+  get parentElement() { return this.parent ?? null; }
+  closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
   getAttribute(name) { return new RegExp(` ${name}="([^"]*)"`).exec(this.attributes)?.[1] ?? null; }
   setAttribute(name, value) { this.attributes = this.attributes.replace(new RegExp(` ${name}(="[^"]*")?(?= |$)`), '') + ` ${name}="${value}"`; }
+  getAttributeNames() { return [...this.attributes.matchAll(/ ([\w-]+)(?==|$| )/g)].map(([, name]) => name); }
+  removeAttribute(name) { this.attributes = this.attributes.replace(new RegExp(` ${name}(="[^"]*")?(?= |$)`), ''); }
+  get nodeName() { return this.tagName || '#text'; }
+  get data() { return this.nodeValue; }
+  replaceData(at, count, text) { this.nodeValue = this.nodeValue.slice(0, at) + text + this.nodeValue.slice(at + count); }
+  isEqualNode(other) { return this.nodeName === other.nodeName && (this.outerHTML ?? this.nodeValue) === (other.outerHTML ?? other.nodeValue); }
+  get firstElementChild() { return this.childNodes.find(node => node.nodeType === 1) ?? null; }
   get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map(node => node.textContent).join(''); }
   set textContent(text) { this.replaceChildren(new Node('', '', text)); }
   get outerHTML() { return this.nodeType === 3 ? undefined : `<${this.tagName.toLowerCase()}${this.attributes}>${this.innerHTML}</${this.tagName.toLowerCase()}>`; }
@@ -162,25 +174,30 @@ class Node {
   set innerHTML(html) {
     const open = [this]; this.replaceChildren();
     for (const [, close, tag, attributes, text] of html.matchAll(/<(\/?)(\w+)([^>]*)>|([^<]+)/g)) {
-      if (close) { open.pop(); continue; }
+      if (close) { if (tag !== 'br') open.pop(); continue; }
       const node = new Node(tag ?? '', attributes, text); open.at(-1).append(node);
       if (tag && !/^(?:br|hr|input)$/.test(tag)) open.push(node);
     }
   }
   remove() { const siblings = this.parent?.childNodes; siblings?.splice(siblings.indexOf(this), 1); this.parent = null; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.childNodes.push(node); } }
+  before(node) { node.remove(); this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 0, node); node.parent = this.parent; }
+  insertBefore(node, next) { next.before(node); }
   replaceChildren(...nodes) { for (const node of [...this.childNodes]) node.remove(); this.append(...nodes); }
   replaceWith(node) { const { parent } = this, at = parent.childNodes.indexOf(this); node.remove(); parent.childNodes[at] = node; node.parent = parent; this.parent = null; }
   matches(selector) {
     return selector.split(', ').some(one => one[0] === '.' ? this.classList.contains(one.slice(1))
       : one[0] === '[' ? new RegExp(` ${one.slice(1, -1)}\\b`).test(this.attributes) : this.tagName === one.toUpperCase());
   }
-  querySelectorAll(selector) { return this.childNodes.flatMap(node => node.nodeType === 1 ? [...node.matches(selector) ? [node] : [], ...node.querySelectorAll(selector)] : []); }
+  querySelectorAll(selector) {
+    if (selector.startsWith(':scope > ')) return this.childNodes.filter(node => node.nodeType === 1 && node.matches(selector.slice(9)));
+    return this.childNodes.flatMap(node => node.nodeType === 1 ? [...node.matches(selector) ? [node] : [], ...node.querySelectorAll(selector)] : []);
+  }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   get rows() { return this.querySelectorAll('tr').map(row => ({ cells: row.querySelectorAll('th, td') })); }
 }
 
-test('a growing reply past the quick length keeps the very nodes of its settled blocks, and its last block made anew keeps its scroll; copy buttons count on', t => {
+test('a growing reply past the quick length keeps the very nodes of its settled blocks, and its last block grows in place with its scroll; copy buttons count on', t => {
   const reply = new Node('div'), listeners = {}, parsed = new Map(), asked = [];
   Object.assign(reply, { addEventListener: (type, run) => { listeners[type] = run; }, removeEventListener: noop });
   const parse = (part, options) => readingMarked.parse(part, options);
@@ -208,8 +225,8 @@ test('a growing reply past the quick length keeps the very nodes of its settled 
   assert.ok(kept.every((node, index) => reply.childNodes[index] === node), 'every block above the last is the same node');
   assert.equal(reply.querySelectorAll('[data-copy-code]')[0], copy);
   const again = reply.querySelectorAll('pre').at(-1);
-  assert.notEqual(again, last);
-  assert.equal(again.scrollLeft, 64, 'the block made anew stands where the reader had scrolled it');
+  assert.equal(again, last, 'the block being written stays the same element');
+  assert.equal(again.scrollLeft, 64, 'and stands where the reader had scrolled it');
   assert.deepEqual(reply.querySelectorAll('[data-copy-code]').map(button => button.getAttribute('aria-label')), ['复制第 1 个代码块', '复制第 2 个代码块']);
   same();
   // A block longer than the quick length is the worker's: what was shown stays until it is there.
@@ -226,6 +243,53 @@ test('a growing reply past the quick length keeps the very nodes of its settled 
   same();
   grow('\n\n[x]: https://example.com\n');
   assert.equal(kept[0], reply.childNodes[0], 'a link defined late takes no node whose words it leaves as they were');
+});
+
+// A growing reply on the page, put there as Markdown does; show gives the nodes taken away and those put in.
+function placing(t) {
+  const reply = new Node('div'), parse = (part, options) => readingMarked.parse(part, options);
+  const { exported } = markdownView(t, { reply, parse, document: { createElement: tag => new Node(tag) } });
+  const placed = { box: null, nodes: [], count: 0, settled: 0 };
+  // The page's HTML of a reply: each code block in its frame, as finish makes it.
+  const laid = text => parse(text, { breaks: true }).replace(/<pre[^>]*>([^]*?)<\/pre>/g, (pre, code) => `<div class="reading-code"><div class="reading-code-bar"><span>${
+    /language-(\w+)/.exec(code)?.[1] ?? ''}</span><button data-copy-code="" aria-label="1">复制</button></div>${pre}</div>`);
+  return { reply, laid, show: text => exported.placeBlocks(reply, placed, { pieces: [], tail: laid(text) }) };
+}
+
+test('each word of a block being written goes into the block on the page: no element is put in or taken out for it, and the page reads as laid out whole', t => {
+  for (const [start, more, selector] of [['一段**重点**文字', '继续写下去', 'p'], ['```ts\nconst a = 1;\n', 'const b = 2;\n', 'code'],
+    ['- 一\n- 二', '还没写完', 'li'], ['| a | b |\n|---|---|\n| 1 | 2 |\n| 3', '4', 'td'], ['> 引用', '的话', 'blockquote']]) {
+    const { reply, laid, show } = placing(t);
+    show(start);
+    const elements = reply.querySelectorAll('p, code, li, td, blockquote, strong, table, pre, div'), words = reply.querySelectorAll(selector).at(-1).childNodes.at(-1);
+    const { gone, fresh } = show(start + more);
+    assert.equal(reply.innerHTML, laid(start + more));
+    assert.deepEqual([gone.length, fresh.length], [0, 0], start);
+    assert.deepEqual(reply.querySelectorAll('p, code, li, td, blockquote, strong, table, pre, div'), elements);
+    assert.ok(selector === 'blockquote' || reply.querySelectorAll(selector).at(-1).childNodes.at(-1) === words, 'the words the reader selected stay the same text');
+  }
+});
+
+test('a reply streamed character by character reads at every step as the whole of it laid out, whatever its blocks turn into', t => {
+  for (const text of [REPLY, HTML_REPLY, LINKED, CODE]) {
+    const { reply, laid, show } = placing(t), plain = new Node('div');
+    for (let end = 1; end <= text.length; end += 3) {
+      show(text.slice(0, end)); plain.innerHTML = laid(text.slice(0, end));
+      assert.equal(reply.innerHTML, plain.innerHTML, JSON.stringify(text.slice(Math.max(0, end - 30), end)));
+    }
+  }
+});
+
+test('a code block still being written keeps the reader’s source view and 已复制; a drawn diagram in the block being written stays drawn', t => {
+  const { reply, show } = placing(t);
+  show('- 图\n\n  ```mermaid\n  A\n  ```\n\n  ```ts\n  one\n');
+  const [drawn, code] = reply.querySelectorAll('.reading-code'), copy = code.querySelector('[data-copy-code]'), picture = new Node('div', ' class="reading-diagram"');
+  drawn.classList.add('is-document'); drawn.classList.add('is-diagram'); drawn.append(picture);
+  code.classList.add('is-source'); copy.setAttribute('data-copied', 'true'); copy.textContent = '已复制';
+  show('- 图\n\n  ```mermaid\n  A\n  ```\n\n  ```ts\n  one\n  two\n');
+  const now = reply.querySelectorAll('.reading-code');
+  assert.deepEqual([now[0] === drawn, picture.parent === drawn, now[1] === code, code.classList.contains('is-source'), copy.textContent], [true, true, true, true, '已复制']);
+  assert.match(code.textContent, /two/);
 });
 
 // Markdown on the real useLongMarkdown, over a worker that answers when told to: each part asked for, in order, and the page it gives.
@@ -392,6 +456,92 @@ test('the reader’s source view and a copy button still saying it copied surviv
   assert.deepEqual([frames[1].querySelector('[data-code-source]').textContent, frames[1].querySelector('[data-code-source]').getAttribute('aria-pressed')], ['预览', 'true']);
   assert.equal(frames[0].querySelector('[data-copy-code]'), copied, 'the copy button itself is back, its timer and its words with it');
   assert.equal(frames[0].classList.contains('is-source'), false);
+});
+
+// A reply on the page with its long code: each block's place in the window (a block `at` 100 to 200 is in view), and what of it is selected.
+const lines = (count, name) => `\`\`\`ts\n${Array.from({ length: count }, (_, row) => `${name}${row}`).join('\n')}\n\`\`\`\n\n`;
+function foldingView(t, stand = {}) {
+  const reply = new Node('div'), page = { at: {}, selected: '', reads: 0 };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  stubGlobals(t, { innerHeight: 1000, getSelection: () => ({ isCollapsed: !page.selected, containsNode: frame => frame.textContent.includes(page.selected) }) });
+  Node.prototype.getBoundingClientRect = function () { page.reads++; const top = page.at[/([a-z])0/.exec(this.textContent)[1]] ?? 5000; return { top, bottom: top + 100 }; };
+  t.after(() => { delete Node.prototype.getBoundingClientRect; });
+  const view = markdownView(t, { reply, parse: (part, options) => readingMarked.parse(part, options), document: { createElement: tag => new Node(tag) }, stand: {
+    './i18n': { t: (text, values) => text.replace(/\{(\w+)\}/, (_, key) => values?.[key]), currentLanguage: () => 'zh' }, './code-paint.ts': {
+      codeLanguage: code => /language-(\w+)/.exec(code?.attributes)?.[1] ?? '', replyPainter: () => ({ paint: noop, look: noop, clear: noop }) },
+    './useLongMarkdown': { QUICK: 1e6, DOCUMENTS: { language: /^md$/, limit: 1e6 }, parsedDocument: noop, parsedMarkdown: noop, useLongMarkdown: () => null }, ...stand } });
+  const { draw } = view;
+  const buttons = () => reply.querySelectorAll('.reading-code').map(frame => {
+    const more = frame.querySelector('[data-code-more]');
+    return more && `${frame.classList.contains('is-folded')} ${more.getAttribute('aria-expanded')} ${more.textContent}`;
+  });
+  const write = text => { draw({ text, growing: true }); t.mock.timers.tick(200); draw({ text, growing: true }); };
+  return { reply, page, draw, write, buttons, observers: view.observers };
+}
+const SHUT = count => `true false 展开其余 ${count} 行`, OPEN = 'false true 收起';
+
+test('nothing folds while a reply is written; as it ends long blocks fold once, but those in view or with selected words, in one reading of the page', t => {
+  const { reply, page, draw, write, buttons } = foldingView(t), text = `开头\n\n${lines(20, 'a')}${lines(13, 'b')}${lines(12, 'c')}${lines(30, 'd')}结尾`;
+  write(text);
+  assert.deepEqual([buttons(), page.reads], [[null, null, null, null], 0]);
+  const frames = reply.querySelectorAll('.reading-code');
+  Object.assign(page, { at: { a: -900, b: 300, d: 3000 }, selected: 'd3' });
+  draw({ text, growing: false });
+  assert.deepEqual(buttons(), [SHUT(12), OPEN, null, OPEN], 'above the view; in view; short; selected');
+  assert.deepEqual([page.reads, reply.querySelectorAll('.reading-code').every((frame, index) => frame === frames[index])], [3, true], 'each long block is read once, and stays');
+  assert.equal(reply.querySelectorAll('pre')[0].textContent.trim().split('\n').length, 20, 'a folded block still holds all of its code to copy');
+  draw({ text: `${text}。`, growing: false });
+  assert.deepEqual([buttons(), page.reads], [[SHUT(12), OPEN, null, OPEN], 3], 'laid out again, it is folded as it was and the page is not read');
+  write(`${text}。还有`);
+  assert.deepEqual(buttons(), [null, null, null, null], 'written on, it shows all of its code again');
+});
+
+test('a reply already written folds its long blocks at once, without reading the page; a document and a diagram never fold, and a press opens and shuts one for good', t => {
+  const parts = [lines(13, 'a'), lines(13, 'b').replace('ts', 'md'), `${lines(13, 'c').replace('ts', 'mermaid')}`, lines(12, 'd')], { reply, page, draw, buttons, observers } = foldingView(t);
+  const drawn = draw({ text: parts.join('') });
+  // The page is written by React for a reply that never grew; here the test writes it, so the layout is run again on it.
+  reply.innerHTML = reply.html; draw({ text: `${parts.join('')}x` });
+  assert.deepEqual([buttons(), page.reads], [[SHUT(5), null, null, null], 0]);
+  const more = reply.querySelector('[data-code-more]');
+  drawn.props.onClick({ target: more }); observers.at(-1)();
+  assert.equal(buttons()[0], OPEN);
+  reply.innerHTML = reply.html; draw({ text: `${parts.join('')}xy` });
+  assert.notEqual(reply.querySelector('[data-code-more]'), more, 'the blocks are new');
+  assert.equal(buttons()[0], OPEN, 'and the reader’s choice is back on them');
+  drawn.props.onClick({ target: reply.querySelector('[data-code-more]') });
+  assert.equal(buttons()[0], SHUT(5));
+  assert.doesNotThrow(() => drawn.props.onClick({ target: reply }));
+});
+
+test('an answer is led by its conclusion once it is written, taken back before each layout, and only the paragraph it splits is touched', t => {
+  const calls = [], facts = '3 项检查通过', [first, rest] = ['结论。', '后文。'];
+  let row;
+  const { reply, draw, write } = foldingView(t, { './reply-lead.ts': {
+    leadText: text => { calls.push('text'); return text.startsWith('短') ? null : text.replace(first, `${first}\n\n`); },
+    placeLead: (box, given) => { assert.equal(box, reply); if (given) row = given; calls.push(given ? facts : given); } } });
+  const after = `\n\n## 小节\n\n${lines(3, 'a')}`;
+  draw({ text: first + rest + after, growing: true, lead: facts }); write(first + rest + after);
+  assert.deepEqual(calls, [], 'not while it is written');
+  const kept = reply.childNodes.slice(1);
+  const led = draw({ text: first + rest + after, growing: false, lead: facts }).props.children[1], placed = row;
+  assert.deepEqual([calls, led.children, led.containerInfo === row, row.className], [['text', facts], facts, true, 'reading-proof'], 'the tags are drawn into the row');
+  assert.deepEqual(reply.querySelectorAll('p').map(node => node.textContent), [first, rest]);
+  assert.ok(kept.every(node => reply.childNodes.includes(node)), 'the heading and the code under it stay the very nodes they were');
+  draw({ text: `${first}${rest}还有。${after}`, growing: false, lead: facts });
+  assert.deepEqual([calls.slice(2), row], [['text', undefined, facts], placed], 'taken back, laid out, and the same row put on again');
+  const short = draw({ text: `短${after}`, growing: false, lead: facts }).props.children[1];
+  assert.deepEqual(calls.slice(5), ['text', undefined], 'no conclusion to lead with');
+  assert.deepEqual([short.props.className, short.props.children], ['reading-proof', facts], 'its tags stand under its words');
+  assert.equal(draw({ text: `短${after}`, growing: false, lead: null }).props.className, 'reading-markdown', 'no tags, no row');
+  draw({ text: `${first}${rest}`, growing: false });
+  assert.equal(calls.length, 7, 'without lead nothing more of it is asked');
+});
+
+test('a cell that is one state or one name in code and nothing else is marked whole; a sentence, or words beside it, is not', t => {
+  const { draw, reply } = foldingView(t), cells = ['++已通过++', '`a.ts`', '看 `a.ts`', '++已通过++ 三次', '!!这是一整句很长很长的说明，不是一个状态!!', '普通'];
+  draw({ text: `| a |\n|---|\n${cells.map(cell => `| ${cell} |`).join('\n')}` });
+  reply.innerHTML = reply.html;
+  assert.deepEqual(reply.querySelectorAll('td').map(cell => cell.classList.contains('is-whole')), [true, true, false, false, false, false]);
 });
 
 test('an answer that stops growing is laid out in the render that tells it so, with no render of its own after', t => {

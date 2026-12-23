@@ -60,6 +60,7 @@ const NOT_ONE = new Set([
   '已创建 {limit} 个项目角色（上限 {limit}）；删除一个后才能新建', '{field}最多可填 {max} 个字符，当前为 {count} 个。', '只列出了最新的 {count} 条，更早的没有显示。',
   'Codex 等了 {seconds} 秒仍没有回应，请重试。', '最多 {max} 个字，现在 {count} 个。', '一条回复最多画 {count} 张图，这张按源码显示',
   '平均输出速率：最近 {samples} 条回复，共 {tokens} token，用时 {seconds} 秒', '{count} 张图片',
+  '{count} 行', '展开其余 {count} 行',
 ]);
 // The number itself, then a plural within three words; "in progress" counts nothing.
 const PLURAL = /\{(?!name|verb|arm|model|area|place|path|projects)\w+\} (?!(?:more )?in progress)(?:(?!of\b)[a-z-]+ ){0,3}?(?!times\b)[a-z]+s\b|\(s\)/;

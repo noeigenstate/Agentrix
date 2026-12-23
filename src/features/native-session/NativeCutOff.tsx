@@ -8,6 +8,9 @@ import type { NativeAgent } from './native-bridge.ts';
 import { reconnectNative } from './native-reconnect.ts';
 import { cutOffWords, reasonWords } from './native-words';
 
+// A reason another sentence follows ends as one: some are written without their full stop.
+const sentence = (words: string) => (/[\p{L}\p{N})）」”]$/u.test(words) ? words + (/[\u3400-\u9fff）」]$/.test(words) ? '。' : '.') : words);
+
 type Props = { terminalId: string; agent: NativeAgent; name: string; reason: string | null; conversation: string | null; children?: ReactNode };
 
 export function NativeCutOff({ terminalId, agent, name, reason, conversation, children }: Props) {
@@ -19,12 +22,12 @@ export function NativeCutOff({ terminalId, agent, name, reason, conversation, ch
     if (resumed.ok) return;
     setError(reasonWords(resumed.error) ?? t('没有重新连接上，请再试一次。')); setBusy(false);
   };
+  const again = <button type="button" className="button small" disabled={busy} aria-busy={busy} onClick={() => void reconnect()}>
+    {busy ? <><CircleNotch size={14} className="loading-spinner" />{t('正在重新连接…')}</> : t('重新连接此对话')}
+  </button>;
   return <div className="native-ended">
-    <span role="status">{error !== why && `${why} `}{t('对话内容还在，可以重新连接后接着聊。')}
+    <span role="status">{error !== why && `${sentence(why)} `}{t('对话内容还在，可以重新连接后接着聊。')}
       {error && <span className="form-error" role="alert"> {error}</span>}</span>
-    <button type="button" className="button small" disabled={busy} aria-busy={busy} onClick={() => void reconnect()}>
-      {busy ? <><CircleNotch size={14} className="loading-spinner" />{t('正在重新连接…')}</> : t('重新连接此对话')}
-    </button>
-    {children}
+    {children ? <div>{again}{children}</div> : again}
   </div>;
 }

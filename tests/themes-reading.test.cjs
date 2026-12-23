@@ -40,16 +40,14 @@ test('disabled reading composer text remains legible in every theme', () => {
   }
 });
 
-test('a table head is the surface touched by the accent, its words at 4.5:1 in every theme; short columns never wrap, long ones keep room', () => {
-  const table = reading.rule('.reading-markdown table'), head = reading.rule('.reading-markdown th');
-  const [, accent, share] = /^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, var\(--reading-surface, var\(--bg-card\)\)\)$/.exec(table['--table-head']);
-  assert.deepEqual([head.background, head.color], ['var(--table-head)', 'var(--text-1)']);
+test('a table head stands on the reply itself, its quiet words at 4.5:1 in every theme; short columns never wrap, long ones keep room', () => {
+  const head = reading.rule('.reading-markdown th');
+  assert.deepEqual([head.background, head.color], [undefined, 'var(--text-2)']);
   for (const { id } of THEMES) {
     const theme = `:root[data-theme="${id}"]`;
     const tokens = { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) };
     for (const surface of ['--bg-card', '--bg-app']) {
-      const ground = color(`var(${surface})`, tokens), tint = color(`var(${accent})`, tokens).map((channel, index) => channel * share / 100 + ground[index] * (1 - share / 100));
-      const ratio = contrast(color(head.color, tokens), tint, 1);
+      const ratio = contrast(color(head.color, tokens), color(`var(${surface})`, tokens), 1);
       assert.ok(ratio >= 4.5, `${id} head on ${surface}: ${ratio.toFixed(2)}:1`);
     }
   }

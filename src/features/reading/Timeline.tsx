@@ -7,13 +7,14 @@ import { InsertEnter } from './insert-enter.ts';
 // Named heads always show their time; child items show it when the minute changes.
 export const stepTime = (at: number | null | undefined) => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
-export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, look, enter, children }: {
+export function TimelineStep({ at, kind, mark, who, detail, status, aside, showTime = true, state, agent, latest = true, look, enter, children }: {
   at: number | null | undefined; kind: 'user' | 'agent'; mark: ReactNode;
   // look: what the step's body is drawn as, when it is not a plain message (a role's report: a light card).
   look?: 'report';
   // detail: the speaker's model beside its role, quieter and the first to give way on a narrow card (its full words on hover).
   // status: the latest round's state, in place of the time (it says its own).
-  who?: string; detail?: string | null; status?: ReactNode; showTime?: boolean;
+  // aside: a control after the time (the round's folded notes).
+  who?: string; detail?: string | null; status?: ReactNode; aside?: ReactNode; showTime?: boolean;
   // A node whose steps still run turns; one that failed is marked. agent: whose answer it is, which tints its node.
   state?: 'running' | 'failed' | null; agent?: AgentProvider | null;
   // The newest round's step; earlier rounds' steps speak more quietly.
@@ -28,19 +29,19 @@ export function TimelineStep({ at, kind, mark, who, detail, status, showTime = t
     <span className="reading-node" aria-hidden="true">{mark}</span>
     <div className="reading-step-body">
       {(who || stamp) && <div className="reading-step-head">{who && <b className="reading-step-label">{who}</b>}
-        {detail && <span className="reading-step-model" title={detail}>{detail}</span>}{stamp}</div>}
+        {detail && <span className="reading-step-model" title={detail}>{detail}</span>}{stamp}{aside}</div>}
       {children}
     </div>
   </div>;
 }
 
-// enter: the block came into a turn already shown (live-arrival.ts).
-export function AgentTurnItem({ at, kind, showTime, state, enter, children }: {
+// enter: the block came into a turn already shown (live-arrival.ts). note: words on the way to an ended round's answer, in sight or folded away (round-notes.ts).
+export function AgentTurnItem({ at, kind, showTime, state, enter, note, children }: {
   at: number | null | undefined; kind: 'message' | 'tools'; showTime: boolean;
-  state?: 'running' | 'failed' | null; enter?: 'item'; children: ReactNode;
+  state?: 'running' | 'failed' | null; enter?: 'item'; note?: 'shown' | 'folded'; children: ReactNode;
 }) {
   const time = showTime ? stepTime(at) : '';
-  return <div className={`reading-turn-${kind}${state ? ` is-${state}` : ''}`} data-enter={enter}>
+  return <div className={`reading-turn-${kind}${state ? ` is-${state}` : ''}`} data-enter={enter} data-round-note={note} hidden={note === 'folded'}>
     <div className="reading-turn-item-body">
       {kind === 'message' && time && <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time>}
       {children}

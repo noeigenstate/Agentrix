@@ -61,7 +61,7 @@ test('team memory rounds the corners it reaches and has a sheet inside its own c
 });
 
 test('a stuck member\'s last words are painted after the words around them', () => {
-  assertRule(readCss('src/features/agents/team-directory.css'), '.stuck-said', { position: 'relative', background: 'var(--bg-card)' });
+  assertRule(readCss('src/features/agents/team-directory.css'), '.stuck-said', { position: 'relative', background: 'var(--bg-hover)' });
 });
 
 test('the dropdown\'s shadow is a ring over its edge, so nothing but the menu\'s plain colour lies under its options', () => {

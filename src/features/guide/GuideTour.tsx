@@ -63,7 +63,7 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
     },
     {
       id: 'prompt', title: t('下达指令'), interactive: true,
-      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起白色呼吸光，你不必盯着。')],
+      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起呼吸光，你不必盯着。')],
       // The message box alone, so the bubble stands by it; a pane with no box (the owner's shell) is pointed at without the activity pane beside it.
       target: () => visible('.project-panel .reading-composer') || visible('.project-panel .panel-terminal-area'), list: openList,
       done: () => leadStarted(project) && project?.codexActivity === 'working',

@@ -854,10 +854,11 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
     <button type="button" className={cls} role={itemRole} data-edit-role={role.id} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
     <button type="button" className={cls} role={itemRole} data-toggle-role={role.id} disabled={!!library && !!toggleReason}
       aria-disabled={!!toggleReason || undefined} aria-describedby={toggleReason ? reasonId : undefined}
+      title={library ? toggleReason : undefined}
       onClick={() => { if (!toggleReason) membership(() => change(role, { enabled: !role.enabled })); }}>
       {t(role.enabled ? library ? '移出团队' : '停用' : '加入团队')}
     </button>
-    {toggleReason && <span id={reasonId} className="seats-role-reason" data-role-lock="membership">{toggleReason}</span>}
+    {toggleReason && <span id={reasonId} className={library ? 'seats-sr-only' : 'seats-role-reason'} data-role-lock="membership">{toggleReason}</span>}
     {canSpawn && <>
       <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id} disabled={!!library && !!spawnReason}
         aria-disabled={!!spawnReason || undefined} aria-describedby={spawnReason ? spawnReasonId : undefined}

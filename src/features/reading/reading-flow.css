@@ -56,6 +56,13 @@
 /* The speaker's model beside its role: quieter, and on a narrow card it is cut short first so the head stays one line with its time. */
 .reading-step-model { flex: 0 100 auto; min-width: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/var(--lh-meta) var(--font-ui); color: var(--text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* An ended round's words on the way, folded behind their count beside the time. */
+.reading-notes { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 0;
+  border-radius: var(--radius-control); background: none; color: var(--text-2);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/var(--lh-meta) var(--font-ui); white-space: nowrap; cursor: pointer; }
+.reading-notes:hover { background: var(--bg-hover); color: var(--text-1); }
+.reading-notes:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.reading-notes[aria-expanded="true"] > svg { transform: rotate(180deg); }
 /* Earlier rounds keep their words but speak more quietly: only the newest round's speakers keep the primary ink. */
 .reading-step:not(.is-latest) .reading-step-label { color: var(--flow-muted); }
 /* Child content shares the reply's width; only tool groups take a modest inset, never another avatar column. */
@@ -69,7 +76,7 @@
 .reading-turn-tools .reading-tools { min-width: 0; flex: 0 1 auto; }
 .reading-turn-tools .reading-tools.is-open { flex: 1 1 100%; }
 .reading-turn-tools .reading-turn-item-body > time { padding-top: 6px; }
-.reading-step .reading-status { margin: 5px 0 0; flex-wrap: wrap; }
+.reading-step .reading-status { margin: 5px 0 0; flex-wrap: wrap; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-step-body > .reading-status { margin-left: calc(var(--reading-inset) - var(--step-lead)); }
 .reading-turn > .reading-status { margin-left: var(--turn-pad); }
 .reading-routing-notice { display: block; margin: 0 var(--reading-inset); overflow-wrap: anywhere; }
@@ -78,12 +85,12 @@
    a long message wraps at a readable measure, and never wider than the column). The agent's steps stay at the left on the rail; the rail joins agent steps only and passes no node or stub for yours. */
 /* Your mark is small (20px) beside your name, 8px from it, and your message ends on the column's right edge under it. */
 .reading-step.is-user { --step-node: 20px; --step-gap: var(--space-2); --step-lead: calc(20px + var(--space-2)); grid-template-columns: minmax(0, 1fr) var(--step-node); column-gap: var(--step-gap); }
-.reading-step.is-user .reading-step-label { font-size: calc(var(--fs-ui) * var(--reading-text)); }
+.reading-step.is-user .reading-step-label { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
 .reading-step.is-user .reading-node > svg { width: 12px; height: 12px; }
 .reading-step.is-user > .reading-node { grid-column: 2; grid-row: 1; }
 .reading-step.is-user > .reading-step-body { grid-column: 1; grid-row: 1; align-items: flex-end; }
 .reading-step.is-user::before, .reading-step:has(+ .reading-step.is-user)::before { display: none; }
-.reading-step.is-user .reading-step-head { flex-direction: row-reverse; }
+.reading-step.is-user .reading-step-head { flex-direction: row-reverse; line-height: var(--lh-ui); }
 .reading-step-body > .reading-user { box-sizing: border-box; width: fit-content; max-width: min(calc(100% + var(--step-lead)), max(72ch, 72cqw)); margin: 0 calc(-1 * var(--step-lead)) 0 0; }
 /* Your message: a round bubble hugging its content, in the hover grey: one step above the panel in either theme and either layout (the card colour
    --flow-card is the panel itself once the conversation is a raised panel). */
