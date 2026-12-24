@@ -5,9 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ws://127.0.0.1:5178; object-src 'none'; base-uri 'none'; frame-src 'none'" />
     <title>Agentrix</title>
+    <style>
+      /* Until the page knows the owner's theme it is see-through: the window behind it already has the theme's colour. The grey reads on both. */
+      :root:not([data-theme]) { background: transparent; color-scheme: normal; }
+      /* Sized by the window, not in px: the window's zoom may arrive just after the first paint, and this then stays as it is. */
+      .opening { position: fixed; top: 50%; left: 50%; width: 2.8vmin; height: 2.8vmin; margin: -1.4vmin; animation: opening-turn .85s linear infinite; }
+      #root:not(:empty) + .opening { display: none; }
+      @keyframes opening-turn { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .opening { animation: none; } }
+    </style>
   </head>
   <body>
+    <!-- The spinner is a picture, not a CSS box: Chromium holds the first paint back until there is text or a picture to draw. -->
     <div id="root"></div>
+    <svg class="opening" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="#808080" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="44 63" /></svg>
     <script type="module" src="/src/features/dashboard/main.tsx"></script>
   </body>
 </html>

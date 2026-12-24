@@ -183,7 +183,8 @@ function makeHarness(t, { agent = 'codex', kind = 'local', openHook, sendHook, i
   const options = deps.nativeRouterOptions(root, provider, provider, { agy: provider });
   const router = createRouter({
     ...options, claude: provider, settings: { get: () => ({}) }, reconnectOptions: { delays: [0] },
-    chooseSwitchTarget,
+    // The sessions' times and the host's come from one clock, as in the app: with two, a machine fast enough drops a turn as older than its session.
+    now: deps.now, chooseSwitchTarget,
     emit: event => { events.push(event); options.emit(event); },
   });
   deps.nativeSessions = {

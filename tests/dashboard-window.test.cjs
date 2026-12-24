@@ -1,4 +1,5 @@
 const { loadPreload } = require('./helpers/load-with-stubs.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -186,6 +187,79 @@ test('a failed page load releases the singleton so a later explicit open can ret
   } });
   await assert.rejects(window.open(), /failed page/); assert.equal(window.getWindow(), null);
   await window.open(); assert.equal(attempts, 2); assert.equal(created.length, 2);
+});
+
+// A window whose page answers only when told to, so a test can look at it while it loads.
+function slowPage(Base) {
+  return class extends Base {
+    asked = new Promise(resolve => { this.ask = resolve; });
+    loadURL(url) {
+      this.url = url; this.webContents.mainFrame.url = url; this.ask();
+      return this.load = new Promise((resolve, reject) => {
+        this.failPage = reject;
+        this.finishPage = () => { this.webContents.emit('did-finish-load'); resolve(); };
+      });
+    }
+  };
+}
+
+test('the dashboard is shown at its first paint, before its page has loaded, and a second open only raises it', async () => {
+  let selected;
+  const { window } = windowLab({ BrowserWindow: class extends slowPage(FakeWindow) { constructor(options) { super(options); selected = this; } } });
+  const opening = window.open();
+  await selected.asked;
+  const early = window.open();
+  assert.equal(selected.shown, 0, 'nothing is painted yet: Windows would fill it with its own colour');
+  selected.emit('ready-to-show');
+  assert.equal(selected.shown, 1, 'shown while the page loads'); assert.equal(selected.focused, 1);
+  const first = selected; selected.minimized = true;
+  const again = window.open();
+  assert.equal(selected, first, 'the same window'); assert.equal(first.minimized, false); assert.equal(first.focused, 2);
+  first.finishPage(); await Promise.all([opening, early, again]);
+  assert.equal(first.focused, 2, 'the end of the load takes no focus'); assert.equal(first.shown, 2);
+});
+
+test('the dashboard zoom is set as its page arrives, not only once it has loaded', async () => {
+  let selected;
+  const { window } = windowLab({ getUiZoom: () => 125, BrowserWindow: class extends slowPage(FakeWindow) { constructor(options) { super(options); selected = this; } } });
+  const opening = window.open();
+  await selected.asked;
+  selected.webContents.zoom = 1; selected.webContents.emit('did-navigate');
+  assert.equal(selected.webContents.zoom, 1.25);
+  selected.finishPage(); await opening;
+});
+
+test('closing the dashboard while it loads is not an error, and a failed load still is', async () => {
+  let selected;
+  const { window } = windowLab({ BrowserWindow: class extends slowPage(FakeWindow) { constructor(options) { super(options); selected = this; } } });
+  let opening = window.open();
+  await selected.asked;
+  selected.emit('ready-to-show');
+  // Electron's order: the load is refused after close and before the window counts as destroyed.
+  selected.emit('close'); selected.failPage(new Error('ERR_FAILED')); await assert.rejects(selected.load);
+  selected.close(); await opening;
+  assert.equal(window.getWindow(), null);
+  opening = window.open();
+  await selected.asked;
+  selected.failPage(new Error('failed page')); await assert.rejects(opening, /failed page/);
+  assert.equal(selected.destroyed, true);
+});
+
+test('the dashboard page draws and picks a theme only once it knows the owner’s, and waits a moment for the numbers', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const themes = [], state = { query, summary: null, error: null, appearance: null, loading: true };
+  const none = () => null, page = hookHarness('src/features/dashboard/Dashboard.tsx', {
+    '@phosphor-icons/react': {}, './i18n': { applyLanguage() {}, t: text => text }, './IconButton': {}, './Select': {}, './themes': { applyTheme: theme => themes.push(theme) },
+    './dashboard-store': { createDashboardStore: () => ({ getState: () => state, start() {}, stop() {} }) }, './chart-math': {}, './format': {},
+    './KindTable': { KindTable: none }, './model-look': {}, './Panel': {}, './Reliability': {}, './TrendChart': {},
+  });
+  t.after(() => page.dispose());
+  const draw = () => page.render('Dashboard', { bridge: {} }).result;
+  assert.equal(draw(), null); t.mock.timers.tick(1000);
+  assert.equal(draw(), null, 'never in a theme it guessed'); assert.deepEqual(themes, []);
+  state.appearance = { theme: 'light', language: 'zh', uiZoom: 100 };
+  assert.equal(draw(), null, 'the spinner stays for quick numbers'); t.mock.timers.tick(100);
+  assert.notEqual(draw(), null, 'slow numbers do not hold back the window buttons'); assert.deepEqual(themes, ['light']);
 });
 
 test('open accepts only the main main-frame and every other dashboard IPC accepts only the dashboard main-frame', async t => {

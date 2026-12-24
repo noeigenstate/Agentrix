@@ -6,6 +6,7 @@ import type { LabBridge, LabExperiment } from '../../shared/lab-types';
 import { applyLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { applyTheme } from '../../shared/themes';
+import { useSlow } from '../../shared/useSlow';
 import { friendlyError } from './format';
 import { Home } from './Home';
 import { createLabStore, type LabState, type LabStore } from './lab-store';
@@ -66,9 +67,11 @@ export function Lab({ bridge }: { bridge: LabBridge }) {
   const store = useMemo(() => createLabStore(bridge), [bridge]);
   const state = useSyncExternalStore(store.subscribe, store.getState);
   useEffect(() => { store.start(); return () => store.stop(); }, [store]);
+  const { appearance } = state, theme = appearance?.theme, reading = !state.experiments && !state.error, slow = useSlow(reading && appearance !== null);
+  useLayoutEffect(() => { if (theme) applyTheme(theme); }, [theme]);
+  // The spinner of lab.html stays until the owner's theme and language are known and, for a moment, until the experiments are in.
+  if (!appearance || reading && !slow) return null;
   // The language is set while rendering, before the children read it, as the main window does.
-  applyLanguage(state.appearance?.language);
-  const theme = state.appearance?.theme;
-  useLayoutEffect(() => applyTheme(theme), [theme]);
-  return <LabView state={state} store={store} bridge={bridge} named={state.appearance !== null} actions={{ minimize: () => bridge.minimize(), maximize: () => bridge.maximize(), close: () => bridge.close() }} />;
+  applyLanguage(appearance.language);
+  return <LabView state={state} store={store} bridge={bridge} named actions={{ minimize: () => bridge.minimize(), maximize: () => bridge.maximize(), close: () => bridge.close() }} />;
 }

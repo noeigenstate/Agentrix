@@ -7,6 +7,7 @@ import { applyLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { Select } from '../../shared/Select';
 import { applyTheme } from '../../shared/themes';
+import { useSlow } from '../../shared/useSlow';
 import { modelLooks } from './chart-math';
 import { createDashboardStore } from './dashboard-store';
 import { rangeName } from './format';
@@ -83,9 +84,12 @@ export function Dashboard({ bridge }: { bridge: DashboardBridge }) {
   const store = useMemo(() => createDashboardStore(bridge), [bridge]);
   const { query, summary, error, appearance, loading } = useSyncExternalStore(store.subscribe, store.getState);
   useEffect(() => { store.start(); return () => store.stop(); }, [store]);
+  const theme = appearance?.theme, reading = !summary && !error, slow = useSlow(reading && appearance !== null);
+  useLayoutEffect(() => { if (theme) applyTheme(theme); }, [theme]);
+  // The spinner of dashboard.html stays until the owner's theme and language are known and, for a moment, until the numbers are in.
+  if (!appearance || reading && !slow) return null;
   // The language is set while rendering, before the children read it, as the main window does.
-  applyLanguage(appearance?.language);
-  useLayoutEffect(() => applyTheme(appearance?.theme), [appearance?.theme]);
-  return <DashboardView summary={summary} query={query} error={error} loading={loading} named={appearance !== null} onQuery={store.setQuery}
+  applyLanguage(appearance.language);
+  return <DashboardView summary={summary} query={query} error={error} loading={loading} named onQuery={store.setQuery}
     actions={{ minimize: () => bridge.minimize(), maximize: () => bridge.maximize(), close: () => bridge.close() }} />;
 }

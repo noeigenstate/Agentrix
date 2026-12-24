@@ -72,13 +72,13 @@ test('in 100 rounds a new one enters alone, the turns keep one itemEnter, and an
   assert.equal(insert.key.replace(/=2/g, ':').replace(/^.*\$/, ''), 'insert:pending:x');
 });
 
-test('the motion moves only transform and opacity, for as long as the shared tokens say, and stops with the app’s motion setting', () => {
+test('the motion moves only transform, scale and opacity, for as long as the shared tokens say, and stops with the app’s motion setting', () => {
   const moved = /^(?:opacity|transform|transform-origin)$/;
   for (const file of ['src/features/reading/reading-motion.css', 'src/features/native-session/native-session.css']) {
     const sheet = readCss(file);
     for (const { context, property } of sheet.declarations) if (context.some(rule => rule.startsWith('@keyframes'))) assert.match(property, moved, `${file}: ${property}`);
     for (const { property, value } of sheet.declarations) {
-      if (property === 'transition') assert.match(value.split(' ')[0], /^(?:opacity|transform)$/);
+      if (property === 'transition') assert.match(value.split(' ')[0], /^(?:opacity|transform|scale)$/);
       if (/^(?:animation|transition)$/.test(property)) assert.doesNotMatch(value, /var\(--motion-[a-z]+,|cubic-bezier/, 'a number written here would part from the token');
     }
   }

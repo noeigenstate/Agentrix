@@ -2133,7 +2133,7 @@ test('S5: serializeSshRuns prioritizes running records over smaller ended record
 
 test('room:members loads dispatch.cjs only when a run actually needs receipt inspection on a live team board', async t => {
   const f = hostFixture(t);
-  const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-lazy-dispatch-'));
+  const fakeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'room-lazy-dispatch-')));
   const fakeDispatch = path.join(fakeDir, 'dispatch.cjs');
   fs.writeFileSync(fakeDispatch, [
     'module.exports = {',

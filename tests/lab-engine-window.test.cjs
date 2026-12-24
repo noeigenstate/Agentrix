@@ -1,5 +1,7 @@
 const { openMainWindow, loadMainWindow } = require('../electron/app/window-startup.cjs');
 const { loadPreload, loadWithStubs } = require('./helpers/load-with-stubs.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { parseCss } = require('./helpers/css-rules.cjs');
 require('./fixtures/lab-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -205,6 +207,83 @@ test('macOS lab window keeps native traffic lights and failed loads can be retri
   assert.equal(created[1].url, 'http://localhost:5173/lab.html'); assert.equal(created[1].options.titleBarStyle, 'hidden');
   assert.deepEqual(created[1].options.trafficLightPosition, { x: 16, y: 12 });
   created[1].close();
+});
+
+// A lab window whose page answers only when told to, so a test can look at it while it loads.
+function slowLab() {
+  const created = [], window = createLabWindow({ BrowserWindow: class extends Window {
+    constructor(options) { super(options); created.push(this); this.shows = 0; }
+    asked = new Promise(resolve => { this.ask = resolve; });
+    show() { this.shows++; }
+    loadURL() {
+      this.ask();
+      return this.load = new Promise((resolve, reject) => {
+        this.failPage = reject;
+        this.finishPage = () => { this.webContents.emit('did-finish-load'); resolve(); };
+      });
+    }
+  }, getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 125 }), getMainWindow: () => null, platform: 'win32', t: value => value });
+  return { created, window };
+}
+
+test('the lab is shown at its first paint, before its page has loaded, and the end of the load takes no focus', async () => {
+  const { created, window } = slowLab(), opening = window.open();
+  await created.at(-1).asked;
+  const own = created[0];
+  own.webContents.zoom = 1; own.webContents.emit('did-navigate'); assert.equal(own.webContents.zoom, 1.25);
+  assert.equal(own.shows, 0, 'nothing is painted yet: Windows would fill it with its own colour');
+  own.emit('ready-to-show');
+  assert.equal(own.shows, 1, 'shown while the page loads'); assert.equal(own.focused, 1);
+  own.minimized = true;
+  const again = window.open();
+  assert.equal(created.length, 1); assert.equal(own.minimized, false); assert.equal(own.focused, 2);
+  own.finishPage(); await Promise.all([opening, again]);
+  assert.equal(own.focused, 2); assert.equal(own.shows, 2);
+});
+
+test('closing the lab while it loads is not an error, and a failed load still is', async () => {
+  const { created, window } = slowLab();
+  let opening = window.open();
+  await created.at(-1).asked;
+  created[0].emit('ready-to-show');
+  // Electron's order: the load is refused after close and before the window counts as destroyed.
+  created[0].emit('close'); created[0].failPage(new Error('ERR_FAILED')); await assert.rejects(created[0].load);
+  created[0].close(); await opening;
+  assert.equal(window.getWindow(), null);
+  opening = window.open();
+  await created.at(-1).asked;
+  created[1].failPage(new Error('failed page')); await assert.rejects(opening, /failed page/);
+  assert.equal(created[1].destroyed, true);
+});
+
+test('the lab page draws and picks a theme only once it knows the owner’s, and waits a moment for the experiments', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const themes = [], state = { experiments: null, projects: [], sources: null, error: null, appearance: null };
+  const page = hookHarness('src/features/lab/Lab.tsx', {
+    '@phosphor-icons/react': {}, './i18n': { applyLanguage() {}, t: text => text }, './IconButton': {}, './themes': { applyTheme: theme => themes.push(theme) },
+    './lab-store': { createLabStore: () => ({ getState: () => state, start() {}, stop() {} }) }, './format': {}, './Home': {}, './Marks': {},
+    './Results': {}, './Running': {}, './source-math': {}, './Wizard': {},
+  });
+  t.after(() => page.dispose());
+  const draw = () => page.render('Lab', { bridge: {} }).result;
+  assert.equal(draw(), null); t.mock.timers.tick(1000);
+  assert.equal(draw(), null, 'never in a theme it guessed'); assert.deepEqual(themes, []);
+  state.appearance = { theme: 'light', language: 'zh', uiZoom: 100 };
+  assert.equal(draw(), null, 'the spinner stays for quick experiments'); t.mock.timers.tick(100);
+  assert.notEqual(draw(), null, 'slow experiments do not hold back the window buttons'); assert.deepEqual(themes, ['light']);
+});
+
+test('both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion', async () => {
+  const pages = await Promise.all(['dashboard.html', 'lab.html'].map(file => fs.readFile(path.join(__dirname, '..', file), 'utf8')));
+  const [style, other] = pages.map(page => /<style>([\s\S]*?)<\/style>/.exec(page)?.[1]);
+  assert.ok(style); assert.equal(style, other, 'one look for both windows');
+  const sheet = parseCss(style);
+  assert.deepEqual(sheet.rule(':root:not([data-theme])'), { background: 'transparent', 'color-scheme': 'normal' });
+  assert.deepEqual(sheet.rule('#root:not(:empty) + .opening'), { display: 'none' });
+  assert.deepEqual(sheet.rule('.opening', '@media (prefers-reduced-motion: reduce)'), { animation: 'none' });
+  assert.match(sheet.rule('.opening').width, /vmin$/, 'the same size on screen before and after the zoom arrives');
+  for (const page of pages) assert.equal(page.match(/id="root"/g).length, 1);
+  for (const page of pages) assert.match(page, /<div id="root"><\/div>\s*<svg class="opening" [^>]*aria-hidden="true">/);
 });
 
 test('lab IPC requires the exact main frame and page and only the main window may open it', async t => {

@@ -288,8 +288,8 @@ async function checkTheme(theme, output, results) {
       results.push({ theme, width, height, selectContrast: Object.fromEntries(Object.entries(ratios).map(([state, ratio]) => [state, +ratio.toFixed(2)])) });
     }
 
-    // The window buttons close the dashboard only.
-    await dash.getByRole('button', { name: '关闭窗口', exact: true }).click();
+    // The window buttons close the dashboard only. The page may be gone before the click is reported done.
+    await dash.getByRole('button', { name: '关闭窗口', exact: true }).click().catch(error => { if (!dash.isClosed()) throw error; });
     await waitFor(() => dashboardWindows(app).length === 0, 'the dashboard window closes');
     assert.equal(app.windows().length, 1, 'the main window stays');
     assert.deepEqual(errors, []);
