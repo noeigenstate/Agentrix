@@ -3,10 +3,17 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "逐条引用回答", text: "连着发几条消息时，每段回答上面都引用你的原话，点一下就能跳回那条消息。", group: "new", highlight: true },
-  { title: "回答更像人话", text: "用平常说话的句子来答，不再是一排加粗小标题，也不附带没问的内容。", group: "new" },
-  { title: "检查结果不误报", text: "只有真正跑过的检查才显示通过，搜索里出现测试命令不再算数。", group: "new" },
-  { title: "中途补充不遗漏", text: "它干活时你追加的消息算进同一轮，最后会一起回答，漏答的会留在回答顶部。", group: "new" },
+  { title: "成员和总指挥同款", text: "成员的消息和总指挥一个样：头像、名字、时间在上，正文直接写在下面，不再套框。", group: "new", highlight: true },
+  { title: "额度打开就有", text: "打开软件就能看到上次的用量，随后自己刷新，换账号后也不会混进另一个账号的数字。", group: "new" },
+  { title: "文件自己更新", text: "打开的文件被成员或别的程序改了会自己更新，你还没保存的内容不会被盖掉。", group: "new" },
+  { title: "成员完成不漏报", text: "成员干完活只通知总指挥一次，顺序不乱，中途停止、换模型或额度用完也不会漏。", group: "new" },
+  { title: "更新可以重来", text: "更新因为有文件没保存而停下时，保存后再点一次就能继续。", group: "new" },
+  { title: "启动和对话更快", text: "打开软件更快，长对话、大文档预览和几个项目同时输出时也更顺。", group: "new" },
+  { title: "界面质感统一", text: "窗口、菜单和按钮用同一套阴影、背景和按下效果。", group: "new" },
+  { title: "逐条引用回答", text: "连着发几条消息时，每段回答上面都引用你的原话，点一下就能跳回那条消息。" },
+  { title: "回答更像人话", text: "用平常说话的句子来答，不再是一排加粗小标题，也不附带没问的内容。" },
+  { title: "检查结果不误报", text: "只有真正跑过的检查才显示通过，搜索里出现测试命令不再算数。" },
+  { title: "中途补充不遗漏", text: "它干活时你追加的消息算进同一轮，最后会一起回答，漏答的会留在回答顶部。" },
   { title: "结论一眼看到", text: "一轮结束后，答复的第一句话用大字显示，下面的小标签写明几项检查通过、改了几个文件。" },
   { title: "答复只留要紧的", text: "一轮结束后，过程话收成一行，检查清单点标签才展开，宽窗口里的正文也不再拉得很长。" },
   { title: "长代码先折叠", text: "超过 12 行的代码先显示 8 行，点一下看全部，复制到的仍是完整代码。" },
