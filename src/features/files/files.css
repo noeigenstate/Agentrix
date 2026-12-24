@@ -45,8 +45,11 @@
 :root[data-motion="off"] .explorer-tools { transition: opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important; }
 @media (prefers-reduced-motion: reduce) {
   :root[data-motion="system"] .explorer-tools { transition: opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important; } }
-.explorer-tabs button { transition: transform var(--motion-press) var(--ease-out); }
-.explorer-tabs button:active { transform: scale(.97); }
+/* A pressed tab or row takes the selected fill and stays still (the open tab stays as it is); a pressed small button sinks. */
+.explorer-tabs button:active:not([aria-pressed="true"]) { background: var(--bg-selected); transition-duration: var(--press-ms); }
+:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button) {
+  transition: background-color .12s ease, color .12s ease, transform var(--press-ms) var(--ease-out); }
+:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):active:not(:disabled) { transform: scale(.97); }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
@@ -63,6 +66,7 @@
 .tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
   color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
+.tree-row:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
 .tree-row:focus-visible { outline-offset: -2px; }
 .tree-row.file-selected { background: var(--bg-selected); }
 /* A row a reply's link showed (tree-reveal.ts): the product's selected-row bar at its left and the selection fill laid
@@ -119,23 +123,27 @@
 .remote-files-crumbs button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; }
 .remote-files-crumbs button:hover, .remote-files-crumbs button[aria-current] { color: var(--text-1); }
 .remote-files-crumbs button:hover { background: var(--bg-hover); }
-.remote-files-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--divider); border-radius: 8px;
+.remote-files-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--divider); border-radius: var(--radius-control);
   background: var(--bg-card); }
-.remote-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 128px 88px; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; }
+.remote-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 128px 88px; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+  border-radius: var(--radius-control); font-size: 12px; }
 .remote-files-row:hover { background: var(--bg-hover); }
+/* Not for a press on the row's own download button. */
+.remote-files-row:active:not(:has(button:not(.remote-files-name):active)) { background: var(--bg-selected); }
 .remote-files-name { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-1); font: inherit; text-align: left; }
 .remote-files-name > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-size, .remote-files-time { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .remote-files-size { text-align: right; }
-.remote-files-download { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font-size: 11px; white-space: nowrap; }
+.remote-files-download { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--bg-input); color: var(--text-1); font-size: 11px; white-space: nowrap; }
 .remote-files-download:hover:not(:disabled) { background: var(--bg-hover); }
 .remote-files-placeholder { padding: 8px; font-size: 11px; color: var(--text-3); }
 .remote-files-status { min-height: 20px; margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-2); }
 .remote-files-status.is-error { font-weight: 600; color: var(--danger); }
 .remote-files-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .remote-files-toolbar-gap { flex: 1; }
-.remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+.remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1); font-size: 12px; white-space: nowrap; }
 .remote-files-tool:hover:not(:disabled) { background: var(--bg-hover); }
 .remote-files-tool:disabled { opacity: .5; }
@@ -146,7 +154,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-row.is-selected, .remote-files-row.is-selected:hover { background: var(--bg-selected); }
 .remote-files-download-folder { width: 26px; height: 26px; }
 .remote-files-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--border);
-  border-radius: 8px; background: var(--bg-input); font-size: 12px; }
+  border-radius: var(--radius-control); background: var(--bg-input); font-size: 12px; }
 .remote-files-conflict p { display: flex; flex: 1 1 240px; flex-direction: column; gap: 2px; min-width: 0; margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .remote-files-conflict strong { color: var(--text-1); }
 .remote-files-conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -188,7 +196,8 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .file-preview-message { display: flex; flex: 1; min-height: 0; padding: 32px; align-items: center; justify-content: center; flex-direction: column; gap: 12px; font-size: 12px; color: var(--text-1); }
 .file-preview-message p { margin: 0 0 4px; }
 .image-controls, .preview-mode { display: flex; align-items: center; gap: 4px; padding-right: 8px; margin-right: 8px; }
-.preview-option { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.preview-option { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-control);
+  background: transparent; color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .preview-option:hover { color: var(--text-1); background: var(--bg-hover); }
 .preview-option[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
 .zoom-label { min-width: 38px; text-align: center; font: 400 11px var(--font-mono); color: var(--text-3); }
@@ -205,7 +214,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .text-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 4px 12px; border-top: 1px solid var(--divider); font-size: 11px; color: var(--text-3); }
 .text-pagination > span { margin-right: auto; }
 .text-pagination label { white-space: nowrap; }
-.text-pagination input { width: 64px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-1); background: var(--bg-input); }
+.text-pagination input { width: 64px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-input); }
 .text-pagination button:disabled { cursor: default; }
 
 /* The editor: a textarea on the app colour with a gutter; code and diff text keep their own colours. */
@@ -255,7 +264,7 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .find-bands i { position: absolute; border-radius: 2px; background: #ffffff26; }
 .find-bands i.is-current { background: #ffffff59; box-shadow: inset 0 0 0 1px var(--text-1); }
 .editor-find { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 12px; border-bottom: 1px solid var(--divider); }
-.editor-find input { flex: 0 1 230px; min-width: 0; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; outline: none;
+.editor-find input { flex: 0 1 230px; min-width: 0; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-control); outline: none;
   font: 13px var(--font-ui); color: var(--text-1); background: var(--bg-input); }
 .editor-find input:focus { box-shadow: inset 0 0 0 1px var(--focus-ring); }
 .editor-find-count { min-width: 60px; padding: 0 4px; font-size: 12px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-3); }

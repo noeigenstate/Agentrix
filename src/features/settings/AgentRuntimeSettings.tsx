@@ -145,7 +145,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   return <>
     <p className="agents-intro">{t('Claude 在应用自己的界面里运行，按「Claude 计费方式」计费：选 API 用保存的 API 密钥按量计费，密钥无效或余额用完时自动改用 Claude Code 自己的登录（Pro/Max 套餐）；选订阅始终用 Claude Code 自己的登录。')}</p>
     <label className="setting-row"><span><CreditCard size={19} /><span><b>{t('Claude 计费方式')}</b><small>{t('你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录，不受这里影响。')}</small></span></span>
-      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || saved === null || busy}
+      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || saved === null || busy || testing}
         options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) setBilling(value); }} /></label>
     {/* API chosen with no key saved: sessions run on the sign-in until one is, and the owner is sent to the key field. */}
     {billing === 'api' && saved === false && <p className="settings-note" role="status"><WarningCircle size={15} />

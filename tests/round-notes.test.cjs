@@ -6,6 +6,7 @@ const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { conversationView } = require('./helpers/conversation-view.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { endedReplies } = require('../src/features/reading/reply-lead.ts');
 const { foldWhenFree, isNote, openOnJump } = require('../src/features/reading/round-notes.ts');
 
 const at = minute => new Date(2026, 0, 1, 14, minute).getTime();
@@ -32,13 +33,14 @@ function feed(t) {
     './FileCards': { FileCards: none, previewable: () => true }, './user-speaker.ts': { leadName: () => null, memberNames: () => [], userSpeaker: () => ({}) },
   }, { useContext: () => decorations, useMemo: run => run() });
   t.after(() => view.dispose());
-  return (entries, { live = false, main = true, ...given } = {}) => {
+  return (entries, { live = false, main = true, paused = false, shown = false, ...given } = {}) => {
     decorations = main ? { start: 0, status: live ? '…' : null, running: live, beforeResult: null, afterResult: null, ...given } : null;
-    const tree = view.render('ConversationFeed', { entries, agent: 'claude', projectId: 'p', live, onError() {} }).result;
+    const tree = view.render('ConversationFeed', { entries, agent: 'claude', projectId: t.name, live, paused, onError() {} }).result;
     return elements(tree).filter(node => node.props?.turn).map(node => {
       const drawn = node.type.type(node.props), button = drawn.props.aside;
       const items = elements(drawn).filter(({ type }) => type === Item).map(({ props }) => [new Date(props.at).getMinutes(), props.showTime, props.note]);
-      return { time: new Date(drawn.props.at).getMinutes(), button: button ? [button.props.children[0], button.props['aria-expanded']] : null, items };
+      const progress = elements(drawn).filter(({ props }) => props?.entry && props.agent).map(({ props }) => props.progress);
+      return { ...(shown ? { progress } : {}), time: new Date(drawn.props.at).getMinutes(), button: button ? [button.props.children[0], button.props['aria-expanded']] : null, items };
     });
   };
 }
@@ -58,6 +60,35 @@ test('a round without an answer, one that did not finish and a split fold nothin
   assert.equal(feed(t)([...round, user('u2', 6), says('p3', 7)], { live: true })[0].button[0], '过程 2 条');
   assert.deepEqual(draw(round, { unfinished: true }).map(turn => [turn.button, items(turn)]), [[null, [undefined, undefined, undefined]]]);
   assert.equal(draw([...round, user('u2', 6), says('a2', 7)])[0].button, null, 'still in sight when a later round is the latest');
+});
+
+test('a "!" line the owner runs after an answer, failed or not, changes nothing in it: its words stay folded and its tags its own', t => {
+  const draw = feed(t), shell = failed => step('shell:1', 8, { phrase: '运行测试', failed }), folded = ([turn]) => [turn.button[0], turn.time, turn.items.slice(0, 3).map(([, , note]) => note)];
+  const ended = folded(draw(round));
+  assert.deepEqual(folded(draw([...round, step('shell:1', 8, { done: false })], { live: true })), ended);
+  assert.deepEqual(folded(draw([...round, shell(false)])), ended);
+  assert.deepEqual(folded(draw([...round, shell(true)], { unfinished: true })), ended, 'a line that failed is no failure of the round');
+  assert.equal(endedReplies([...round, shell(true)], true).get('a1').failed, 0);
+});
+
+test('a round seen stopped folds nothing when its conversation is opened again, nor with the next message already on its way', t => {
+  const named = (name, entries) => entries.map(entry => ({ ...entry, id: `${name}-${entry.id}` })), next = [user('u2', 6), says('a2', 7)];
+  const reopened = entries => feed(t)([...entries, ...next])[0].button, first = named('idle', round), second = named('sent', round), hidden = named('hidden', round);
+  feed(t)(first, { unfinished: true });
+  assert.equal(reopened(first), null);
+  feed(t)(second, { unfinished: true, live: true });
+  assert.equal(reopened(second), null);
+  feed(t)(hidden, { unfinished: true, paused: true });
+  assert.equal(reopened(hidden)[0], '过程 2 条', 'a feed out of sight holds older records than the state it is told of');
+});
+
+test('a reply that comes with no message of the owner’s leaves the answer above it in sight, whole; the words before that stay folded', t => {
+  const draw = feed(t), later = [...round, step('t3', 8), says('a2', 9)], notes = ([turn]) => turn.items.map(([, , note]) => note);
+  draw(round); draw([...round, step('t3', 8)], { live: true });
+  const ended = draw(later, { shown: true });
+  assert.deepEqual([ended[0].button, notes(ended)], [['过程 2 条', false], ['folded', 'folded', undefined, undefined]]);
+  assert.deepEqual(notes(feed(t)(later)), notes(ended), 'opened again too');
+  assert.deepEqual(ended[0].progress, [true, true, false, false]);
 });
 
 test('files the steps wrote and an owner’s call stay in sight between folded words', t => {

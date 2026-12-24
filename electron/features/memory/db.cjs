@@ -770,11 +770,8 @@ function memoryError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function sourceMemoryDirectory() {
-  const checkout = path.resolve(__dirname, '../../..');
-  if (/^app\.asar(?:\.unpacked)?$/i.test(path.basename(checkout))) return null;
-  // Packaged helpers live under resources/integration. Only the module's own checkout can supply its .git.
-  const dotGit = path.join(checkout, '.git');
+// The folder a repository's worktrees share, read from the files Git keeps at `.git`; null when they are not there.
+function sharedGitDir(dotGit) {
   const marker = fs.statSync(dotGit, { throwIfNoEntry: false });
   if (!marker) return null;
   let gitDir = dotGit;
@@ -789,7 +786,39 @@ function sourceMemoryDirectory() {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  return path.join(fs.realpathSync.native(gitDir), 'agentrix');
+  return fs.realpathSync.native(gitDir);
+}
+
+function sourceMemoryDirectory() {
+  const checkout = path.resolve(__dirname, '../../..');
+  if (/^app\.asar(?:\.unpacked)?$/i.test(path.basename(checkout))) return null;
+  // Packaged helpers live under resources/integration. Only the module's own checkout can supply its .git.
+  const common = sharedGitDir(path.join(checkout, '.git'));
+  return common && path.join(common, 'agentrix');
+}
+
+// What `git rev-parse` says of a folder, without starting Git: the shared Git folder and the work tree, neither outside a
+// repository. null when only Git can tell: a repository of its own shape or settings, a `.git` that is not one, a folder
+// that cannot be read.
+function gitFoldersFromFiles(cwd) {
+  if (process.env.GIT_CEILING_DIRECTORIES) return null;
+  const kind = (...parts) => {
+    const info = fs.statSync(path.join(...parts), { throwIfNoEntry: false });
+    return info && (info.isDirectory() ? 'folder' : info.size ? 'file' : 'empty');
+  };
+  try {
+    for (let root = fs.realpathSync.native(cwd), parent; ; root = parent) {
+      if (kind(root, '.git')) {
+        const common = sharedGitDir(path.join(root, '.git'));
+        const whole = common && kind(common, 'HEAD') === 'file' && kind(common, 'objects') === 'folder' && kind(common, 'refs') === 'folder';
+        const own = whole && /^\s*(?:bare\b(?!\s*=\s*false\s*$)|worktree\s*=|worktreeConfig\b|\[include)/im.test(fs.readFileSync(path.join(common, 'config'), 'utf8'));
+        return whole && !own ? { common, root } : null;
+      }
+      if (kind(root, 'HEAD') && kind(root, 'objects')) return null;
+      parent = path.dirname(root);
+      if (parent === root) return {};
+    }
+  } catch { return null; }
 }
 
 function isSelfMemoryPath(filename, directory) {
@@ -845,7 +874,8 @@ function keepStandalonePrivate(common) {
   fs.appendFileSync(exclude, '\n' + missing.join('\n') + '\n', { mode: 0o600 });
 }
 
-function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = {}) {
+// `fromFiles`: a reader on the window's main process, which starting Git would hold for some 30 ms, reads the place from Git's files.
+function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite, fromFiles = false } = {}) {
   const remote = sshFolder || (/^ssh:\/\//.test(cwd) ? cwd : null);
   if (remote) {
     if (!userData) return null;
@@ -858,8 +888,9 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
     }
     return { dbPath, dir, isGit: false };
   }
-  let common, root;
-  try {
+  const read = fromFiles ? gitFoldersFromFiles(cwd) : null;
+  let { common, root } = read ?? {};
+  if (!read) try {
     [common, root] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
       ...gitExecOptions({ LC_ALL: 'C' }), cwd, stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5_000, // A write that comes while the place is unknown is lost, so a slow Git gets longer here than for the checks below.

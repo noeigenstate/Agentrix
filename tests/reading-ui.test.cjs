@@ -434,7 +434,7 @@ test('a result carries the messages it answers: one sent mid-turn joins the roun
   const pictures = ['data:image/png;base64,AA'], owner = { kind: 'owner' }, system = { kind: 'system' };
   const entries = [readingEntry('u1', 'user', 1, { text: 'first' }), readingEntry('a1', 'assistant', 2, { text: 'old reply' }),
     readingEntry('u2', 'user', 3, { text: '[Image #25] build it', images: pictures, sender: owner }), roundEdit('e', 4),
-    readingEntry('q', 'user', 4, { text: 'yes', answer: true }), readingEntry('u3', 'user', 5, { text: 'also this', sender: system }), roundEdit('f', 6),
+    readingEntry('q', 'user', 4, { text: 'yes', answer: true }), readingEntry('u3', 'user', 5, { text: 'also this', sender: system, joined: true }), roundEdit('f', 6),
     readingEntry('z', 'assistant', 7, { text: 'built' }), readingEntry('w', 'user', 8, { text: 'later', queued: true })];
   const { asks } = latestResult(entries, idle);
   assert.deepEqual(asks.map(({ id, inserted }) => [id, inserted]), [['u2', false], ['u3', true]], 'the answer to a question and the queued message are not asked');
@@ -609,6 +609,7 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   assert.match(mixed, /^<div class="reply-quote is-system">/, 'a quote with a message that was not the owner’s keeps its own look');
   assert.match(mixed, /Me: <\/b>which colour\?[\s\S]*Main model: <\/b>check this change/);
   assert.equal(quote([ask('e', '  ')]), '', 'nothing to quote, no quote');
+  assert.match(quote([ask('q', '> which one?')]), /Me: <\/b>which one\?<\/span>/, 'a message of nothing but a quoted line reads as that line');
   const css = readCss('src/features/reading/reading-quote.css');
   assertRule(css, '.reply-quote', { background: 'var(--soft)', 'border-radius': 'var(--radius-control)', 'font-size': 'calc(var(--fs-ui) * var(--reading-text))', color: 'var(--text-2)' },
     'a soft well hugging the quieter words');

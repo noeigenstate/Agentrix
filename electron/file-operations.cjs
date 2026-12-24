@@ -13,11 +13,16 @@ const CHUNK_BYTES = 256 * 1024;
 const TOO_MANY = '待传输的文件数量超过上限。';
 const UNSUPPORTED = '无法传输符号链接或非常规文件。';
 const BAD_LISTING = '远程目录列表异常，已停止下载。';
+const BUSY = '正在处理文件，请稍后再试。';
 
 function inside(root, filename) { const relative = path.relative(root, filename); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 function cleanRelative(value, root = false) {
-  if (typeof value !== 'string' || value.length > 4096 || /[\0-\x1f:]/.test(value) || path.win32.isAbsolute(value) || value.startsWith('/') || value.split(/[\\/]/).includes('..') || (!root && (!value || value === '.'))) throw new Error('无效的项目文件路径。');
-  return value.replace(/\\/g, '/');
+  if (typeof value !== 'string' || value.length > 4096 || /[\0-\x1f:]/.test(value) || path.win32.isAbsolute(value) || value.startsWith('/') || value.split(/[\\/]/).includes('..')) {
+    throw new Error('无效的项目文件路径。');
+  }
+  const normalized = value.split(/[\\/]/).filter(part => part && part !== '.').join('/');
+  if (!root && !normalized) throw new Error('无效的项目文件路径。');
+  return normalized;
 }
 function cleanName(name) {
   if (typeof name !== 'string' || !name || name.length > 255 || /[\x00-\x1f<>:"/\\|?*]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) throw new Error('文件名不能包含路径分隔符或系统保留字符。');
@@ -136,7 +141,7 @@ async function scanRemote(job, source, depth = 0) {
 async function entryPath(project, relative, allowRoot = false) {
   const normalized = cleanRelative(relative, allowRoot);
   const root = await fs.realpath(project.path);
-  if (!normalized || normalized === '.') return root;
+  if (!normalized) return root;
   const candidate = path.resolve(root, normalized);
   const parent = await fs.realpath(path.dirname(candidate));
   if (!inside(root, parent)) throw new Error('该文件位于项目目录之外。');
@@ -169,7 +174,7 @@ class FileOperations {
     this.startup = this.cleanupCache().catch(() => {});
   }
   async run(projectId, text, operation, callback) {
-    if (this.busy) throw new Error('正在处理文件，请稍后再试。');
+    if (this.busy) throw new Error(BUSY);
     const controller = new AbortController();
     const { signal } = controller;
     this.busy = { projectId, controller };
@@ -198,30 +203,45 @@ class FileOperations {
   cancel() { this.busy?.controller.abort(); }
   async create(project, directory, name, kind) {
     const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
-    validate(directory, true); cleanName(name);
+    const normalized = validate(directory, true); cleanName(name);
     if (!['file', 'directory'].includes(kind)) throw new Error('无效的文件类型。');
-    if (project.kind === 'ssh') return this.remote(project.id).request('create', { path: directory, name, kind });
-    const parent = await directoryPath(project, directory);
+    if (project.kind === 'ssh') return this.remote(project.id).request('create', { path: normalized, name, kind });
+    const parent = await directoryPath(project, normalized);
     const filename = path.join(parent, name);
     if (kind === 'directory') await fs.mkdir(filename);
     else await fs.writeFile(filename, '', { flag: 'wx' });
-    return { path: path.posix.join(directory, name), kind };
+    return { path: path.posix.join(normalized, name), kind };
   }
   async rename(project, relative, name) {
     const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
-    validate(relative); cleanName(name);
-    if (project.kind === 'ssh') return this.remote(project.id).request('rename', { path: relative, name });
-    const source = await entryPath(project, relative);
+    const normalized = validate(relative); cleanName(name);
+    if (project.kind === 'ssh') return this.remote(project.id).request('rename', { path: normalized, name });
+    const source = await entryPath(project, normalized);
     const target = path.join(path.dirname(source), name);
-    if (source === target) return { path: relative };
-    try { const existing = await fs.lstat(target), original = await fs.lstat(source); if (process.platform !== 'win32' || source.toLowerCase() !== target.toLowerCase() || existing.ino !== original.ino || existing.dev !== original.dev) throw new Error('已存在同名文件。'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (source === target) return { path: normalized };
+    const original = await fs.lstat(source, { bigint: true });
+    try {
+      const existing = await fs.lstat(target, { bigint: true });
+      // Case-insensitive filesystems (Windows NTFS, macOS APFS) resolve target to source; readdir rules out hard links.
+      const caseOnly = existing.ino === original.ino && existing.dev === original.dev
+        && source.toLowerCase() === target.toLowerCase()
+        && !(await fs.readdir(path.dirname(source))).includes(name);
+      if (!caseOnly) throw new Error('已存在同名文件。');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
     await this.move(source, target);
-    return { path: path.posix.join(path.posix.dirname(relative), name) };
+    return { path: path.posix.join(path.posix.dirname(normalized), name) };
   }
-  async remove(project, paths) {
+  async remove(project, paths, beforeDelete) {
+    if (this.busy || this.confirming) throw new Error(BUSY);
     const chosen = project.kind === 'ssh' ? remoteSelections(paths) : selections(paths, false);
-    if (!await this.confirmDelete(project, chosen)) return { deleted: [] };
+    this.confirming = true;
+    try {
+      if (!await this.confirmDelete(project, chosen)) return { deleted: [] };
+      if (this.busy) throw new Error(BUSY);
+      if (beforeDelete && !await beforeDelete(chosen)) return { deleted: [] };
+    } finally {
+      this.confirming = false;
+    }
     return this.run(project.id, '正在删除文件…', null, async ({ update, check, request }) => {
       const deleted = [];
       for (const relative of chosen) {
@@ -342,17 +362,16 @@ class FileOperations {
   async paste(project, directory, options) {
     const ssh = typeof project === 'string' || project.kind === 'ssh';
     const projectId = typeof project === 'string' ? project : project.id;
-    if (ssh) remotePath(directory, true);
-    else cleanRelative(directory, true);
+    const normalized = ssh ? remotePath(directory, true) : cleanRelative(directory, true);
     const mode = options === undefined ? 'rename' : conflictMode(options);
     return this.run(projectId, '正在粘贴文件…', 'paste', async job => {
       const sources = await this.clipboard('read');
       job.check();
       if (!Array.isArray(sources) || !sources.length) throw new Error('剪贴板中没有可粘贴的文件。');
-      if (!ssh) return this.pasteLocal(project, directory, sources, job);
+      if (!ssh) return this.pasteLocal(project, normalized, sources, job);
       const copy = this.lastRemoteCopy;
       const direct = copy?.projectId === projectId && copy.stagedPaths.length === sources.length && copy.stagedPaths.every((value, i) => sources[i] === value);
-      const result = await uploadEntries(job, directory, transferPaths(sources, localPath), mode, direct ? copy.paths : null);
+      const result = await uploadEntries(job, normalized, transferPaths(sources, localPath), mode, direct ? copy.paths : null);
       if (result.status === 'conflict') return { ...result, pasted: [] };
       const { uploaded: pasted, skipped, overwritten } = result;
       return options === undefined ? { pasted } : { status: 'done', pasted, skipped, overwritten };

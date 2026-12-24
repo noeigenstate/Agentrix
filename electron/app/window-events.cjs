@@ -112,7 +112,7 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
 }
 
 function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
-  showRendererFailure, onRendererReset, platform = process.platform }) {
+  showRendererFailure, onRendererReset, onPreventUnload, platform = process.platform }) {
   // Native fullscreen can temporarily mark a visible window as occluded.
   // Keep its live terminals and zoom painting; throttle only after hiding it.
   for (const event of ['hide', 'minimize']) window.on(event, () => window.webContents.setBackgroundThrottling(true));
@@ -126,6 +126,7 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
     send('window:fullscreen-changed', fullscreen);
   });
   registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset });
+  window.webContents.on('will-prevent-unload', () => onPreventUnload?.());
   window.on('close', event => {
     if (isQuitting()) return;
     event.preventDefault();

@@ -1,13 +1,13 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { createHmac, randomBytes } = require('node:crypto');
+const { createHmac } = require('node:crypto');
 const { claudePrompt } = require('../../agent-actions.cjs');
 const { AgentCalls } = require('./agent-calls.cjs');
 const { TokenRates } = require('./token-rate.cjs');
 const { DIRECT_USAGE_FRESH_MS } = require('./claude-account-usage.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
-const accountFingerprintKey = randomBytes(32);
+const { claudeAccountKey, configureAccountKey } = require('./account-key.cjs');
 
 // What an agent spends, as its own records tell it, for the activity pane: the service its model is reached through,
 // how full the context window is, the tokens this round and this conversation took and, for Codex, how much of the
@@ -250,7 +250,7 @@ async function readClaudeAccountCache(env = process.env) {
     // is whole (a half-written one never parses, an empty one says nothing) and has a name of its own, so the account
     // that was there is seen to be gone. It stays 'unknown': a CLI that never signed in, or uses an API key, reads the same.
     const whole = state && typeof state === 'object' && !Array.isArray(state) && Object.keys(state).length > 0;
-    const scopeId = account || whole ? createHmac('sha256', accountFingerprintKey)
+    const scopeId = account || whole ? createHmac('sha256', claudeAccountKey())
       .update(JSON.stringify([file, account?.accountUuid, account?.organizationUuid, account?.emailAddress, account?.billingType])).digest('hex') : null;
     return { ...claudeAccountFrom(state), connection: { kind, active: false, source: 'Claude Code cache', observedAt: Date.now(), scopeId } };
   } catch {
@@ -258,5 +258,8 @@ async function readClaudeAccountCache(env = process.env) {
   } finally { await handle?.close(); }
 }
 
-module.exports = { UsageMeter, claudeWindow, claudeProvider, claudeProviderName, codexProvider, codexProviderName, claudeAccount, claudeAccountFrom, claudeAccountFiles, selectClaudeAccount, readClaudeAccountCache,
-  ...require('./usage-observation.cjs') };
+module.exports = {
+  UsageMeter, claudeWindow, claudeProvider, claudeProviderName, codexProvider, codexProviderName, claudeAccount,
+  claudeAccountFrom, claudeAccountFiles, selectClaudeAccount, readClaudeAccountCache, configureAccountKey,
+  ...require('./usage-observation.cjs'),
+};

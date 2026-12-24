@@ -1,5 +1,5 @@
-// Hierarchy and contrast from the UI walk-through: the / and @ lists tell the keys' row from the pointer's, a role's report spaces its points by the
-// conversation's scale with no drawn dots, the member window's task words read at 4.5:1, and Settings keeps its rhythm in a short window.
+// Hierarchy and contrast from the UI walk-through: the / and @ lists tell the keys' row from the pointer's, a role's report spaces its parts and draws its
+// lists as the lead's reply does, the member window's task words read at 4.5:1, and Settings keeps its rhythm in a short window.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
@@ -40,13 +40,13 @@ test('the / and @ lists: the row Enter picks has a 2px bar on its inner edge tha
   }
 });
 
-test('a role’s report draws no list dots, keeps its points 4px apart and a new heading 8px, and a table or code block 12px', () => {
-  assertRule(report, '.room-report-unit ul > li::before', { display: 'none' });
-  assertRule(reading, '.reading-markdown ul > li::before', { content: "''" }, 'the conversation elsewhere keeps its dots');
-  assertRule(report, '.room-report-unit + .room-report-unit', { 'margin-top': 'var(--space-1)' });
-  assertRule(report, '.room-report-unit + .room-report-unit.is-heading', { 'margin-top': 'var(--space-2)' });
-  const boxed = report.declarations.filter(({ selector }) => selector.includes(':is(table, .reading-code)'));
-  assert.deepEqual([...new Set(boxed.map(({ property, value }) => `${property}: ${value}`))], ['margin-top: var(--space-3)']);
+test('a role’s report has the conversation’s list dots; its tags and words stand from its opening as the lead’s do', () => {
+  assertRule(reading, '.reading-markdown ul > li::before', { content: "''" });
+  assert.deepEqual(report.declarations.filter(({ selector }) => /li\b|::before$/.test(selector) && !/decide/.test(selector)), [], 'the report takes no dot away');
+  const lead = readCss('src/features/reading/reply-lead.css');
+  assert.equal(report.rule('.room-report-lead + .reading-proof')['margin-top'], lead.rule('.reading-markdown > .reading-lead.has-facts')['margin-bottom']);
+  assert.equal(report.rule('.room-report-lead + .reading-proof ~ .room-report-points')['margin-top'], lead.rule('.reading-markdown > .reading-proof').margin.split(' ')[2]);
+  assert.equal(report.rule('.room-report-points:not(:first-child)')['margin-top'], lead.rule('.reading-markdown > .reading-lead')['margin-bottom']);
 });
 
 test('the member window’s task words read at 4.5:1 or more in both themes, and a failed state’s dot keeps its colour', () => {

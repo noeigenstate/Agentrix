@@ -173,13 +173,13 @@ test('Codex inherits its own ink, and a running node is a heavier ring with no a
   assert.match(renderToStaticMarkup(React.createElement(CodexLogo)), /fill="currentColor"/);
   // Both official marks use the same box in the reading node: half the 32px avatar disc they stand on.
   assertRule(css, '.reading-node > :is(.agent-brand-codex, .agent-brand-claude)', { width: '16px', height: '16px' });
-  assertRule(css, '.reading-step:is(.is-claude, .is-codex) .reading-node', { background: 'var(--bg-hover)' });
+  assertRule(css, '.reading-step.is-agent .reading-node', { background: 'var(--bg-hover)' }, 'every agent’s disc is filled, whatever its CLI and with none known');
   assertRule(css, '.reading-node > .user-avatar', { width: '100%', height: '100%' });
   assert.deepEqual(css.blocks.filter(({ selector }) => /reading-spark|spark-bloom/.test(selector)), []);
   assert.deepEqual(css.declarations.filter(({ selector, property }) => selector.includes('agent-brand-') && ['animation', 'transform'].includes(property)), []);
   assert.deepEqual(css.atRules.filter(rule => rule.includes('spark-bloom') || rule.startsWith('@keyframes ')), []);
   const node = ':not(.is-user, .is-claude, .is-codex) .reading-node';
-  assertRule(css, `.reading-step${node}`, { 'box-shadow': 'inset 0 0 0 1.5px var(--node-tint)' });
+  assert.equal(css.rule(`.reading-step${node}`), undefined, 'at rest it has no ring');
   assertRule(css, `.reading-step.is-running${node}`, { 'box-shadow': 'inset 0 0 0 2px var(--node-tint)' });
   assertRule(css, `.reading-step.is-failed${node}`, { '--node-tint': 'var(--flow-fail)', 'box-shadow': 'inset 0 0 0 2px var(--node-tint)' });
   assert.equal(css.rule('.reading-node')['box-shadow'], undefined, 'the base node has no ring');

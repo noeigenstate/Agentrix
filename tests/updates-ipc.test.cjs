@@ -226,8 +226,16 @@ test('channel switch, non-ready state transitions and sync quitAndInstall throws
   // Any non-ready state transition clears the latch.
   controller.onStateChange({ status: 'idle' });
   assert.equal(quitting, false);
+  assert.equal(manager.installing, false);
   assert.deepEqual(await install(), { ok: true, value: true });
-  assert.equal(installs, 4);
+  assert.equal(manager.installing, true);
+  controller.cancelInstall();
+  assert.equal(quitting, false);
+  assert.equal(manager.installing, false);
+  updater.emit('error', new Error('unrelated error after cancel'));
+  assert.equal(manager.getState().status, 'ready');
+  assert.deepEqual(await install(), { ok: true, value: true });
+  assert.equal(installs, 5);
   // A channel switch while waiting for confirmation cancels the stale dialog attempt.
   let confirming = true;
   const dialogOpened = Promise.withResolvers();
@@ -242,6 +250,6 @@ test('channel switch, non-ready state transitions and sync quitAndInstall throws
   pendingCtrl.onStateChange({ status: 'idle' });
   resolveDialog({ response: 1 });
   assert.deepEqual(await first, { ok: true, value: false });
-  assert.equal(installs, 4, 'stale confirmation dialog must not install after channel switch');
+  assert.equal(installs, 5, 'stale confirmation dialog must not install after channel switch');
   confirming = false;
 });

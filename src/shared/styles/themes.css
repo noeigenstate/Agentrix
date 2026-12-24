@@ -17,8 +17,8 @@
   --h-tag: 22px; --h-control: 32px; --h-input: 48px; --avatar: 32px; --avatar-gap: 16px;
   /* A soft tag's fill: its tone mixed into nothing at this share. */
   --tag-mix: 14%;
-  /* Motion, the restrained set: a press, a hover or a caret, an item coming in, a dialog; every move is transform or opacity. */
-  --motion-press: 90ms; --motion-fast: 150ms; --motion-enter: 200ms; --motion-dialog: 220ms;
+  /* Motion, the restrained set: a press, a hover's fill (a colour, so on no --motion- token), a caret or a menu, an item coming in, a dialog; every move is transform or opacity. */
+  --press-ms: 90ms; --hover-ms: 120ms; --motion-press: var(--press-ms); --motion-fast: 150ms; --motion-enter: 200ms; --motion-dialog: 220ms;
   --ease-out: cubic-bezier(.2, .8, .2, 1); --ease-out-expo: cubic-bezier(.22, 1, .36, 1);
   color-scheme: dark;
   --bg-app: #181818; --bg-titlebar: var(--bg-app); --bg-sidebar: #232323; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #262626; --bg-input: #2d2d2d;
@@ -39,6 +39,8 @@
   --accent-fill: #5686c4; --accent-text: #8fb4dc;
   /* A raised panel's shadow and edge (in dark the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
   --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #2a2a2a;
+  /* What floats: a menu's or a notice's shadow, a window's, and the dim behind a window. The shadow is drawn by the ring in styles.css. */
+  --shadow-pop: 0 8px 24px rgb(0 0 0 / .45); --shadow-dialog: 0 16px 40px rgb(0 0 0 / .45); --scrim: color-mix(in srgb, var(--bg-app) 72%, transparent);
   /* A reply's diagrams (diagram-look.ts): eight muted hues for boxes and series, each 3:1 or more on every surface; a box is its hue's --diagram-tint
      over the surface under the primary text (4.5:1 or more), a pie slice or bar its --diagram-solid; lines are --diagram-line. */
   --diagram-blue: #6b9bd6; --diagram-green: #56b38e; --diagram-purple: #9d8ff0; --diagram-amber: #d4a253;
@@ -73,6 +75,7 @@
   --agent-codex: #0d8f6a; --agent-agy: #2570e0; --select-bar: #4a4f57; --brand-coral: #cc3f52;
   /* The blue as text is #3f6aa3 (5.6:1 on white); the panel shadow is barely there (4%) and white panels need no edge on the canvas. */
   --accent-text: #3f6aa3; --lift: 0 1px 2px rgb(20 30 50 / .04), 0 4px 12px rgb(20 30 50 / .04); --lift-edge: transparent; --soft: #f5f6f8;
+  --shadow-pop: 0 8px 24px rgb(36 39 45 / .14); --shadow-dialog: 0 16px 40px rgb(36 39 45 / .18);
   /* --bg-aside and --bg-aside-well follow --bg-sidebar and --bg-input outside the workbench, as in the dark theme; --agent-claude stays #d97757 (the brand colour). */
   /* File and folder icon tones (file-icons.css): content colour, 3:1 or more on the sidebar and on a selected row. */
   --fi-slate: #6b7f9e; --fi-blue: #427ed3; --fi-green: #258f59; --fi-yellow: #9e7900;
@@ -109,7 +112,7 @@
 /* The current top tab: the selected grey, not a white card with a shadow on the light canvas. */
 :root[data-theme="light"] .home-nav button[aria-current="page"] { background: var(--bg-selected); box-shadow: none; }
 /* --bg-input is lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
-:root[data-theme="light"] .settings-nav button:hover:not([aria-current]) { background: var(--bg-hover); }
+:root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active) { background: var(--bg-hover); }
 :root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background-color: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
 :root[data-theme="light"] :is(.decision-option, .file-card-name,
@@ -133,8 +136,6 @@
 /* Colours that live outside the tokens, each restated for the light surfaces. */
 /* styles.css: the window's close button hover is red; its glyph must stay white. */
 :root[data-theme="light"] .window-actions .window-close:hover { color: var(--bg-app); }
-/* Select.css: the one soft shadow in the app, lighter on white. */
-:root[data-theme="light"] .select-menu::after { box-shadow: 0 8px 24px rgb(from var(--text-1) r g b / .14); }
 
 /* git.css: file names by Git state (dark: pastel tints of white), the diff bands and the sign column. */
 :root[data-theme="light"] .git-added { color: #116329; }

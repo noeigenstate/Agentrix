@@ -256,3 +256,161 @@ test('Git applies a deleted empty file as a whole without hunks', async t => {
   await readGitRaw(f.dir, 'apply', { patch, reverse: true });
   assert.equal(await fs.readFile(path.join(f.dir, name), 'utf8'), '');
 });
+
+test('ProjectGit serializes concurrent apply calls per project without failing on index.lock', async t => {
+  const f = await fixture(t);
+  const pg = new ProjectGit();
+  const project = { id: 'p', kind: 'local', path: f.dir };
+  const base = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n') + '\n';
+  await f.write('multi.txt', base);
+  for (let i = 0; i < 6; i++) await f.write(`file-${i}.txt`, 'old\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'base');
+  await f.write('multi.txt', base.replace('line 2', 'LINE 2').replace('line 20', 'LINE 20'));
+  for (let i = 0; i < 6; i++) await f.write(`file-${i}.txt`, 'new\n');
+
+  const multiDiff = await pg.read(project, 'diff', { path: 'multi.txt' });
+  assert.equal(multiDiff.hunks.length, 2);
+  const fileDiffs = await Promise.all(Array.from({ length: 6 }, (_, i) => pg.read(project, 'diff', { path: `file-${i}.txt` })));
+
+  // Two concurrent hunks on one file serialize: the first stages, the second sees the updated index and rejects cleanly
+  // (never index.lock), without blocking six separate files queued right after it.
+  const results = await Promise.allSettled([
+    ...multiDiff.hunks.map(hunk => pg.read(project, 'apply', { path: 'multi.txt', patch: hunk.patch, cached: true })),
+    ...fileDiffs.map((diff, i) => pg.read(project, 'apply', { path: `file-${i}.txt`, patch: diff.patch, cached: true })),
+  ]);
+  assert.equal(results[0].status, 'fulfilled');
+  assert.equal(results[1].status, 'rejected');
+  assert.match(results[1].reason.message, /无效的补丁/);
+  assert.ok(results.slice(2).every(item => item.status === 'fulfilled'), 'subsequent separate-file stages all succeed');
+  const staged = (await f.status()).files.filter(entry => entry.index === 'M').map(entry => entry.path).sort();
+  assert.deepEqual(staged, ['file-0.txt', 'file-1.txt', 'file-2.txt', 'file-3.txt', 'file-4.txt', 'file-5.txt', 'multi.txt']);
+});
+
+test('Git diff returns an empty diff instead of an invalid-path error for UU and AA merge conflicts', async t => {
+  const f = await fixture(t);
+  await f.write('uu.txt', 'base\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'base');
+  await f.git('checkout', '-b', 'feature');
+  await f.write('uu.txt', 'feature\n'); await f.write('aa.txt', 'feature\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'feature');
+  await f.git('checkout', 'main');
+  await f.write('uu.txt', 'main\n'); await f.write('aa.txt', 'main\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'main');
+  await assert.rejects(f.git('merge', 'feature'));
+  for (const name of ['uu.txt', 'aa.txt']) {
+    const diff = parseDiff(await readGitRaw(f.dir, 'diff', { path: name }));
+    assert.deepEqual([diff.repository, diff.hunks, diff.patch], [true, [], '']);
+  }
+});
+
+test('ProjectGit runs stage -> unstage -> stage in order and only deduplicates an adjacent tail duplicate', async t => {
+  const f = await fixture(t);
+  await f.write('a.txt', 'line1\n');
+  await f.git('add', 'a.txt'); await f.git('commit', '-m', 'init');
+  await f.write('a.txt', 'line1\nline2\n');
+
+  const pg = new ProjectGit();
+  const project = { id: 'p1', path: f.dir };
+  const { patch } = await pg.read(project, 'diff', { path: 'a.txt' });
+
+  const calls = [
+    pg.read(project, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+    pg.read(project, 'apply', { path: 'a.txt', patch, cached: true, reverse: true }),
+    pg.read(project, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+    pg.read(project, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+  ];
+  const results = await Promise.all(calls);
+  assert.ok(results.every(result => result.applied === true));
+  const entry = (await f.status()).files.find(file => file.path === 'a.txt');
+  assert.equal(entry.index, 'M');
+  assert.equal(entry.worktree, '.');
+  assert.equal(pg.applyQueues.size, 0);
+});
+
+test('ProjectGit SSH apply queue deduplicates only adjacent tail calls, keeps per-project queues, and continues after failure', async () => {
+  const seen = [];
+  let active = 0, maxActive = 0, failNext = false, begun, open;
+  const bothBegun = new Promise(resolve => { begun = resolve; }), opened = new Promise(resolve => { open = resolve; });
+  const pg = new ProjectGit(id => ({
+    request: async (_method, { value }) => {
+      active++; maxActive = Math.max(maxActive, active);
+      seen.push([id, value.path, Boolean(value.reverse)]);
+      if (active === 2) begun();
+      try {
+        await opened;
+        if (failNext) { failNext = false; throw new Error('remote apply failed'); }
+        return { repository: true, prefix: '', output: '' };
+      } finally { active--; }
+    },
+  }));
+  const sshA = { id: 'ssh-a', kind: 'ssh', path: '/srv/repo' };
+  const sshB = { id: 'ssh-a', kind: 'ssh', path: '/srv/repo/' };
+  const patch = 'diff --git a/a.txt b/a.txt\n';
+
+  const burst = [
+    pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+    pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+    pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: true }),
+    pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+    pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: false }),
+  ];
+  const other = pg.read(sshB, 'apply', { path: 'b.txt', patch, cached: true, reverse: false });
+  assert.equal(pg.applyQueues.size, 2);
+  await bothBegun;
+  open();
+  await Promise.all([...burst, other]);
+  assert.equal(maxActive, 2);
+  assert.deepEqual(seen.filter(([id, file]) => id === 'ssh-a' && file === 'a.txt').map(([, , rev]) => rev), [false, true, false]);
+  assert.equal(pg.applyQueues.size, 0);
+
+  failNext = true;
+  const bad = pg.read(sshA, 'apply', { path: 'a.txt', patch, cached: true, reverse: false });
+  const ok = pg.read(sshA, 'apply', { path: 'b.txt', patch, cached: true, reverse: false });
+  const [badResult, okResult] = await Promise.allSettled([bad, ok]);
+  assert.equal(badResult.status, 'rejected');
+  assert.equal(okResult.status, 'fulfilled');
+  assert.equal(pg.applyQueues.size, 0);
+});
+
+test('ProjectGit shares one local apply queue across path spellings, project ids, subfolders and symlinks', async t => {
+  const f = await fixture(t);
+  const rootFiles = Array.from({ length: 6 }, (_, i) => `r${i}.txt`);
+  const subFiles = Array.from({ length: 4 }, (_, i) => `s${i}.txt`);
+  for (const name of rootFiles) await f.write(name, 'v1\n');
+  for (const name of subFiles) await f.write(`sub/${name}`, 'v1\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'init');
+  for (const name of rootFiles) await f.write(name, 'v2\n');
+  for (const name of subFiles) await f.write(`sub/${name}`, 'v2\n');
+
+  const linkDir = path.join(f.root, 'repo-link');
+  await fs.symlink(f.dir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const pg = new ProjectGit();
+  const pRoot = { id: 'p1', path: f.dir };
+  const pAlt = { id: 'p1', path: f.dir.replace(/\\/g, '/') + '/' };
+  const pOther = { id: 'p2', path: f.dir };
+  const pSub = { id: 'p3', path: path.join(f.dir, 'sub') };
+  const pLink = { id: 'p4', path: linkDir };
+
+  const rootDiffs = await Promise.all(rootFiles.map(name => pg.read(pRoot, 'diff', { path: name })));
+  const subDiffs = await Promise.all(subFiles.map(name => pg.read(pSub, 'diff', { path: name })));
+  const badPatch = '--- a/r0.txt\n+++ b/r0.txt\n@@ -1 +1 @@\n-wrong\n+nope\n';
+  const rootProjects = [pRoot, pAlt, pOther, pLink];
+  const calls = [
+    ...rootFiles.slice(0, 3).map((name, i) => pg.read(rootProjects[i % rootProjects.length], 'apply', { path: name, patch: rootDiffs[i].patch, cached: true })),
+    pg.read(pAlt, 'apply', { path: 'r0.txt', patch: badPatch, cached: true }),
+    ...rootFiles.slice(3).map((name, i) => pg.read(rootProjects[(i + 3) % rootProjects.length], 'apply', { path: name, patch: rootDiffs[i + 3].patch, cached: true })),
+    ...subFiles.map((name, i) => pg.read(pSub, 'apply', { path: name, patch: subDiffs[i].patch, cached: true })),
+  ];
+  const queueCount = pg.applyQueues.size;
+  const outcomes = await Promise.allSettled(calls);
+  assert.equal(queueCount, 1);
+  assert.equal(outcomes[3].status, 'rejected');
+  assert.match(outcomes[3].reason.message, /无效的补丁/);
+  const validOutcomes = outcomes.filter((_, i) => i !== 3);
+  assert.ok(validOutcomes.every(item => item.status === 'fulfilled'), `unexpected failures: ${validOutcomes.filter(i => i.status === 'rejected').map(i => i.reason.message).join('; ')}`);
+  assert.equal(pg.applyQueues.size, 0);
+
+  const expected = [...rootFiles, ...subFiles.map(name => `sub/${name}`)].sort();
+  const staged = (await f.status()).files.filter(entry => entry.index === 'M' && entry.worktree === '.').map(entry => entry.path).sort();
+  assert.deepEqual(staged, expected);
+});

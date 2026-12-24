@@ -155,10 +155,9 @@ const view = (runId, steps, patch = {}) => {
 // The reading view's parts a talk message is drawn with: its Markdown as plain text and the @ marks as the reading view draws them (the room's own test
 // draws them with the real parts).
 const feedParts = {
-  Markdown: ({ text, ownerAsk }) => React.createElement('div', { className: 'md', 'data-owner-ask': ownerAsk }, text),
+  Markdown: ({ text, ownerAsk, to }) => React.createElement('div', { className: 'md', 'data-owner-ask': ownerAsk }, to ? `@${to}` : null, text),
+  CheckTags: ({ passed, failed, onOpen }) => passed + failed > 0 ? React.createElement('div', { className: 'tags', onOpen }, `${passed}/${failed}`) : null,
   replyFiles, FileCards: props => React.createElement('div', { className: 'file-cards', ...props }),
-  RoomTo: ({ names }) => React.createElement('span', { className: 'reading-room-to' },
-    names.map(name => React.createElement('span', { key: name, className: 'reading-room-mark' }, `@${name}`))),
 };
 
 // What a click on a path in the report does is the reading view's own, compiled with the window.
@@ -311,10 +310,13 @@ test('a run that ends while the window is open puts its report or reason on top 
 // The owner saw a report's tables as lines of bars: its words are laid out by the conversation's Markdown, as written, and its controls work here too.
 test('the final report is laid out by the conversation’s Markdown, its words unchanged, its code and links usable and its stops in the Tab order', async t => {
   const report = '两项里一项没过。\n\n| 检查 | 结果 |\n| --- | --- |\n| 登录页 | ++通过++ |\n\n- 第一条\n- 第二条\n\n```js\nrun();\n```';
-  const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW }) }, win = await open(t, { items: [], runs, runId: 'done' });
-  const [words] = win.ui.byClass('member-window-report-text'), [laid] = win.ui.byClass('md');
+  const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW, result: { edited: 1, checks: { passed: 2, failed: 1 } } }) }, win = await open(t, { items: [], runs, runId: 'done' });
+  const [words] = win.ui.byClass('member-window-report-text'), [body] = win.ui.byClass('room-report-body');
   assert.ok(classes(words).includes('conversation-feed') && words.props['data-agent'] === 'claude', 'a feed of its own: the type and list marks of a reply');
-  assert.deepEqual([words.children.length, words.children[0] === laid, win.ui.text(laid)], [1, true, report]);
+  const rest = report.slice(report.indexOf('|'));
+  assert.deepEqual([words.children.length, words.children[0] === body, body.children.map(node => [node.props.className, win.ui.text(node)])],
+    [1, true, [['room-report-lead', '两项里一项没过。'], ['tags', '2/1'], ['room-report-points', rest]]], 'laid out as the room’s report is');
+  assert.equal(win.ui.byClass('tags')[0].props.onOpen, undefined, 'its tags open nothing: the window is open');
 
   const calls = [], answers = [{ ok: false, error: '剪贴板正忙。' }, { ok: true }];
   Object.assign(globalThis.window.agentrix, { copy: text => { calls.push(['copy', text]); return Promise.resolve(answers.shift()); },
@@ -347,8 +349,8 @@ test('the final report drops the lead’s @ it opens with, marks a paragraph cal
   const report = '@总指挥：改好了，见 `shots/a.png`。\n\n@主人 要发布吗？';
   const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW }),
     other: view('other', [step('report', 'report')], { state: 'done', report: '@总指挥部 已通知。', endedAt: NOW }) };
-  const win = await open(t, { items: [], runs, runId: 'done' }), [laid] = win.ui.byClass('md'), [cards] = win.ui.byClass('file-cards');
-  assert.deepEqual([win.ui.text(laid), laid.props['data-owner-ask']], [report.replace('@总指挥：', ''), true]);
+  const win = await open(t, { items: [], runs, runId: 'done' }), [laid] = win.ui.byClass('room-report-body'), [cards] = win.ui.byClass('file-cards');
+  assert.deepEqual([win.ui.text(laid), win.ui.byClass('md').map(node => node.props['data-owner-ask'])], ['改好了，见 `shots/a.png`。@主人 要发布吗？', [true, true]]);
   assert.deepEqual([cards.props.files, cards.props.projectId, cards.props.compact, cards.props.quiet], [['shots/a.png'], 'p', true, true]);
   cards.props.onError('无法预览此文件。'); await win.redraw();
   assert.equal(win.ui.text(win.ui.byClass('member-window-error')), '无法预览此文件。', 'a card that cannot open says why');
@@ -644,7 +646,7 @@ test('the window clips nothing to its round corners: its words lie on a plain sh
   assertRule(css, '.member-window-log', { 'border-bottom-right-radius': '15px' });
   assertRule(css, '.member-window-log:focus-visible', { 'outline-offset': '-2px' }, 'its focus ring stays inside the window, which would not cut it off');
   assertRule(css, '.member-window-top', { background: 'var(--bg-card)' });
-  assertRule(css, '.member-window-overlay', { background: 'color-mix(in srgb, var(--bg-app) 64%, transparent)' }, 'what lies behind still shows, dimmed');
+  assertRule(css, '.member-window-overlay', { background: 'var(--scrim)' }, 'what lies behind still shows, dimmed');
 });
 
 // The owner saw a running task's card carry "已等 15 秒仍未确认" that belonged to another run of the same member, still starting.
@@ -778,6 +780,7 @@ test('a member whose run waits for the owner is amber with 等你确认 on its c
   const head = win.ui.byClass('member-window-head')[0];
   assert.deepEqual(win.ui.all(head).filter(node => classes(node).includes('member-window-dot')).map(node => classes(node)[1]), ['is-waiting']);
   assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '等你确认');
+  assert.deepEqual(win.ui.byClass('member-window-badge').map(node => [classes(node).includes('soft-tag'), win.ui.text(node)]), [[true, '等你确认']], 'the tag its card has');
   assert.deepEqual(classes(win.ui.byClass('member-window-tag')[0]).slice(1), ['is-waiting']);
   // The run's own record can say it first: a live row it reads as waiting is no longer drawn as running.
   assert.equal(win.windowRules.taskState({ terminalId: 't1', call: call([]), item: items[1] }, view('r', [], { state: 'waiting' })), 'waiting');
@@ -831,12 +834,11 @@ test('drawn: tables and code in the final report and in the room’s report card
   const table = '<table><thead><tr><th>检查</th></tr></thead><tbody><tr><td>登录页</td></tr></tbody></table>';
   const code = '<div class="reading-code"><div class="reading-code-bar"><span>js</span></div><pre><code>run();</code></pre></div>';
   const blocks = ['<p>先说结论。</p>', table, table, '<p>其余没有变化。</p>', code, code, '<ul><li>一条</li></ul>', table], laid = html => `<div class="reading-markdown">${html}</div>`;
-  const units = blocks.slice(1).map(block => `<div class="room-report-unit is-text">${laid(block)}</div>`).join('');
-  const page = await drawnPage(t, `<div class="focus-mode"><div class="reading-view"><div class="reading-scroll"><div id="reply">${laid(blocks.join(''))}</div>
-    <div id="card" class="room-report"><div class="room-report-body"><div class="room-report-lead"><div class="room-report-unit is-text">${laid(blocks[0])}</div></div>
-    <div class="room-report-points">${units}</div></div></div></div></div></div>
+  const parts = `<div class="room-report-body"><div class="room-report-lead">${laid(blocks[0])}</div><div class="room-report-points">${laid(blocks.slice(1).join(''))}</div></div>`;
+  const page = await drawnPage(t, `<div class="focus-mode"><div class="reading-view"><div class="reading-scroll"><div id="reply" class="reading-assistant">${laid(blocks.join(''))}</div>
+    <div id="card" class="room-report">${parts}</div></div></div></div>
     <div class="member-window" style="position:absolute;top:0"><section class="member-window-report"><h3>最终汇报</h3>
-    <div id="report" class="member-window-report-text conversation-feed" data-agent="claude">${laid(blocks.join(''))}</div></section></div>`,
+    <div id="report" class="member-window-report-text conversation-feed" data-agent="claude">${parts}</div></section></div>`,
   ['features/reading/reading.css', 'features/reading/reading-flow.css', 'features/agents/member-window.css', 'features/room/room-report.css']);
   const drawn = await page.evaluate(() => Object.fromEntries(['reply', 'report', 'card'].map(id => {
     const nodes = [...document.querySelectorAll(`#${id} .reading-markdown > *`)], boxes = nodes.map(node => node.getBoundingClientRect());
@@ -845,8 +847,7 @@ test('drawn: tables and code in the final report and in the room’s report card
       code: document.querySelector(`#${id} .reading-code`).getBoundingClientRect().height }];
   })));
   assert.deepEqual(drawn.reply.gaps, [12, 12, 12, 12, 12, 12, 12]);
-  assert.deepEqual(drawn.report, drawn.reply, 'the final report is drawn as the reply is');
-  assert.deepEqual([drawn.card.gaps, drawn.card.code], [drawn.reply.gaps, drawn.reply.code], 'the card keeps the same gaps');
+  for (const id of ['report', 'card']) assert.deepEqual([drawn[id].gaps, drawn[id].code], [drawn.reply.gaps, drawn.reply.code], `${id}: drawn as the reply is`);
 });
 
 test('drawn: at any width 经过 stays one line with the step in progress whole, the steps before it going from the front', browserTest, async t => {

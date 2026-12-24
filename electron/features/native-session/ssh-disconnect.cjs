@@ -24,16 +24,23 @@ function observeEvent(tracker, event) {
   if (!event) return;
   if (event.connectionEpoch) tracker.epoch = event.connectionEpoch;
   if (Number.isSafeInteger(event.sequence)) tracker.seq = Math.max(tracker.seq, event.sequence);
-  if (event.providerSessionId) tracker.providerId = event.providerSessionId;
+  if ('providerSessionId' in event) tracker.providerId = event.providerSessionId ?? null;
   if (event.type === 'turn.started') tracker.turnId = event.turnId ?? tracker.turnId;
   else if (event.type === 'turn.completed') tracker.turnId = null;
   else if (event.type === 'session.state') tracker.state = event.payload?.state ?? tracker.state;
+  else if (event.type === 'request.opened' && event.payload?.requestId) tracker.openRequests.add(event.payload.requestId);
+  else if (event.type === 'request.resolved' && event.payload?.requestId) tracker.openRequests.delete(event.payload.requestId);
+  else if (event.type === 'input.receipt' && event.payload?.clientMessageId) {
+    if (['queued', 'delivered'].includes(event.payload.status)) tracker.pendingInputs.add(event.payload.clientMessageId);
+    else tracker.pendingInputs.delete(event.payload.clientMessageId);
+  }
 }
 
 function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
   if (spec?.kind !== 'ssh' || spec?.owner === 'dispatch') return createInner(spec, emit);
   const randomUUID = deps.randomUUID || defaultRandomUUID, now = deps.now || Date.now;
-  const tracker = { epoch: null, seq: 0, providerId: spec.providerSessionId || null, turnId: null, state: 'starting' };
+  const tracker = { epoch: null, seq: 0, providerId: spec.providerSessionId || null, turnId: null, state: 'starting',
+    openRequests: new Set(), pendingInputs: new Set() };
   const syntheticEvents = [];
   let channel = null, detachExit = null, started = false, closing = false, disconnected = false, disconnectReason = null;
 
@@ -48,6 +55,10 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
     disconnected = true;
     detachExit?.(); detachExit = null;
     disconnectReason = channel?.error || DEFAULT_DISCONNECT_REASON;
+    for (const requestId of tracker.openRequests) publishSynthetic('request.resolved', { requestId, resolution: 'cancelled', reason: null }, tracker.turnId);
+    tracker.openRequests.clear();
+    for (const clientMessageId of tracker.pendingInputs) publishSynthetic('input.receipt', { clientMessageId, status: 'unknown' }, tracker.turnId);
+    tracker.pendingInputs.clear();
     if (tracker.turnId) {
       const turnId = tracker.turnId;
       tracker.turnId = null;
@@ -65,15 +76,20 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
   };
   if (emit.captureReply) interceptEmit.captureReply = emit.captureReply;
 
-  const innerSpec = {
-    ...spec,
-    onRemoteChannel(remote) {
-      detachExit?.(); channel = remote;
-      const listener = remote?.onExit?.(() => handleChannelExit());
-      detachExit = () => listener?.dispose?.();
-      if (started && remote?.closed) handleChannelExit();
-    },
+  const onRemoteChannel = remote => {
+    detachExit?.(); channel = remote;
+    const listener = remote?.onExit?.(() => handleChannelExit());
+    detachExit = () => listener?.dispose?.();
+    if (started && remote?.closed) handleChannelExit();
   };
+  let innerSpec = spec;
+  if (Object.isExtensible(spec)) {
+    const prev = spec.onRemoteChannel;
+    Object.defineProperty(spec, 'onRemoteChannel', {
+      value: remote => { prev?.(remote); onRemoteChannel(remote); },
+      configurable: true, writable: true,
+    });
+  } else innerSpec = { ...spec, onRemoteChannel };
   const inner = createInner(innerSpec, interceptEmit);
   const wrapOpen = open => async (...args) => {
     const result = await open(...args);

@@ -4,6 +4,7 @@ import type { Project, ProjectImageCandidate, ProjectImageMode } from '../../sha
 import { t } from '../../shared/i18n';
 import { AVATAR_MAX_BYTES, AVATAR_TYPES, avatarFromFile } from '../settings/avatar-image';
 import { showModalHeld } from '../../shared/held-turns.ts';
+import { backdropClicked, backdropDown, backdropUp } from './backdrop-close.ts';
 import './project-image.css';
 
 const SVG_MAX_BYTES = 100 * 1024;
@@ -16,6 +17,7 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
   const scanRequest = useRef(0);
   const savingNow = useRef(false);
   const dirty = useRef(false);
+  const press = useRef(false);
   const titleId = useId(), noteId = useId(), candidatesId = useId();
   const projectMode = project.imageMode || (project.image ? 'custom' : 'auto');
   const [image, setImage] = useState(project.image || '');
@@ -95,9 +97,10 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
   return <dialog ref={dialog} className="settings-dialog project-image-dialog" aria-labelledby={titleId} aria-describedby={noteId}
     onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!saving) close(); }}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
-    onClick={event => { if (event.target === event.currentTarget && !saving) close(); }}>
+    onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={event => { if (backdropClicked(press, event) && !saving) close(); }}>
     <form className="dialog-content" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <div className="dialog-heading"><h2 id={titleId}>{t('项目图片')}</h2><button type="button" className="icon-button" disabled={saving} aria-label={t('关闭项目图片')} onClick={close}><X size={18} /></button></div>
+      <div className="dialog-heading"><h2 id={titleId}>{t('项目图片')}</h2>
+        <button type="button" className="icon-button" disabled={saving} aria-label={t('关闭项目图片')} onClick={close}><X size={16} /></button></div>
       <p className="project-image-name">{project.name}</p>
       <div className="project-image-preview" aria-label={t('项目图片预览')} data-audit-ignore>
         {image ? <img src={image} alt={t('项目图片预览')} draggable={false} data-audit-ignore /> : <span className="project-image-number">{String(index + 1).padStart(2, '0')}</span>}
@@ -124,7 +127,8 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
         </div> : !scanning && !scanError && <p className="project-image-candidates-status">{t('没有找到合适的图片，可以自行选择。')}</p>}
       </section>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-footer"><button type="button" className="text-button" disabled={saving} onClick={close}>{t('取消')}</button><button type="submit" className="button primary" disabled={saving || processing || !dirty.current || !changed}>{saving ? t('正在保存…') : t('保存')}</button></div>
+      <div className="dialog-footer"><button type="button" className="button" disabled={saving} onClick={close}>{t('取消')}</button>
+        <button type="submit" className="button primary" disabled={saving || processing || !dirty.current || !changed}>{saving ? t('正在保存…') : t('保存')}</button></div>
     </form>
   </dialog>;
 }

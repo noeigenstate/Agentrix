@@ -73,8 +73,9 @@ test('a working state with nobody found at work stays 正在处理: the card nev
   const stale = read(working([terminal('t1', { lead: 'idle', items: [item('gone', { state: 'done' })] })]));
   assert.equal(stale.text, '正在处理');
   assert.match(stale.badge.props.className, /is-working/);
-  const rest = read({ ...working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发' })] })]), codexActivity: 'complete' });
-  assert.equal(rest.text, '本轮已完成', 'a project that is not working ignores the roles: completion keeps its own words');
+  const finished = extra => read({ ...working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发', ...extra })] })]), codexActivity: 'complete' });
+  assert.equal(finished({}).text, '本轮已完成', 'a call that is no member (it has no seat) leaves a finished round its own words');
+  assert.equal(finished({ seat: 'developer' }).text, '开发处理中', 'a member still at work is told even when the round is finished');
 });
 
 test('project images opened from the card menu leave the focus on the menu button, which gets it back on closing', t => {

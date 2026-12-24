@@ -38,20 +38,20 @@ test('the Codex permission menu gives every option a description of at most two 
   assert.equal(typeof en['不询问，不使用沙箱：Codex 可以直接运行任何命令、修改任何文件。请用在你信任的项目上。'], 'string');
 });
 
-test('every small button is 14px/600 at 28px high, and the standard button stays 32', () => {
-  assertRule(styles, '.button', { height: 'var(--h-control)', 'font-size': '14px', 'font-weight': '600' });
+test('every small button is 13px at 28px high, and the standard button stays 32', () => {
+  assertRule(styles, '.button', { height: 'var(--h-control)', 'font-size': 'var(--fs-ui)', 'font-weight': 'var(--fw-regular)' });
   for (const selector of ['.button.small', '.titlebar-tools .button']) {
     const own = styles.rule(selector);
     assert.equal(own.height, '28px', `${selector} is 28 high`);
-    assert.equal(own['font-size'], undefined, `${selector} keeps the button's 14px`);
+    assert.equal(own['font-size'], undefined, `${selector} keeps the button's 13px`);
   }
-  // No stylesheet outside the reading view sets another size on a .button.
+  // No stylesheet outside the reading view sets another size on a .button, but the guide's two 40px ones.
   const found = [];
   for (const dir of ['src/features', 'src/shared']) for (const file of fs.readdirSync(path.join(__dirname, '..', dir), { recursive: true })) {
     if (!file.endsWith('.css') || /(^|[\\/])reading[^\\/]*\.css$/.test(file)) continue;
     for (const { selectors, property, value } of readCss(path.join(dir, file)).declarations) {
-      if (property !== 'font-size' || !/^\d+px$/.test(value) || value === '14px') continue;
-      for (const selector of selectors) if (/\.button\b/.test(selector) && !/small|\.keybar/.test(selector)) found.push(`${file}: ${selector} ${value}`);
+      if (property !== 'font-size' || !/^\d+px$/.test(value) || value === '13px') continue;
+      for (const selector of selectors) if (/\.button\b/.test(selector) && !/small|\.keybar|\.guide-footer/.test(selector)) found.push(`${file}: ${selector} ${value}`);
     }
   }
   assert.deepEqual(found, []);

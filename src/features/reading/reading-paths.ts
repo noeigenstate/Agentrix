@@ -72,6 +72,21 @@ export function markReadingPaths(root: HTMLElement, short = false) {
   }
 }
 
+// A relative path in the words is told by its look alone (Node.js, package.json, 读/写), and only the project knows whether there is such a file: it is asked as
+// the pointer comes to the words, which are no path while it holds none (data-missing-path) and are asked about each time, as the file may be made later. One
+// with a root may be revealed outside the project, which this question refuses, so it stays as it is.
+const ROOTED = /^(?:[\\/~]|\.\.(?:[\\/]|$)|[a-z]:[\\/]|file:)/i;
+export async function checkPath(target: Element, projectId: string) {
+  const words = target.closest<HTMLElement>(':is(span[data-reading-path], span[data-missing-path]):not(.is-file)');
+  const path = words?.dataset.readingPath ?? words?.dataset.missingPath;
+  if (!words || !path || ROOTED.test(path)) return;
+  const found = await window.agentrix.linkPath(projectId, path.replace(/\\/g, '/')).catch(() => null), marked = words.dataset.readingPath === path;
+  if (!found || found.ok === marked || !marked && words.dataset.missingPath !== path) return;
+  const tip = pathTooltip(path);
+  if (found.ok) { words.dataset.readingPath = path; delete words.dataset.missingPath; words.title = words.title ? `${words.title}\n${tip}` : tip; }
+  else { words.dataset.missingPath = path; delete words.dataset.readingPath; words.title = words.title.slice(0, -tip.length).trimEnd(); }
+}
+
 type PathClick = Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'target' | 'preventDefault' | 'stopPropagation'>;
 // Capture only modifier clicks, before a card or Markdown link performs its ordinary preview action. A picture opens in
 // the picture popup, read where the project is (an SSH project's over its connection).

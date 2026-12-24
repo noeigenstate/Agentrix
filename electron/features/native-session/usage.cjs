@@ -66,6 +66,86 @@ function expireQuotaWindows(limits, now) {
   return { ...limits, limitsById };
 }
 
+const measuredWindow = window => Number.isFinite(window?.usedPercent);
+const hasMeasuredWindows = limits => Object.values(limits?.limitsById || {})
+  .some(bucket => measuredWindow(bucket?.primary) || measuredWindow(bucket?.secondary));
+
+function windowsIn(limits, groupId, grouped) {
+  const buckets = limits?.limitsById || {};
+  const list = grouped ? (buckets[groupId] ? [buckets[groupId]] : []) : Object.values(buckets);
+  return list.flatMap(bucket => [bucket?.primary, bucket?.secondary]).filter(Boolean);
+}
+
+// Fill unmeasured windows (e.g. a session rate_limit_event with resetsAt but usedPercent: null) from the newest
+// matching reading of the same account and billing route when window length and reset time still match and have
+// not expired, retaining the original reading time when no fresh percentage was reported.
+function fillUnmeasuredWindows(limits, sources, { now = Date.now(), grouped = false, staleAfterMs = 120000, accountScopeId = null } = {}) {
+  if (!limits?.limitsById || typeof limits.limitsById !== 'object') return limits;
+  const groups = Object.entries(limits.limitsById);
+  if (!groups.length) return limits;
+  const hadMeasured = hasMeasuredWindows(limits);
+  const needsFill = groups.some(([, bucket]) => ['primary', 'secondary'].some(slot => {
+    const item = bucket?.[slot];
+    return item && !measuredWindow(item) && Number.isFinite(item.windowDurationMins) && item.windowDurationMins > 0
+      && Number.isFinite(item.resetsAtMs) && item.resetsAtMs > now;
+  }));
+  if (!needsFill && hadMeasured) return limits;
+  const targetScope = limits.accountScopeId || accountScopeId || null;
+  const eligible = (sources || []).filter(source => source && source !== limits && source.billingRoute === limits.billingRoute
+    && (source.accountScopeId ? targetScope === source.accountScopeId : !targetScope)
+    && hasMeasuredWindows(source))
+    .sort((a, b) => (b.observedAtMs ?? -Infinity) - (a.observedAtMs ?? -Infinity));
+  if (!eligible.length) return limits;
+  const limitsById = structuredClone(limits.limitsById), seenDurations = new Set();
+  let matchedSource = null, changed = false;
+  for (const [groupId, bucket] of Object.entries(limitsById)) {
+    for (const slot of ['primary', 'secondary']) {
+      const item = bucket?.[slot];
+      if (!item) continue;
+      if (Number.isFinite(item.windowDurationMins)) seenDurations.add(item.windowDurationMins);
+      if (measuredWindow(item) || !Number.isFinite(item.windowDurationMins) || item.windowDurationMins <= 0
+        || !Number.isFinite(item.resetsAtMs) || item.resetsAtMs <= now) continue;
+      for (const source of eligible) {
+        const hit = windowsIn(source, groupId, grouped).find(candidate => measuredWindow(candidate)
+          && candidate.windowDurationMins === item.windowDurationMins && candidate.resetsAtMs === item.resetsAtMs);
+        if (!hit) continue;
+        bucket[slot] = { ...item, usedPercent: hit.usedPercent };
+        matchedSource ||= source;
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!hadMeasured && !grouped) {
+    const donor = matchedSource || eligible[0];
+    for (const candidate of windowsIn(donor, null, false)) {
+      if (!measuredWindow(candidate) || !Number.isFinite(candidate.windowDurationMins)
+        || seenDurations.has(candidate.windowDurationMins)
+        || (Number.isFinite(candidate.resetsAtMs) && candidate.resetsAtMs <= now)) continue;
+      const key = candidate.windowDurationMins === 10080 ? 'seven_day'
+        : candidate.windowDurationMins === 300 ? 'five_hour' : `window_${candidate.windowDurationMins}`;
+      if (!limitsById[key]) {
+        limitsById[key] = { primary: { ...candidate } };
+        seenDurations.add(candidate.windowDurationMins);
+        matchedSource ||= donor;
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return limits;
+  const next = { ...limits, limitsById };
+  if (!hadMeasured && matchedSource) {
+    if (Number.isFinite(matchedSource.observedAtMs)) next.observedAtMs = matchedSource.observedAtMs;
+    if (next.state === 'ready' && (matchedSource.state === 'stale'
+      || Number.isFinite(staleAfterMs) && Number.isFinite(next.observedAtMs) && now - next.observedAtMs > staleAfterMs)) {
+      next.state = 'stale';
+    }
+    if (!next.accountScopeId && matchedSource.accountScopeId) next.accountScopeId = matchedSource.accountScopeId;
+    if (matchedSource.scopeId) next.scopeId = matchedSource.scopeId;
+  }
+  return next;
+}
+
 // What an SSH project's panel shows for a CLI whose quota cannot be read there, with the sentence that says why.
 function unavailableLimits(scopeId, reason) {
   return { scopeId, state: 'unavailable', source: 'ssh', limitsById: {}, billingRoute: 'unknown', observedAtMs: null, resetCredits: null,
@@ -89,4 +169,4 @@ function channelReading(cache, remote, interval, read, now = Date.now) {
   return entry.pending;
 }
 
-module.exports = { nextPath, subscriptionLimits, expireQuotaWindows, unavailableLimits, channelReading };
+module.exports = { nextPath, subscriptionLimits, expireQuotaWindows, fillUnmeasuredWindows, hasMeasuredWindows, unavailableLimits, channelReading };

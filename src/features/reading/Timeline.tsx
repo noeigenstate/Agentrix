@@ -1,15 +1,23 @@
 import { useContext, type ReactNode } from 'react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { ClaudeLogo, speakerIconOf } from '../agents/AgentBrandIcon.ts';
-import { InsertEnter } from './insert-enter.ts';
+import { InsertEnter, InsertLatest } from './insert-enter.ts';
 
 // Main rail nodes belong to user and agent turns. An agent's messages and tools live inside its body.
 // Named heads always show their time; child items show it when the minute changes.
-export const stepTime = (at: number | null | undefined) => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+// Every step asks for its time each time it is drawn, and wording one is slow: each minute of the day is worded once. The clock read here follows the time zone.
+const worded = new Map<string, string>();
+export function stepTime(at: number | null | undefined) {
+  if (!at) return '';
+  const date = new Date(at), key = `${navigator.language} ${date.getHours()}:${date.getMinutes()}`;
+  let time = worded.get(key);
+  if (time === undefined) worded.set(key, time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }));
+  return time;
+}
 
-export function TimelineStep({ at, kind, mark, who, detail, status, aside, showTime = true, state, agent, latest = true, look, enter, children }: {
+export function TimelineStep({ at, kind, mark, who, detail, status, aside, showTime = true, state, agent, latest: given, look, enter, children }: {
   at: number | null | undefined; kind: 'user' | 'agent'; mark: ReactNode;
-  // look: what the step's body is drawn as, when it is not a plain message (a role's report: a light card).
+  // look: what the step holds, when it is no plain message (a role's report).
   look?: 'report';
   // detail: the speaker's model beside its role, quieter and the first to give way on a narrow card (its full words on hover).
   // status: the latest round's state, in place of the time (it says its own).
@@ -17,12 +25,12 @@ export function TimelineStep({ at, kind, mark, who, detail, status, aside, showT
   who?: string; detail?: string | null; status?: ReactNode; aside?: ReactNode; showTime?: boolean;
   // A node whose steps still run turns; one that failed is marked. agent: whose answer it is, which tints its node.
   state?: 'running' | 'failed' | null; agent?: AgentProvider | null;
-  // The newest round's step; earlier rounds' steps speak more quietly.
+  // The newest round's step; earlier rounds' steps speak more quietly. Left out, the insert's around it, and one still at work is always of now.
   latest?: boolean; children: ReactNode;
   // enter: the motion the step arrives with (live-arrival.ts); left out, the insert's around it, if any.
   enter?: 'user' | 'reply';
 }) {
-  const inserted = useContext(InsertEnter), entering = enter ?? inserted;
+  const inserted = useContext(InsertEnter), entering = enter ?? inserted, newest = useContext(InsertLatest), latest = given ?? (newest || state === 'running');
   const time = who || showTime ? stepTime(at) : '';
   const stamp = status ?? (time ? <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time> : null);
   return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}${look ? ` is-${look}` : ''}`} data-enter={entering}>

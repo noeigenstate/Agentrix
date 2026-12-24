@@ -260,11 +260,10 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   assert.deepEqual([css.rule('.native-panel', low), css.rule('.native-panel-head', low), css.rule('.native-panel-body', low)],
     [{ 'max-height': 'max(calc(100% - 132px), min(calc(100% - 24px), 228px))', 'overflow-y': 'auto' }, { position: 'sticky', top: '0', 'z-index': '1' }, { flex: 'none', overflow: 'visible' }]);
   for (const selector of ['.native-panel-cmd', '.native-panel-chip', '.native-toast', '.native-panel-meter']) assertRule(css, selector, { 'border-radius': '999px' });
-  for (const selector of ['.native-panel-alert', '.native-panel-suggest button']) assertRule(css, selector, { 'border-radius': '8px' });
+  assertRule(css, '.native-panel-alert', { 'border-radius': '8px' }); assertRule(css, '.native-panel-suggest button', { 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
   assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise .16s ease-out'));
-  assertRule(css, '.native-panel-scrim', { background: 'color-mix(in srgb, var(--bg-app) 70%, transparent)' }, 'the page colour at the strength the reading view’s own overlay uses');
-  assertRule(css, ':root[data-theme="light"] .native-panel-scrim', { background: 'color-mix(in srgb, var(--bg-app) 35%, transparent)' }, 'and very light in the light theme');
+  assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has, in both themes');
   assertRule(css, '.native-panel-quota.is-out .native-panel-meter > i', { background: 'var(--danger)' });
   assertRule(css, '.native-panel-meter > i', { background: 'var(--usage)' });
 });

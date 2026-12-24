@@ -43,6 +43,7 @@ class UpdateManager {
     this.pending = Promise.resolve();
     this.revision = 0;
     this.active = null;
+    this.installing = false;
     this.disposed = false;
     if (!updater) return;
     // Start background downloads only after accepting the check for the current channel. An old check can outlive a switch.
@@ -164,7 +165,8 @@ class UpdateManager {
       throw error;
     }
   }
-  dispose() { this.disposed = true; this.active?.cancellationToken?.cancel(); clearTimeout(this.initialTimer); clearInterval(this.interval); }
+  cancelInstall() { this.installing = false; }
+  dispose() { this.disposed = true; this.installing = false; this.active?.cancellationToken?.cancel(); clearTimeout(this.initialTimer); clearInterval(this.interval); }
 }
 
 module.exports = { BETA_AGREEMENT_VERSION, assertUpdateChannel, UpdateManager, isInstalledBuild, distributionOf };

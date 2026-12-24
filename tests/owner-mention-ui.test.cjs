@@ -260,7 +260,9 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   assert.equal(renderToStaticMarkup(React.createElement(OwnerDecisionLine, { projectId: 'p', decision: null })), '', 'reopened history: no waiting state');
   const tree = OwnerDecisionLine({ projectId: 'p', decision: waiting });
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /^<div class="reading-status is-waiting reading-decision" role="status"><button type="button"[^>]*>需要你决定<\/button><\/div>$/);
+  assert.match(html, /^<div class="reading-status is-waiting reading-decision" role="status"><button type="button"[^>]*>需要你决定<\/button><span>选哪个？<\/span><\/div>$/, 'it says what is asked');
+  const wordless = renderToStaticMarkup(OwnerDecisionLine({ projectId: 'p', decision: { ...waiting, excerpt: '@主人' } }));
+  assert.match(wordless, />需要你决定<\/button><\/div>$/, 'a call without words adds none');
   elements(tree).find(node => node.type === 'button').props.onClick();
   assert.deepEqual(calls, [['p', waiting]]);
   // A native session's pane is given its terminal's wait (the reading view's is tests/reading-ui.test.cjs's).

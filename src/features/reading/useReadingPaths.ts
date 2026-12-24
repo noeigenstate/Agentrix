@@ -1,6 +1,6 @@
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { isMac } from '../../shared/platform';
-import { revealPathClick } from './reading-paths';
+import { checkPath, revealPathClick } from './reading-paths';
 
 export function useReadingPaths(projectId: string, onError: (message: string) => void, container?: RefObject<HTMLDivElement | null>) {
   const ownRef = useRef<HTMLDivElement>(null), ref = container ?? ownRef;
@@ -16,6 +16,7 @@ export function useReadingPaths(projectId: string, onError: (message: string) =>
     ref,
     onMouseDownCapture: (event: ReactMouseEvent<HTMLDivElement>) => { down.current = { x: event.clientX, y: event.clientY }; },
     onMouseMoveCapture: (event: ReactMouseEvent<HTMLDivElement>) => event.currentTarget.toggleAttribute('data-reveal-modifier', held(event)),
+    onMouseOverCapture: (event: ReactMouseEvent<HTMLDivElement>) => void checkPath(event.target as Element, projectId),
     onClickCapture: (event: ReactMouseEvent<HTMLDivElement>) => {
       const start = down.current; down.current = null;
       if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;

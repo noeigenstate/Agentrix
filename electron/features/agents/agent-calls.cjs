@@ -852,12 +852,14 @@ class AgentCalls {
   }
   // The pane's end for a role whose helper is gone without sending one, read from the receipt the same way on both sides.
   async endLostDispatch(id, call, unconfirmed, end = null) {
+    const hasEnd = !!(end?.agent || end?.reason === 'restart-interrupted');
     const event = {
       type: 'dispatch-end', id, reason: unconfirmed ? 'unconfirmed' : 'killed',
       detail: unconfirmed ? '没有在限定时间内确认启动，已被结束。' : call.starting === true ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
       exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
       endedAt: this.now(), outputTokens: null, activeMs: null,
-      ...(end?.agent && { reason: end.reason, exitCode: end.exitCode ?? null, stoppedBy: end.stoppedBy, detail: end.detail, endedAt: end.endedAt }),
+      ...(hasEnd && { reason: end.reason, exitCode: end.exitCode ?? null, stoppedBy: end.stoppedBy, detail: end.detail, endedAt: end.endedAt,
+        ...(end.needsDecision === true && { needsDecision: true }) }),
     };
     if (this.dispatchLost) await this.dispatchLost(event);
     else this.dispatch(event);
@@ -874,9 +876,10 @@ class AgentCalls {
     if (this.now() - call.missingSince < REMOTE_DISPATCH_GONE) return;
     // No stuck check runs over SSH: a helper gone without settling its receipt has crashed.
     const unconfirmed = !receipt?.ended && receipt?.settled === true && !!receipt.startFailed;
-    const ended = receipt?.ended;
+    const ended = receipt?.ended, hasEnded = !!(ended?.agent || ended?.reason === 'restart-interrupted');
     await this.endLostDispatch(id, call, unconfirmed,
-      ended?.agent ? { ...ended, endedAt: Number.isFinite(receipt.endedAt) ? receipt.endedAt : ended.at } : null);
+      hasEnded ? { ...ended, ...(receipt?.needsDecision === true && { needsDecision: true }),
+        endedAt: Number.isFinite(receipt.endedAt) ? receipt.endedAt : ended.at } : null);
   }
   async checkLocalDispatch(id, call, calls) {
     let alive, receipt;

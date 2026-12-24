@@ -15,6 +15,7 @@ function interruptionText(work, t) {
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [], setQuitting }) {
   let installingUpdate = false, installEpoch = 0;
   function resetInstall() {
+    updateManager.cancelInstall?.();
     if (!installingUpdate) return;
     installingUpdate = false;
     installEpoch++;
@@ -87,7 +88,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   function onStateChange(state) {
     if (installingUpdate && state?.status !== 'ready') resetInstall();
   }
-  return { installUpdate, onStateChange };
+  return { installUpdate, onStateChange, cancelInstall: resetInstall };
 }
 
 module.exports = { registerUpdatesIpc };

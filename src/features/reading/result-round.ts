@@ -78,15 +78,12 @@ export type ResultKind = 'picture' | 'code' | 'text' | 'failed';
 export type ResultFacts = { durationMs?: number | null; spend?: string; tokens?: string; message?: string };
 // A message the round answers, as its record has it: the owner's, Agentrix's notice or a planner's (sender), with its pictures. inserted: sent while the round ran.
 export type RoundAsk = { id: string; text: string; images?: string[]; imagesOmitted?: boolean; at: number; sender?: ConversationEntry['sender']; inserted: boolean };
-// The messages since the last answer in words, oldest first: a message sent while the agent still worked joins the round it went into. Without a turn end in
-// the records, an answer in words is taken as the end of the round before, so an earlier round's message is never quoted as this one's. A round a message
-// main sent began quotes only what joined it. The messages that joined the round are all its own, whatever the agent said between them.
+// The message that opened the round and those that joined it, oldest first, whatever the agent said between them. A message that opens a round ends the one
+// before it, answered, stopped or failed alike (opensRound), so an earlier round's message is never quoted as this one's. A round a message main sent began
+// quotes only what joined it.
 function asksOf(entries: readonly ConversationEntry[], start: number): RoundAsk[] {
-  const found: number[] = [];
-  for (let index = start; index >= 0 && !(entries[index].role === 'assistant' && entries[index].text); index--) if (asked(entries[index])) found.unshift(index);
-  for (let index = start + 1; index < entries.length; index++) if (asked(entries[index])) found.push(index);
-  return found.map((index, order) => {
-    const { id, text = '', images, at, sender } = entries[index], omitted = (entries[index] as { imagesOmitted?: boolean }).imagesOmitted;
+  return entries.slice(start).filter(asked).map((entry, order) => {
+    const { id, text = '', images, at, sender } = entry, omitted = (entry as { imagesOmitted?: boolean }).imagesOmitted;
     return { id, text, ...(images ? { images } : {}), ...(omitted ? { imagesOmitted: true } : {}), at, ...(sender ? { sender } : {}), inserted: order > 0 };
   });
 }

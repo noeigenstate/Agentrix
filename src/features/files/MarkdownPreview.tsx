@@ -1,12 +1,15 @@
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Marked } from 'marked';
 import createDOMPurify from 'dompurify';
 import './markdown.css';
 import { t } from '../../shared/i18n';
 import { markdownEmphasis } from '../../shared/markdown-emphasis';
+import { fillParts, finishParts, type ShownPart } from './markdown-preview-parts.ts';
 
 const purifier = createDOMPurify(window);
 const previewMarked = new Marked(markdownEmphasis, { async: false, gfm: true });
+// Longer than this, a document would hold the window for several frames, so it is put on the page a part at a time.
+const LONG = 32_000;
 
 // Markdown writes 100%.png as it is: a lone "%" is escaped before parsing, and a correct escape (%25, %20) is kept as is.
 const escapePercent = (value: string) => value.replace(/%(?![0-9a-f]{2})/gi, '%25');
@@ -28,6 +31,11 @@ function renderMarkdown(content: string, baseUrl: string) {
   // A template keeps images inert while their remote sources are removed, before sanitizing detached markup.
   const template = document.createElement('template');
   template.innerHTML = previewMarked.parse(content, { async: false });
+  return cleanMarkup(template, baseUrl, new Map());
+}
+
+// The HTML shown of parsed markup. `slugs` counts the headings named so far, across the parts of one document.
+function cleanMarkup(template: HTMLTemplateElement, baseUrl: string, slugs: Map<string, number>) {
   deferMarkdownImages(template.content);
   const fragment = purifier.sanitize(template.content, {
     RETURN_DOM_FRAGMENT: true,
@@ -46,7 +54,6 @@ function renderMarkdown(content: string, baseUrl: string) {
     node.removeAttribute('class');
     if (language) node.className = `language-${language}`;
   }
-  const slugs = new Map<string, number>();
   for (const heading of root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')) {
     const slug = headingSlug(heading.textContent || '');
     const count = slugs.get(slug) || 0; slugs.set(slug, count + 1);
@@ -87,11 +94,38 @@ function renderMarkdown(content: string, baseUrl: string) {
   return root.innerHTML;
 }
 
+const failed = () => <div className="file-preview-message" role="status">{t('Markdown 未能渲染，请切回编辑检查内容。')}</div>;
+
+// Fills the preview's article with a long document (markdown-preview-parts.ts).
+function LongMarkdown({ article, content, baseUrl }: { article: RefObject<HTMLElement | null>; content: string; baseUrl: string }) {
+  const shown = useRef<ShownPart[]>([]), [error, setError] = useState(false);
+  useLayoutEffect(() => {
+    const node = article.current!, slugs = new Map<string, number>();
+    setError(false); node.hidden = false;
+    const stop = fillParts(node, shown.current, content, part => cleanMarkup(part, baseUrl, slugs), () => { setError(true); node.hidden = true; });
+    return () => { stop(); node.hidden = false; };
+  }, [content, baseUrl]);
+  return error ? failed() : null;
+}
+
+// What the browser does for a key that needs the whole document.
+function wholeDocumentKey({ key, ctrlKey, metaKey, shiftKey, altKey, currentTarget: page }: KeyboardEvent<HTMLElement>) {
+  const command = ctrlKey || metaKey;
+  if (altKey) return null;
+  if (key === 'End' && !shiftKey) return () => page.scrollTo({ top: page.scrollHeight });
+  if (key === 'End' && command) return () => getSelection()?.modify('extend', 'forward', 'documentboundary');
+  return command && !shiftKey && key.toLowerCase() === 'a' ? () => { document.execCommand('selectAll'); } : null;
+}
+
 export function MarkdownPreview({ content, baseUrl, onOpenLink }: { content: string; baseUrl: string; onOpenLink: (target: string) => void }) {
-  const root = useRef<HTMLElement>(null);
-  const rendered = useMemo(() => { try { return { html: renderMarkdown(content, baseUrl), error: false }; } catch { return { html: '', error: true }; } }, [content, baseUrl]);
-  if (rendered.error) return <div className="file-preview-message" role="status">{t('Markdown 未能渲染，请切回编辑检查内容。')}</div>;
-  return <article ref={root} className="markdown-body" aria-label={t('Markdown 预览')} tabIndex={0} onClick={event => {
+  const root = useRef<HTMLElement>(null), long = content.length > LONG;
+  // React writes the markup again whenever it is given a new object, so a long document, which fills the article itself, keeps the one before it.
+  const kept = useRef({ __html: '' });
+  const markup = useMemo(() => {
+    try { return long ? kept.current : kept.current = { __html: renderMarkdown(content, baseUrl) }; } catch { return null; }
+  }, [content, baseUrl]);
+  if (!markup) return failed();
+  const article = <article ref={root} className="markdown-body" aria-label={t('Markdown 预览')} tabIndex={0} onClick={event => {
     const target = event.target as Element;
     const button = target.closest<HTMLButtonElement>('button[data-md-image]');
     if (button && root.current?.contains(button) && remoteImage(button.dataset.mdImage ?? '')) {
@@ -105,9 +139,19 @@ export function MarkdownPreview({ content, baseUrl, onOpenLink }: { content: str
     event.preventDefault();
     // A fragment written as its heading's text (#100%) finds the heading by the same slug the heading got.
     if (link.dataset.mdFragment !== undefined) {
-      const fragment = link.dataset.mdFragment, anchors = [...root.current.querySelectorAll<HTMLElement>('[data-md-anchor]')];
-      (anchors.find(node => node.dataset.mdAnchor === fragment) || anchors.find(node => node.dataset.mdAnchor === headingSlug(fragment)))?.scrollIntoView({ block: 'start' });
+      const page = root.current, fragment = link.dataset.mdFragment;
+      const jump = () => {
+        const anchors = [...page.querySelectorAll<HTMLElement>('[data-md-anchor]')];
+        (anchors.find(node => node.dataset.mdAnchor === fragment) || anchors.find(node => node.dataset.mdAnchor === headingSlug(fragment)))?.scrollIntoView({ block: 'start' });
+      };
+      if (!finishParts(page, jump)) jump();
     }
     else if (link.dataset.mdTarget) onOpenLink(link.dataset.mdTarget);
-  }} dangerouslySetInnerHTML={{ __html: rendered.html }} />;
+  }} onKeyDown={event => {
+    // The end of the document and all of it are the whole document's: while its last parts are on their way, the key does its work once they are there.
+    const act = wholeDocumentKey(event);
+    if (act && finishParts(event.currentTarget, act)) event.preventDefault();
+  }} dangerouslySetInnerHTML={markup} />;
+  // Beside the article, not around it: a document that grows long keeps its element, and with it the place it was scrolled to.
+  return long ? <>{article}<LongMarkdown article={root} content={content} baseUrl={baseUrl} /></> : article;
 }

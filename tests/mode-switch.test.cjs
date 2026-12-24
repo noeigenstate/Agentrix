@@ -40,9 +40,9 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /in conductor mode/);
   assert.match(conductor, /read C:\/routing\/model-routing\.md when you need them\.$/);
   assert.doesNotMatch(conductor, /read and follow/);
-  assert.match(conductor, /In the shared group chat, after any other start, @ each assigned role in the conversation language/);
+  assert.match(conductor, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name in the conversation language/);
   assert.match(conductor, /toOwner: true .*, then end the turn without a word; the role answers the owner\./);
-  assert.match(conductor, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\./);
+  assert.match(conductor, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\. Elsewhere, no @ on names\./);
   assert.match(conductor, /no changed files, retold handbacks, launches or model settings;/);
   assert.doesNotMatch(conductor, /tell the owner what you launched/);
   assert.match(conductor, /Agentrix notifies you when a role finishes or waits for input\./);

@@ -105,7 +105,7 @@ test('kind rows keep the usual kind order with untyped tasks last', () => {
 test('models are named by the shared naming, for all three CLIs, and kinds in the owner’s words', () => zh(() => {
   const f = dashboard('format.ts');
   assert.deepEqual(['claude-opus-5-5', 'gpt-6.1-sol', 'gemini-3.8-flash', 'unreported', 'agy:unreported'].map(f.modelTitle),
-    ['Opus 5.5', 'GPT-6.1-Sol', 'gemini-3.8-flash', '模型未确认', 'agy · 模型未确认']);
+    ['Opus 5.5', 'GPT-6.1-Sol', 'Gemini 3.8 Flash', '模型未确认', 'agy · 模型未确认']);
   assert.deepEqual(['core', 'unreported', 'custom'].map(f.kindLabel), ['复杂代码', '未分类', 'custom']);
   assert.deepEqual([f.percent(0.875), f.percent(null), f.rangeName('7d'), f.dayLabel('2026-10-31')], ['88%', '—', '近 7 天', '10-31']);
 }));
@@ -124,7 +124,7 @@ test('one page with three charts top to bottom and only the project and time-ran
 test('the overview ranks models by reliability with a large pass rate, an outcome bar in words and the task count', () => zh(() => {
   const html = panel(view(), '可靠性总览'), list = rows(html);
   assert.match(html, /通过率 = 测试通过的任务 ÷ 全部任务/);
-  assert.deepEqual(list.map(part => /class="name" title="([^"]+)"/.exec(part)[1]), ['Opus 5.5', 'GPT-6.1-Sol', 'gemini-3.8-flash']);
+  assert.deepEqual(list.map(part => /class="name" title="([^"]+)"/.exec(part)[1]), ['Opus 5.5', 'GPT-6.1-Sol', 'Gemini 3.8 Flash']);
   assert.deepEqual(list.map(part => /class="rate">([^<]+)/.exec(part)[1]), ['80%', '50%', '100%']);
   assert.deepEqual(list.map(part => /class="tasks">([^<]+)/.exec(part)[1]), ['10 次任务', '10 次任务', '2 次任务']);
   assert.deepEqual([...list[1].matchAll(/class="seg (\w+)" style="width:([\d.]+)%"/g)].map(match => [match[1], Number(match[2])]),
@@ -389,7 +389,7 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
     if (name === 'border-radius') radii.add(value);
   }
   assert.deepEqual([...sizes].sort(), ['12px', '13px', '14px', '20px']); assert.deepEqual([...weights].sort(), ['400', '600']);
-  assert.deepEqual([...radii].sort(), ['12px', '8px']);
+  assert.deepEqual([...radii].sort(), ['8px', 'var(--radius-control)', 'var(--radius-panel)']);
   const literal = declarations.filter(({ property, value }) => /#[0-9a-f]{3,8}\b/i.test(value) && !/^--m-[0-5]$/.test(property));
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only the six model colours are literal');
   assertRule(css, '.dash', { '--m-0': '#3987e5', '--m-1': '#d95926', '--m-2': '#199e70', '--m-3': '#c98500', '--m-4': '#d55181', '--m-5': '#9085e9' });

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { BookOpen, Cpu, MagicWand, Microphone } from '@phosphor-icons/react';
 import { useVoice } from './voice-input';
 import './voice-overlay.css';
@@ -22,7 +22,9 @@ const downloadSize = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(
 
 // Settings › 终端与编辑: the recognizer, graphics acceleration, the local correction model and the owner's hotwords. Moving between categories
 // keeps the dialog's props, so the rows are not drawn again for it.
-export const VoiceSettings = memo(function VoiceSettings({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
+export const VoiceSettings = memo(function VoiceSettings({ settings, update }: {
+  settings: Settings; update: (patch: Partial<Settings>, failed?: (message: string) => string) => void;
+}) {
   const { model: voice } = useVoice();
   const gpuMode = settings.voiceGpuMode ?? 'auto', corrector = settings.voiceCorrector ?? 'off';
   return <>
@@ -37,7 +39,7 @@ export const VoiceSettings = memo(function VoiceSettings({ settings, update }: {
           options={CORRECTORS.map(option => ({ value: option.value, label: t(option.label) }))} />
         {corrector !== 'off' && voice?.corrector && <CorrectorStatus state={voice.corrector} choice={corrector} />}
       </span></div>
-    <VoiceHotwordsSetting value={settings.voiceHotwords ?? ''} onSave={voiceHotwords => update({ voiceHotwords })} />
+    <VoiceHotwordsSetting value={settings.voiceHotwords ?? ''} onSave={voiceHotwords => update({ voiceHotwords }, message => t('没有保存：{message}', { message }))} />
   </>;
 });
 
@@ -90,12 +92,18 @@ function CorrectorStatus({ state, choice }: { state: VoiceCorrectorState; choice
 // Words the recognizer should favour. Typing stays local and is saved when the box is left, so the caret never jumps.
 function VoiceHotwordsSetting({ value, onSave }: { value: string; onSave: (value: string) => void }) {
   const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  // The box follows the setting while it shows it, or shows the words this save sent (the store trims them). Any others are the owner's, not saved yet:
+  // an earlier save that ends late, or a save that fails, leaves them in the box.
+  const shown = useRef(value), sent = useRef<string | null>(null);
+  useEffect(() => {
+    const last = shown.current, saved = sent.current?.trim() === value ? sent.current : last;
+    shown.current = value; setText(current => current === last || current === saved ? value : current);
+  }, [value]);
   return <label className="setting-row">
     <span><BookOpen size={19} /><span><b>{t('自定义热词')}</b>
       <small>{t('用逗号或换行分隔常用词、项目名或英文术语（如 README、bug、SVG），提升高精度模型识别率。')}</small>
     </span></span>
     <textarea className="voice-hotwords" rows={2} maxLength={500} value={text} spellCheck={false}
-      onChange={event => setText(event.target.value)} onBlur={() => { if (text !== value) onSave(text); }} />
+      onChange={event => setText(event.target.value)} onBlur={() => { if (text !== value) { sent.current = text; onSave(text); } }} />
   </label>;
 }

@@ -1,13 +1,18 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { SeatsInfo } from '../../shared/types';
+import type { SeatsDialog } from './SeatsDialog';
 import { t } from '../../shared/i18n';
 import { OPEN_SEATS, type SeatsRequest, type SeatsTarget } from '../../shared/routing-command.ts';
 
-// The module loader keeps one load of the dialog's code: an early load and the lazy mount share it.
+// The module loader keeps one load of the dialog's code: an early load, a click's and the lazy mount share it.
 const loadDialog = () => import('./SeatsDialog').then(module => ({ default: module.SeatsDialog }));
-const SeatsDialog = lazy(loadDialog);
+// Mounted only when the load failed, whose error its own load then tells. The loaded dialog is mounted itself: React holds back what a lazy component
+// shows for some 300 ms after its fallback, also when the code is in.
+const LazyDialog = lazy(loadDialog);
+// The code is loaded ahead in an idle moment this long after the window's start, which has its own work to do first.
+const PRELOAD_DELAY = 3000;
 
-type OpenDialog = SeatsTarget & { info: SeatsInfo; opener: HTMLElement | null; request: number };
+type OpenDialog = SeatsTarget & { Dialog: typeof SeatsDialog | typeof LazyDialog; info: SeatsInfo; opener: HTMLElement | null; request: number };
 
 export function SeatsHost({ onError }: { onError: (message: string) => void }) {
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
@@ -19,17 +24,23 @@ export function SeatsHost({ onError }: { onError: (message: string) => void }) {
     return () => clearTimeout(timer);
   }, [saved]);
   useEffect(() => {
+    let idle = 0;
+    const timer = setTimeout(() => { if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(() => { loadDialog().catch(() => {}); }); }, PRELOAD_DELAY);
+    return () => { clearTimeout(timer); if (idle) cancelIdleCallback(idle); };
+  }, []);
+  useEffect(() => {
     let request = 0;
     const open = async (event: Event) => {
       const { projectId, terminalId, info } = (event as CustomEvent<SeatsRequest>).detail ?? {};
       const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const mine = ++request;
-      // The dialog's code loads while its data is read. A failed load still reaches the dialog's mount, as before.
-      loadDialog().catch(() => {});
+      // The dialog's code loads while its data is read.
+      const code = loadDialog().then(module => module.default, () => LazyDialog);
       const seats = info ?? await window.agentrix?.routingSeats?.(projectId, terminalId).catch(() => null);
       if (request !== mine) return;
-      if (seats) setDialog({ projectId, terminalId, info: seats, opener, request: mine });
-      else onError(t('无法读取模型路由状态'));
+      if (!seats) { onError(t('无法读取模型路由状态')); return; }
+      const Dialog = await code;
+      if (request === mine) setDialog({ Dialog, projectId, terminalId, info: seats, opener, request: mine });
     };
     window.addEventListener(OPEN_SEATS, open);
     return () => { request++; window.removeEventListener(OPEN_SEATS, open); };
@@ -37,7 +48,7 @@ export function SeatsHost({ onError }: { onError: (message: string) => void }) {
 
   if (!dialog && !saved) return null;
   return <>
-    {dialog && <Suspense fallback={null}><SeatsDialog key={dialog.request} info={dialog.info} projectId={dialog.projectId}
+    {dialog && <Suspense fallback={null}><dialog.Dialog key={dialog.request} info={dialog.info} projectId={dialog.projectId}
       terminalId={dialog.terminalId} onError={onError} onSaved={() => setSaved(count => count + 1)} onClose={() => { setDialog(null); dialog.opener?.focus(); }} /></Suspense>}
     {saved > 0 && <div key={saved} className="notice-toast" role="status">{t('团队设置已保存。')}</div>}
   </>;

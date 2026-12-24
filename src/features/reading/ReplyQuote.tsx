@@ -5,7 +5,7 @@ import { t } from '../../shared/i18n';
 import { jumpToMessage } from '../../shared/message-jump.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
-import { placePictures, quoteExcerpt } from './message-quote';
+import { ownWords, placePictures, quoteExcerpt } from './message-quote';
 import { withPictures } from './pasted-pictures';
 import { stepTime } from './Timeline';
 import { markedWords, type TeamName } from './room-mentions.ts';
@@ -45,7 +45,7 @@ function Thumbs({ cells }: { cells: string[] }) {
 // lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words).
 function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string; many: boolean; lead: string | null; members: readonly TeamName[] }) {
   const shown = withPictures(ask.text, ask.images), placed = placePictures(shown.text, shown.images, () => true);
-  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = markedWords(quoteExcerpt(placed.text), lead, members);
+  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = markedWords(quoteExcerpt(ownWords(placed.text)), lead, members);
   return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
     {many && <span className="reply-quote-meta">{stepTime(ask.at)}{ask.inserted && <em>{t('中途补充')}</em>}</span>}
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>

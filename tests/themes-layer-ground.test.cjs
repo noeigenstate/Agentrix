@@ -48,7 +48,7 @@ test('what opens over the team dialog has a ground inside its own corners', () =
     const { position, 'z-index': level } = agents.rule(selector);
     assert.ok(/^(fixed|absolute)$/.test(position) && Number(level) > 0, `${selector} keeps its sheet above its own colour`);
   }
-  assertRule(agents, ':is(.seats-menu, .seats-nowbox)::before', { ...sheet('inherit'), inset: '4px' });
+  assertRule(agents, ':is(.seats-menu, .seats-nowbox)::before', { ...sheet('inherit'), inset: '5px' });
   assertRule(agents, '.seats-role-editor :is(header, footer)', { position: 'relative', background: agents.rule('.seats-role-editor').background });
   assertRule(agents, '.seats-role-editor header', { 'border-radius': '15px 15px 0 0' });
   assertRule(agents, '.seats-role-editor footer', { 'border-radius': '0 0 15px 15px' });
@@ -64,18 +64,16 @@ test('a stuck member\'s last words are painted after the words around them', () 
   assertRule(readCss('src/features/agents/team-directory.css'), '.stuck-said', { position: 'relative', background: 'var(--bg-hover)' });
 });
 
-test('the dropdown\'s shadow is a ring over its edge, so nothing but the menu\'s plain colour lies under its options', () => {
-  const css = readCss('src/shared/Select.css'), menu = css.rule('.select-menu'), ring = css.rule('.select-menu::after');
-  assert.equal(menu['box-shadow'], undefined, 'a shadow drawn with the colour makes it no ground');
-  assert.equal(css.rule('.select-menu::before'), undefined);
+test('a menu\'s, a notice\'s and a window\'s shadow is a ring over its edge, so nothing but its plain colour lies under its words', () => {
+  const css = readCss('src/shared/styles/styles.css'), select = readCss('src/shared/Select.css');
+  const menu = css.blocks.find(({ properties }) => properties['anchor-name']), ring = css.rule(`${menu.selector}::after`), name = menu.properties['anchor-name'];
+  assert.equal(select.rule('.select-menu')['box-shadow'], undefined, 'a shadow drawn with the colour makes it no ground');
+  assert.equal(select.rule('.select-menu::before'), undefined);
   assert.deepEqual([ring.content, ring.position, ring['z-index'], ring['pointer-events'], ring.background], ["''", 'fixed', '1', 'none', undefined]);
-  assert.equal(ring.inset, ['top', 'right', 'bottom', 'left'].map(side => `anchor(${menu['anchor-name']} ${side})`).join(' '));
-  assert.equal(ring['border-radius'], menu['border-radius']);
-  const light = readCss('src/shared/styles/themes.css'), theme = ':root[data-theme="light"] .select-menu';
-  assert.ok(ring['box-shadow'] && light.rule(`${theme}::after`)['box-shadow']);
-  assert.equal(light.rule(theme)?.['box-shadow'], undefined);
-  // The sliding menu is the ring's container and clips it, so the shadow waits for the slide's end and then fades in instead of appearing at once.
-  const slide = css.rule('.select-menu[data-side]').animation.split(' ')[1], shadow = css.rule('.select-menu[data-side]::after').animation.split(' ');
-  assert.deepEqual([shadow[0], shadow[3], shadow[4]], ['select-shadow-in', slide, 'backwards']);
-  assert.deepEqual(css.rule('from', '@keyframes select-shadow-in'), { opacity: '0' });
+  assert.equal(ring.inset, ['top', 'right', 'bottom', 'left'].map(side => `anchor(${name} ${side})`).join(' '));
+  assert.equal(menu.properties['anchor-scope'], name, 'a menu in a window keeps its own ring');
+  // The opening box is the ring's container and clips it, so the shadow waits for the end and then fades in instead of appearing at once.
+  const slide = select.rule('.select-menu[data-side]').animation.split(' ')[1], shadow = ring.animation.split(' ');
+  assert.deepEqual([shadow[0], shadow[3], shadow[4]], ['raised-shadow-in', slide, 'backwards']);
+  assert.deepEqual(css.rule('from', '@keyframes raised-shadow-in'), { opacity: '0' });
 });

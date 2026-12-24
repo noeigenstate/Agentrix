@@ -663,7 +663,7 @@ test('with no prompt the main card says the agent state in words and invents no 
 test('each task row is on the 32px grid: its state icon, the role word and the task on one line, a clock at the right', () => {
   const css = readCss('src/features/agents/activity-pane.css');
   assertRule(css, '.activity-call-rows li', { 'grid-template-columns': '16px minmax(0, 1fr) auto', 'column-gap': '8px', height: '32px' });
-  assertRule(css, '.activity-call-rows li::before', { content: "''", position: 'absolute', inset: '0 -8px', 'border-radius': '8px' }, 'the hover reaches 8px past the text');
+  assertRule(css, '.activity-call-rows li::before', { content: "''", position: 'absolute', inset: '0 -8px', 'border-radius': 'var(--radius-control)' }, 'the hover reaches 8px past the text');
   assertRule(css, '.activity-call-rows li p', { 'text-overflow': 'ellipsis', 'white-space': 'nowrap' });
   assertRule(css, '.activity-call-rows li :is(time, .activity-row-end)', {
     'font-size': '12px', color: 'var(--flow-faint)', 'font-variant-numeric': 'tabular-nums',
@@ -780,7 +780,7 @@ test('an agy session shows its model and effort in the Orchestrator head; its us
     agentUsage: { provider: 'Google Antigravity', limits: [], calls: [], model: 'gemini-4-neon', context: { used: 17400, window: 1000000 } } };
   const head = /<li class="activity-call-head" title="([^"]*)">[\s\S]*?<p><b>([^<]*)<\/b><span class="activity-call-settings">([^<]*)<\/span>/.exec(mainMarkup([], 'zh', agy));
   assert.ok(head, 'the Orchestrator head names the model and how it runs');
-  assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / gemini-4-neon\n高', 'gemini-4-neon', '高']);
+  assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / Gemini 4 Neon\n高', 'Gemini 4 Neon', '高']);
   const markup = usageMarkup('zh', agy, { agy: 'subscription' }), section = agentSection(markup, 'Antigravity');
   assert.match(section, /<dt>通道<\/dt><dd><span>原生模式<\/span><\/dd>/);
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');

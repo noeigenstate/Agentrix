@@ -296,3 +296,21 @@ test('a synchronous quitAndInstall failure resets installing and ignores later u
   assert.equal(manager.getState().status, 'ready', 'stale installing flag must not turn later errors into install errors');
   manager.dispose();
 });
+
+test('cancelling an interrupted install resets installing and ignores later unrelated errors', async () => {
+  const updater = fakeUpdater();
+  updater.checkForUpdates = async () => available('1.3.27');
+  updater.downloadUpdate = async () => { updater.emit('update-downloaded', { version: '1.3.27' }); return []; };
+  const manager = new UpdateManager({ updater, version: '1.3.26' });
+  await manager.check();
+  manager.install();
+  assert.equal(manager.installing, true);
+  manager.cancelInstall();
+  assert.equal(manager.installing, false);
+  assert.equal(manager.getState().status, 'ready');
+  updater.emit('error', new Error('late unrelated error'));
+  assert.equal(manager.getState().status, 'ready', 'unrelated error after cancelled install must not overwrite ready state');
+  manager.install();
+  assert.equal(updater.installs.length, 2);
+  manager.dispose();
+});

@@ -78,9 +78,9 @@ the team, the seats come with the next message, and the core rules too when the 
    still running: `start_role` refuses it at once instead of queueing it. When several parts register in one file (a
    registry, index or router), that file belongs to one role, or you edit it yourself as you integrate; write the
    agreed export names in `shared`, and the other roles change only their own files.
-   Everyone is in the same project group chat: after these starts, address each assigned role with
-   `@role` in the conversation language (for example `@Frontend` or the localized role name) in one or two sentences,
-   then end the turn immediately.
+   Everyone is in the same project group chat: after these starts, give each assigned role a line that
+   opens with `@` and its name in the conversation language (for example `@Frontend` or the localized role name), with its
+   task in one or two sentences, then end the turn immediately. Elsewhere write the names without an `@`.
    Do not report to the owner in the third person that you launched a role, and do not repeat model
    names, effort, or fast settings.
 5. While the roles work, stay with the owner: answer questions, keep talking, and report each role's progress when asked or when it changes.

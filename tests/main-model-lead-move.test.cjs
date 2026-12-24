@@ -80,8 +80,8 @@ test('an Antigravity lead is read like any other: its reported settings, not its
   const agy = (seat, patch) => lead(seat, { agentUsage: { model: 'gemini-3-pro-high' },
     agentSettings: { model: 'gemini-3-pro', effort: 'high', fast: null, ultracode: null }, nativeMode: 'agy-acp', ...patch }, 'agy');
   assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }), null);
-  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'low' }), '正在切换到 gemini-3-pro · 低');
-  assert.equal(agy({ model: 'agy:gemini-3-flash', effort: 'high' }), '正在切换到 gemini-3-flash');
+  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'low' }), '正在切换到 Gemini 3 Pro · 低');
+  assert.equal(agy({ model: 'agy:gemini-3-flash', effort: 'high' }), '正在切换到 Gemini 3 Flash');
   assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }, { switchState: { changeId: 1, phase: 'waiting-turn', toModel: 'agy:gemini-3-flash' } }),
-    '正在停止并切换到 gemini-3-flash');
+    '正在停止并切换到 Gemini 3 Flash');
 });

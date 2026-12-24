@@ -1,4 +1,4 @@
-// The window walk's display fixes: settings hints that never leave one word on a line, a report head that drops its model first on a narrow card,
+// The window walk's display fixes: settings hints that never leave one word on a line, a report head that is the lead’s,
 // the @ list's status in words, and the acceptance fixture answering a message under the window's own id.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -21,11 +21,9 @@ test('settings hints and theme descriptions wrap with no lone last word, and the
   assertRule(css, '.theme-option', { flex: '1 1 200px' });
 });
 
-test('a report head narrower than 480px hides the model first; its time and files changed stay', () => {
+test('a report’s head is the lead’s at every width: no rule of its own', () => {
   const css = readCss('src/features/room/room-report.css');
-  assertRule(css, '.reading-step.is-report > .reading-step-body > .reading-step-head', { container: 'room-report-head / inline-size' });
-  assert.deepEqual(css.rule('.reading-step.is-report .reading-step-model', '@container room-report-head (max-width: 480px)'), { display: 'none' });
-  assert.equal(css.rule('.room-report-meta', '@container room-report-head (max-width: 480px)'), undefined, 'the facts are never hidden');
+  assert.deepEqual([...css.declarations.map(({ selector }) => selector), ...css.atRules].filter(name => /is-report|report-head|report-meta/.test(name)), []);
 });
 
 test('each @ row says its status in grey words at its right end, heard once through the mark’s label; the dot is 8px', () => {

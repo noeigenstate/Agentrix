@@ -158,7 +158,7 @@ function mount(t, file, name, props, stubs) {
     useRef(initial) { const index = cursor++; return slots[index] ??= { current: initial }; },
     useEffect(callback, deps) {
       const index = cursor++, last = slots[index];
-      if (last && deps.every((value, at) => Object.is(value, last.deps[at]))) return;
+      if (last && deps?.every((value, at) => Object.is(value, last.deps[at]))) return;
       effects.push(() => { last?.cleanup?.(); slots[index] = { deps, cleanup: callback() }; });
     },
   };
@@ -512,7 +512,10 @@ test('the chart joins its levels with centred lines, lays the team out as cards 
   assertRule(css, '.seats-team-info', { flex: '1 0 auto' });
   assertRule(css, '.seats-gem', { flex: 'none' });
   assert.deepEqual(css.atRules.filter(rule => rule.startsWith('@keyframes ')), []);
-  assert.deepEqual(css.declarations.filter(({ property }) => property === 'animation'), []);
+  // It opens as every other dialog and menu does, by the app's own animations and nothing else.
+  const moves = ['.seats-overlay', '.seats-dialog', '.seats-menu'].map(selector => css.rule(selector).animation.split(' ')[0]);
+  assert.deepEqual(moves, ['settings-fade-in', 'settings-dialog-in', 'dropdown-in']);
+  assert.equal(css.declarations.filter(({ property }) => property === 'animation').length, 3);
 });
 
 test('a card says the English name and the access under its name, then its duty in two lines; the English UI says the access alone', t => {
@@ -633,7 +636,7 @@ test('the routing key puts a saved lead setting the conversation does not run ye
   assert.deepEqual(await shown({ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'xhigh' }),
     [' → Opus · xhigh', 'Set to Opus · xhigh; this conversation still runs Opus · high', 'Set to Opus · xhigh; this conversation still runs Opus · high']);
   assert.equal((await shown({ model: 'gpt-6.2-sol', effort: 'high' }, { model: 'gpt-6.2-sol', effort: 'high', fast: true }))[0], ' → GPT-6.2-Sol · high · Fast');
-  assert.equal((await shown({ model: 'agy:gemini-4-neon', effort: 'high' }, { model: 'agy:gemini-4-neon', effort: 'low' }))[0], ' → gemini-4-neon · low');
+  assert.equal((await shown({ model: 'agy:gemini-4-neon', effort: 'high' }, { model: 'agy:gemini-4-neon', effort: 'low' }))[0], ' → Gemini 4 Neon · low');
 });
 
 test('closing with an unsaved draft asks once, inline, before discarding', t => {
@@ -679,7 +682,7 @@ test('an unsupported effort and an unwritable file have distinct localized save 
 for (const dismissal of ['Escape', 'Keep editing']) test(`${dismissal} preserves the draft and restores focus inside the dialog`, t => {
   const h = dialogHarness(t, seatsInfo());
   const panel = tree => byAttr(tree, 'role', 'dialog');
-  const control = () => ({ focus() { document.activeElement = this; } });
+  const control = () => ({ matches: () => false, focus() { document.activeElement = this; } });
   const previous = control(), first = control(), keep = control();
   const attached = new Set([previous, first, keep]);
   const panelNode = { contains: item => attached.has(item), querySelector: () => first };
@@ -1261,7 +1264,7 @@ test('agy is grouped with an icon and its models can be assigned to the orchestr
   const h = dialogHarness(t, seatsInfo({ catalog: models, installed }));
   const group = byAttr(h.render(), 'data-group', 'agy');
   assert.match(textOf(group), /agy · 8/);
-  assert.equal(textOf(byAttr(group, 'data-chip', model)), model);
+  assert.equal(textOf(byAttr(group, 'data-chip', model)), 'Gemini 4 Neon');
   assert.equal(textOf(byAttr(group, 'data-chip', collision)), 'claude-opus-5-5');
   assert.ok(find(group, node => node.type === AntigravityLogo));
   const lead = openMenu(h, 'orchestrator');
@@ -1293,7 +1296,7 @@ test('an agy session is set in model routing as Codex is: the lead takes agy mod
   key.render();
   await settle();
   const tree = key.render();
-  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /gemini-4-neonhigh/i, 'the key shows the agy lead the session runs');
+  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /Gemini 4 Neonhigh/, 'the key shows the agy lead the session runs');
   assert.equal(tree.type, 'section', 'the key is a read-only summary');
   assert.equal(tree.props.onClick, undefined, 'model routing opens from the bottom-left team entry, not the key');
 });
@@ -1760,9 +1763,9 @@ test('a routing answer asked for earlier never puts the old model back, and a sa
 test('focus stays in the dialog when the button it is on is disabled by its own click', t => {
   const h = dialogHarness(t, seatsInfo({ project: {} })), focused = [];
   byAttr(openMenu(h, 'architect'), 'data-assign', 'haiku').props.onClick();
-  h.render(tree => { byAttr(tree, 'aria-labelledby', 'seats-title').props.ref.current = { focus: () => focused.push('dialog'), contains: () => true }; });
-  document.activeElement = { matches: selector => selector === ':disabled' };
+  h.render(tree => { byAttr(tree, 'aria-labelledby', 'seats-title').props.ref.current = { focus() { focused.push('dialog'); document.activeElement = this; }, contains: () => true, matches: () => false }; });
   byAttr(h.render(), 'data-save').props.onClick();
+  document.activeElement = { matches: selector => selector === ':disabled' };
   h.render();
   assert.deepEqual(focused, ['dialog'], 'Esc and Tab still reach the dialog');
 });
@@ -1959,6 +1962,24 @@ test('派遣同角色 adds numbered, enabled copies after their source with its 
   assert.equal(saved.roles['x-developer-2'].name, '开发 3');
   assert.deepEqual(saved.roles['x-reviewer-1'], { ...check, name: '校对员2' }, 'a project role passes on its own model');
   assert.deepEqual(saved.order, ['product', 'architect', 'designer', 'developer', 'x-developer-2', 'x-developer-1', 'reviewer', 'qa', 'x-check', 'x-reviewer-1']);
+});
+
+test('添加角色 hands the focus to the library tab, and any other control that goes away with its click leaves it in the dialog', t => {
+  const h = dialogHarness(t, seatsInfo()), focused = [], body = { matches: () => false };
+  Object.assign(document, { body });
+  const target = name => ({ focus() { focused.push(name); document.activeElement = this; }, contains: () => true, matches: () => false });
+  const tab = target('library tab'), panel = Object.assign(target('dialog'), {
+    querySelector: selector => { assert.equal(selector, '[data-routing-tab="library"]'); return tab; } });
+  const tree = h.render(drawn => { byAttr(drawn, 'aria-labelledby', 'seats-title').props.ref.current = panel; });
+  focused.length = 0;
+  byAttr(tree, 'data-add-role').props.onClick();
+  h.render();
+  assert.deepEqual(focused, ['library tab']);
+  // The browser gives the focus of an element taken off the page to the body, whichever button it was.
+  h.render(() => { document.activeElement = body; });
+  assert.deepEqual(focused, ['library tab', 'dialog']);
+  byAttr(h.render(), 'aria-labelledby', 'seats-title').props.onKeyDown(keyEvent('Escape'));
+  assert.equal(h.closed.length, 1);
 });
 
 test('派遣同角色 is disabled with the reason once project roles or enabled roles reach their limit', t => {

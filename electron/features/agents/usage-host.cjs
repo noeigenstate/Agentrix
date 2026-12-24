@@ -2,7 +2,8 @@ const { agentOfModel } = require('../cli-adapters/registry.mjs');
 
 function createCodexServices(host) {
   const { createCodexLocator, scanDrives, fixedDrives, os, path, app, readNativeJson, writeNativeJson,
-    CodexAccountUsage, adapterOf, createResetRpc, createProjectAccounts, readClaudeAccountCache, env = process.env } = host;
+    CodexAccountUsage, adapterOf, createResetRpc, createProjectAccounts, readClaudeAccountCache, configureAccountKey, env = process.env } = host;
+  configureAccountKey?.(app.getPath('userData'));
   // One Codex locator for native mode, the account reads and the settings (codex-runtime/BOUNDARY.md). They
   // all run the file it found in main's environment. When its fast search
   // finds nothing it scans the local drives in the background (never the temporary folder), keeps a hit, or when it

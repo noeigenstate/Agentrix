@@ -282,6 +282,31 @@ test('a reply link copies the path of the file a plain click shows: a generated 
   assert.deepEqual(asked, [['p', 'docs/a.md'], ['p', 'src/b.png'], ['p', 'generated-images/猪.png'], ['p', '/etc/hosts']]);
 });
 
+test('a relative path the project does not hold is no path under the pointer, and is one again once the file is there; a rooted one is not asked for', async t => {
+  const previous = globalThis.window, asked = [], files = new Set(['src/a.ts']);
+  let gone = false;
+  globalThis.window = { agentrix: { linkPath: async (projectId, path) => {
+    asked.push([projectId, path]);
+    if (gone) throw new Error('IPC gone');
+    return files.has(path) ? { ok: true, value: path } : { ok: false, error: '' };
+  } } };
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  const { checkPath, pathTooltip } = load('reading-paths.ts'), tip = pathTooltip('a');
+  const word = (readingPath, title = tip) => { const node = { dataset: { readingPath }, title, closest: () => node }; return node; };
+  const over = async node => { await checkPath(node, 'p'); return [node.dataset.readingPath, node.title]; };
+  const name = word('Node.js'), short = word('src\\b.ts', `src\\b.ts\n${tip}`);
+  assert.deepEqual(await over(name), [undefined, '']);
+  assert.deepEqual(await over(short), [undefined, 'src\\b.ts'], 'one shown short still tells its path');
+  assert.deepEqual(await over(word('src/a.ts')), ['src/a.ts', tip]);
+  files.add('Node.js').add('src/b.ts');
+  assert.deepEqual([await over(name), await over(short)], [['Node.js', tip], ['src\\b.ts', `src\\b.ts\n${tip}`]]);
+  gone = true; assert.deepEqual(await over(name), ['Node.js', tip], 'an unanswered question changes nothing');
+  asked.length = 0;
+  for (const path of ['C:\\x\\a.ts', '/etc/hosts', '~/a', '../a.ts', '\\\\server\\a', 'file:///a']) assert.equal((await over(word(path)))[0], path);
+  assert.deepEqual(asked, [], 'revealing may leave the project, which this question may not');
+  assert.equal(await checkPath({ closest: () => null }, 'p'), undefined);
+});
+
 test('modifier styling follows keyboard, pointer and blur events without rerendering or leaving listeners behind', t => {
   const handlers = new Map(), previous = [globalThis.addEventListener, globalThis.removeEventListener];
   globalThis.addEventListener = (name, fn) => handlers.set(name, fn);

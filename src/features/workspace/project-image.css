@@ -15,7 +15,7 @@
 .project-image-number { color: var(--text-2); font: 600 32px var(--font-mono); }
 .project-image-note { margin: 16px 0; color: var(--text-2); font-size: 14px; line-height: 1.6; }
 .project-image-options { display: flex; flex-wrap: wrap; gap: 8px; }
-.project-image-dialog .button { min-height: 36px; padding: 8px 12px; }
+.project-image-options .button { padding: 0 12px; }
 .project-image-dialog .dialog-footer { margin-top: 24px; }
 .project-image-dialog .form-error { margin: 16px 0 0; }
 .project-image-candidates { margin-top: 24px; }
@@ -23,8 +23,10 @@
 .project-image-dialog .project-image-candidates-heading h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .project-image-candidates-note, .project-image-candidates-status { margin: 8px 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
 .project-image-candidate-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-.project-image-candidate { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-1); background: transparent; font: inherit; cursor: pointer; }
+.project-image-candidate { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 8px;
+  border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); background: transparent; font: inherit; cursor: pointer; }
 .project-image-candidate:hover { border-color: var(--border-hover); }
+.project-image-candidate:active:not(:disabled) { background: var(--bg-selected); }
 .project-image-candidate[aria-pressed="true"] { border-color: var(--text-1); outline: 1px solid var(--text-1); outline-offset: -2px; }
 .project-image-candidate:disabled { cursor: default; opacity: .5; }
 .project-image-candidate img { display: block; width: 56px; height: 56px; object-fit: contain; border-radius: 4px; }

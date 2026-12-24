@@ -18,7 +18,7 @@ export { Markdown } from './Markdown';
 export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from './PendingPromptEntries';
 export { pastedPicture } from './image-input';
-export { OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
+export { CheckTags, OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 export { ReplyQuote, ResultLead } from './ReplyQuote';
 export { latestResult, opensRound, turnOpen, type ResultFacts } from './result-round';
 export { useStickToBottom } from './useStickToBottom';

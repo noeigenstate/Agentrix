@@ -78,7 +78,7 @@ const { READING_NOTE } = require('./features/agents/reading-note.cjs');
 const { startupNote, withoutEmptyHandoff } = require('./features/agents/handoff.cjs');
 const { writeSeatMap } = require('./features/agents/call-seat.cjs');
 const { createDispatchIntake, reportDispatchRefusal, readRoleReceipt: readDispatchReceipt } = require('./features/agents/dispatch-intake.cjs');
-const { readClaudeAccountCache } = require('./features/agents/agent-usage.cjs');
+const { readClaudeAccountCache, configureAccountKey } = require('./features/agents/agent-usage.cjs');
 const { AgentCalls } = require('./features/agents/agent-calls.cjs');
 const { sameDirectory, disposeAll: disposeSessionFiles } = require('./session-files.cjs');
 const { DashboardRecords, quotaScope } = require('./features/dashboard/records.cjs');
@@ -131,7 +131,7 @@ const claudeSchedule = createClaudeReadSchedule();
 const storedPath = createStoredPathReader();
 const { codexLocator, codexExecutable, codexAccounts, projectAccounts } = createCodexServices({
   createCodexLocator: options => createCodexLocator({ storedPath, ...options }), scanDrives, fixedDrives, os, path, app, readNativeJson, writeNativeJson, CodexAccountUsage, adapterOf,
-  createResetRpc, createProjectAccounts, readClaudeAccountCache, claudeSchedule, fetch: (url, options) => electronNet.fetch(url, options),
+  createResetRpc, createProjectAccounts, readClaudeAccountCache, configureAccountKey, claudeSchedule, fetch: (url, options) => electronNet.fetch(url, options),
   get agents() { return agents; },
   get routing() { return routing; },
 });
@@ -593,7 +593,8 @@ app.whenReady()
       set dashboardWindow(value) { dashboardWindow = value; }, set labWindow(value) { labWindow = value; },
       get tray() { return tray; }, set tray(value) { tray = value; },
       get activeTerminal() { return activeTerminal; }, get activeFileTree() { return activeFileTree; },
-      get quitting() { return quitting; }, get attentionTimer() { return attentionTimer; },
+      get quitting() { return quitting; }, set quitting(value) { quitting = value; },
+      get updatesIpc() { return updatesIpc; }, get attentionTimer() { return attentionTimer; },
     };
     openMainWindow(windowStartup, shellIcon);
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
@@ -630,7 +631,8 @@ registerQuit({
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },
   get routing() { return routing; }, get nativeSessions() { return nativeSessions; }, get claudeRuntime() { return claudeRuntime; },
-  get updateManager() { return updateManager; }, get stateTimer() { return stateTimer; }, set stateTimer(value) { stateTimer = value; },
+  get updateManager() { return updateManager; }, get updatesIpc() { return updatesIpc; },
+  get stateTimer() { return stateTimer; }, set stateTimer(value) { stateTimer = value; },
   get voiceSegments() { return voiceSegments; },
   get sshAuth() { return sshAuth; }, get eventServer() { return eventServer; },
   get dispatchControl() { return dispatchControl; }, get tray() { return tray; }, get runtimeDir() { return runtimeDir; },

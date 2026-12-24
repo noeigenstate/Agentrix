@@ -1,5 +1,5 @@
 /* The dashboard window. Tokens come from themes.css and the buttons, title bar and Select from the shared styles; this file only lays the page out.
-   Spacing 2 4 8 12 16 24 32. Radius: 8 controls and tips; 12 cards; 0 for bars. Type: 20/600 a model's pass rate (the page's figure),
+   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for tips and banners, 0 for bars. Type: 20/600 a model's pass rate (the page's figure),
    14/600 panel titles, model names and buttons, 13/400 body, 12/400 labels, hints, counts and axes. Controls are 32px high.
    Outcomes use the semantic tokens only: passed --success, failed --danger, untested and unfinished neutral grey; each also has its own
    shape (filled, filled, hollow, hatched) and its words, so it reads in grayscale. Named exception to "tokens only", content rather than
@@ -19,13 +19,13 @@
 
 .dash-main { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; padding: 16px; overflow-y: auto; border-top: 1px solid var(--divider); transition: opacity 0.12s linear; }
 .dash-main.is-refetch { opacity: 0.6; }
-.dash-main > .empty { border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); }
+.dash-main > .empty { border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 16px; }
 .group { display: flex; flex-wrap: wrap; gap: 4px; }
 .select-wrap { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
 .dash-select { min-width: 160px; max-width: 240px; }
 
-/* The one button is the shared .button (32px, radius 8, border); the one that is on takes the selected fill, the stronger border and a 2px bar, so it reads without colour. */
+/* The one button is the shared .button (32px, border); the one that is on takes the selected fill, the stronger border and a 2px bar, so it reads without colour. */
 .dash .button { position: relative; padding: 0 12px; color: var(--text-2); }
 .dash .button:hover:not(:disabled) { color: var(--text-1); border-color: var(--border-hover); }
 .dash .button[aria-pressed="true"] { border-color: var(--border-hover); color: var(--text-1); background: var(--bg-selected); }
@@ -34,7 +34,7 @@
 .dash .scroll:focus-visible { outline-offset: -2px; }
 
 .content { display: flex; flex-direction: column; gap: 16px; }
-.panel { min-width: 0; padding: 16px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); }
+.panel { min-width: 0; padding: 16px; border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
 .panel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 12px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .panel h2 .hint { color: var(--text-3); font-size: 12px; font-weight: 400; }
 .empty { padding: 16px; color: var(--text-2); text-align: center; }
@@ -110,13 +110,14 @@ svg.chart text.end { fill: var(--text-1); font-weight: 600; }
 .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .marker { stroke: var(--bg-card); stroke-width: 1; }
 details.data { margin-top: 8px; }
-details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); color: var(--text-2); font: 600 14px/20px var(--font-ui); cursor: pointer; list-style: none; }
+details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); background: var(--bg-control); color: var(--text-2); font: 600 14px/20px var(--font-ui); cursor: pointer; list-style: none; }
 details.data summary::-webkit-details-marker { display: none; }
 details.data summary:hover { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }
 details.data[open] summary { border-color: var(--border-hover); background: var(--bg-selected); color: var(--text-1); }
 details.data .scroll { margin-top: 8px; }
-.tip { position: fixed; z-index: 60; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-menu); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); color: var(--text-1); font-size: 12px; pointer-events: none; }
-:root[data-theme="light"] .tip { box-shadow: 0 8px 24px rgb(from var(--text-1) r g b / .14); }
+.tip { position: fixed; z-index: 60; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-menu); box-shadow: var(--shadow-pop); color: var(--text-1); font-size: 12px; pointer-events: none; }
 
 /* Narrow window (the minimum is 820): the task count moves under the bar and the toolbar starts at the left. */
 @media (max-width: 1000px) {

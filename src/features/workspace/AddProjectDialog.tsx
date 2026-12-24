@@ -4,6 +4,7 @@ import type { RecentProject, RecentSSH, Result, SSHInfo } from '../../shared/typ
 import { currentLanguage, t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { showModalHeld } from '../../shared/held-turns.ts';
+import { backdropClicked, backdropDown, backdropUp } from './backdrop-close.ts';
 
 function openedAt(timestamp: number) {
   if (!timestamp) return '';
@@ -35,7 +36,8 @@ function RecentList<T>({ label, icon, load, forget, clear, view, busy, onOpen, o
       <button type="button" className="recent-open" disabled={busy || row.missing} title={row.title} onClick={() => onOpen(item)}>
         {icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
       </button>
-      <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')} aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item))}><X size={13} /></button>
+      <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')}
+        aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item))}><X size={12} /></button>
     </li>; })}</ul>
   </section>;
 }
@@ -49,6 +51,7 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const press = useRef(false);
   useEffect(() => {
     const release = showModalHeld(dialog.current);
     window.agentrix.getSSHInfo().then(result => { if (result.ok) setInfo(result.value); }).catch(() => {});
@@ -69,9 +72,10 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
     }
     setFolder(value);
   };
-  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+    onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={event => { if (backdropClicked(press, event) && !busy) onClose(); }}>
     <form className="dialog-content" onSubmit={event => { event.preventDefault(); void add(() => kind === 'local' ? window.agentrix.addProjects() : window.agentrix.addSSHProject({ host, path: folder, name })); }}>
-      <div className="dialog-heading"><h2>{t('添加项目')}</h2><button type="button" className="icon-button" aria-label={t('关闭添加项目')} onClick={onClose}><X size={18} /></button></div>
+      <div className="dialog-heading"><h2>{t('添加项目')}</h2><button type="button" className="icon-button" aria-label={t('关闭添加项目')} onClick={onClose}><X size={16} /></button></div>
       <div className="project-kind-selector">
         <button type="button" aria-pressed={kind === 'local'} onClick={() => { setKind('local'); setError(''); }}><FolderSimple size={22} /><span><b>{t('本地项目')}</b><small>{t('这台电脑上的文件夹')}</small></span></button>
         <button type="button" aria-pressed={kind === 'ssh'} onClick={() => { setKind('ssh'); setError(''); }}><Globe size={22} /><span><b>{t('SSH 远程项目')}</b><small>{t('Linux 服务器上的项目')}</small></span></button>
@@ -94,7 +98,8 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
           load={() => window.agentrix.getRecentSSH()} forget={item => window.agentrix.forgetRecentSSH(item.host, item.path)} clear={() => window.agentrix.clearRecentSSH()}
           view={item => ({ key: `${item.host}\n${item.path}`, name: item.name, detail: `${item.host}:${item.path}`, at: item.lastOpenedAt, title: t('连接 {target}', { target: `${item.host}:${item.path}` }) })} /></>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-footer"><button type="button" className="text-button" disabled={busy} onClick={onClose}>{t('取消')}</button><button className="button primary" disabled={busy}>{busy ? t('正在添加…') : kind === 'local' ? t('选择本地文件夹') : t('连接并添加')}</button></div>
+      <div className="dialog-footer"><button type="button" className="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
+        <button className="button primary" disabled={busy}>{busy ? t('正在添加…') : kind === 'local' ? t('选择本地文件夹') : t('连接并添加')}</button></div>
     </form>
   </dialog>;
 }

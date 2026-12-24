@@ -13,6 +13,8 @@
   padding: 6px var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; }
 .team-member-main:hover { background: var(--bg-hover); }
 .team-member-main:hover .team-member-avatar { background: var(--bg-card); }
+.team-member-main:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
+.team-member-main:active + .team-member-actions { background: var(--bg-selected); }
 .team-member-main:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .team-member-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
   width: var(--avatar); height: var(--avatar); border-radius: var(--radius-pill); background: var(--bg-hover); color: var(--text-2); }
@@ -69,6 +71,7 @@ p.team-member-notice { color: var(--text-2); font-size: var(--fs-meta); line-hei
 .team-config { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 36px; padding: 0 var(--space-2); border: 0;
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); text-align: left; }
 .team-config:hover { color: var(--text-1); background: var(--bg-hover); }
+.team-config:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
 .team-config { flex: none; margin-top: auto; }
 .team-config-dot { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--warning); }
 

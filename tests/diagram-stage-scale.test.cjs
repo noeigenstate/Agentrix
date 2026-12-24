@@ -19,9 +19,10 @@ async function harness(dir) {
   fs.writeFileSync(path.join(dir, 'entry.tsx'), [
     `import { flushSync } from ${at('node_modules/react-dom/index.js')};`, `import { createRoot } from ${at('node_modules/react-dom/client.js')};`,
     `import { createElement } from ${at('node_modules/react/index.js')};`, `import { Markdown } from ${at('src/features/reading/Markdown.tsx')};`,
+    `import { diagramStageState } from ${at('src/features/reading/diagram-stage.ts')};`,
     ...['src/shared/styles/themes.css', 'src/shared/styles/typography.css', 'src/features/reading/reading.css'].map(file => `import ${at(file)};`),
     'const view = createRoot(document.getElementById("root"));',
-    '(window as any).harness = { show: (text: string) => flushSync(() => view.render(createElement(Markdown, { text }))) };',
+    '(window as any).harness = { state: diagramStageState, show: (text: string) => flushSync(() => view.render(createElement(Markdown, { text }))) };',
   ].join('\n'));
   const { build } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
   await build({ configFile: false, root: dir, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' },
@@ -44,6 +45,28 @@ const look = () => {
   return { sides: [drawn.left - over.left, drawn.top - over.top, over.right - drawn.right, over.bottom - drawn.bottom].map(Math.round), shadows, picture: canvas.toDataURL() };
 };
 
+// Nothing the product gives up on a slow machine is given up here: a drawing's 5 s never end, and a frame costs nothing by the
+// page's clock. Every frame is of one moment, so the lights stand still. __seen keeps what the layer's steps came to.
+const steady = () => {
+  const wait = window.setTimeout, now = performance.now.bind(performance), request = window.requestAnimationFrame.bind(window), context = HTMLCanvasElement.prototype.getContext;
+  const seen = window.__seen = { mermaid: 'not asked', webgl: 'not asked', frames: 0 };
+  let frame;
+  window.setTimeout = (run, ms, ...rest) => { if (ms !== 5000) return wait.call(window, run, ms, ...rest); seen.mermaid = 'asked'; return -1; };
+  performance.now = () => frame ?? now();
+  window.requestAnimationFrame = run => request(() => { frame = now(); seen.frames++; try { run(5e6); } finally { frame = undefined; } });
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    const made = context.call(this, kind, ...rest);
+    if (kind === 'webgl2') { seen.webgl = made ? 'given' : 'refused'; this.addEventListener('webglcontextlost', () => { seen.webgl = 'lost'; }); }
+    return made;
+  };
+};
+// The step a layer still empty stopped at, with what each step came to.
+const stoppedAt = () => {
+  const picture = document.querySelector('.reading-diagram'), canvas = picture?.shadowRoot.querySelector('canvas');
+  const step = !picture ? 'the flowchart is not drawn' : !canvas ? 'the flowchart is drawn, its layer not made' : 'the layer is made, nothing painted on it';
+  return `${step}: ${JSON.stringify({ ...window.__seen, ...window.harness.state(), focus: document.hasFocus(), shown: document.visibilityState, width: picture?.getBoundingClientRect().width })}`;
+};
+
 test('Chromium lays a flowchart\'s moving layer over it alike, whether it is first seen at rest or in a card scaled on its way open', {
   skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 90000,
 }, async t => {
@@ -56,16 +79,17 @@ test('Chromium lays a flowchart\'s moving layer over it alike, whether it is fir
     throw error;
   }
   t.after(() => browser.close());
-  // Each card has a page, and so a first reading, of its own. Every frame is of one moment, so the lights stand still.
+  // Each card has a page, and so a first reading, of its own.
   const seenIn = async transform => {
-    const page = await browser.newPage({ deviceScaleFactor: 1.25 });
-    await page.addInitScript(() => { const request = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = run => request(() => run(5e6)); });
+    const page = await browser.newPage({ deviceScaleFactor: 1.25 }), errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(steady);
     await page.goto(url);
     await page.evaluate(([text, transform]) => { document.querySelector('.conversation-feed').style.transform = transform; window.harness.show(text); }, [FLOW, transform]);
     await page.waitForFunction(() => {
       const canvas = document.querySelector('.reading-diagram')?.shadowRoot.querySelector('canvas');
       return canvas?.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean);
-    });
+    }).catch(async error => { throw new Error([`Card ${transform || 'at rest'}: ${await page.evaluate(stoppedAt)}`, ...errors].join('\n'), { cause: error }); });
     await page.evaluate(() => { document.querySelector('.conversation-feed').style.transform = ''; });
     const seen = await page.evaluate(look);
     await page.close();

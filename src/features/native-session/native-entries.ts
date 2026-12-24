@@ -196,12 +196,21 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
 // The message the runtime sends next once the turn in hand ends: the oldest it holds.
 export const nextQueued = ({ prompts, queued }: NativePending) => prompts.find(prompt => queued.has(prompt.id))?.id ?? null;
 
-// Whether the latest round (after the last message that began one) holds a "!" line: it has no message of its own, so the message above it is not the round's
-// to send again.
-export function shellRound(entries: readonly ConversationEntry[]) {
+// The place of the message that began the latest round, -1 before any.
+function roundStart(entries: readonly ConversationEntry[]) {
   let start = entries.length - 1;
   while (start >= 0 && !opensRound(entries, start)) start--;
-  return entries.slice(start + 1).some(entry => entry.id.startsWith('shell:'));
+  return start;
+}
+
+// Whether the latest round (after the last message that began one) holds a "!" line: it has no message of its own, so the message above it is not the round's
+// to send again.
+export const shellRound = (entries: readonly ConversationEntry[]) => entries.slice(roundStart(entries) + 1).some(entry => entry.id.startsWith('shell:'));
+
+// The pictures of the latest round's request, in the order of its words (LatestResult.request): the messages from the one that began the round on.
+export function requestImages(entries: readonly ConversationEntry[]): string[] {
+  const start = roundStart(entries);
+  return start < 0 ? [] : entries.slice(start).flatMap(entry => entry.role === 'user' && !entry.internal ? entry.images ?? [] : []);
 }
 
 // The step the agent is on now, for the line that says what it is doing; null when no step runs.

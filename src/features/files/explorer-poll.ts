@@ -6,20 +6,22 @@ export const nextPoll = (quiet: number) => quiet < QUIET_TICKS ? POLL_MS : Math.
 // What a folder's listing shows, compared between reads: a file Git ignores still changes it, so its change brings the 3 s pace back as well.
 export const listingKey = (entries: readonly FileEntry[]) => JSON.stringify(entries.map(({ path, kind, size, mtimeMs }) => [path, kind, size, mtimeMs]));
 
+// Seen and used: a minimized window still counts as visible here, as the app keeps running at full pace behind others, but never has the focus.
+export const inFront = () => document.visibilityState === 'visible' && document.hasFocus();
+
 // The explorer's reading of its folders and Git status while the window is in front: one at once, then none while it is hidden or another window has
 // the focus, and one at once when it comes back. `restart` is a change the last read found or the owner's own file action: the wait is 3 s again.
 export function foregroundPoll(refresh: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined, quiet = 0;
-  const front = () => document.hasFocus() && document.visibilityState === 'visible';
   const stop = () => { clearTimeout(timer); timer = undefined; };
   const arm = () => { clearTimeout(timer); timer = setTimeout(tick, nextPoll(quiet)); };
   function tick() {
-    if (!front()) { stop(); return; }
+    if (!inFront()) { stop(); return; }
     quiet += 1; refresh(); arm();
   }
   // Back in front after a pause: read at once. The focus and the visibility change of one return read once.
   const wake = () => {
-    if (!front()) stop();
+    if (!inFront()) stop();
     else if (timer === undefined) { quiet = 0; refresh(); arm(); }
   };
   // visibilitychange bubbles from the document to the window.

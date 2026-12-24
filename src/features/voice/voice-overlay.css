@@ -33,7 +33,7 @@
 .voice-button.is-recording:hover { background: var(--text-1); }
 /* Settings: the custom hotwords box, drawn like the settings' selects. */
 .voice-hotwords { flex: 0 1 260px; min-width: 160px; min-height: 52px; padding: 6px 8px;
-  border: 1px solid var(--border); border-radius: 8px; font: 13px/1.4 var(--font-ui); color: var(--text-1); background: var(--bg-control); resize: vertical; }
+  border: 1px solid var(--border); border-radius: var(--radius-control); font: 13px/1.4 var(--font-ui); color: var(--text-1); background: var(--bg-control); resize: vertical; }
 .voice-hotwords:focus-visible { outline: 2px solid var(--text-1); outline-offset: 1px; }
 /* Settings: one plain line under a voice choice saying what it does or what was found. */
 .voice-setting-note { display: block; margin-top: 2px; font-size: 12px; color: var(--text-2); }

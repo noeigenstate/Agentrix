@@ -1,14 +1,12 @@
 /* The result panel of /status, /usage, /context and /cost, and the short note after /model, /effort and /fast (the owner's approved sheet). It stands over the
    conversation, centred above the message box: 520px wide (16px to spare each side in a narrow card), as high as the area allows down to 120px under its top,
    its body scrolling. Colour is the existing tokens and what is mixed from them; the only two meanings are the usage bar and the danger of a quota used up.
-   Radii: panel 16, rows and buttons 8, pills and bars 999. Spacing is on a 4px grid. Surfaces that would sit on the menu colour take the selected step: in
+   Radii: panel 16, buttons --radius-control, the alert 8, pills and bars 999. Spacing is on a 4px grid. Surfaces that would sit on the menu colour take the selected step: in
    the workbench the hover step is the menu colour itself. */
-/* The scrim is the app's own: the page colour over the conversation (as the reading view's terminal overlay does, 70%), which pushes the text behind it back; the light
-   theme keeps it very light (35%). It covers the conversation's area only, never the message box. */
-.native-panel-scrim { position: absolute; inset: 0; z-index: 6; background: color-mix(in srgb, var(--bg-app) 70%, transparent); }
-:root[data-theme="light"] .native-panel-scrim { background: color-mix(in srgb, var(--bg-app) 35%, transparent); }
-.native-panel, .native-toast { box-shadow: 0 12px 32px rgb(0 0 0 / .35); }
-:root[data-theme="light"] :is(.native-panel, .native-toast) { box-shadow: 0 8px 24px rgb(from var(--text-1) r g b / .08); }
+/* The scrim and the shadows are the app's own (themes.css). The scrim covers the conversation's area only, never the message box. */
+.native-panel-scrim { position: absolute; inset: 0; z-index: 6; background: var(--scrim); }
+.native-panel { box-shadow: var(--shadow-dialog); }
+.native-toast { box-shadow: var(--shadow-pop); }
 .native-panel { --track: var(--bg-selected); --seg-1: var(--usage); --seg-2: color-mix(in srgb, var(--usage) 65%, var(--bg-menu)); --seg-3: color-mix(in srgb, var(--usage) 50%, var(--text-1)); --seg-4: var(--text-3);
   position: absolute; left: 50%; bottom: 12px; display: flex; flex-direction: column; box-sizing: border-box; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 132px); margin: 0; padding: 0; transform: translateX(-50%);
   color: var(--text-1); background: var(--bg-menu); border: 1px solid var(--border); border-radius: 16px; font-size: 14px; line-height: 1.55; animation: native-panel-rise .16s ease-out; outline: none; }
@@ -86,7 +84,8 @@
 .native-panel-legend span { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .native-panel-suggest { display: grid; gap: 2px; margin: 8px 0 6px; }
-.native-panel-suggest button { display: flex; align-items: baseline; gap: 12px; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.native-panel-suggest button { display: flex; align-items: baseline; gap: 12px; padding: 7px 8px; border: 0; border-radius: var(--radius-control);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .native-panel-suggest button:hover { background: var(--bg-selected); }
 .native-panel-suggest code { min-width: 72px; font: 12.5px var(--font-mono); }
 .native-panel-suggest span { color: var(--text-2); font-size: 13px; }

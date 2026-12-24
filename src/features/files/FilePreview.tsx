@@ -5,6 +5,8 @@ import { ArrowClockwise, CaretLeft, CaretRight, Copy, FileText, FilmStrip, Globe
 import type { FilePageRequest, FilePreview as Preview, GitDiff, Result } from '../../shared/types';
 import { CodeEditor, findConflicts, resolveConflict, type Conflict } from './CodeEditor';
 import { runEditorKey } from './editor-commands';
+import { checkInFront, followFile, releasePreview } from './file-follow.ts';
+import { rowOf, textLines } from './find-lines.ts';
 import { t } from '../../shared/i18n';
 const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({ default: module.MarkdownPreview })));
 
@@ -61,6 +63,7 @@ function editedPart(from: string, to: string) {
 // page still holds follows onto it; null when the edit lies in text moved to the next page, which the old draft would overwrite.
 const MOVED = '这一段保存后在文件中的位置变了，为避免覆盖，请先复制未保存的修改，再刷新文件。';
 const CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
+const MISSING = '文件已被删除或改名，这里保留的是之前的内容。';
 function rebaseDraft(sent: string, draft: string, saved: string) {
   if (saved === sent) return draft;
   const { start, end } = editedPart(sent, draft);
@@ -70,12 +73,20 @@ function rebaseDraft(sent: string, draft: string, saved: string) {
   return cut <= same ? saved.slice(0, start) + draft.slice(start, draft.length - end) + saved.slice(cut) : null;
 }
 
+// The same line and column of another text, or the nearest there is.
+function samePlace(from: string, caret: number, to: string) {
+  const was = textLines(from), now = textLines(to), row = rowOf(was, caret);
+  if (row >= now.starts.length) return to.length;
+  return Math.min(now.starts[row] + caret - was.starts[row], (now.starts[row + 1] ?? to.length + 1) - 1);
+}
+
 // Where a caret in one text goes in another: outside the stretch that differs it stays at its text; inside it, the nearest there is, never within one character.
-function caretIn(from: string, caret: number, to: string) {
+// byLine: another program made the change, often in several places at once with the caret's own line between them, so inside it the caret keeps its line.
+function caretIn(from: string, caret: number, to: string, byLine: boolean) {
   const { start, end } = editedPart(from, to);
   if (caret <= start) return caret;
   if (caret >= from.length - end) return caret + to.length - from.length;
-  const at = Math.min(caret, to.length - end);
+  const at = byLine ? samePlace(from, caret, to) : Math.min(caret, to.length - end);
   return to.codePointAt(at - 1)! > 0xffff ? at - 1 : at;
 }
 
@@ -116,6 +127,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false);
   const [writing, setWriting] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
+  // How the file on disk stands to what is held of it, as last looked at (file-follow.ts).
+  const [onDisk, setOnDisk] = useState<'same' | 'changed' | 'missing'>('same');
   const guard = useRef<EditorGuard>(async () => true);
   const editor = useRef<HTMLTextAreaElement>(null);
   // A save owns its file/page and revision until it finishes, independently of React rendering.
@@ -124,10 +137,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   }), [key, request]);
   const sessionRef = useRef(session); sessionRef.current = session;
   // A new text put into the open editor sends the caret to its end, so its place is noted before and set again once the text is in.
-  const place = useRef<{ next: string; text: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection']; top: number; left: number } | null>(null);
-  const replaceDraft = (next: string) => {
+  const place = useRef<{ next: string; byLine: boolean; text: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection']; top: number; left: number } | null>(null);
+  const replaceDraft = (next: string, byLine = false) => {
     const node = editor.current;
-    place.current = node && { next, text: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection, top: node.scrollTop, left: node.scrollLeft };
+    place.current = node && { next, byLine, text: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection, top: node.scrollTop, left: node.scrollLeft };
     session.draft = next; setDraft(next);
   };
   useLayoutEffect(() => {
@@ -135,7 +148,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     if (was?.next !== draft) return;
     place.current = null;
     if (!node) return;
-    node.setSelectionRange(caretIn(was.text, was.start, node.value), caretIn(was.text, was.end, node.value), was.direction);
+    node.setSelectionRange(caretIn(was.text, was.start, node.value, was.byLine), caretIn(was.text, was.end, node.value, was.byLine), was.direction);
     node.scrollTop = was.top; node.scrollLeft = was.left;
   });
   // A box disabled by a save loses the focus; the owner types on in it afterwards.
@@ -214,16 +227,13 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
           const result = await window.agentrix.saveFile(projectId, filePath, base.page.index, base.revision, sent);
           // The answer waits for the word being chosen: it may change the box, and the next write takes the whole draft.
           while (owned() && session.held) await session.held.ended;
-          if (!owned()) {
-            if (result.ok && 'previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
-            return false;
-          }
+          if (!owned()) { releasePreview(result); return false; }
           if (!result.ok) { setSaveMessage(result.error); return false; }
           const saved = editorText(result.value), next = saved === null ? null : rebaseDraft(sent, session.draft, saved);
           if (next === null) {
             // Until the file is read again, no save writes this draft over the moved text. An answer without text means another program replaced
             // the file right after this write: the draft stays, and the revision it goes with is out of date, so it is not written over either.
-            if ('previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
+            releasePreview(result);
             session.moved = saved !== null; setSaveMessage(t(saved === null ? CHANGED : MOVED)); return false;
           }
           session.preview = result.value;
@@ -346,27 +356,35 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   useEffect(() => {
     for (const id of session.resources) if (id !== previewId) { session.resources.delete(id); void window.agentrix.closePreview(id).catch(() => {}); }
   }, [session, previewId]);
+  // A read of the file takes the place of what is held of it. followed: the file changed while it was open.
+  const take = (result: Result<Preview>, followed = false) => {
+    session.preview = result.ok ? result.value : null; session.moved = false;
+    if (result.ok && 'previewId' in result.value) session.resources.add(result.value.previewId);
+    setLoaded({ key, result }); setSaveMessage(''); setOnDisk('same');
+    if (result.ok && 'content' in result.value) {
+      replaceDraft(editorText(result.value) ?? '', followed);
+      const editable = result.value.kind !== 'html' || modeRef.current === 'source';
+      setEditing(editable);
+      if (editable && result.value.kind !== 'markdown') setMode('source');
+    } else setEditing(false);
+  };
   useEffect(() => {
     let active = true;
-    setLoading(true); setSaving(false); setWriting(false); if (text === null) setEditing(false);
+    setLoading(true); setOnDisk('same'); setSaving(false); setWriting(false); if (text === null) setEditing(false);
     window.agentrix.readFile(projectId, filePath, request.key === key ? request.page : 0).then(result => {
-      if (!active) {
-        if (result.ok && 'previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
-        return;
-      }
-      session.preview = result.ok ? result.value : null;
-      if (result.ok && 'previewId' in result.value) session.resources.add(result.value.previewId);
-      setLoaded({ key, result }); setSaveMessage('');
-      if (result.ok && 'content' in result.value) {
-        replaceDraft(editorText(result.value) ?? '');
-        const editable = result.value.kind !== 'html' || modeRef.current === 'source';
-        setEditing(editable);
-        if (editable && result.value.kind !== 'markdown') setMode('source');
-      } else setEditing(false);
+      if (active) take(result); else releasePreview(result);
     }).catch(err => { if (active) { setEditing(false); setLoaded({ key, result: { ok: false, error: String(err.message || err) } }); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [projectId, filePath, key, request]);
+  // The file changed by a role or another program is shown as it is now, without a refresh.
+  const blank = useRef<{ revision?: string }>({});
+  const follow = () => followFile(projectId, filePath, {
+    held: () => currentSession() && !session.task && !session.held ? session.preview : null,
+    unsaved: () => unsaved(session), take: result => flushSync(() => take(result, true)), tell: setOnDisk, blank: blank.current,
+  });
+  const followRef = useRef(follow); followRef.current = follow;
+  useEffect(() => checkInFront(() => followRef.current()), [key]);
   const openVideo = async () => { const result = await window.agentrix.openVideo(projectId, filePath); if (!result.ok) onError(result.error); };
   const changeZoom = (step: number) => setZoom(value => Math.max(.1, Math.min(4, (value === 'fit' ? 1 : value) + step)));
   const Icon = preview?.kind === 'image' ? ImageIcon : preview?.kind === 'video' ? FilmStrip : preview?.kind === 'html' ? Globe : FileText;
@@ -415,6 +433,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     : editing ? loading ? t('正在读取文件…') : saving ? t('编辑模式 · 保存中…') : autoSave ? t('编辑模式 · 自动保存')
       : dirty ? t('编辑模式 · 未保存，{key} 保存', { key: commandShortcut('S') }) : t('编辑模式')
       : t(preview?.kind === 'image' ? '图片预览' : preview?.kind === 'video' ? '视频预览' : preview?.kind === 'html' ? '网页预览' : '文本预览');
+  const notice = saveMessage || (onDisk === 'changed' && dirty ? t(CHANGED) : '');
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
     <div className="file-tabs">
       <button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button>
@@ -448,9 +467,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
         onClick={async () => { const result = await window.agentrix.copy(editing ? draft : text); if (!result.ok) onError(result.error); }}><Copy size={16} /></button>}
     </div></div>
     {body}
-    {saveMessage && (saveMessage === t('已保存') || saveMessage === t('已自动保存')
-      ? <div className="editor-message" role="status">{saveMessage}</div>
-      : <div className="editor-message editor-error" role="status">{saveMessage}<button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button></div>)}
+    {onDisk === 'missing' ? <div className="editor-message editor-error" role="status">{t(MISSING)}</div>
+      : notice && (notice === t('已保存') || notice === t('已自动保存')
+      ? <div className="editor-message" role="status">{notice}</div>
+      : <div className="editor-message editor-error" role="status">{notice}<button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button></div>)}
     {showingText && textPage && paged && <form className="text-pagination" noValidate onSubmit={event => {
       event.preventDefault();
       const page = typedPage(pageInput, textPage.index, textPage.count) + 1;
@@ -459,10 +479,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     }}>
       <span>{t('分段读取 · 编辑仅影响当前段')}</span>
       <button type="button" className="preview-option" disabled={!hasPrevious || loading || saving} onClick={() => goTo(1)}>{t('首页')}</button>
-      <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!hasPrevious || loading || saving} onClick={() => goTo('previous')}><CaretLeft size={15} /></button>
+      <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!hasPrevious || loading || saving} onClick={() => goTo('previous')}><CaretLeft size={16} /></button>
       <label>{t('第')} <input aria-label={t('文件页码')} type="number" min={1} max={textPage.count} value={pageInput} onChange={event => setPageInput(event.target.value)} />
         {' '}{t('/ {count} 页', { count: textPage.count })}</label><button type="submit" className="preview-option" disabled={loading}>{t('跳转')}</button>
-      <button type="button" className="icon-button" aria-label={t('下一页')} disabled={!hasNext || loading || saving} onClick={() => goTo('next')}><CaretRight size={15} /></button>
+      <button type="button" className="icon-button" aria-label={t('下一页')} disabled={!hasNext || loading || saving} onClick={() => goTo('next')}><CaretRight size={16} /></button>
       <button type="button" className="preview-option" disabled={!hasNext || loading || saving} onClick={() => goTo('last')}>{t('末页')}</button>
     </form>}
     <div className="file-preview-footer"><span>{preview ? fileSize(preview.size) : ''}{preview?.kind === 'image' && dimensions.width > 0 ? ` · ${dimensions.width} × ${dimensions.height}` : ''}

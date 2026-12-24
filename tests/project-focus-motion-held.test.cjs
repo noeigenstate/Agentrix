@@ -17,7 +17,7 @@ function display(t) {
 const turn = (elements, messages = []) => ({ dataset: {}, getElementsByTagName: () => ({ length: elements }), querySelectorAll: () => messages });
 const conversation = (turns, shown = true) => ({ turns, checkVisibility: () => shown, querySelectorAll: () => turns });
 const shellOf = (...conversations) => ({ dataset: {}, querySelectorAll: selector => (selector === '.reading-content' ? conversations
-  : conversations.flatMap(each => each.turns).filter(each => 'turnSettled' in each.dataset)) });
+  : selector === '.reading-scroll' ? [] : conversations.flatMap(each => each.turns).filter(each => 'turnSettled' in each.dataset)) });
 const settled = turns => turns.map(each => 'turnSettled' in each.dataset);
 
 test('turns stay held until the last moving card has landed, then settle by their load, and no mark is left', t => {

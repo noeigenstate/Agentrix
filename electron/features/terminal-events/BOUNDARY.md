@@ -11,7 +11,7 @@ the owner's own shell: every CLI typed there (claude, codex, agy) runs as in any
 
 ## Interface
 - `createShellEvents` (`electron/features/terminal-events/shell-events.cjs`) — authenticate and route shell and dispatch events (`onEvent`), apply a native session's structured events to its pane (`structuredEvent`), and remember native rounds and inputs
-- `createTurnActivity` (`electron/features/terminal-events/turn-activity.cjs`) — `applyActivity` and `replayCompletion`: a native session's turn snapshot becomes its light and, once every lead of the project is complete, the completion alert
+- `createTurnActivity` (`electron/features/terminal-events/turn-activity.cjs`) — `applyActivity` and `replayCompletion`: a native session's turn snapshot becomes its light and, once no other lead of the project works or waits for the owner, the completion alert; `paneWorking` and `paneWaiting` say which do (one never used, interrupted or failed does not)
 - `createRoleNotices` (`electron/features/terminal-events/role-notices.cjs`) — `hasRoleNotice`, `markRoleNotice` and `roleNoticeSender`: which role ends and system notices a pane's lead was told, one journal per pane, so each is told once across restarts
 - `writeBootstrap` (`electron/features/terminal-events/bootstrap-file.cjs`) — the private session bootstrap; the file also exports readBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode, updateDispatchSeats and updateDispatchLaunchSeats for its seat, lead, mode and background sidecars
 - `mergeInputReceipt` (`electron/features/terminal-events/memory-input.cjs`) — keep the confirmed speaker and link the matching input receipt to its record; the file also exports the other input helpers

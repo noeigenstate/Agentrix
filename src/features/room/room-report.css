@@ -1,72 +1,43 @@
-/* A role's report in a light card under its avatar (layout B, soft and layered): the head and every line of the report start on one left edge, the card's
-   inner edge. The opening sentence is a size larger and semibold, the decision sits on a lighter row with a
-   tinted label, the points stand one under another with no bullets, no indents and no bold lines. Only this block's type changes: the conversation's
-   own Markdown elsewhere is untouched. Sizes and weights are the shared scale (typography.css), every colour a theme token, so both themes hold. */
-.reading-step.is-report > .reading-step-body { gap: var(--space-1); margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-panel); background: var(--soft); }
-.reading-step.is-report > .reading-step-body > .reading-step-head { padding-left: 0; }
-/* A table, a formula or a diagram in it stands on the card's own colour. */
-.room-report { --reading-surface: var(--soft); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+/* A role's report stands under its name as the lead's reply does under its own: no box, the same edges, measure, lines, gaps and list marks. Its rest is
+   one Markdown text, so everything in it is laid out by the conversation's own rules (reading.css); what is written here gives it what only the lead's reply
+   is given by its scope there, and its opening, its tags and its rest the gaps of a reply led by its conclusion (reply-lead.css). The member window's final
+   report is the same parts (ReportWords.tsx). */
+.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: 0 16px 0 var(--turn-pad); }
 .room-report > * { max-width: 100%; }
 .room-report-body { align-self: stretch; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-report-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:is(.room-report-lead, .room-report-points, .room-report-decide-text) .reading-markdown > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote),
+:is(.room-report-lead, .room-report-points) :is(.reading-plain, .reading-owner-ask) { box-sizing: border-box; max-width: calc(52 * var(--fs-body) * var(--reading-text, 1)); }
+/* Whom it goes to, on a line of its own where no words can follow it. */
+.room-report-to { margin: 0; }
+
 .room-report-lead { min-width: 0; font-size: calc(var(--fs-verdict) * var(--reading-text, 1)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
-.room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; padding: 0; border: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; color: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .room-report-lead .reading-markdown strong { font-weight: inherit; }
-/* The opening is all semibold, so a mark in it is told by a soft chip with a hairline edge, not by its colour alone. At 8% its words keep 4.5:1. */
-.room-report-lead .reading-markdown mark.reading-mark { padding: 0 .25em; border-radius: 4px; background: color-mix(in srgb, var(--mark-tone) 8%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark-tone) 24%, transparent); box-decoration-break: clone; }
-.room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
-/* Two points stand 4px apart and a new heading 8px under what is before it; a table or a code block keeps its 12px (below). */
-.room-report-unit + .room-report-unit { margin-top: var(--space-1); }
-.room-report-unit + .room-report-unit.is-heading { margin-top: var(--space-2); }
+.room-report-lead .reading-markdown mark.reading-mark { color: inherit; }
 
-/* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. A table and a code block keep the
-   conversation's own gap (reading.css). */
-.room-report-unit :is(p, ul, ol, blockquote) { margin: var(--space-1) 0; }
-.room-report-unit :is(blockquote.reading-alert, hr) { margin: var(--space-3) 0; }
-.room-report-unit .reading-markdown > :first-child, .room-report-unit .reading-owner-parts > :first-child { margin-top: 0; }
-.room-report-unit .reading-markdown > :last-child, .room-report-unit .reading-owner-parts > :last-child { margin-bottom: 0; }
-/* The pieces are laid out one by one, so a table or a code block on a piece's edge has no gap of its own there: the pieces stand as far apart as the
-   conversation keeps such a block from what is before and after it. */
-.room-report-points:not(:first-child):has(> :first-child > .reading-markdown > :is(table, .reading-code):first-child),
-.room-report-unit + .room-report-unit:has(> .reading-markdown > :is(table, .reading-code):first-child),
-.room-report-unit:has(> .reading-markdown > :is(table, .reading-code):last-child) + .room-report-unit { margin-top: var(--space-3); }
-/* So do a callout and a rule. */
-.room-report-points:not(:first-child):has(> :first-child > .reading-markdown > :is(.reading-alert, hr):first-child),
-.room-report-unit + .room-report-unit:has(> .reading-markdown > :is(.reading-alert, hr):first-child),
-.room-report-unit:has(> .reading-markdown > :is(.reading-alert, hr):last-child) + .room-report-unit { margin-top: var(--space-3); }
-.room-report-unit :is(ul, ol) { padding-left: 0; }
-.room-report-unit ul { list-style: none; }
-/* The conversation draws its list dots itself (reading.css), not by list-style: the report shows none. */
-.room-report-unit ul > li::before { display: none; }
-.room-report-unit ol { list-style-position: inside; }
-.room-report-unit li { margin: 0; }
-.room-report-unit li + li { margin-top: var(--space-1); }
-.room-report-unit :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 2px; padding: 0; border: 0; font-size: inherit; font-weight: var(--fw-strong); line-height: inherit; }
-.room-report-unit :is(strong, b) { font-weight: var(--fw-strong); }
-.room-report-unit pre { max-width: 100%; overflow-x: auto; }
+.room-report-points :is(.reading-markdown, .reading-plain) { --lh-body: var(--reading-line, 24px); line-height: calc(var(--lh-body) * var(--reading-text)); }
+.room-report-points .reading-markdown :not(pre) > code:not(:where(h1) *) { font-size: calc(var(--fs-meta) * var(--reading-text)); }
+.room-report-points .reading-markdown > :is(h1, h2):not(:first-child) { margin: var(--space-8) 0 var(--space-2); }
+
+/* The tags close to the opening, the words 12px under it and 24px under the tags; a heading or a rule that opens the words keeps its own larger space. */
+.room-report-lead + .reading-proof { margin-top: var(--space-2); }
+.room-report-points:not(:first-child) { margin-top: var(--space-3); }
+.room-report-points:not(:first-child):has(> :where(.reading-markdown) > :where(h3, h4, h5, h6, hr):first-child) { margin-top: var(--space-4); }
+.room-report-lead + .reading-proof ~ .room-report-points { margin-top: var(--space-6); }
+.room-report-points:not(:first-child):has(> .reading-markdown > :is(h1, h2):first-child) { margin-top: var(--space-8); }
 /* A path in the words reads as its file's short name, its full path on hover; the modifier click shows it, as everywhere in the conversation. */
-.room-report .reading-path-short { font-weight: var(--fw-strong); }
+.room-report-body .reading-path-short { font-weight: var(--fw-strong); }
 
-/* The decision on a lighter row of its own: a tinted label (its words say it without the colour), the count of the others, then the question. */
-.room-report-decide { --reading-surface: var(--bg-card); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
-  margin-top: var(--space-3); padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-control); background: var(--bg-card); }
-.room-report-decide-head { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); }
-.room-report-decide-label { --tone: var(--warning); }
-.room-report-decide-more { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); white-space: nowrap; }
+/* The decision, in the look of the lead's 需要你决定 (.reading-status.is-waiting, reading.css): its label in a text button's ink and height, the count of the
+   others, then the question, which wraps whole. */
+.room-report-decide.reading-status.is-waiting { flex-wrap: wrap; margin: var(--space-2) 0 0; }
+.room-report-decide-head { display: inline-flex; flex: none; align-items: baseline; gap: var(--space-2); }
+.room-report-decide-label { padding: var(--space-1) 0; color: var(--text-2); }
 .room-report-decide-more::before { content: "·"; margin-right: var(--space-1); }
-/* The words stay beside the label while eight characters fit there (a table cell's least width, reading.css): at the 14px of a project in focus, twelve did
-   not fit on the narrowest window and the words fell under the label. */
+/* The words stay beside the label while eight characters fit there (a table cell's least width, reading.css). */
 .room-report-decide-text { flex: 1 1 8em; min-width: 0; }
 .room-report-decide-text .reading-markdown > * { margin: 0; }
 
-/* The pictures and pages it names, on the card: thumbnails and short names sit on the card's own white. */
+/* The pictures and pages it names: thumbnails and short names under the words. */
 .room-report > .file-cards.is-compact { margin-top: var(--space-2); }
-/* The head's quiet facts: how long the run took and the files it changed, small and grey, the first to give way on a narrow card. */
-.room-report-meta { flex: 0 1000 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text, 1))/var(--lh-meta) var(--font-ui); color: var(--text-3); font-variant-numeric: tabular-nums; }
-/* By the head's own width, whatever column it is in: under 480px the model goes first, so those facts stay whole beside the name, the lead's mark and the time. */
-.reading-step.is-report > .reading-step-body > .reading-step-head { container: room-report-head / inline-size; }
-@container room-report-head (max-width: 480px) { .reading-step.is-report .reading-step-model { display: none; } }

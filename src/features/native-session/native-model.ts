@@ -296,12 +296,21 @@ export function fromSnapshot(snapshot: { lastSequence: number; events: AgentEven
     history: { ...NO_HISTORY, hasEarlier: snapshot.hasEarlier === true && cursor !== null, cursor } };
 }
 
-// The items of `earlier` that `model` lacks, in their order and ahead of its own. Only the conversation grows: the sequence, the session, the turn,
-// requests and usage stay the model's, so an earlier page is never news.
+// Main's tail holds, ahead of its own items, the older messages the runtime never settled (refused, waiting or in doubt), whatever lies between them and
+// the tail: such an item says nothing of where the tail begins.
+const UNSETTLED = new Set(['queued', 'rejected', 'unknown']);
+function unsettled({ items, receipts }: NativeModel, id: string) {
+  const { kind, content } = items[id];
+  return kind === 'user-message' && (content.unsent === true || UNSETTLED.has(receipts[text(content.clientMessageId) || id]));
+}
+
+// The items of `earlier` that `model` lacks, in their order and ahead of its own; an unsettled message the tail held ahead of itself takes its place among
+// them. Only the conversation grows: the sequence, the session, the turn, requests and usage stay the model's, so an earlier page is never news.
 function withEarlier(model: NativeModel, earlier: Pick<NativeModel, 'order' | 'items'>, history: NativeHistory): NativeModel {
-  const fresh = earlier.order.filter(id => !model.items[id]), items = bottom();
-  for (const id of fresh) items[id] = earlier.items[id];
-  return { ...model, order: [...fresh, ...model.order], items: flatten(model.items, items), history };
+  const start = model.order.findIndex(id => !unsettled(model, id)), ahead = new Set(model.order.slice(0, Math.max(start, 0))), own = new Set(earlier.order);
+  const before = earlier.order.filter(id => !model.items[id] || ahead.has(id)), items = bottom();
+  for (const id of before) items[id] = earlier.items[id];
+  return { ...model, order: [...before, ...model.order.filter(id => !ahead.has(id) || !own.has(id))], items: flatten(model.items, items), history };
 }
 
 // An earlier page of the same session, folded on its own (its events may span connection epochs) and put before what the model holds.
@@ -319,7 +328,7 @@ export function prependHistoryEvents(model: NativeModel, page: NativeHistoryPage
 // A cursor whose page was refused is not kept: the snapshot's own leads back over the pages already shown (they are drawn once) to the older ones.
 export function keepEarlier(known: NativeModel, fresh: NativeModel): NativeModel {
   if (!known.identity || known.identity.runtimeSessionId !== fresh.identity?.runtimeSessionId) return fresh;
-  const shared = known.order.findIndex(id => !!fresh.items[id]);
+  const shared = known.order.findIndex(id => !!fresh.items[id] && !unsettled(fresh, id));
   if (shared <= 0) return fresh;
   return withEarlier(fresh, { order: known.order.slice(0, shared), items: known.items }, known.history.error ? fresh.history : known.history);
 }

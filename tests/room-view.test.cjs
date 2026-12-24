@@ -80,7 +80,7 @@ test('an older page goes before what is shown, and a segment cut between pages i
 test('the switch line names the lead, the models main verified or only the CLI, and the time', () => {
   const part = (from, to, reason) => entries.segmentParts(group([], seam(from, to, reason))).at(-1);
   const t = i18n.t;
-  assert.equal(entries.seamWords(part(fable, neon), '总指挥', t), '总指挥由 Fable 5.2 换为 gemini-4-neon · 23:57');
+  assert.equal(entries.seamWords(part(fable, neon), '总指挥', t), '总指挥由 Fable 5.2 换为 Gemini 4 Neon · 23:57');
   assert.equal(entries.seamWords(part(fable, agentSpeaker('codex', null)), '总指挥', t), '总指挥由 Fable 5.2 换为 Codex · 23:57', 'an unverified model is never named');
   assert.equal(entries.seamWords(part(fable, fable, 'new-conversation'), '总指挥', t), '开始了新的对话 · 23:57');
 });
@@ -187,7 +187,7 @@ test('the history speaks as the live conversation does: the lead by role and mod
     { mark: 'Question', name: '来源未核实的消息', model: null },
     { mark: 'codex', name: '前端', model: 'GPT-6.2-Sol' },
   ]);
-  assert.match(html, /<p class="room-seam" role="separator">总指挥由 Fable 5\.2 换为 gemini-4-neon · 23:57<\/p>/);
+  assert.match(html, /<p class="room-seam" role="separator">总指挥由 Fable 5\.2 换为 Gemini 4 Neon · 23:57<\/p>/);
   assert.doesNotMatch(html, /reading-tools|tool output|Bash/, 'no tool step');
   assert.doesNotMatch(html, /result-block|<button/, 'no result card and no action');
 });

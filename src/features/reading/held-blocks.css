@@ -1,0 +1,13 @@
+/* A long reply in sight while the turns are held (held-turns.ts): its blocks out of sight wait as whole turns do (workspace.css), each at the height it last
+   had. Only the agents' replies and reports: your message hugs its words, so a block left out of it would narrow it. A heading is too small to be worth it. A
+   paragraph with a display formula, a list with a box or a large heading in it and a quote are laid out always: contained, what stands in them would keep its
+   margins to itself and move them. */
+:is(.reading-assistant, .room-report) .reading-markdown > :is(p, ul, ol, table, .reading-code) { contain-intrinsic-block-size: auto 48px; }
+.app-shell[data-turns-held] :is(.reading-assistant, .room-report) .reading-markdown
+  > :is(p:not(:has(> .reading-math-display)), :is(ul, ol):not(:has(table, blockquote, hr, h1, h2, .reading-code, .reading-math-display)), table, .reading-code):not([data-turn-settled]) {
+  content-visibility: auto; overflow-clip-margin: 8px; }
+/* A list shares the 4px under its last item with its own; contained, it would add them, so an empty line takes them back. Told from the list itself: a rule
+   that looks for a last item to reach into it has every new turn go through each reply there is. */
+.app-shell[data-turns-held] :is(.reading-assistant, .room-report) .reading-markdown
+  > :is(ul, ol):not(:last-child, [data-turn-settled], :has(table, blockquote, hr, h1, h2, .reading-code, .reading-math-display))::after {
+  content: ''; display: block; margin-top: calc(-1 * var(--space-1)); }

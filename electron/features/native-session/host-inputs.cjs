@@ -127,6 +127,10 @@ function createHostInputs(deps) {
 
   async function readNativeUsageInputs(projectId) {
     const { shellPathReady, checkClaude, codexExecutable, projectAccounts, nativeEnvironment, readNativeSubscriptionLimits } = deps;
+    const early = projectId && !deps.quitting && deps.store?.projects?.find(project => project.id === projectId);
+    if (early && early.kind !== 'ssh' && pendingUsage?.project === early) {
+      return { cli: pendingUsage.cli, ...await (pendingUsage.latest || pendingUsage.first) };
+    }
     if (projectId) await shellPathReady;
     const [claudeCli, codexFile] = await Promise.all([checkClaude(), codexExecutable()]);
     const cli = { claude: claudeCli, codex: { status: codexFile ? 'ok' : 'missing' } };
@@ -139,7 +143,7 @@ function createHostInputs(deps) {
       return { cli, ...await (pendingUsage.latest || pendingUsage.first) };
     }
     const env = nativeEnvironment('');
-    const first = Promise.withResolvers(), reading = pendingUsage = { project, first: first.promise };
+    const first = Promise.withResolvers(), reading = pendingUsage = { project, cli, first: first.promise };
     const current = () => pendingUsage === reading && !deps.quitting && deps.store.projects.includes(project);
     const publish = (limits, focused) => {
       const previous = reading.latest;
@@ -165,6 +169,7 @@ function createHostInputs(deps) {
     });
     return { cli, ...await first.promise };
   }
+  readNativeUsageInputs.notify = projectId => deps.send?.('agents:usage-changed', { projectId });
 
   function connectionSpec(projectId) {
     const { store } = deps;

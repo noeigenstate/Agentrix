@@ -1,7 +1,12 @@
 // A card that flies or is dragged has its conversations laid out anew: at another width, or from nothing when the card comes back to the overview or takes
 // another place. One long conversation costs about 20 ms, so only the turns in sight are laid out while a card moves (workspace.css, [data-turns-held]),
-// and the others once every card has landed, a few in each frame.
-const MESSAGE = '.reading-turn-message', TURNS = `:is(.reading-step, ${MESSAGE})`;
+// and the others once every card has landed, a few in each frame. Of a long reply in sight only the blocks in sight are (held-blocks.css): one of 60 steps
+// took 100 ms at once.
+const MESSAGE = '.reading-turn-message', BLOCK = ':is(.reading-assistant, .room-report) .reading-markdown > :is(p, ul, ol, table, .reading-code)';
+const STEP = '.reading-step', HELD = `:is(${STEP}, ${MESSAGE}), ${BLOCK}`;
+// How far past the view, in windows, the browser lays held turns out (content-visibility: auto).
+const REACH = 1.5;
+const MARKED = '[data-turn-settled]';
 // How many elements a frame lays out: about one long reply, 2 ms.
 const FRAME_LOAD = 120;
 let moving = 0;
@@ -21,22 +26,48 @@ export function spread(items: readonly HTMLElement[], work: (item: HTMLElement) 
 }
 
 const within = (element: HTMLElement) => element.getElementsByTagName('*').length;
-// What settling a turn lays out: its elements, without those of the messages it holds, which settle on their own.
-const loadOf = (turn: HTMLElement) => [...turn.querySelectorAll<HTMLElement>(MESSAGE)].reduce((rest, message) => rest - within(message), within(turn));
+// What settling a turn lays out: its elements, without those of the messages it holds, or of its blocks, which settle on their own.
+function loadOf(turn: HTMLElement) {
+  const messages = turn.querySelectorAll<HTMLElement>(MESSAGE), inner = messages.length ? messages : turn.querySelectorAll<HTMLElement>(BLOCK);
+  return [...inner].reduce((rest, part) => rest - within(part), within(turn));
+}
 const unmark = (turns: Iterable<HTMLElement>) => { for (const turn of turns) delete turn.dataset.turnSettled; };
 
 function settle(shell: HTMLElement) {
+  // The turns in view first, and nothing with them: they are laid out already, but the browser keeps no place through a frame that changes a turn holding it.
+  const inView = new Set([...shell.querySelectorAll<HTMLElement>(MARKED)].map(part => part.closest<HTMLElement>(STEP)));
+  for (const turn of inView) if (turn) turn.dataset.turnSettled = '';
   // A conversation that is not shown has nothing to lay out. Asked of the conversation, not of its turns: asking one inside a held turn lays that turn out.
   const shown = [...shell.querySelectorAll('.reading-content')].filter(conversation => conversation.checkVisibility());
-  const turns = shown.flatMap(conversation => [...conversation.querySelectorAll<HTMLElement>(TURNS)]);
-  stopSettling = spread(turns, turn => { turn.dataset.turnSettled = ''; }, { load: loadOf, done: () => { delete shell.dataset.turnsHeld; unmark(turns); } });
+  const turns = shown.flatMap(conversation => [...conversation.querySelectorAll<HTMLElement>(HELD)]).filter(turn => !('turnSettled' in turn.dataset));
+  stopSettling = spread(turns, turn => { turn.dataset.turnSettled = ''; }, { load: loadOf, done: () => { delete shell.dataset.turnsHeld; unmark(shell.querySelectorAll<HTMLElement>(MARKED)); } });
+}
+
+// The messages and blocks in and near a view, which the browser lays out in any case. A turn in sight is laid out a step after its card's own change, and the
+// browser keeps the words in view in their place through that step only. Held on their own these came a step later still: those above the view pushed what was
+// being read down, and a message was cut at its old height for a frame. Marked beforehand, they are laid out with their turn, which is never marked itself.
+function nearView(shell: HTMLElement) {
+  return [...shell.querySelectorAll<HTMLElement>('.reading-scroll')].flatMap(scroller => {
+    const view = scroller.getBoundingClientRect(), reach = REACH * innerHeight;
+    const near = (parts: Iterable<HTMLElement>) => [...parts].filter(part => {
+      const { top, bottom } = part.getBoundingClientRect();
+      return bottom > top && bottom > view.top - reach && top < view.bottom + reach;
+    });
+    if (!view.height) return [];
+    // Only turns near the view are looked into: asking one held out of sight about what it holds would lay it out.
+    const inside = (parts: HTMLElement[], inner: string) => near(parts.flatMap(part => [...part.querySelectorAll<HTMLElement>(inner)]));
+    const messages = inside(near(scroller.querySelectorAll<HTMLElement>(STEP)), MESSAGE);
+    return [...messages, ...inside(messages, BLOCK)];
+  });
 }
 
 // Holds the window's turns out of sight until the returned function is called; a second call of it does nothing.
 export function holdTurns(shell: HTMLElement) {
   stopSettling();
   moving++;
-  unmark(shell.querySelectorAll<HTMLElement>('[data-turn-settled]'));
+  const near = nearView(shell);
+  unmark(shell.querySelectorAll<HTMLElement>(MARKED));
+  for (const part of near) part.dataset.turnSettled = '';
   shell.dataset.turnsHeld = '';
   let held = true;
   return () => {

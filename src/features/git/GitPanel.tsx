@@ -88,7 +88,8 @@ export function GitPanel({ projectId, status, error, loading, revision, onRefres
   projectId: string; status: GitStatus | null; error: string; loading: boolean; revision: number; onRefresh: () => void; onOpen: (path: string, mode: GitOpenMode) => void;
 }) {
   return <div className="git-panel" aria-label={t('Git 历史与更改')}>
-    <div className="git-toolbar"><span><GitBranch size={16} />{t('源代码管理')}</span><button className="icon-button" aria-label={t('刷新 Git 状态和历史')} onClick={onRefresh}><ArrowClockwise size={15} className={loading ? 'loading-spinner' : undefined} /></button></div>
+    <div className="git-toolbar"><span><GitBranch size={16} />{t('源代码管理')}</span>
+      <button className="icon-button" aria-label={t('刷新 Git 状态和历史')} onClick={onRefresh}><ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button></div>
     {error ? <p className="git-error" role="status">{error}</p> : !status ? <p className="git-empty">{t('正在读取 Git 状态…')}</p> : !status.repository ? <p className="git-empty">{t('此项目不是 Git 工作区')}</p> : <>
       <div className="git-branch" title={status.upstream ? t('上游：{branch}', { branch: status.upstream }) : t('未设置上游分支')}><GitBranch size={14} /><strong>{status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch}</strong>{status.ahead !== null && <span>↑{status.ahead} ↓{status.behind}</span>}</div>
       <section className="git-working" aria-label={t('未提交更改')}><h3>{t('未提交更改')}<span>{status.total}</span></h3>

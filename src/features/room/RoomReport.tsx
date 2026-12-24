@@ -1,55 +1,50 @@
-// A role's report in the room, in a light card under the role's name (layout B, soft and layered): its opening (one short sentence) a size larger and
-// semibold with no counts beside it, the decision it leaves on a light row with a tinted label, then the rest of its words, each piece whole, one under
-// another. Nothing is folded, and the checks, findings and unchecked items main recorded beside the words are not drawn: the owner keeps the card to
-// its conclusion and data. A complete 【交付】 block that closes the words is not shown, as in the lead's reply.
+// A role's report in the room, drawn under the role's name as the lead's reply is under its own, with no box: whom it goes to ("@总指挥") and its opening,
+// the tags of its checks, the decision it leaves as one line in the look of the lead's 需要你决定, then the rest of its words (ReportWords.tsx).
+// Nothing is folded, and the commands, findings and unchecked items main recorded beside the words are not drawn: the owner keeps the report to its conclusion
+// and data. A complete 【交付】 block that closes the words is not shown, as in the lead's reply.
 // The pictures the whole report names, that block's too, show as small thumbnails and its pages as one short name each.
-// The words are never rewritten: each piece is the role's own Markdown, and only the first paragraph is cut, after its opening.
-import { useMemo } from 'react';
+// The words are never rewritten: they are the role's own Markdown, and only the first paragraph is cut, after its opening.
+import { useMemo, type MouseEvent } from 'react';
 import { t } from '../../shared/i18n';
 import { Message } from '../reading/ConversationFeed';
 import { FileCards, Markdown, replyFiles, withoutDelivery } from '../reading/feed-parts';
+import type { PlainNames } from '../reading/member-names.ts';
 import type { RunItem } from './room-live';
-import { leadReport, reportUnits, type ShownUnit } from './report-units';
-import './room-report.css';
+import { ReportWords } from './ReportWords';
 
-type Props = { item: RunItem; name: string; words: string; projectId: string; onError: (message: string) => void };
+// to: whom the report goes to, null where its words call them already; names: the team's, by which the words were read (member-names.ts); onOpen: opens the member window on the run.
+type Props = { item: RunItem; name: string; words: string; to?: string | null; names?: PlainNames; projectId: string; onOpen?: (event: MouseEvent<HTMLElement>) => void;
+  onError: (message: string) => void };
 
 // The decision the report leaves to the lead, by main's own fields: its count and the words of the first one, when main recorded them. The label and
 // the count of the others hold together, so on a narrow window no piece of the row wraps to a line of its own.
-function decisionOf(item: RunItem) {
-  const count = item.handback!.block.needsDecision, text = item.decision?.block.text;
+function decisionOf(item: RunItem, names?: PlainNames) {
+  const count = item.handback!.block.needsDecision, said = item.decision?.block.text, text = said && (names?.(said, false) ?? said);
   return { text, label: text ? t('待总指挥决定') : t('{count} 件事待总指挥决定', { count }), more: text && count > 1 ? t('另有 {count} 件', { count: count - 1 }) : null };
 }
-function Decision({ item }: { item: RunItem }) {
-  const { text, label, more } = decisionOf(item);
-  return <div className="room-report-decide" role="note">
-    <span className="room-report-decide-head"><span className="soft-tag room-report-decide-label">{label}</span>
+function Decision({ item, names }: { item: RunItem; names?: PlainNames }) {
+  const { text, label, more } = decisionOf(item, names);
+  return <div className="room-report-decide reading-status is-waiting" role="note">
+    <span className="room-report-decide-head"><span className="room-report-decide-label">{label}</span>
       {more && <span className="room-report-decide-more">{more}</span>}</span>
-    {text && <div className="room-report-decide-text"><Markdown text={text} paths="short" /></div>}
+    {text && <div className="room-report-decide-text"><Markdown text={text} paths="short" names={names} /></div>}
   </div>;
 }
 
 // What 复制 and 引用 take: the report's words, then the decision the card shows among them, under its label.
-function copiedWords(words: string, item: RunItem) {
+function copiedWords(words: string, item: RunItem, names?: PlainNames) {
   if (!item.handback!.block.needsDecision) return words;
-  const { text, label, more } = decisionOf(item), head = [label, more].filter(Boolean).join(' · ');
+  const { text, label, more } = decisionOf(item, names), head = [label, more].filter(Boolean).join(' · ');
   return `${words}\n\n${text ? `${head}${t('：')}\n${text}` : head}`;
 }
 
-export function RoomReport({ item, name, words: written, projectId, onError }: Props) {
-  const { block: { needsDecision, summary }, mentionsOwner } = item.handback!;
-  const words = useMemo(() => withoutDelivery(written), [written]);
-  const units = useMemo(() => leadReport(reportUnits(words)), [words]);
-  const named = useMemo(() => replyFiles(summary), [summary]);
-  const lead = units[0]?.lead ? units[0] : null, rest = lead ? units.slice(1) : units;
-  const unit = (shown: ShownUnit, index: number) => <div key={index} className={`room-report-unit is-${shown.kind}`}>
-    <Markdown text={shown.text} ownerAsk={mentionsOwner} paths="short" /></div>;
-  return <div className="room-report">
-    {words ? <Message id={`${item.key}:handback`} className="room-report-body" text={copiedWords(words, item)} who={name} onError={onError}>
-      {lead && <div className="room-report-lead">{unit(lead, -1)}</div>}
-      {needsDecision > 0 && <Decision item={item} />}
-      {rest.length > 0 && <div className="room-report-points">{rest.map(unit)}</div>}
-    </Message> : needsDecision > 0 && <Decision item={item} />}
+export function RoomReport({ item, name, words: written, to, names, projectId, onOpen, onError }: Props) {
+  const { block: { needsDecision, summary, checks }, mentionsOwner } = item.handback!;
+  const words = useMemo(() => withoutDelivery(written), [written]), named = useMemo(() => replyFiles(summary), [summary]);
+  const report = <ReportWords text={words} to={to} names={names} ownerAsk={mentionsOwner} checks={checks} onChecks={onOpen}
+    decision={needsDecision > 0 && <Decision item={item} names={names} />} />;
+  return <div className="reading-turn"><div className="room-report">
+    {words ? <Message id={`${item.key}:handback`} className="room-report-body" text={copiedWords(words, item, names)} who={name} onError={onError}>{report}</Message> : report}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}
-  </div>;
+  </div></div>;
 }

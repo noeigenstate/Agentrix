@@ -37,18 +37,32 @@ function openMainWindow(host, shellIcon) {
   registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t,
     getActiveTerminal: () => host.activeTerminal, getActiveFileTree: () => host.activeFileTree, getShortcuts: () => store.settings.shortcuts });
   registerWindowLifecycle({ window, getSettings: () => store.settings, isQuitting: () => host.quitting, hasTray: () => !!host.tray,
-    requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer, clearAttention: () => clearTimeout(host.attentionTimer) });
+    requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer,
+    onPreventUnload: () => { host.quitting = false; host.updatesIpc?.cancelInstall?.(); }, clearAttention: () => clearTimeout(host.attentionTimer) });
+}
+
+// Starting Git holds main for some 12 ms a project on Windows, and the page needs main for its files and its workspace.
+// So the branches wait until the first cards are drawn, then come one project at a time with room for main's other work between.
+const BRANCH_DELAY = 500, BRANCH_GAP = 50;
+function captureBranches(host) {
+  const waiting = [...host.store.projects];
+  const next = () => {
+    if (host.quitting) return;
+    const project = waiting.shift();
+    if (host.store.projects.includes(project)) host.captureBranch(project);
+    if (waiting.length) setTimeout(next, BRANCH_GAP);
+  };
+  if (waiting.length) setTimeout(next, BRANCH_DELAY);
 }
 
 function loadMainWindow(host) {
-  const { Tray, trayImage, t, trayMenu, showWindow, Menu, process = globalThis.process, macMenu, store, captureBranch, window, devUrl } = host;
+  const { Tray, trayImage, t, trayMenu, showWindow, Menu, process = globalThis.process, macMenu, window, devUrl } = host;
   const tray = host.tray = new Tray(trayImage('icon.png'));
   tray.setToolTip(t('Agentrix'));
   trayMenu();
   tray.on('click', () => showWindow());
   Menu.setApplicationMenu(process.platform === 'darwin' ? macMenu() : null);
-  for (const project of store.projects) captureBranch(project);
-  return window.loadURL(devUrl || 'agentrix://app/index.html');
+  return window.loadURL(devUrl || 'agentrix://app/index.html').then(() => { captureBranches(host); });
 }
 
 // The folder Agentrix was asked to open from a command line (`agentrix` in a terminal, or a second launch): the first

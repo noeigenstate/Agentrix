@@ -5,7 +5,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { withoutDelivery } = require('../src/features/home/delivery.ts');
-const { reportUnits, leadReport } = require('../src/features/room/report-units.ts');
+const { reportUnits, leadReport, reportParts } = require('../src/features/room/report-units.ts');
 const { leadCut, LEAD_SENTENCES, LEAD_WIDTH } = require('../src/features/reading/lead-cut.ts');
 
 // A role's report as the room shows it: split into pieces that are each the role's own Markdown, never rewritten, its opening (one short sentence)
@@ -100,15 +100,20 @@ test('every piece after the opening is kept in order, tables and rules too; a re
   assert.equal(opensWithItem.length, 6);
 });
 
+test('a report is its opening and the rest of its words as written, so a list stays one list and an indented block its code', () => {
+  for (const [text, lead, rest] of [['好了。\n\n- 一\n- 二\n\n完', '好了。', '- 一\n- 二\n\n完'], ['\n好了。 还有。\r\n续', '好了。', '还有。\n续'], ['## 摘要\n- 一', '## 摘要', '- 一'],
+    ['好了。\n\n    run()', '好了。', '    run()'], ['只有一句。', '只有一句。', ''], ['- 一\n- 二', '', '- 一\n- 二'], ['', '', '']]) assert.deepEqual(reportParts(text), { lead, rest }, text);
+});
+
 test('复制 and 引用 take the decision the card shows with the report’s words, under its label; without one, the words alone', () => {
   const copied = [], relative = /^\.{1,2}\/(?!.*\.(?:json|css)$)/;
   const load = rendererLoader({ './ConversationFeed': { Message: ({ text, children }) => { copied.push(text); return children; } },
-    './feed-parts': { FileCards: () => null, Markdown: () => null, replyFiles: () => [], withoutDelivery } }, relative);
+    './feed-parts': { FileCards: () => null, Markdown: () => null, CheckTags: () => null, replyFiles: () => [], withoutDelivery } }, relative);
   globalThis.document ??= { documentElement: { dataset: {}, lang: '' } };
   load('src/shared/i18n.ts').applyLanguage('zh');
   const { RoomReport } = load('src/features/room/RoomReport.tsx');
   const draw = (needsDecision, text, words = '做完了。') => renderToStaticMarkup(React.createElement(RoomReport, { name: '前端', words, projectId: 'p', onError() {},
-    item: { key: 'run:r', decision: text ? { block: { text } } : null, handback: { block: { needsDecision, summary: '做完了。' }, mentionsOwner: false } } }));
+    item: { key: 'run:r', decision: text ? { block: { text } } : null, handback: { block: { needsDecision, summary: '做完了。', checks: { passed: 0, failed: 0 } }, mentionsOwner: false } } }));
   draw(0); draw(1, '放哪里？'); draw(3, '放哪里？'); draw(2);
   assert.deepEqual(copied, ['做完了。', '做完了。\n\n待总指挥决定：\n放哪里？', '做完了。\n\n待总指挥决定 · 另有 2 件：\n放哪里？', '做完了。\n\n2 件事待总指挥决定']);
   const block = '【交付】\n问题：a\n原因：b\n结果：c';
@@ -118,13 +123,13 @@ test('复制 and 引用 take the decision the card shows with the report’s wor
     'a complete closing block is not taken; one that is all the report says, or only part of one, stays');
 });
 
-test('one type standard: a callout and a rule stand 12px apart on the card’s colour, a mark in the opening has a chip, a progress line’s none stands out', () => {
+test('one type standard: a report takes the lead’s ground, lines and measure, a mark in the opening its ink; a progress line’s none stands out', () => {
   const card = readCss('src/features/room/room-report.css'), flow = readCss('src/features/reading/reading-flow.css');
-  assertRule(card, '.room-report', { '--reading-surface': 'var(--soft)' });
-  assertRule(card, '.room-report-unit :is(blockquote.reading-alert, hr)', { margin: 'var(--space-3) 0' });
-  const boxed = card.blocks.find(({ selector }) => selector.includes(':is(.reading-alert, hr)'));
-  assert.deepEqual([boxed.selectors.length, boxed.properties], [3, { 'margin-top': 'var(--space-3)' }], 'and as pieces of their own: first, after and before another');
-  assert.match(card.rule('.room-report-lead .reading-markdown mark.reading-mark').background, /var\(--mark-tone\) 8%/);
+  assert.deepEqual(card.declarations.filter(({ property }) => property === '--reading-surface' || property.startsWith('background')), [], 'no ground of its own, under it or in it');
+  const reply = readCss('src/features/reading/reading.css'), scope = '@scope (.reading-assistant) to (.file-cards)';
+  assert.equal(card.rule('.room-report-points :is(.reading-markdown, .reading-plain)')['line-height'], reply.rule('.reading-markdown', scope)['line-height']);
+  assert.equal(card.rule('.room-report-points .reading-markdown > :is(h1, h2):not(:first-child)').margin, reply.rule('.reading-markdown :is(h1, h2)', scope).margin);
+  assert.deepEqual(card.rule('.room-report-lead .reading-markdown mark.reading-mark'), { color: 'inherit' });
   assertRule(flow, '.reading-assistant.is-progress .reading-markdown :is(strong, a, mark.reading-mark)', { color: 'inherit' });
   assert.equal(flow.rule('.reading-memory-note blockquote'), undefined, 'a callout in a memory note keeps its own look');
   assertRule(flow, '.reading-memory-note blockquote:not(.reading-alert)', { 'white-space': 'pre-wrap' });

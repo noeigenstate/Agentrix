@@ -411,6 +411,8 @@ export type FilePreview = { path: string; name: string; size: number; modifiedAt
   | { kind: 'image' | 'video'; mimeType: string; url: string; previewId: string }
   | { kind: 'html' | 'markdown'; content: string; page: TextPage; url: string; previewId: string }
 );
+// An open file on disk against the revision last read of it; unknown while it cannot be looked at (its SSH project is not connected). remote: looked at over SSH.
+export type FileState = { state: 'same' | 'changed' | 'missing' | 'unknown'; remote: boolean };
 // What the macOS menu bar's Agentrix menu asks the window to do.
 export type MenuCommand = 'addProject' | 'settings' | 'installUpdate';
 // The page shown and the decisions waiting, which the native title-bar buttons display; they send back the page asked for.
@@ -575,6 +577,7 @@ type Bridge = {
   // only: hand the callback one terminal's session alone (as onTerminalData).
   onTerminalPaste(callback: (packet: TerminalPaste) => void, only?: { id: string; sessionId: string | null }): () => void;
   readFile(id: string, relativePath: string, page?: FilePageRequest): Promise<Result<FilePreview>>;
+  fileState(id: string, relativePath: string, revision: string): Promise<Result<FileState>>;
   saveFile(id: string, relativePath: string, pageIndex: number, revision: string, content: string): Promise<Result<FilePreview>>;
   confirmEditorClose(filename: string): Promise<Result<'save' | 'discard' | 'cancel'>>;
   editorDirty(dirty: boolean, id?: string, filename?: string): void;

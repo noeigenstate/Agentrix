@@ -70,15 +70,17 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   const launcherTerminal = terminals.find(terminal => !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited')) ?? terminals[0];
   const runningCount = terminals.filter(terminal => terminal.sessionId && terminal.status !== 'exited' && terminal.status !== 'stopped').length;
   // The card's latest callbacks, so the split views keep one newTerminal and one openLink while the card renders around them.
-  const latest = useRef({ setActiveId, onExpand, focused, onAction, onOpenLink });
-  latest.current = { setActiveId, onExpand, focused, onAction, onOpenLink };
+  const latest = useRef({ setActiveId, onExpand, focused, paused, onAction, onOpenLink });
+  latest.current = { setActiveId, onExpand, focused, paused, onAction, onOpenLink };
   const projectId = project.id;
-  // A terminal of the owner's own, as 新建终端并分屏 opens.
+  // A terminal of the owner's own, as 新建终端并分屏 opens. It expands the small card it was asked from, unless the owner opened another
+  // project meanwhile; asked from an expanded project the owner has since left, it brings nobody back.
   const newTerminal = useMemo(() => async () => {
+    const small = !latest.current.focused;
     const id = await latest.current.onAction(window.agentrix.addTerminal(projectId, true));
     if (!id) return;
-    const { setActiveId: pick, focused: expanded, onExpand: expand } = latest.current;
-    pick(id); if (!expanded) expand();
+    const { setActiveId: pick, focused: expanded, paused: away, onExpand: expand } = latest.current;
+    pick(id); if (small && !expanded && !away) expand();
   }, [projectId]);
   const openLink = useMemo(() => (target: string) => latest.current.onOpenLink(projectId, target), [projectId]);
   // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none. Main's word on the session it

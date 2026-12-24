@@ -184,7 +184,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
-    assert.match(note, /In the shared group chat, after any other start, @ each assigned role in the conversation language/);
+    assert.match(note, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name in the conversation language/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
     assert.match(note, /Start parts with written interfaces and separate files together, dependencies included/);
     assert.match(note, /edit their files only\. Do not explore before dispatching unless the split needs it\./);
@@ -199,7 +199,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\), even a final check's server\./);
     assert.doesNotMatch(note, /run the tests at most once/);
     assert.doesNotMatch(note, /message unchanged as brief/);
-    assert.match(note, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\./);
+    assert.match(note, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\. Elsewhere, no @ on names\./);
     assert.match(note, /no changed files, retold handbacks, launches or model settings;/);
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate multistep investigations and long commands; /);

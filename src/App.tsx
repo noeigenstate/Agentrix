@@ -131,9 +131,10 @@ export function App() {
     if (errorTimer.current) clearTimeout(errorTimer.current);
     errorTimer.current = setTimeout(() => setError(null), 10000);
   }, []);
-  const perform = useCallback(async <T,>(promise: Promise<Result<T>>) => {
-    try { const result = await promise; if (!result.ok) { reportError(result.error); return; } return result.value; }
-    catch (err) { reportError(String(err)); }
+  // failed: the message to show for an error, when the error alone does not say what it stopped.
+  const perform = useCallback(async <T,>(promise: Promise<Result<T>>, failed = (message: string) => message) => {
+    try { const result = await promise; if (!result.ok) { reportError(failed(result.error)); return; } return result.value; }
+    catch (err) { reportError(failed(String(err))); }
   }, [reportError]);
   const reorder = useProjectReorder(!focusedId && !addOpen && !settingsOpen && !sshAuth.length && (workspace?.projects.length || 0) > 1, query,
     workspace?.projects.map(project => project.id) || [], ids => perform(api.reorderProjects(ids)));
@@ -351,8 +352,13 @@ export function App() {
   navigation.current = (focusedId ? orderedProjects : orderedProjects.filter(project => visibleIds.has(project.id))).map(project => project.id);
   const switchProject = projectSwitch && projectRecords.get(projectSwitch.id);
   const switchPosition = projectSwitch ? navigation.current.indexOf(projectSwitch.id) + 1 : 0;
-  const setPreference = (patch: Partial<Settings>) => { perform(api.settings(patch)); };
+  const setPreference = (patch: Partial<Settings>, failed?: (message: string) => string) => { perform(api.settings(patch), failed); };
   const closeGuide = () => { setGuide(null); if (settings.guideVersion !== workspace.version) setPreference({ guideVersion: workspace.version }); };
+  // Shown inside the settings while they are open: a modal dialog covers everything outside it and takes it from the pointer and the screen reader.
+  const errorToast = error && <div className="notice-toast error-toast" role="alert"><Info size={18} />
+    <span>{error}</span>
+    <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>
+  </div>;
 
   const searchShown = !focusedId && (searchOpen || !!query);
   // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.
@@ -371,7 +377,7 @@ export function App() {
       <div className="titlebar-tools">
         {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
             the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
-        {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={13} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
+        {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={12} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
         {focus && !previewFile && <IconButton label={settings.activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${settings.activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !settings.activityPane })}><ListChecks size={16} /></IconButton>}
       </div>
       <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={14} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={11} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={14} /></IconButton></div>
@@ -423,13 +429,11 @@ export function App() {
     <SeatsHost onError={reportError} />
     {/* No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded. */}
     {!focus && <OverviewMemberWindow projects={projects} />}
-    {error && <div className="notice-toast error-toast" role="alert"><Info size={18} />
-      <span>{error}</span>
-      <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>
-    </div>}
+    {!settingsOpen && errorToast}
     {guide === 'tour' && <GuideTour projects={projects} focusedId={focusedId} withAdd={tourWithAdd.current} onClose={closeGuide} />}
     {guide && guide !== 'tour' && <UsageGuide version={workspace.version} start={guide} onTour={startTour} onClose={closeGuide} />}
-    {settingsOpen && <SettingsDialog settings={settings} projects={workspace.projects} projectId={focus?.id} uiZoom={workspace.uiZoom} localShell={workspace.localShell ?? null} agents={agents} onAgents={setAgents} initialSection={settingsSection} focusOnOpen={settingsFocus} updates={updates} onGuide={() => { setSettingsOpen(false); setSettingsSection('appearance'); startTour(); }} onCheckUpdate={() => { perform(api.checkForUpdates()); }} onInstallUpdate={installUpdate} onDownloadPage={() => { perform(api.openDownloadPage()); }} close={() => { setSettingsOpen(false); setSettingsSection('appearance'); setSettingsFocus(false); }} update={setPreference} quit={() => perform(api.quit())} />}
+    {settingsOpen && <SettingsDialog notice={errorToast}
+      settings={settings} projects={workspace.projects} projectId={focus?.id} uiZoom={workspace.uiZoom} localShell={workspace.localShell ?? null} agents={agents} onAgents={setAgents} initialSection={settingsSection} focusOnOpen={settingsFocus} updates={updates} onGuide={() => { setSettingsOpen(false); setSettingsSection('appearance'); startTour(); }} onCheckUpdate={() => { perform(api.checkForUpdates()); }} onInstallUpdate={installUpdate} onDownloadPage={() => { perform(api.openDownloadPage()); }} close={() => { setSettingsOpen(false); setSettingsSection('appearance'); setSettingsFocus(false); }} update={setPreference} quit={() => perform(api.quit())} />}
     {addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />}
     {sshAuth[0] && <SSHAuthDialog key={sshAuth[0].id} request={sshAuth[0]} />}
     <VoiceOverlay />

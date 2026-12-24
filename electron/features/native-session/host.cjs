@@ -57,7 +57,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
         entry.retrying = null;
         entry.answered = answered;
       }
-      if (entry.delivered && status === 'unknown') return;
+      if (entry.delivered && status === 'unknown') { entry.uncertain = true; return; }
       // The send can return its initial queued status after a delivery event.
       if (status === 'queued' || status === 'delivered') {
         if (status === 'delivered') entry.delivered = true;
@@ -84,9 +84,14 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
 }
 
 function settleRoleInput(pending, { type, payload, turnId, transport, replay }) {
-  if (!pending) return;
+  if (!pending) return false;
+  let retried = false;
   if (type === 'turn.started') pending.get(payload.clientMessageId)?.start(turnId, transport);
-  if (type === 'input.receipt' && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(payload.status)) pending.get(payload.clientMessageId)?.settle(payload.status);
+  if (type === 'input.receipt' && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(payload.status)) {
+    const entry = pending.get(payload.clientMessageId);
+    entry?.settle(payload.status);
+    if (entry?.retrying) retried = true;
+  }
   // A write alone may still be rejected. Only live output from this input's own turn proves the model saw it.
   const reply = type === 'item.delta' && payload.channel === 'text' && payload.text
     || type === 'item.upsert' && payload.kind === 'agent-message' && payload.content?.text;
@@ -103,6 +108,10 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
   if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
     for (const entry of pending.values()) if (entry && !entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');
   }
+  if (!replay && type === 'session.state' && payload.state === 'idle') {
+    for (const entry of pending.values()) if (entry && !entry.retrying && entry.uncertain) entry.settle('consumed');
+  }
+  return retried;
 }
 
 // A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
@@ -153,6 +162,7 @@ function saveRemoteEnd(directory, notice, answered = false) {
   writeJson(file, { projectId: notice.project.id, scope: notice.scope, retry: notice.retry, answered, card,
     event: { id, reason, exitCode, stoppedBy, ...(card && { endedAt, needsDecision, filesChangedCount }) } });
   notice.saved = file;
+  notice.savedMtime ??= fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs;
   notice.savedRetry = notice.retry;
   notice.answered = answered;
 }
@@ -184,7 +194,7 @@ function readRemoteEnd(directory, name) {
     call = { ...remoteCard(row.card), key: id, dispatch: true, done: true, finishedAt: endedAt };
     if (reason !== 'exit' || exitCode !== 0) call.failure = { reason, exitCode, stoppedBy };
   }
-  return { saved, savedRetry: row.retry, project: { id: row.projectId, kind: 'ssh' }, scope: row.scope, retry: row.retry, answered: row.answered === true,
+  return { saved, savedMtime: stat.mtimeMs, savedRetry: row.retry, project: { id: row.projectId, kind: 'ssh' }, scope: row.scope, retry: row.retry, answered: row.answered === true,
     event, call };
 }
 
@@ -240,6 +250,12 @@ function endsText(ends, notes) {
 // itself. Either way the earlier hold is freed.
 function joinHeld(prior, next) {
   next.retry ??= prior.retry;
+  const seq = Math.min(prior.seq ?? Infinity, next.seq ?? Infinity);
+  if (Number.isFinite(seq)) next.seq = seq;
+  const mtime = Math.min(prior.savedMtime ?? Infinity, next.savedMtime ?? Infinity);
+  if (Number.isFinite(mtime)) next.savedMtime = mtime;
+  const receivedAt = Math.min(prior.receivedAt ?? Infinity, next.receivedAt ?? Infinity);
+  if (Number.isFinite(receivedAt)) next.receivedAt = receivedAt;
   if (!next.members) { prior.release?.(true); return next; }
   const ids = new Set(next.members.map(end => end.event.id));
   const members = [...prior.members.filter(end => !ids.has(end.event.id)), ...next.members];
@@ -268,7 +284,7 @@ function createRoleDelivery(deps) {
   function pendingFor(id) {
     if (ends.has(id)) return ends.get(id);
     const directory = roleInputDirectory(deps, id);
-    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), directory };
+    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), directory, order: 0 };
     ends.set(id, pane);
     if (directory) {
       const file = path.join(directory, 'answered.json');
@@ -368,8 +384,9 @@ function createRoleDelivery(deps) {
     if (notice.system) return holdSystem(id, notice);
     const pane = pendingFor(id), pending = pane.held, key = heldKey(notice), prior = pending.get(key);
     const remote = notice.project.kind === 'ssh';
-    pending.delete(key);
     if (prior && prior !== notice) notice = joinHeld(prior, notice);
+    notice.seq ??= ++pane.order;
+    if (remote) notice.receivedAt ??= Date.now();
     pending.set(key, notice);
     if (remote) {
       try { saveRemoteEnd(pane.directory, notice, notice.answered === true); } catch (error) { deps.report(error); }
@@ -458,21 +475,39 @@ function createRoleDelivery(deps) {
     try { await resume(id, notice, inherited); }
     finally { for (const end of members) pending.resuming.delete(end.event.id); }
   }
+  // Local conversation gate: holds while scope or binding is still settling and discards notices from a replaced conversation.
+  function acceptsLocalEnd(id, s, notice) {
+    const binding = notice.binding ??= notice.members?.find(end => end.binding)?.binding ?? roleBinding(s);
+    if (s.nativeSpec?.leadScopePending) { hold(id, notice); return false; }
+    if (binding.conversation && !s.roleDeliveryId) {
+      if (!binding.pending && binding.scope !== s.nativeSpec?.leadScope) { discardPrevious(id, notice); return false; }
+      hold(id, notice); return false;
+    }
+    if (!sameConversation(binding, s)) { discardPrevious(id, notice); return false; }
+    return true;
+  }
+  function holdOwnerStopped(id, s, notice) {
+    if (deps.nativeSessions?.isOwnerStopped?.(id, s.nativeRuntimeSessionId) !== true) return false;
+    notice.release?.(false);
+    hold(id, { ...notice, release: undefined });
+    return true;
+  }
   // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
     const { project, release, system, members } = notice;
     if (!s || system?.expired?.()) return release?.();
     const id = s.terminalId, pending = pendingFor(id);
     const remote = project.kind === 'ssh';
-    if (!remote && !system) {
-      const binding = notice.binding ??= members?.find(end => end.binding)?.binding ?? roleBinding(s);
-      if (s.nativeSpec?.leadScopePending || binding.conversation && !s.roleDeliveryId) return hold(id, notice);
-      if (!sameConversation(binding, s)) return discardPrevious(id, notice);
+    if (!system) {
+      notice.seq ??= ++pending.order;
+      if (remote) notice.receivedAt ??= Date.now();
     }
+    if (!remote && !system && !acceptsLocalEnd(id, s, notice)) return;
     if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) {
       forgetSaved(notice);
       return release?.(true);
     }
+    if (holdOwnerStopped(id, s, notice)) return;
     if (remote && s.status === 'exited' || switching(id) || deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(id, notice);
     if (remote && !system && !acceptsRemoteEnd(s, notice)) return;
     if ((!remote || system) && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) {
@@ -484,7 +519,7 @@ function createRoleDelivery(deps) {
     }
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
       release?.(true);
-      if (s.bootstrapFile || remote) hold(id, { ...notice, release: undefined });
+      if (s.nativeStructured || s.bootstrapFile || remote) hold(id, { ...notice, release: undefined });
       return;
     }
     const systemText = system?.text;
@@ -535,6 +570,7 @@ function createRoleDelivery(deps) {
     if (!told.length) return read ? risks.resume(s, project) : undefined;
     if (!system && !members && !notice.alone && !remote && s.bootstrapFile && await batches.hold(s, told[0])) return;
     if (changed() || !deps.sessions.has(id)) return forward();
+    if (holdOwnerStopped(id, s, notice)) return;
     if (switching(id)) return hold(id, notice);
     return submit(s, notice, told, systemText, pending);
   }
@@ -620,46 +656,94 @@ function createRoleDelivery(deps) {
       } else if (!starting) input.settle('unknown', false);
     }
   }
-  async function restoreRemoteEnds(id, pending) {
+  function noticeOrder(a, b) {
+    const ta = a.savedMtime ?? a.receivedAt ?? Infinity, tb = b.savedMtime ?? b.receivedAt ?? Infinity;
+    return (ta !== tb ? ta - tb : 0) || (a.seq ?? 0) - (b.seq ?? 0);
+  }
+  async function loadRemoteEnds(id, pending) {
+    let names;
+    try { names = savedEnds(pending.directory); }
+    catch (error) { deps.report(error); return []; }
     const claimed = runId => pending.held.has(runId) || pending.resuming.has(runId) || pending.sending.has('finished:' + runId);
-    for (const name of savedEnds(pending.directory)) {
+    const loaded = [];
+    for (const name of names) {
       const runId = name.slice(0, -5);
       // A live retry must not wait for its own saved copy. A signed end can also claim the run during verification.
       if (claimed(runId) || await deps.awaitingRoleVerification?.(id, runId)) continue;
-      if (ends.get(id) !== pending || !deps.sessions.has(id)) return;
+      if (ends.get(id) !== pending || !deps.sessions.has(id)) return [];
       if (claimed(runId)) continue;
       try {
         const notice = readRemoteEnd(pending.directory, name);
-        if (notice) await resumeHeld(id, pending, notice);
+        if (notice) loaded.push(notice);
       } catch (error) { deps.report(error); }
+    }
+    loaded.sort((a, b) => noticeOrder(a, b) || a.event.id.localeCompare(b.event.id));
+    for (const notice of loaded) notice.seq ??= ++pending.order;
+    return loaded;
+  }
+  async function drainRoleEnds(id, pending, waits, done) {
+    let failed = false, failure;
+    try {
+      for (;;) {
+        const s = deps.sessions.get(id);
+        if (!s || ends.get(id) !== pending) return;
+        pending.retryOnIdle = false;
+        if (s.nativeSpec?.kind === 'ssh' && s.nativeSpec.leadScopePending) {
+          restoreRemoteScope(deps, s.nativeSpec);
+          try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
+        }
+        const restored = pending.directory && !switching(id) ? await loadRemoteEnds(id, pending) : [];
+        if (ends.get(id) !== pending) return;
+        const queue = [
+          ...[...pending.held].map(([key, notice]) => ({ key, notice, fromDisk: false })),
+          ...restored.filter(notice => !pending.held.has(heldKey(notice))).map(notice => ({ key: heldKey(notice), notice, fromDisk: true })),
+        ].sort((a, b) => noticeOrder(a.notice, b.notice));
+        for (const { key, notice, fromDisk } of queue) {
+          if (ends.get(id) !== pending) return;
+          const skipped = fromDisk ? (pending.held.has(key) || pending.resuming.has(key) || pending.sending.has('finished:' + key)) : pending.held.get(key) !== notice;
+          if (skipped) continue;
+          await resumeHeld(id, pending, notice);
+          if (pending.held.has(key)) break;
+        }
+        if (ends.get(id) !== pending) return;
+        const held = systems.get(id);
+        systems.delete(id);
+        for (const notice of held?.values() ?? []) {
+          if (ends.get(id) !== pending) return;
+          await resume(id, notice, true);
+        }
+        if (waits && ends.get(id) === pending) await batches.flush(id);
+        if (!pending.flushAgain || ends.get(id) !== pending) return;
+        waits = pending.flushWaits;
+        pending.flushAgain = false;
+        pending.flushWaits = false;
+      }
+    } catch (error) {
+      failed = true;
+      failure = error;
+    } finally {
+      done(failed, failure);
     }
   }
   // `batches: false` leaves the batches' waits alone: an owner's turn is no reason to tell a batch early.
-  async function flushRoleEnds(id, { batches: waits = true } = {}) {
-    const s = deps.sessions.get(id);
-    if (!s) return;
-    if (s.nativeSpec?.kind === 'ssh' && s.nativeSpec.leadScopePending) {
-      restoreRemoteScope(deps, s.nativeSpec);
-      try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
-    }
+  function flushRoleEnds(id, { batches: waits = true } = {}) {
+    if (!deps.sessions.get(id)) return Promise.resolve();
     const pending = pendingFor(id);
-    const heldEnds = [...pending.held];
-    if (pending.directory && !switching(id)) {
-      pending.restoring ??= restoreRemoteEnds(id, pending).catch(deps.report).finally(() => { delete pending.restoring; });
-      await pending.restoring;
+    if (pending.flushing) {
+      pending.flushAgain = true;
+      pending.flushWaits ||= waits;
+      return pending.flushing;
     }
-    for (const [key, notice] of heldEnds) {
-      if (ends.get(id) !== pending) return;
-      if (pending.held.get(key) === notice) await resumeHeld(id, pending, notice);
-    }
-    if (ends.get(id) !== pending) return;
-    const held = systems.get(id);
-    systems.delete(id);
-    for (const notice of held?.values() ?? []) {
-      if (ends.get(id) !== pending) return;
-      await resume(id, notice, true);
-    }
-    if (waits && ends.get(id) === pending) await batches.flush(id);
+    const gate = Promise.withResolvers();
+    pending.flushing = gate.promise;
+    drainRoleEnds(id, pending, waits, (failed, error) => {
+      if (pending.flushing === gate.promise) pending.flushing = null;
+      pending.flushAgain = false;
+      pending.flushWaits = false;
+      if (failed) gate.reject(error);
+      else gate.resolve();
+    });
+    return gate.promise;
   }
   return {
     waiveCheck: risks.waiveCheck,
@@ -667,6 +751,12 @@ function createRoleDelivery(deps) {
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
     deliverSystemNotice(s, project, system = {}) {
       if (typeof system.key !== 'string' || !system.key) return;
+      const pending = s && ends.get(s.terminalId);
+      if (pending?.flushing) {
+        holdSystem(s.terminalId, { project, system });
+        pending.flushAgain = true;
+        return pending.flushing;
+      }
       return send(s, { project, system });
     },
     async roleEnded(s, project, event, release, live = true) {
@@ -684,7 +774,19 @@ function createRoleDelivery(deps) {
         if (held) {
           if (remote && !held.release) held.release = release;
           else release?.(true);
+          if (pending.flushing) {
+            if (!pending.held.has(heldKey(held))) hold(id, held);
+            pending.flushAgain = true;
+            return pending.flushing;
+          }
           return resumeHeld(id, pending, held, !!held.members || deps.sessions.get(id) !== s);
+        }
+        if (pending.flushing) {
+          const scope = remote && remoteScope(s, project);
+          const lead = remote ? deps.sessions.get(id) ?? s : s;
+          hold(id, { project, event, release, scope, live, ...(!remote && lead && { binding: roleBinding(lead) }) });
+          pending.flushAgain = true;
+          return pending.flushing;
         }
       }
       const scope = remote && remoteScope(s, project);
@@ -693,11 +795,19 @@ function createRoleDelivery(deps) {
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
-      settleRoleInput(inputs.get(s), event);
+      if (settleRoleInput(inputs.get(s), event) && deps.sessions.get(s.terminalId) === s) {
+        const pending = ends.get(s.terminalId);
+        if (pending) pending.retryOnIdle = true;
+      }
       if (event.type === 'session.state' && event.payload.state === 'starting' && !event.replay) {
         if (deps.sessions.get(s.terminalId) === s) pendingFor(s.terminalId);
         retireQueue(s, true);
         if (s.nativeSpec?.kind === 'ssh') retireQueue(s, false);
+      }
+      if (event.type === 'session.state' && event.payload.state === 'idle' && !event.replay
+        && deps.sessions.get(s.terminalId) === s && ends.get(s.terminalId)?.retryOnIdle) {
+        ends.get(s.terminalId).retryOnIdle = false;
+        void flushRoleEnds(s.terminalId, { batches: false });
       }
       if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId, { batches: false });
     },
@@ -1285,7 +1395,8 @@ function readFailure(message, { code, stage, method, category, exitCode, signal 
   return Object.assign(new Error(message), { code, stage, ...(method && { method }), category, exitCode, signal, uncertain: false });
 }
 
-function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
+function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush) {
+  const flush = id => (deps.flushRoleEnds ?? fallbackFlush)?.(id);
   const { identify, bindRouting, claimRoomNote } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
   const boundSessions = new WeakMap();
@@ -1378,7 +1489,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     roomNoticeSender: deps.roleNoticeSender
       ? (spec, entry) => spec.providerSessionId ? deps.roleNoticeSender(spec.providerSessionId, entry) : entry
       : null,
-    settleLeadSwitch: id => deps.flushRoleEnds?.(id),
+    settleLeadSwitch: id => flush(id),
     leadTurnEnded: (spec, turnId) => deps.leadTurnEnded?.(spec, turnId),
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
@@ -1526,7 +1637,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         if (s.nativeSpec.launchModelOptions) s.nativeSpec.launchModelOptions = { model, effort };
       }
     },
-    settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
+    settleStart: (spec, reason) => settleNativeStart(deps, spec, reason, flush),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { (id ? deps.broadcast || deps.scheduleState : deps.scheduleState)?.(); return; }
       const observeDecision = () => {
@@ -1594,12 +1705,14 @@ function createNativeHost(deps) {
   if (deps.seatModelRuntimes?.codex) {
     deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
   }
+  const routerOptions = (directory, codex, codexFactory, providers) =>
+    nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds);
   return {
     initializeNativeSessions: createNativeStartup(deps),
     createClaudeProvider: createClaudeProvider.bind(null, deps),
     createCodexProvider: createCodexProvider.bind(null, deps),
     wireNativeSessions: wireNativeSessions.bind(null, deps),
-    nativeRouterOptions: nativeRouterOptions.bind(null, deps),
+    nativeRouterOptions: routerOptions,
     registerUnavailableNative: registerUnavailableNative.bind(null, deps),
     ...roles,
     tellMode: tellMode.bind(null, deps, trackSystemInput),
@@ -1610,12 +1723,16 @@ function createNativeHost(deps) {
 
 // A start that failed leaves the pane with no session and with its reason, so the pane is the conversation and its message box again;
 // a start that worked clears an earlier reason. A host that belongs to another session is left alone.
-function settleNativeStart(deps, spec, reason) {
+function settleNativeStart(deps, spec, reason, flush = deps.flushRoleEnds) {
   const id = spec.terminalId, s = deps.sessions.get(id);
   // The launch id survives the router's copy of the spec, including a failure before the first runtime event.
   if (spec.sessionId && deps.nativeSpecs && deps.nativeSpecs.get(id)?.sessionId !== spec.sessionId) return;
   if (s && (!s.nativeStructured || s.nativeRuntimeSessionId !== spec.runtimeSessionId)) return;
-  if (reason === null) { deps.startupErrors?.delete(id); return; }
+  if (reason === null) {
+    deps.startupErrors?.delete(id);
+    if (s && flush) void Promise.resolve(flush(id)).catch(error => deps.report?.(error));
+    return;
+  }
   deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
   if (deps.store.findTerminal(id)) deps.startupErrors?.set(id, reason);
   deps.broadcast();

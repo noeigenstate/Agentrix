@@ -22,12 +22,6 @@ async function colorCheck(target, name, token, property = 'backgroundColor', pse
 }
 
 // Words that never arrived (layout B): the quiet grey, with the warning colour only on the dot before them.
-// A small label on its own light ground: a background that is neither transparent nor the conversation's own.
-const tinted = async (target, name) => {
-  const [own, view] = await target.evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el.closest('.reading-view')).backgroundColor]);
-  return check(name, own !== 'rgba(0, 0, 0, 0)' && own !== view, own + ' / ' + view);
-};
-
 const quietWarning = target => Promise.all([colorCheck(target, '未送达的话为灰字', '--text-2', 'color'),
   colorCheck(target, '未送达前的点为警示色', '--warning', 'backgroundColor', '::before')]);
 
@@ -128,7 +122,7 @@ async function memory({ page, shot }) {
 async function reportType(item) {
   const type = await item.evaluate(el => {
     const lead = el.querySelector('.room-report-lead'), card = el.querySelector('.reading-step.is-report > .reading-step-body'), style = node => getComputedStyle(node);
-    const bold = [...el.querySelectorAll('.room-report-points > .room-report-unit:not([hidden]) :is(strong, b)')].map(node => +style(node).fontWeight);
+    const bold = [...el.querySelectorAll('.room-report-points :is(strong, b)')].map(node => +style(node).fontWeight);
     const size = parseFloat(style(lead).fontSize);
     const larger = [...card.querySelectorAll('*')].filter(node => !lead.contains(node) && node.checkVisibility() && node.textContent.trim()
       && parseFloat(style(node).fontSize) >= size).map(node => node.className || node.tagName);
@@ -157,7 +151,7 @@ async function workbenchFrame(page) {
       JSON.stringify([frame.label, frame.name]))];
 }
 
-// A role's report as plain type (layout B): its opening, the rest of its words unfolded, the decision it leaves, and its picture as a thumbnail. None of
+// A role's report as the lead's reply is drawn: its opening, the tags of its checks, the rest of its words unfolded, the decision it leaves, and its picture as a thumbnail. None of
 // 完成状态, 改动摘要 or 详细说明 is drawn.
 async function results({ page, shot }) {
   // The member list arrives a moment after the reload; the whole-window shots show it.
@@ -165,23 +159,24 @@ async function results({ page, shot }) {
   const opening = page.locator('[data-room-entry="run:report"] .room-report-lead');
   await wheelIntoView(page, opening);
   await shot('opening', opening, [label('结论', '')], [
-    check('结论旁没有通过和失败次数', await page.locator('[data-room-entry="run:report"] .room-checks').count() === 0),
+    check('结论下是检查小标签', (await page.locator('[data-room-entry="run:report"] .room-report-lead + .reading-proof .soft-tag').allInnerTexts()).map(text => text.trim()).join(' ') === '3 项检查通过 1 项检查没通过'),
   ]);
   const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report');
-  const points = body.locator('.room-report-points > .room-report-unit');
+  const points = body.locator('.room-report-points');
   const lead = body.locator('.room-report-lead');
   await wheelIntoView(page, lead);
-  await shot('long', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child')], [
+  await shot('long', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points li:first-child')], [
     check('结论加大半粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight === 600 && parseFloat(getComputedStyle(el).fontSize) === 18)),
-    check('汇报在浅底卡片里', await item.locator('.reading-step.is-report > .reading-step-body').evaluate(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)')),
+    check('汇报和总指挥的回答一样没有底色', await item.locator('.reading-step.is-report > .reading-step-body').evaluate(el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)')),
     check('汇报每一行对齐名字', await item.evaluate(el => { const left = el.querySelector('.room-who').getBoundingClientRect().left;
-      return [...el.querySelectorAll('.room-report-lead, .room-report-points > .room-report-unit')]
+      return [...el.querySelectorAll('.room-report-lead, .room-report-points')]
         .every(node => Math.abs(node.getBoundingClientRect().left - left) < 1); })),
-    check('全部要点直接显示', await points.evaluateAll(all => all.filter(el => el.checkVisibility()).length) === report.points + 1),
+    check('全部要点直接显示', await points.locator('li').evaluateAll(all => all.filter(el => el.checkVisibility()).length) === report.points),
     check('没有完成状态、改动摘要、详细说明折叠区', !/完成状态|改动摘要|详细说明/.test(await item.innerText()) && await item.locator('[aria-expanded]').count() === 0),
-    check('列表没有圆点和缩进', await points.first().evaluate(el => { const list = el.querySelector('ul'), li = el.querySelector('li');
-      return !!list && getComputedStyle(li).listStyleType === 'none' && parseFloat(getComputedStyle(list).paddingLeft) === 0; })),
-    check('名字旁的灰字', /^· 用时 \S+ · 2 个文件改动$/.test((await item.locator('.room-report-meta').innerText()).trim()), await item.locator('.room-report-meta').innerText()),
+    check('列表和总指挥一样有圆点和缩进', await points.locator('li').first().evaluate(li => getComputedStyle(li, '::before').display !== 'none'
+      && getComputedStyle(li, '::before').width === '4px' && parseFloat(getComputedStyle(li.parentElement).paddingLeft) === 20)),
+    check('名字旁没有灰字，用时和改动在悬停提示里', await item.locator('.room-report-meta').count() === 0
+      && /^查看过程 · 用时 \S+ · 2 个文件改动$/.test(await item.locator('.room-who').getAttribute('title')), await item.locator('.room-who').getAttribute('title')),
     check('文件路径显示短名字', (await body.locator('.reading-path-short').allInnerTexts()).join(' ') === `${report.shot} ${report.page}`),
     ...await reportType(item), ...await workbenchFrame(page),
   ]);
@@ -189,7 +184,8 @@ async function results({ page, shot }) {
   await decide.scrollIntoViewIfNeeded();
   await shot('decision', decide, [label('待决定标签', '.room-report-decide-label'), label('待决定的事', '.room-report-decide-text')], [
     check('待决定的事和其余件数', (await decide.innerText()).replace(/\s+/g, '') === `待总指挥决定另有${report.decisions - 1}件${report.decision}`, await decide.innerText()),
-    await colorCheck(labelBox, '标签为警示色', '--warning', 'color'), await tinted(labelBox, '待决定是浅底小标签'),
+    await colorCheck(words, '待决定的事为警示色', '--warning', 'color'),
+    check('待决定一行没有底框', await decide.evaluate(el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)')),
     check('标签和内容在同一行开始', await labelBox.evaluate(el => el.getBoundingClientRect().bottom) > await words.evaluate(el => el.getBoundingClientRect().top)),
   ]);
   const thumb = body.locator('.file-card.is-thumb'), picture = thumb.locator('img');
@@ -414,10 +410,8 @@ async function narrowReport({ page, shot }) {
   await wheelIntoView(page, body.locator('.room-report-lead'));
   const fields = [label('结论', '.room-report-lead'), label('待决定', '.room-report-decide')];
   const fitted = async () => { const out = await sideways(item); return check('没有内容横向超出 ' + narrow.width + ' 宽', !out.length, out.join('、')); };
-  const head = await item.evaluate(el => { const name = el.querySelector('.room-who').getBoundingClientRect(), meta = el.querySelector('.room-report-meta');
-    return { line: !meta || Math.abs(meta.getBoundingClientRect().top - name.top) < name.height, width: el.getBoundingClientRect().width }; });
-  await shot('narrow', item, fields, [await fitted(), check('列宽', Math.abs(head.width - narrow.width) <= 1, head.width.toFixed(1)),
-    check('名字旁的灰字不换到下一行', head.line)]);
+  const width = await item.evaluate(el => el.getBoundingClientRect().width);
+  await shot('narrow', item, fields, [await fitted(), check('列宽', Math.abs(width - narrow.width) <= 1, width.toFixed(1))]);
   const thumb = body.locator('.file-card.is-thumb'), size = await thumb.evaluate(el => { const b = el.getBoundingClientRect(); return [b.width, b.height]; });
   await wheelIntoView(page, thumb);
   await shot('narrow-thumbnail', body.locator('.file-cards'), [field('截图缩略图', '.file-card.is-thumb'), button('报告页短名字', '.file-card.is-link .file-card-name')],

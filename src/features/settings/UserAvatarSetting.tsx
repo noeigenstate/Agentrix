@@ -8,10 +8,16 @@ import { AVATAR_MAX_BYTES, AVATAR_TYPES, avatarFromFile } from './avatar-image';
 export function UserAvatarSetting({ avatar, update }: { avatar: string; update: (avatar: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
+  // Reading a large picture takes a moment: only the owner's last choice (a picture or the default) counts.
+  const choice = useRef(0);
   const pick = async (file: File | undefined) => {
     if (!file) return;
+    const mine = ++choice.current;
     if (!AVATAR_TYPES.includes(file.type) || file.size > AVATAR_MAX_BYTES) { setError(t('请选择 10 MB 以内的 PNG、JPG、WebP 或 GIF 图片')); return; }
-    try { update(await avatarFromFile(file)); setError(''); } catch { setError(t('这张图片无法读取')); }
+    try {
+      const picture = await avatarFromFile(file);
+      if (mine === choice.current) { update(picture); setError(''); }
+    } catch { if (mine === choice.current) setError(t('这张图片无法读取')); }
   };
   return <div className="setting-row user-avatar-row">
     <span>
@@ -21,7 +27,7 @@ export function UserAvatarSetting({ avatar, update }: { avatar: string; update: 
     <span className="user-avatar-actions">
       <input ref={input} type="file" accept={AVATAR_TYPES.join(',')} hidden aria-label={t('上传图片')} onChange={event => { void pick(event.target.files?.[0]); event.target.value = ''; }} />
       <button type="button" className="button secondary" onClick={() => input.current?.click()}>{t('上传图片')}</button>
-      {avatar && <button type="button" className="button secondary" onClick={() => { update(''); setError(''); }}>{t('恢复默认')}</button>}
+      {avatar && <button type="button" className="button secondary" onClick={() => { choice.current++; update(''); setError(''); }}>{t('恢复默认')}</button>}
     </span>
   </div>;
 }

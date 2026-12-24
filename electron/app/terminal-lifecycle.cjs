@@ -1,5 +1,6 @@
 const { leadRunFile } = require('../features/agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { closeWindowForQuit } = require('./process-lifecycle.cjs');
 const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAgent, support } = require('../features/cli-adapters/registry.cjs');
 
 // A pane is the owner's own shell or a native conversation. A shell reports only where its prompt is; every CLI typed
@@ -33,10 +34,13 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
 
   let quitRequest;
   function requestQuit() {
-    return quitRequest ??= confirmQuit().finally(() => { quitRequest = null; });
+    if (quitRequest) return quitRequest;
+    const clear = () => { if (quitRequest === pending) quitRequest = null; };
+    const pending = confirmQuit(clear).finally(clear);
+    return quitRequest = pending;
   }
 
-  async function confirmQuit() {
+  async function confirmQuit(clearPending) {
     if (!await allowEditorClose()) return false;
     const count = liveTerminalCount();
     if (count) {
@@ -48,6 +52,13 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
       if (result.response !== 1) return false;
     }
     setQuitting(true);
+    try {
+      const closed = await closeWindowForQuit(getWindow(), () => { setQuitting(false); clearPending(); });
+      if (!closed) { setQuitting(false); return false; }
+    } catch (error) {
+      setQuitting(false);
+      throw error;
+    }
     app.quit();
     return true;
   }

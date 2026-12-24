@@ -20,9 +20,10 @@
 .room-run-clock { flex: none; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .room-dot { flex: none; margin: 0 4px; font-style: normal; color: var(--text-3); }
 
-/* The role's name on its own message opens the member window on that run: a label with a dotted underline. */
-.room-who { padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; text-decoration: underline dotted var(--text-3); text-underline-offset: 4px; }
-.room-who:hover { text-decoration-color: currentColor; }
+/* The role's name on its own message opens the member window on that run: it reads as the lead's name does, and tells it is a button once pointed at or
+   reached by a key. */
+.room-who { padding: 0; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; text-underline-offset: 4px; }
+.room-who:is(:hover, :focus-visible) { text-decoration: underline dotted currentColor; }
 :is(.room-run-line, .room-who):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* A question waits in the role's own words: a tinted rule at its side, never a dialog. */

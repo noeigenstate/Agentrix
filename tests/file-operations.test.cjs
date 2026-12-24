@@ -545,3 +545,152 @@ test('startup discards even the latest clipboard download once its commit marker
   await new FileOperations({ cacheRoot: cache }).startup;
   assert.deepEqual(await fs.readdir(cache), []);
 });
+
+test('delete asks confirmation before closing a dirty editor, protects edits made during confirmation, and rejects ./ root', async t => {
+  const { project, service, confirm } = await fixture(t);
+  const file = path.join(project.path, 'draft.txt');
+  await fs.writeFile(file, 'saved');
+  const handles = new Map();
+  let dirty = true, editorPrompts = 0, allowClose = true;
+  const order = [];
+  service.confirmDelete = async () => { order.push('confirm'); return confirmResult; };
+  let confirmResult = false;
+  registerFilesIpc({
+    handle: (name, fn) => handles.set(name, fn), listen() {}, send() {},
+    findProject: () => project, fileOperations: service,
+    affectsEditor: (id, paths) => dirty && id === project.id && paths.includes('draft.txt'),
+    allowEditorClose: async () => { order.push('editor'); editorPrompts++; return allowClose; },
+  });
+  const del = paths => handles.get('project:delete-entries')('split-pane-id', paths);
+
+  // Cancelling delete confirmation must never prompt or discard the dirty editor.
+  assert.deepEqual(await del(['draft.txt']), { deleted: [] });
+  assert.equal(editorPrompts, 0);
+  assert.equal(await fs.readFile(file, 'utf8'), 'saved');
+
+  // Edits typed while delete confirmation is open are still caught before deletion.
+  dirty = false;
+  confirmResult = true;
+  allowClose = false;
+  service.confirmDelete = async () => { order.push('confirm'); dirty = true; return true; };
+  assert.deepEqual(await del(['draft.txt']), { deleted: [] });
+  assert.deepEqual(order, ['confirm', 'confirm', 'editor']);
+  assert.equal(await fs.readFile(file, 'utf8'), 'saved');
+
+  // Invalid ./ root path is rejected before touching the editor.
+  await assert.rejects(del(['./']), /路径/);
+  assert.equal(editorPrompts, 1);
+
+  // Confirming both delete and editor close removes the file.
+  allowClose = true;
+  assert.deepEqual(await del(['draft.txt']), { deleted: ['draft.txt'] });
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  confirm(true);
+});
+
+test('rename allows case-only rename on case-insensitive macOS/Windows, rejects hard-link collisions, and normalizes backslash paths', async t => {
+  const { project, service } = await fixture(t);
+  service.move = fs.rename;
+  await fs.mkdir(path.join(project.path, 'sub'));
+  const file = path.join(project.path, 'sub', 'note.txt');
+  await fs.writeFile(file, 'KEEP');
+
+  // Backslash relative path returns a normalized POSIX relative path.
+  assert.deepEqual(await service.rename(project, 'sub\\note.txt', 'renamed.txt'), { path: 'sub/renamed.txt' });
+  assert.equal(await fs.readFile(path.join(project.path, 'sub', 'renamed.txt'), 'utf8'), 'KEEP');
+
+  // Simulate case-insensitive macOS APFS: lstat(target) returns same inode, readdir lists only old case.
+  t.mock.property(process, 'platform', 'darwin');
+  const origLstat = fs.lstat, origReaddir = fs.readdir;
+  const upperPath = path.join(project.path, 'sub', 'Renamed.txt');
+  const lowerPath = path.join(project.path, 'sub', 'renamed.txt');
+  const moved = [];
+  service.move = async (src, dst) => { moved.push([path.basename(src), path.basename(dst)]); };
+  t.mock.method(fs, 'lstat', async (target, opts) => origLstat(target === upperPath ? lowerPath : target, opts));
+  t.mock.method(fs, 'readdir', async () => ['renamed.txt']);
+  assert.deepEqual(await service.rename(project, 'sub/renamed.txt', 'Renamed.txt'), { path: 'sub/Renamed.txt' });
+  assert.deepEqual(moved, [['renamed.txt', 'Renamed.txt']]);
+
+  // If the target casing actually exists as a separate entry (e.g. hard link on case-sensitive FS), refuse overwrite.
+  t.mock.method(fs, 'readdir', async () => ['renamed.txt', 'Renamed.txt']);
+  await assert.rejects(service.rename(project, 'sub/renamed.txt', 'Renamed.txt'), /已存在/);
+  assert.equal(moved.length, 1);
+  assert.equal(await fs.readFile(lowerPath, 'utf8'), 'KEEP');
+  void origReaddir;
+});
+
+test('cleanRelative normalizes dot segments and extra slashes for rename and remove deduplication', async t => {
+  const { project, service, directory } = await fixture(t);
+  service.move = fs.rename;
+  service.trash = target => fs.rm(target, { recursive: true, force: false });
+
+  // rename with trailing /. or extra slashes returns the real destination path.
+  await fs.mkdir(path.join(project.path, 'alpha'));
+  await fs.writeFile(path.join(project.path, 'alpha', 'inside.txt'), 'hi');
+  assert.deepEqual(await service.rename(project, 'alpha/.', 'beta'), { path: 'beta' });
+  assert.equal(await fs.readFile(path.join(project.path, 'beta', 'inside.txt'), 'utf8'), 'hi');
+  await fs.mkdir(path.join(project.path, 'sub', 'item'), { recursive: true });
+  assert.deepEqual(await service.rename(project, 'sub//item/.', 'item2'), { path: 'sub/item2' });
+  assert.ok((await fs.stat(path.join(project.path, 'sub', 'item2'))).isDirectory());
+
+  // remove deduplicates parent/child pairs across ./, /., and // without failing partway with ENOENT.
+  assert.deepEqual(selections(['./dir', 'dir/file.txt'], false), ['dir']);
+  assert.deepEqual(selections(['dir/.', 'dir/file.txt'], false), ['dir']);
+  assert.deepEqual(selections(['dir//', 'dir/file.txt'], false), ['dir']);
+  assert.deepEqual(selections(['.', 'a.txt'], true), ['']);
+  for (const pair of [['./dir', 'dir/file.txt'], ['dir/.', 'dir/file.txt'], ['dir//', 'dir/file.txt']]) {
+    await fs.mkdir(path.join(project.path, 'dir'), { recursive: true });
+    await fs.writeFile(path.join(project.path, 'dir', 'file.txt'), 'x');
+    assert.deepEqual(await service.remove(project, pair), { deleted: ['dir'] });
+    await assert.rejects(fs.stat(path.join(project.path, 'dir')), { code: 'ENOENT' });
+  }
+
+  // Escaping junctions remain blocked even with /./ or //, while deleting the junction itself preserves its target.
+  const outside = path.join(directory, 'outside');
+  await fs.writeFile(path.join(outside, 'secret.txt'), 'keep');
+  await fs.symlink(outside, path.join(project.path, 'linkout'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const bad of ['.', './', './.', '.\\.', 'linkout/./secret.txt', 'linkout//secret.txt']) {
+    await assert.rejects(service.remove(project, [bad]), /路径|项目/);
+  }
+  assert.deepEqual(await service.remove(project, ['linkout/.']), { deleted: ['linkout'] });
+  assert.equal(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8'), 'keep');
+});
+
+test('delete rejects immediately when busy without showing delete confirmation or dirty-editor prompts', async t => {
+  const { project, service } = await fixture(t);
+  await fs.writeFile(path.join(project.path, 'a.txt'), 'hi');
+  let confirmCalls = 0, editorCalls = 0;
+  service.confirmDelete = async () => { confirmCalls++; return true; };
+  const handles = new Map();
+  registerFilesIpc({
+    handle: (name, fn) => handles.set(name, fn), listen() {}, send() {},
+    findProject: () => project, fileOperations: service,
+    affectsEditor: () => true, allowEditorClose: async () => { editorCalls++; return true; },
+  });
+  const del = () => handles.get('project:delete-entries')(project.id, ['a.txt']);
+
+  // Already busy before delete is clicked: fail immediately with zero prompts.
+  service.busy = { projectId: 'other', controller: new AbortController() };
+  await assert.rejects(del(), /正在处理文件/);
+  assert.deepEqual([confirmCalls, editorCalls], [0, 0]);
+  service.busy = null;
+
+  // Another operation starts while delete confirmation is open: fail before prompting the dirty editor.
+  service.confirmDelete = async () => {
+    confirmCalls++;
+    service.busy = { projectId: 'other', controller: new AbortController() };
+    return true;
+  };
+  await assert.rejects(del(), /正在处理文件/);
+  assert.deepEqual([confirmCalls, editorCalls], [1, 0]);
+  service.busy = null;
+
+  // A second delete while confirmation is still open is rejected without a second prompt.
+  let resolveConfirm;
+  service.confirmDelete = () => { confirmCalls++; return new Promise(resolve => { resolveConfirm = resolve; }); };
+  const first = del();
+  await assert.rejects(del(), /正在处理文件/);
+  assert.deepEqual([confirmCalls, editorCalls], [2, 0]);
+  resolveConfirm(false);
+  assert.deepEqual(await first, { deleted: [] });
+});

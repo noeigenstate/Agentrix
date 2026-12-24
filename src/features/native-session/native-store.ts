@@ -1,8 +1,9 @@
 // The native sessions the window knows, one entry per terminal. Events are subscribed first and a snapshot asked for after (contract §1): the
 // events that arrive meanwhile wait and are folded on top of it, repeats drop by sequence, and a gap or an unknown session or connection
 // epoch asks for one new snapshot. Entries outlive the view, so a card collapsed or remounted loses nothing.
-// Streamed and replayed events are folded a frame at a time, so a burst of them renders once; an event that changes what the owner can do folds
-// at once, with what waited before it.
+// Streamed and replayed events are folded a frame at a time, one frame for all terminals, so a burst of them renders once however many answer. An event that
+// changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
+// brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
@@ -21,9 +22,15 @@ export type NativeEntry = {
 };
 
 // A snapshot that fails is asked for again this many times, each after a pause twice as long; a refresh asked for begins anew.
-const RESYNC_DELAY = 250, BATCH_DELAY = 16, SNAPSHOT_RETRIES = 3;
-// The events that change what the owner can do or sees as the session's state: they never wait for the frame.
+const RESYNC_DELAY = 250, SNAPSHOT_RETRIES = 3;
+// What waits is folded with the next frame. A window that draws none (hidden, minimized) folds after BATCH_DELAY, and one whose frame is late after FRAME_LIMIT.
+const BATCH_DELAY = 16, FRAME_LIMIT = 50;
+// The milliseconds of drawing after which a frame leaves the other terminals' views to the next: four turns that end together would hold the window for all four.
+const FRAME_WORK = 12;
+// The events that change what the owner can do or sees as the session's state: they never wait to be folded.
 const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'input.receipt', 'path.changed', 'error']);
+// Of these, the ones a view draws at once: a question to answer, an input that shuts or opens, a failure.
+const URGENT_EVENTS = new Set(['request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'path.changed', 'error']);
 // Events that mean the account's numbers may have changed, so the usage panel reads them again.
 // A switch moving changes how many sessions Settings says are waiting.
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
@@ -41,7 +48,7 @@ const readers = new Set<Listener>(), usageReaders = new Set<Listener>(), termina
 const terminalSubscribes = new Map<string, (listener: Listener) => () => void>();
 const tell = (group: ReadonlySet<Listener> | undefined) => group?.forEach(listener => listener());
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
-const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
+const batches = new Map<string, AgentEvent[]>(), historyAsks = new Map<string, Promise<boolean>>();
 // Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there. With it, the session
 // whose failed start the window already knew when main last spoke (failedStart), else null.
 const mainSessions = new Map<string, string | null>(), mainAfterFailure = new Map<string, string | null>();
@@ -60,10 +67,17 @@ function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
   return id && id !== entry.dismissed && mainSessions.get(terminalId) === null && ended ? { ...entry, dismissed: id } : entry;
 }
 
-function publish(terminalId: string, entry: NativeEntry) {
-  entries = new Map(entries).set(terminalId, followMain(terminalId, entry));
-  tell(terminalReaders.get(terminalId)); tell(readers);
+const put = (terminalId: string, entry: NativeEntry) => { entries = new Map(entries).set(terminalId, followMain(terminalId, entry)); };
+// Terminals whose entry changed and whose views are told with the next frame.
+const untold = new Set<string>();
+// Each terminal's own readers, and the readers of every entry once however many terminals changed.
+function announce(terminalIds: readonly string[]) {
+  if (!terminalIds.length) return;
+  for (const id of terminalIds) untold.delete(id);
+  for (const id of terminalIds) tell(terminalReaders.get(id));
+  tell(readers);
 }
+function publish(terminalId: string, entry: NativeEntry) { put(terminalId, entry); announce([terminalId]); }
 
 function bump() { usageRevision += 1; tell(usageReaders); }
 // One project's numbers changed in main: only that project's usage card reads again.
@@ -90,12 +104,25 @@ function withTaken(model: TakenModel, events: readonly AgentEvent[]): TakenModel
   return found.length ? { ...model, taken: { ...model.taken, ...Object.fromEntries(found) } } : model;
 }
 
+// The one frame every terminal's events and views wait for.
+let frameTimer: ReturnType<typeof setTimeout> | undefined, frame = 0;
+const draws = () => typeof requestAnimationFrame === 'function' && !document.hidden;
+function awaitFrame() {
+  if (frameTimer !== undefined) return;
+  if (draws()) frame = requestAnimationFrame(flushAll);
+  frameTimer = setTimeout(flushAll, frame ? FRAME_LIMIT : BATCH_DELAY);
+}
+function stopFrame() {
+  clearTimeout(frameTimer); frameTimer = undefined;
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+}
+
 // The events still waiting for the frame, taken out of it.
 function takeBatch(terminalId: string) {
-  const batch = batches.get(terminalId);
-  if (!batch) return [];
-  clearTimeout(batch.timer); batches.delete(terminalId);
-  return batch.events;
+  const events = batches.get(terminalId) ?? [];
+  batches.delete(terminalId);
+  return events;
 }
 
 async function load(terminalId: string) {
@@ -138,24 +165,45 @@ function onEvent(event: AgentEvent) {
     return;
   }
   const batch = batches.get(terminalId);
-  if (batch) batch.events.push(event);
-  else batches.set(terminalId, { events: [event], timer: setTimeout(() => flush(terminalId), BATCH_DELAY) });
-  if (CONTROL_EVENTS.has(event.type)) flush(terminalId);
+  if (batch) batch.push(event);
+  else batches.set(terminalId, [event]);
+  if (CONTROL_EVENTS.has(event.type)) fold(terminalId);
+  if (untold.has(terminalId) && (URGENT_EVENTS.has(event.type) || !draws())) announce([terminalId]);
+  if (batches.size || untold.size) awaitFrame();
 }
 
-// Folds what waited for the frame in one go and tells the views once.
-function flush(terminalId: string) {
+// Folds what every terminal has waiting and tells the views of each change once.
+function flushAll() {
+  stopFrame();
+  // One terminal whose events cannot be folded holds back no other: those folded are told, the rest wait for the next frame.
+  try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
+}
+
+// Tells one terminal's views after another's have drawn (React draws them before the await returns), as long as the frame has time. Whoever is left is
+// first in the next one, since a terminal told goes to the end of the line.
+async function tellInTurn() {
+  const start = performance.now();
+  for (const id of [...untold]) {
+    if (!untold.has(id)) continue;
+    announce([id]);
+    await null;
+    if (performance.now() - start >= FRAME_WORK) break;
+  }
+  if (untold.size) awaitFrame();
+}
+
+// Folds one terminal's waiting events in one go; its views are still to be told.
+function fold(terminalId: string) {
   const events = takeBatch(terminalId), known = entries.get(terminalId);
   if (!events.length || !known) return;
   const { model, resync: again } = applyEvents(known.model, events);
-  publish(terminalId, { ...known, model: withTaken(model, events) });
+  put(terminalId, { ...known, model: withTaken(model, events) });
+  untold.add(terminalId);
   // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
   if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
     stopResync(terminalId);
     void load(terminalId);
-    return;
-  }
-  if (again) resync(terminalId);
+  } else if (again) resync(terminalId);
 }
 
 function listen() {
@@ -229,7 +277,7 @@ export const dismissNative = (terminalId: string) => keep(terminalId, entry => (
 export const nativeShown = (entry: NativeEntry | undefined): entry is NativeEntry => !!entry?.model.identity && entry.model.identity.runtimeSessionId !== entry.dismissed;
 
 // An item of the terminal's session as the window knows it right now (not as the last render saw it, and with what waited for the frame); undefined when there is none.
-export const nativeItem = (terminalId: string, itemId: string) => { flush(terminalId); return entries.get(terminalId)?.model.items[itemId]; };
+export const nativeItem = (terminalId: string, itemId: string) => { fold(terminalId); return entries.get(terminalId)?.model.items[itemId]; };
 
 const withHistory = (entry: NativeEntry, history: Partial<NativeHistory>): NativeEntry => ({ ...entry, model: { ...entry.model, history: { ...entry.model.history, ...history } } });
 const failed = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
@@ -298,7 +346,7 @@ function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
     takeBatch(id); stopResync(id);
-    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures]) held.delete(id);
+    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold]) held.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
   const kept = new Map([...entries].filter(([id]) => !closed.has(id)));
@@ -313,8 +361,8 @@ function forget({ terminalIds, projectIds }: Gone) {
 export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null; stopForgetting?.(); stopForgetting = null;
   for (const timer of resyncing.values()) clearTimeout(timer);
-  for (const batch of batches.values()) clearTimeout(batch.timer);
-  batches.clear(); historyAsks.clear();
+  stopFrame();
+  batches.clear(); untold.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
   pendingRefresh.clear(); snapshotFailures.clear();
   for (const group of [readers, usageReaders, terminalReaders, terminalSubscribes]) group.clear();

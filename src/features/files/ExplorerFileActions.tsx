@@ -31,10 +31,10 @@ function EditDialog({ edit, save, close }: { edit: Edit; save: (name: string) =>
   return <dialog ref={dialog} className="settings-dialog file-edit-dialog" onCancel={cancel}><form className="dialog-content" onSubmit={async event => {
     event.preventDefault(); setBusy(true); setError('');
     try { await save(name); close(); } catch (error) { setError(String((error as Error).message || error)); } finally { setBusy(false); }
-  }}><div className="dialog-heading"><h2>{title}</h2><button className="icon-button" type="button" aria-label={t('关闭文件操作')} disabled={busy} onClick={close}><X size={18} /></button></div>
+  }}><div className="dialog-heading"><h2>{title}</h2><button className="icon-button" type="button" aria-label={t('关闭文件操作')} disabled={busy} onClick={close}><X size={16} /></button></div>
     <label className="file-name-label">{t('名称')}<input ref={input} autoFocus value={name} onChange={event => setName(event.target.value)} required aria-label={t('文件或文件夹名称')} autoComplete="off" /></label>
     <p className="project-add-note" title={edit.directory || '/'}>{t('位置：{place}', { place: edit.directory || t('项目根目录') })}</p>{error && <p className="form-error" role="alert">{error}</p>}
-    <div className="dialog-footer"><button type="button" className="text-button" disabled={busy} onClick={close}>{t('取消')}</button>
+    <div className="dialog-footer"><button type="button" className="button" disabled={busy} onClick={close}>{t('取消')}</button>
       <button className="button primary" disabled={busy}>{busy ? t('处理中…') : edit.kind === 'rename' ? t('保存') : t('创建')}</button></div>
   </form></dialog>;
 }
@@ -174,7 +174,7 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     <div className="menu-divider" role="separator" />
     <button role="menuitem" className="danger-text" disabled={menu.targets.includes('')} onClick={() => void remove(menu.targets)}><Trash size={16} />{t('删除')}<span>Delete</span></button>
   </div>, document.body)}{edit && <EditDialog edit={edit} save={save} close={() => setEdit(null)} />}</>;
-  const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={14} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={13} /></button></div>
+  const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={14} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={12} /></button></div>
     : message ? <div className="explorer-file-status" role="status">{message}</div> : null;
   return { tree, selected: new Set(selected), choose, contextMenu, onKeyDown, openCreate, onBackgroundClick, onBackgroundContextMenu, pasteHere: () => void paste(folder(focused())), overlays, status };
 }

@@ -20,6 +20,12 @@ export function splitQuote(text: string): { quote: string | null; who: string | 
   return { quote: quoted.slice(who === null ? 0 : 1).join('\n'), who, rest: lines.slice(count).join('\n').replace(/^\s*\n/, '') };
 }
 
+// The words a message is known by: its own, else, where it is nothing but "> " lines that name nobody, those.
+export function ownWords(text: string) {
+  const { quote, who, rest } = splitQuote(text);
+  return rest.trim() || who !== null ? rest : quote ?? rest;
+}
+
 // What of a message is quoted: its own words (a quote it carries is dropped, so quotes never nest). One blank line stays
 // between blocks, so a paragraph after a list does not render as a lazy continuation of its last item. A blank line counts
 // as a line of the bound; the edges and repeats of blank lines are dropped.

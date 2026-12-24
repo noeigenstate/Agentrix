@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, Globe,
   MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
@@ -20,7 +20,9 @@ import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
 import { steps as ZOOM_STEPS } from '../../../electron/window-zoom.json';
 
-type PageProps = { settings: Settings; update: (patch: Partial<Settings>) => void };
+// failed: the message to show if the save fails, made from its error; without it the error is shown as it is.
+type Update = (patch: Partial<Settings>, failed?: (message: string) => string) => void;
+type PageProps = { settings: Settings; update: Update };
 
 // The appearance page's rows; 管理… opens the project thumbnails in its place.
 function appearanceRows({ settings, update, uiZoom, openImages }: PageProps & { uiZoom?: Workspace['uiZoom']; openImages: () => void }) {
@@ -99,13 +101,15 @@ function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string) {
   }, [pane, page]);
 }
 
-export function SettingsDialog({ settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
-  localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
-  projects?: Project[]; projectId?: string; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: (patch: Partial<Settings>) => void; quit: () => void; onGuide: () => void;
+// notice: the window's message, drawn in the dialog because all outside it is covered and inert.
+export function SettingsDialog({ notice, settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
+  notice?: ReactNode; localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
+  projects?: Project[]; projectId?: string; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: Update; quit: () => void; onGuide: () => void;
   updates: AppUpdateState | null; onCheckUpdate: () => void; onInstallUpdate: () => void; onDownloadPage: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const scrimPress = useRef(false);
   const [activeSection, setActiveSection] = useState(initialSection);
   const [projectImages, setProjectImages] = useState(false);
   // One category at a time: the sidebar chooses it and the pane beside it shows only that category.
@@ -139,7 +143,12 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
   const agentsPage = useMemo(() => <AgentsSettings agents={agents} onChange={onAgents} visible={agentsShown} />, [agents, onAgents, agentsShown, language]);
   const about = useMemo(() => <AboutSettings updates={updates} onCheck={onCheckUpdate} onInstall={onInstallUpdate} onDownloadPage={onDownloadPage} />,
     [updates, onCheckUpdate, onInstallUpdate, onDownloadPage, language]);
-  return <dialog className="settings-dialog settings-paned" ref={dialog} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close(); }}>
+  // React tells no blur for a field that goes with the dialog, and the text fields save as they are left.
+  const cancel = () => { dialog.current?.querySelector<HTMLElement>(':focus')?.blur(); close(); };
+  // A drag over the window's edge ends in a click on the dialog itself, whichever end was inside: only one with both ends on the scrim closes.
+  const onScrim = (event: React.MouseEvent) => event.target === event.currentTarget;
+  return <dialog className="settings-dialog settings-paned" ref={dialog} onCancel={cancel} onMouseDown={event => { scrimPress.current = onScrim(event); }}
+    onMouseUp={event => { scrimPress.current &&= onScrim(event); }} onClick={event => { if (scrimPress.current && onScrim(event)) close(); }}>
     <div className="settings-shell">
       <aside className="settings-sidebar">
         <div className="settings-brand"><span className="eyebrow">{t('设置')}</span><h2>{t('工作台设置')}</h2></div>
@@ -171,5 +180,6 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
         </div>
       </div>
     </div>
+    {notice}
   </dialog>;
 }

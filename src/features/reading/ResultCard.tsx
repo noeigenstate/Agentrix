@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowCounterClockwise, ArrowsOutSimple, CaretDown, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
   XCircle } from '@phosphor-icons/react';
@@ -101,20 +101,31 @@ export function ResultChecks({ result }: { result: LatestResult }) {
   return <div className="result-evidence"><div><p className="result-list-head">{t('验证')}</p><CheckList checks={result.checks} /></div></div>;
 }
 
+// The row of tags with an answer. press: what a tag of checks does, a button then.
+function FactTags({ passed, failed, files = 0, press }: { passed: number; failed: number; files?: number; press?: ButtonHTMLAttributes<HTMLButtonElement> }) {
+  const tag = (tone: string, text: string) => press ? <button type="button" className={`soft-tag is-${tone}`} {...press}>{text}<CaretDown size={12} aria-hidden="true" /></button>
+    : <span className={`soft-tag is-${tone}`}>{text}</span>;
+  return <div className="reading-facts">
+    {passed > 0 && tag('done', t('{count} 项检查通过', { count: passed }))}
+    {failed > 0 && tag('failed', t('{count} 项检查没通过', { count: failed }))}
+    {files > 0 && <span className="soft-tag is-plain">{t('改了 {count} 个文件', { count: files })}</span>}
+  </div>;
+}
+
 // What a round's steps prove, as the row of tags with its answer: nothing it did not do is said. The tags of its checks open the one list under the row;
 // whether it is open is the caller's to keep, as the row may be drawn anew.
 export function ReplyFacts({ facts, open, onToggle }: { facts: RoundFacts; open: boolean; onToggle: () => void }) {
   const list = useId(), { passed, failed, files, checks } = facts, shown = open && passed + failed > 0;
-  const tag = (tone: string, text: string) => <button type="button" className={`soft-tag is-${tone}`} aria-expanded={shown} aria-controls={shown ? list : undefined}
-    onClick={onToggle}>{text}<CaretDown size={12} aria-hidden="true" /></button>;
   return <>
-    <div className="reading-facts">
-      {passed > 0 && tag('done', t('{count} 项检查通过', { count: passed }))}
-      {failed > 0 && tag('failed', t('{count} 项检查没通过', { count: failed }))}
-      {files > 0 && <span className="soft-tag is-plain">{t('改了 {count} 个文件', { count: files })}</span>}
-    </div>
+    <FactTags passed={passed} failed={failed} files={files} press={{ 'aria-expanded': shown, 'aria-controls': shown ? list : undefined, onClick: onToggle }} />
     {shown && <div id={list} className="result-evidence"><CheckList checks={checks} /></div>}
   </>;
+}
+
+// The checks of a role's report as the same tags, by main's counts; one opens the member window, where the run's steps are. None: nothing is drawn.
+export function CheckTags({ passed, failed, onOpen }: { passed: number; failed: number; onOpen?: (event: MouseEvent<HTMLElement>) => void }) {
+  return passed + failed > 0 && <div className="reading-proof">
+    <FactTags passed={passed} failed={failed} press={onOpen && { 'aria-haspopup': 'dialog', title: t('查看过程'), onClick: onOpen }} /></div>;
 }
 
 const ACTIONS: Record<ResultAction, { icon: ReactNode; label: string }> = {
@@ -201,11 +212,13 @@ export function StepState({ running, failed, filled = false, unconfirmed = false
 }
 
 // 需要你决定 at the end of a pane's conversation, where its other waiting states are, while main waits on the owner's answer to an agent's message
-// (@主人); a click goes to that message. It locks nothing: the message box stays open. History never carries it (main sets it for live messages only).
+// (@主人), with what it asks; a click goes to that message. It locks nothing: the message box stays open. History never carries it (main sets it for live messages only).
 export function OwnerDecisionLine({ projectId, decision }: { projectId: string; decision: OwnerDecision | null }) {
   if (!decision) return null;
+  const asked = decision.excerpt.replace(/^@\S+[\s:：]*/, '');
   return <div className="reading-status is-waiting reading-decision" role="status">
     <button type="button" className="text-button" title={decision.excerpt || undefined} onClick={() => revealDecision(projectId, decision)}>{t('需要你决定')}</button>
+    {asked && <span>{asked}</span>}
   </div>;
 }
 

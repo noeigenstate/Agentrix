@@ -52,7 +52,7 @@ export function StuckDialog({ projectId, member, stuck, now, onClose }: {
   return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <div className="dialog-content">
       <div className="dialog-heading"><h2 id={titleId}>{t('{name} 卡住了', { name: member.name })}</h2>
-        <button type="button" className="icon-button" aria-label={t('关闭')} disabled={!!busy} onClick={close}><X size={18} /></button></div>
+        <button type="button" className="icon-button" aria-label={t('关闭')} disabled={!!busy} onClick={close}><X size={16} /></button></div>
       <dl className="stuck-facts">
         <dt>{t('卡在')}</dt><dd>{stuck.row.item.title}</dd>
         <dt>{t('情况')}</dt><dd className="is-bad">{stuckWords(stuck.stuck, now, t)}</dd>

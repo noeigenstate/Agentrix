@@ -60,6 +60,8 @@
     "tests/native-approval-probe.test.cjs",
     "tests/native-titlebar-style.test.cjs",
     "tests/oversized-record.test.cjs",
+    "tests/polish-base.test.cjs",
+    "tests/polish-member-window.test.cjs",
     "tests/project-files.test.cjs",
     "tests/project-git.test.cjs",
     "tests/project-image-auto.test.cjs",
@@ -542,7 +544,7 @@
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "725142197f71b3ce61265fb450353eb58d20e5ed9ba55ff072bf9753ef9f5492",
+      "digest": "39eb461cb3282f72c951fd7fb5d1143ae6fa95c2ae68a51c31b48d37e34a19f8",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],
@@ -556,7 +558,7 @@
       "reason": "Reads and reconciles local role receipts through the dispatch helper in the installed integration directory."
     },
     "src/features/agents/SeatsHost.tsx": {
-      "digest": "120c6c8d0b1c869c591d444a54ef120e950acd208e4c4567e664f447a6bbf145",
+      "digest": "a317dea5f6c8992fafe0806222e5688966bb2c7b6deb888822ff4fb05bfaf198",
       "targets": [
         "src/features/agents/SeatsDialog.tsx"
       ],
@@ -591,7 +593,7 @@
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "f8b187918e4069de5ac5208016183bd9c9f4e08c206a81e51d2becf6b2d7e883"
+      "digest": "b8b0f24ef13cface9885d2d484ba831968ed0e45b24ae3cf75ee1904e2a7e5f3"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -705,7 +707,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "d6f18558c32bad142338698f59e8bae683d7e84ccd42d72420771a60ccb9dd52",
+      "digest": "c83575c55f51c1e26c590014cbfe86ebbac0af39b8d6b1dc923312a572af020d",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

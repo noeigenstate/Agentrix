@@ -79,6 +79,8 @@
 .reading-markdown h2 { margin: var(--space-6) 0 var(--space-2); font-size: calc(var(--fs-body) * var(--reading-text)); }
 .reading-markdown :is(h4, h5, h6) { color: var(--text-2); }
 .reading-markdown ul, .reading-markdown ol { margin: 0 0 var(--space-3); padding-left: 20px; }
+/* A list whose last number has three digits or more (Markdown.tsx) makes room for them: the reply's paint ends at its edge. */
+.reading-markdown ol.is-wide { padding-left: calc(var(--digits) * 1ch + .7em); }
 .reading-markdown li, .reading-markdown li > p { margin: 0 0 var(--space-1); }
 .reading-markdown li > :is(ul, ol) { margin: var(--space-1) 0 0; }
 .reading-markdown ul > li { list-style: none; position: relative; }
@@ -104,7 +106,7 @@
 .reading-markdown blockquote { margin: var(--space-3) 0; padding: 0 var(--space-4) 0 calc(var(--space-4) - 2px); border-left: 2px solid var(--border); color: var(--text-2); }
 .reading-markdown blockquote > :last-child { margin-bottom: 0; }
 .reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: var(--space-4) 0; }
-/* An agent's reply in the conversation is read at length, so its words get more air than Markdown elsewhere (your messages, a role's report, a file's card):
+/* An agent's reply in the conversation is read at length, so its words get more air than Markdown elsewhere (your messages, a file's card); a role's report takes the same (room-report.css):
    lines of 24px and at most 52 Chinese characters, 32px above a section, names in the words at 12px. Code, tables, formulas and drawings keep the whole
    column. A name in a line drawn large keeps its share of that line. The scope adds no weight to a selector. */
 @scope (.reading-assistant) to (.file-cards) {
@@ -131,7 +133,9 @@
 .reading-markdown :is(th, td) { min-width: calc(8em + 24px); padding: var(--space-2) var(--space-3); border: 0 solid var(--divider); border-bottom-width: 1px; overflow-wrap: break-word; }
 .reading-markdown :is(th, td):first-child { padding-left: 0; }
 .reading-markdown :is(th, td).is-short { min-width: 0; white-space: nowrap; }
-.reading-markdown tr:last-child > td { border-bottom-width: 0; }
+/* The last row says so to its cells, which read it: a rule that reaches from the last row into them has every new turn go through each reply there is. */
+.reading-markdown tr:last-child { --row-line: 0px; }
+.reading-markdown td { border-bottom-width: var(--row-line, 1px); }
 .reading-markdown th { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); white-space: nowrap; border-bottom-color: var(--border); }
 .reading-markdown th:not([align]) { text-align: left; }
 .reading-markdown td[align="right"] { white-space: nowrap; }

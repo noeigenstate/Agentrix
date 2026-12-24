@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const { renderToStaticMarkup } = require('react-dom/server');
 const React = require('react');
+const { readCss } = require('./helpers/css-rules.cjs');
 
 function load() {
   const filename = path.join(__dirname, '../src/shared/UserAvatar.tsx'), mod = new Module(filename, module);
@@ -25,4 +26,11 @@ test('the user mark is the person icon until an avatar is set, then a round imag
   assert.equal(markup(), `<img class="user-avatar" src="${picture}" alt="" draggable="false"/>`);
   setUserAvatar('');
   assert.match(markup(), /^<svg/);
+});
+
+test('the owner’s picture stands as large as every member’s in a conversation', () => {
+  const css = readCss('src/features/reading/reading-flow.css'), own = css.rule('.reading-step.is-user');
+  assert.deepEqual([own['--step-node'], own['--step-gap'], own['--step-lead']], [undefined, undefined, undefined], 'the size and the gap come from the shared step');
+  assert.equal(own['grid-template-columns'], 'minmax(0, 1fr) var(--step-node)');
+  assert.equal(css.rule('.reading-step.is-user .reading-node > svg').width, '18px', 'the icon shown without a picture');
 });

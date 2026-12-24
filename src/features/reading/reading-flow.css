@@ -31,20 +31,18 @@
 .reading-step-head { display: flex; align-items: center; gap: 8px; min-height: var(--step-node); }
 .reading-step-head > time, .reading-turn-item-body > time { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/var(--lh-meta) var(--font-ui); color: var(--text-3);
   font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* A step's node is a hollow ring in secondary text. You and the agents have no ring: your picture fills the node, an agent's own mark stands on a quiet round disc.
-   Generic nodes use the danger colour when failed. */
+/* You and the agents have no ring: your picture fills the node, an agent's mark (or the plain one of a role whose CLI is not known) stands on a quiet round disc. */
 .reading-node { --node-tint: var(--flow-step); position: relative; z-index: 1; display: grid; grid-template: var(--step-node) / var(--step-node); place-items: center; width: var(--step-node); height: var(--step-node); border-radius: 50%;
   color: var(--node-tint); }
-.reading-step:not(.is-user, .is-claude, .is-codex) .reading-node { box-shadow: inset 0 0 0 1.5px var(--node-tint); }
 .reading-node > svg { display: block; shape-rendering: geometricPrecision; }
 .reading-step.is-user .reading-node { --node-tint: var(--text-1); background: var(--bg-hover); }
 .reading-step.is-user .reading-node > svg { width: 18px; height: 18px; }
 .reading-step.is-claude .reading-node { --node-tint: var(--agent-claude); }
 .reading-step.is-codex .reading-node { --node-tint: var(--agent-codex); }
-.reading-step:is(.is-claude, .is-codex) .reading-node { background: var(--bg-hover); }
+.reading-step.is-agent .reading-node { background: var(--bg-hover); }
 /* Both marks stand half the disc's size in it. Codex uses its supplied white mark; Claude retains its official orange. */
 .reading-node > :is(.agent-brand-codex, .agent-brand-claude) { width: 16px; height: 16px; }
-/* A generic running step's ring is the heavier one; a failed one has it in the danger colour. */
+/* Of the other nodes, one still running has a ring, and one that failed has it in the danger colour. */
 .reading-step.is-running:not(.is-user, .is-claude, .is-codex) .reading-node { box-shadow: inset 0 0 0 2px var(--node-tint); }
 .reading-step.is-failed:not(.is-user, .is-claude, .is-codex) .reading-node { --node-tint: var(--flow-fail); box-shadow: inset 0 0 0 2px var(--node-tint); }
 /* The cards start at the node's right edge, 14px from the rail and nearer to it than the name label, which stays beside the node. */
@@ -83,10 +81,9 @@
 .reading-step .reading-status-mark { display: none; }
 /* You are on the right, as in a chat: the avatar at the column's right edge, the name and time to its left, the message under them hugging its text (at most 72 characters or 72% of the column wide, whichever is more, so
    a long message wraps at a readable measure, and never wider than the column). The agent's steps stay at the left on the rail; the rail joins agent steps only and passes no node or stub for yours. */
-/* Your mark is small (20px) beside your name, 8px from it, and your message ends on the column's right edge under it. */
-.reading-step.is-user { --step-node: 20px; --step-gap: var(--space-2); --step-lead: calc(20px + var(--space-2)); grid-template-columns: minmax(0, 1fr) var(--step-node); column-gap: var(--step-gap); }
+/* Your mark is as large as every member's, beside your name, and your message ends on the column's right edge under it. */
+.reading-step.is-user { grid-template-columns: minmax(0, 1fr) var(--step-node); }
 .reading-step.is-user .reading-step-label { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
-.reading-step.is-user .reading-node > svg { width: 12px; height: 12px; }
 .reading-step.is-user > .reading-node { grid-column: 2; grid-row: 1; }
 .reading-step.is-user > .reading-step-body { grid-column: 1; grid-row: 1; align-items: flex-end; }
 .reading-step.is-user::before, .reading-step:has(+ .reading-step.is-user)::before { display: none; }

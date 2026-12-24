@@ -305,6 +305,10 @@ function createNormalizer(emit, clean = value => value, captureReply) {
     for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status: 'unknown' }, { itemId, replay: true });
     tools.clear();
   };
+  normalize.settleTools = (status = 'interrupted') => {
+    for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status }, { itemId, occurredAtMs: null, replay: false });
+    tools.clear();
+  };
   return normalize;
 }
 module.exports = { createNormalizer };

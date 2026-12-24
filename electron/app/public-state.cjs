@@ -1,6 +1,7 @@
 const { projectSvgForTheme } = require('../project-svg.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
 // A slash command the CLI recorded is shown as the command line it ran, never as the record's tags.
 const typedInput = (s, text) => adapterOf(s.agent)?.transcript?.commandLine?.(text) || text;
@@ -20,6 +21,14 @@ const projectTerminalIds = project => [project.id, ...(project.terminals || []).
 // A pane's saved record: the project's own for its first pane (as electron/state.cjs findTerminal).
 const recordOf = (project, id) => id === project.id ? project : project.terminals?.find(item => item.id === id);
 
+// What a project's panes add up to: work first, then a finished round, which a pane never used, interrupted or failed does not hide.
+function projectActivity(panes, now) {
+  const has = state => panes.some(s => s.codexActivity === state);
+  if (panes.some(s => s.completionWork?.reading || paneWorking(s, s.calls?.openDispatch?.(), now))) return 'working';
+  if (has('complete') && !panes.some(paneWaiting)) return 'complete';
+  return has('interrupted') ? 'interrupted' : 'unknown';
+}
+
 function createPublicState(host) {
   function findProject(id) {
     if (typeof id !== 'string') throw new Error('无效的项目。');
@@ -30,7 +39,7 @@ function createPublicState(host) {
   // The folder a terminal's conversations belong to: where its restored session ran, else its project's folder.
   function folderOf(id) { return host.store.findTerminal(id)?.record.restore?.cwd || findProject(id).path; }
   function publicState() {
-    const { store, app, process = globalThis.process, windowZoom, macTitlebar,
+    const { store, app, process = globalThis.process, Date = globalThis.Date, windowZoom, macTitlebar,
       getBranch, t, sessions, localShell, startupErrors, dispatchedOnly } = host;
     const decisions = ownerDecisionsOf(sessions);
     return {
@@ -64,9 +73,7 @@ function createPublicState(host) {
         });
         const first = terminals[0];
         const activeCodex = terminals.filter(item => item.cliActive);
-        const activity = activeCodex.some(item => item.codexActivity === 'working') ? 'working'
-        : activeCodex.some(item => item.codexActivity === 'interrupted') ? 'interrupted'
-        : activeCodex.length && activeCodex.every(item => item.codexActivity === 'complete') ? 'complete' : 'unknown';
+        const activity = projectActivity(activeCodex.map(item => sessions.get(item.id)), Date.now());
         const status = activeCodex.length ? 'codex' : terminals.some(item => item.status === 'shell') ? 'shell' : terminals.some(item => item.status === 'starting') ? 'starting' : first.status;
         return {
           id: p.id, name: p.name, path: p.path, unread: p.unread, lastCompletedAt: p.lastCompletedAt,

@@ -1,6 +1,6 @@
 import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
-import type { AgentCall, AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
+import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
@@ -16,6 +16,7 @@ import { ProjectImageDialog } from './ProjectImageDialog';
 import { skipUnseenInCard } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
+import { projectState, type ProjectState } from '../../shared/project-state.ts';
 
 const api = window.agentrix;
 
@@ -23,33 +24,25 @@ import { IconButton } from '../../shared/IconButton';
 import { relativeTime, relativeTimeChange } from '../../shared/time';
 
 
-// Who keeps a working project busy, for the card's corner: the Orchestrator while any terminal is in its own round, else the roles still at work.
-// A working state with neither stays the Orchestrator's: the card never declares a round finished itself.
-type CallItem = AgentCall['items'][number];
-export type WorkingBy = { by: 'lead' } | { by: 'roles'; items: CallItem[] };
-const ROLE_AT_WORK: ReadonlySet<string> = new Set(['starting', 'preparing', 'running', 'reviewing']);
-// The Orchestrator's own round as main published it.
-const leadWorking = (terminal: ProjectTerminal) => terminal.cliActive && (terminal.mainTurn?.state ?? terminal.codexActivity) === 'working';
-export function workingBy(terminals: readonly ProjectTerminal[]): WorkingBy {
-  if (terminals.some(leadWorking)) return { by: 'lead' };
-  const items = terminals.flatMap(terminal => (terminal.agentUsage?.calls ?? []).flatMap(call => call.items.filter(item => !item.hidden && ROLE_AT_WORK.has(item.state))));
-  return items.length ? { by: 'roles', items } : { by: 'lead' };
-}
-function workingText(working: WorkingBy) {
-  if (working.by === 'lead') return t('正在处理');
-  // One role is named by its seat; a role without a recorded seat name, or several, are counted.
-  const seat = working.items.length === 1 ? working.items[0].seatName : undefined;
-  return seat ? t('{seat}处理中', { seat: routingRoleName(seat, t) }) : t('{count} 个角色处理中', { count: working.items.length });
+// One member is named by its seat; a member without a recorded seat name, or several, are counted.
+function membersText(items: ProjectState['items'], one: string, many: string) {
+  const seat = items.length === 1 ? items[0].seatName : undefined;
+  return seat ? t(one, { seat: routingRoleName(seat, t), name: routingRoleName(seat, t) }) : t(many, { count: items.length });
 }
 
-function statusText(project: Project, working: WorkingBy | null) {
+const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide soft-tag', awaiting: 'is-decide soft-tag', stuck: 'is-error', working: 'is-working', review: 'is-review',
+  error: 'is-error', complete: 'is-complete', idle: '' };
+
+function statusText(project: Project, { kind, items }: ProjectState) {
   // An agent's message that calls the owner (@主人) and has no answer yet comes first: it is what the project waits on.
-  if (project.awaitingDecision) return t('需要你决定');
-  if (working) return workingText(working);
-  if (project.unread) return t('等待你查看');
-  if (project.error) return t('需要检查');
-  if (project.status === 'codex') return project.codexActivity === 'complete' ? t('本轮已完成') : project.codexActivity === 'interrupted'
-    ? t('已中断') : t('{agent} 会话中', { agent: agentShortLabel(project.agent ?? 'codex') });
+  if (kind === 'decide') return t('需要你决定');
+  if (kind === 'awaiting') return t('等你确认');
+  if (kind === 'stuck') return membersText(items, '{name} 卡住了', '{count} 个角色卡住了');
+  if (kind === 'working') return items.length ? membersText(items, '{seat}处理中', '{count} 个角色处理中') : t('正在处理');
+  if (kind === 'review') return t('等待你查看');
+  if (kind === 'error') return t('需要检查');
+  if (kind === 'complete') return t('本轮已完成');
+  if (project.status === 'codex') return project.codexActivity === 'interrupted' ? t('已中断') : t('{agent} 会话中', { agent: agentShortLabel(project.agent ?? 'codex') });
   if (project.status === 'shell') return t('终端就绪');
   if (project.status === 'starting') return project.kind === 'ssh' ? t('正在连接 SSH') : t('正在启动');
   // A session with no terminal (the API) that ended is no exited terminal.
@@ -120,10 +113,6 @@ export function ActivityPaneLater(props: ComponentProps<typeof ActivityPane>) {
   return built ? <ActivityPane {...props} /> : null;
 }
 
-function isRoundComplete(project: Project) {
-  return project.cliActive && project.codexActivity === 'complete' && !project.unread && !project.error && !project.awaitingDecision;
-}
-
 export function ProjectPanel({ project, index, hidden, paused = false, focused, navTarget, navPosition, fontSize, activityOpen, installations, onFocus, onAction,
   onError, onOpenLink, onRevealProject, dragging, dropTarget, roleNotice, language, shortcuts }: {
   project: Project; index: number; hidden: boolean; focused: boolean; fontSize: number;
@@ -169,7 +158,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const completionAge = project.lastCompletedAt === null ? Infinity : Date.now() - project.lastCompletedAt;
   const working = project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
-  const roundComplete = isRoundComplete(project);
+  const state = projectState(project), byMembers = state.items.length > 0;
   // The fresh-completion mark lasts its first nine seconds; the card drops it on time without waiting for another render.
   const [, settle] = useState(0);
   useEffect(() => {
@@ -180,11 +169,9 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // A new turn starts the edge and dot together; ordinary renders keep their clock.
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
   const decision = project.awaitingDecision ?? null;
-  const badgeClass = `status-badge ${decision ? 'is-decide' : working ? 'is-working' : roundComplete ? 'is-complete' : project.unread ? 'is-review' : project.error ? 'is-error' : ''}`;
-  const by = working ? workingBy(project.terminals) : null;
-  const status = statusText(project, by);
-  // Roles at work are not the Orchestrator's: a neutral mark stands in for its brand there.
-  const Brand = by?.by === 'roles' ? UsersThree : project.cliActive && project.agent ? brandIconOf(project.agent) : null;
+  const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = statusText(project, state);
+  // A state of the members is not the Orchestrator's: a neutral mark stands in for its brand there.
+  const Brand = byMembers ? UsersThree : project.cliActive && project.agent ? brandIconOf(project.agent) : null;
   const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} aria-hidden="true" />}<span>{status}</span></>;
   // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
   const showDecision = () => {
@@ -213,7 +200,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
-    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${roundComplete ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''}`}
+    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
     tabIndex={-1}
     style={{ display: hidden ? 'none' : undefined }}
@@ -230,10 +217,10 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         {project.branch && <small><GitBranch size={11} />{project.branch}</small>}
         {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={11} />{project.ssh?.host}</small>}
       </button>
-      {!working && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
+      {!working && !byMembers && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {showHeaderActions && (decision
         ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
-        : !!project.unread && !focused && !working
+        : state.kind === 'review' && !focused
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={status}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}

@@ -14,17 +14,19 @@ import type { Phase } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
 import { modelName } from '../../shared/model-name.ts';
+import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { roleName } from '../../shared/role-steps.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, RoomTo, roomSent,
+import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, roomSent,
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from '../reading/feed-parts';
+import { withoutMark } from '../reading/member-names.ts';
 import { paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type WakeItem } from './room-live';
-import { nameOf } from './RoomTalk';
+import { nameOf, wordsOf } from './RoomTalk';
 import { RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
@@ -122,10 +124,10 @@ function StopNote({ stop, name, lead, onOpen }: { stop: Extract<LiveBlock, { kin
 
 // A role's question and report are its words in the conversation: each is quoted in its name the way a reply is (Message). The owner answers a
 // role waiting on it in the member window, where the wait and the role's terminal are.
-function Question({ item, name, projectId, onError }: { item: RunItem; name: string } & Omit<Props, 'terminalId'>) {
-  const { block: { text, awaiting }, mentionsOwner } = item.question!;
+function Question({ item, name, team, projectId, onError }: { item: RunItem; name: string; team: Team } & Omit<Props, 'terminalId'>) {
+  const { block: { text: said, awaiting }, mentionsOwner } = item.question!, { names } = wordsOf(team), text = names?.(said, false) ?? said;
   return <div className={`room-question is-${awaiting}`} role="note">
-    <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} /></Message>
+    <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} names={names} /></Message>
     {/* Only room history saved by older versions holds an owner question; new ones wait on the lead. */}
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={openMember(projectId, item)}>{t('去确认')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
@@ -136,37 +138,35 @@ function Question({ item, name, projectId, onError }: { item: RunItem; name: str
 const tookOf = ({ dispatch }: RunItem) => dispatch?.endedAt != null && Number.isFinite(dispatch.startedAt)
   ? t('用时 {span}', { span: elapsedClock(dispatch.endedAt - dispatch.startedAt) }) : null;
 
-// The quiet line under a run that ended with nothing handed back: how long it took. A report says its facts in its head and its own figures.
+// The quiet line under a run that ended with nothing handed back: how long it took. A report's name tells it on hover.
 function Facts({ item }: { item: RunItem }) {
   const took = tookOf(item);
   return took && <p className="room-handback-facts"><span>{took}</span></p>;
 }
 
-// A report's quiet facts beside the role's name: how long the run took and the files it changed (only when it changed any).
-function reportMeta(item: RunItem) {
-  const files = item.handback!.block.changedFiles, facts = [tookOf(item), files > 0 ? t('{files} 个文件改动', { files }) : null].filter(Boolean);
-  return facts.length ? `· ${facts.join(' · ')}` : null;
+// What a report's name tells on hover, after what a click on it does: how long the run took and the files it changed (only when it changed any).
+function whoTitle(item: RunItem) {
+  const files = item.handback?.block.changedFiles ?? 0;
+  return [t('查看过程'), item.handback && tookOf(item), files > 0 && t('{files} 个文件改动', { files })].filter(Boolean).join(' · ');
 }
 
-// A handback goes to the lead: its head carries the lead's mark ("@总指挥"), drawn as the marks of a message to the room are. A summary whose own
-// words already open with it (by the team's name or the built-in one, in either language) keeps one mark: its own is taken off the words.
-const escaped = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function withoutLeadMark(summary: string, lead: string) {
-  const names = [...new Set([lead, t('总指挥'), '总指挥', 'Orchestrator'])].sort((a, b) => b.length - a.length).map(escaped).join('|');
-  return summary.replace(new RegExp(`^\\s*@(?:${names})(?=[\\s:：,，]|$)[\\s:：,，]*`, 'i'), '');
+// A handback goes to the lead, or to the owner when the lead passed their task through: its words open with that mark ("@总指挥", "@你"), drawn as the marks
+// of a message to the room are. A summary whose own words already open with it (by the team's name or the built-in one, in either language) keeps one
+// mark: its own is taken off the words. One to the owner that opens by calling them (@主人) needs no other.
+function reportTo(item: RunItem, team: Team) {
+  const { block: { summary }, mentionsOwner } = item.handback!, lead = leadOf(team), to = item.dispatch?.toOwner ? t('你') : lead, { members, names } = wordsOf(team);
+  const own = withoutMark(summary, [to, lead, '总指挥', 'Orchestrator'], members), words = names?.(own, false) ?? own;
+  return { words, names, to: item.dispatch?.toOwner && mentionsOwner && ownerAskParts(words)[0].token ? null : to };
 }
 
 // The head of a role's own message, drawn whole in the step's status slot so the role's name is a button: it opens the member window on this run, its
-// report and its steps. Its time reads as a named step's does (the reading view's own stepTime is not shared with the room). A report goes to the lead:
-// its head carries the lead's mark ("@总指挥", drawn as a message's @ marks are) and the report's quiet facts, so its words start at the same left edge.
-function RoleHead({ item, name, model, projectId, to }: { item: RunItem; name: string; model: string | null; projectId: string; to: string | null }) {
-  const detail = model && modelName(model), at = item.at ? new Date(item.at) : null, meta = to && reportMeta(item);
+// report and its steps. Its time reads as a named step's does (the reading view's own stepTime is not shared with the room).
+function RoleHead({ item, name, model, projectId }: { item: RunItem; name: string; model: string | null; projectId: string }) {
+  const detail = model && modelName(model), at = item.at ? new Date(item.at) : null;
   return <>
-    <button type="button" className="reading-step-label room-who" title={t('查看过程')} onClick={openMember(projectId, item)}>{name}</button>
+    <button type="button" className="reading-step-label room-who" title={whoTitle(item)} onClick={openMember(projectId, item)}>{name}</button>
     {detail && <span className="reading-step-model" title={detail}>{detail}</span>}
-    {to && <RoomTo names={[to]} />}
     {at && <time dateTime={at.toISOString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</time>}
-    {meta && <span className="room-report-meta" title={meta.slice(2)}>{meta}</span>}
   </>;
 }
 
@@ -177,16 +177,15 @@ function RunEntry({ item, projectId, onError, paused, pauseSignal }: { item: Run
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
-  const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) }, lead = leadOf(team);
-  // A run the lead passed through answers the owner, so its report is marked to the owner ("@你").
-  const head = <RoleHead item={item} name={name} model={model} projectId={projectId} to={item.handback ? dispatch?.toOwner ? t('你') : lead : null} />;
+  const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
+  const head = <RoleHead item={item} name={name} model={model} projectId={projectId} />;
   return <>
     {going ? <TimelineStep {...step} who={name} detail={model && modelName(model)} state="running">
       {dispatch && <RunLine item={item} dispatch={dispatch} projectId={projectId} paused={paused} pauseSignal={pauseSignal} />}
-      {item.question && <Question item={item} name={name} projectId={projectId} onError={onError} />}
+      {item.question && <Question item={item} name={name} team={team} projectId={projectId} onError={onError} />}
     </TimelineStep>
       : <TimelineStep {...step} status={head} state={dispatch?.state === 'failed' ? 'failed' : null} look={item.handback ? 'report' : undefined}>
-        {item.handback ? <RoomReport item={item} name={name} words={withoutLeadMark(item.handback.block.summary, lead)} projectId={projectId} onError={onError} />
+        {item.handback ? <RoomReport item={item} name={name} {...reportTo(item, team)} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />
           : <>{words && <p className="room-run-said">{t(words)}</p>}<Facts item={item} /></>}
       </TimelineStep>}
   </>;
@@ -274,7 +273,8 @@ function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayI
     <div className="reading-turn">
       {asks.length > 0 && <ReplyQuote asks={asks} projectId={projectId} />}
       <div className="reading-turn-message"><div className="reading-turn-item-body">
-        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text, ...(item.mentionsOwner ? { mentionsOwner: true } : {}) }} agent={agent} who={name} projectId={projectId} onError={onError} />
+        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text, ...(item.mentionsOwner ? { mentionsOwner: true } : {}) }} agent={agent} who={name} projectId={projectId} plain={wordsOf(team).names}
+          onError={onError} />
       </div></div>
     </div>
   </TimelineStep>;

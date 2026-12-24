@@ -8,7 +8,7 @@ dialog { color: var(--text-1); }
 /* The corner a box of text is resized by. Chromium's own grip is drawn by a shader nothing else uses: compiled with the first one shown, it held the frame
    that opened 终端与编辑 for some 90 ms after each start. */
 textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px 5px; background: var(--text-3) padding-box; }
-.settings-dialog::backdrop { background: color-mix(in srgb, var(--bg-app) 80%, transparent); }
+.settings-dialog::backdrop { background: var(--scrim); }
 .settings-dialog::-webkit-scrollbar-track { margin-block: 16px; }
 /* A dialog opens with its scrim fading in and the card growing from just under its size; a category shown fades in. Opacity and transform only. */
 .settings-dialog[open] { animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
@@ -32,7 +32,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .setting-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 .setting-group { border-bottom: 1px solid var(--divider); }
 .setting-group > .setting-row { border-bottom: 0; }
-.setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-1); background: var(--bg-control); }
+.setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-control); }
 .setting-row .select-trigger { flex: none; width: 200px; }
 .setting-row input[type="checkbox"] {
   appearance: none; flex: 0 0 38px; position: relative; width: 38px; height: 22px;
@@ -67,7 +67,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-section .shortcut-settings { padding-top: var(--space-2); }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin-top: 12px; }
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 12px; }
-.shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
+.shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control);
+  font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
 .shortcut-key:hover { border-color: var(--border-hover); }
 .shortcut-key.is-recording { border-color: var(--text-1); color: var(--text-1); font-family: inherit; }
 .shortcut-settings .form-error { margin: 12px 0 0; }
@@ -94,7 +95,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .summary-settings > .setting-row { align-items: flex-start; }
 .summary-settings > .setting-row .select-trigger { flex: none; width: 250px; max-width: 46%; }
 /* Its box keeps its width beside a long hint, as a dropdown does (flex: none), so the controls' edges line up down the page. */
-.setting-row.terminal-font-row input { flex: none; width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-control); }
+.setting-row.terminal-font-row input { flex: none; width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control);
+  font: inherit; color: var(--text-1); background: var(--bg-control); }
 .setting-row.terminal-font-row input::placeholder { color: var(--text-2); opacity: 1; }
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
@@ -111,7 +113,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-brand { padding: 0 12px 16px; }
 .settings-brand h2 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; }
-.settings-nav button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 13px; text-align: left; color: var(--text-2); background: transparent; }
+.settings-nav button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-control); font-size: 13px;
+  text-align: left; color: var(--text-2); background: transparent; }
 .settings-nav button svg { flex: none; }
 /* Hover takes a lighter fill than the current page, which is also semibold, so the two stay apart on the dark sidebar. */
 .settings-nav button:hover:not([aria-current]) { color: var(--text-1); background: var(--bg-input); }

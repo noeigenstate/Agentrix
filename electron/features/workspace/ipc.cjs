@@ -78,9 +78,13 @@ function registerWorkspaceIpc({
   handle('workspace:clear-recent-ssh', () => { clearSSHHistory(); return getRecentSSH(); });
   // ask: a removal by shortcut is confirmed even when no terminal runs (a key is easily pressed by mistake).
   handle('workspace:remove', async (id, ask) => {
-    if (getEditorFile()?.id === id && !await allowEditorClose()) return false;
-    if (!await confirmTerminalClose(id, '移除', true, ask === true)) return false;
-    try { disposeProjectTerminals(findProject(id)); closeProjectPreviews(id); removeProject(id); forgetBranch(id); return true; }
+    const project = findProject(id);
+    const confirmEditor = () => getEditorFile()?.id !== project.id || allowEditorClose();
+    if (!await confirmEditor()) return false;
+    if (!await confirmTerminalClose(project.id, '移除', true, ask === true)) return false;
+    if (!await confirmEditor()) return false;
+    const target = findProject(project.id);
+    try { disposeProjectTerminals(target); closeProjectPreviews(target.id); removeProject(target.id); forgetBranch(target.id); return true; }
     finally { broadcast(); }
   });
   handle('workspace:acknowledge', id => { findProject(id); if (acknowledgeProject(id)) broadcast(); });

@@ -108,6 +108,12 @@ export function takeUnsent(terminalId: string, id: string) {
   const { box, unsent } = draftsOf(terminalId), found = unsent.find(draft => draft.id === id);
   if (found) keep(terminalId, () => ({ box: found, unsent: [...unsent.filter(draft => draft !== found), ...isBlank(box) ? [] : [box]] }));
 }
+// An unsent draft goes out of the list whole; none when it is not there (any more).
+export function takeOut(terminalId: string, id: string) {
+  const found = draftsOf(terminalId).unsent.find(draft => draft.id === id);
+  if (found) swapDraft(terminalId, found, null);
+  return found;
+}
 export const hideCard = (terminalId: string, messageId: string) => keep(terminalId, ({ hidden }) => ({ hidden: new Set(hidden).add(messageId) }));
 // Adds whole drafts to the unsent ones.
 export const setAside = (terminalId: string, added: readonly Draft[]) => keep(terminalId, ({ unsent, hidden }) => ({

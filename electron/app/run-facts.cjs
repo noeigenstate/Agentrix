@@ -60,7 +60,7 @@ function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096
     if (usedSeats.has(project)) return usedSeats.get(project);
     try {
       const sshFolder = project.kind === 'ssh' ? `ssh://${project.ssh?.host}${project.path}` : undefined;
-      const location = resolveDbPath(project.path, { userData, sshFolder });
+      const location = resolveDbPath(project.path, { userData, sshFolder, fromFiles: true });
       if (!location) return [];
       const db = openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
       try {

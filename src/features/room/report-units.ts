@@ -59,3 +59,9 @@ export function leadReport(units: readonly ReportUnit[]): ShownUnit[] {
   if (rest) opening.push({ kind: 'text', text: rest, lead: false });
   return [...opening, ...shown.slice(1)];
 }
+
+// The report as its opening and the rest of its words, as written: the rest is one text, so its lists, gaps and blocks are Markdown's own.
+export function reportParts(text: string): { lead: string; rest: string } {
+  const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, ''), [first] = leadReport(reportUnits(source)), lead = first?.lead ? first.text : '';
+  return { lead, rest: source.slice(lead.length).replace(/^[ \t]*(?=\S)|^(?:[ \t]*\n)+/, lead ? '' : '$&').trimEnd() };
+}

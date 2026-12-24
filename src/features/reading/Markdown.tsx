@@ -14,6 +14,7 @@ import { drawDiagrams, hasDiagrams, keepFont, leaveDiagrams } from './markdown-d
 import { codeTitle, foldCode, readOpened, toggleCode, unfoldCode, type CodeWords } from './code-frame.ts';
 import { codeLanguage, replyPainter } from './code-paint.ts';
 import { leadText, placeLead } from './reply-lead.ts';
+import { openedBy, type PlainNames } from './member-names.ts';
 import './code-frame.css';
 import './code-paint.css';
 import './owner-ask.css';
@@ -51,8 +52,9 @@ type Laid = { html: string; copies: number; paths: number };
 const codeWords = (): CodeWords => ({ rows: count => t('{count} 行', { count }), more: count => t('展开其余 {count} 行', { count }), less: t('收起') });
 const parseDocument = (source: string) => readingMarked.parse(source, undefined, false) as string;
 const readDocument = (source: string) => parsedDocument(source) ?? parseDocument(source);
-function finish(parsed: string, paths: PathNames, documents: ((source: string) => string) | null, before?: Laid): Laid {
-  const html = sanitizeReadingHtml(parsed);
+// names: the team's, whose marks open a paragraph or an item of the reply's own words (member-names.ts), never of a document it shows.
+function finish(parsed: string, paths: PathNames, documents: ((source: string) => string) | null, before?: Laid, names?: PlainNames): Laid {
+  const clean = sanitizeReadingHtml(parsed), html = names ? names.marked(clean) : clean;
   const root = document.createElement('div'); root.innerHTML = html;
   for (const box of root.querySelectorAll('input')) { box.type = 'checkbox'; box.disabled = true; }
   // Each code block gets a bar: what it is (code-frame.ts) and a copy button, named by the block's place in the reply, which says aloud that it copied.
@@ -77,6 +79,7 @@ function finish(parsed: string, paths: PathNames, documents: ((source: string) =
   if (documents) buttons.forEach((button, index) => button.setAttribute('aria-label', t('复制第 {n} 个代码块', { n: above + index + 1 })));
   markAlerts(root);
   markTables(root);
+  markLists(root);
   const marked = markPaths(root, paths === 'short', before?.paths ?? 0);
   return { html: root.innerHTML, copies: above + buttons.length, paths: marked };
 }
@@ -115,6 +118,14 @@ function markTables(root: ParentNode) {
       const cells = rows.flatMap(row => row[column] ?? []);
       if (cells.every(cell => isShort(cell.textContent ?? ''))) for (const cell of cells) cell.classList.add('is-short');
     }
+  }
+}
+
+// An ordered list whose last number has more than two digits, and how many, so its numbers have room (reading.css).
+export function markLists(root: ParentNode) {
+  for (const list of root.querySelectorAll('ol')) {
+    const digits = String(Number(list.getAttribute('start') ?? 1) + list.childElementCount - 1).length;
+    if (digits > 2) { list.classList.add('is-wide'); list.style.setProperty('--digits', String(digits)); }
   }
 }
 
@@ -229,20 +240,20 @@ function longPart({ pieces, tail }: Blocks, softBreaks: boolean) {
   return block?.text ?? (tail.length > QUICK ? tail : '');
 }
 // long: what the worker has of that part (useLongMarkdown). Undefined while it is still awaited, null when it cannot be laid out.
-function layBlocks({ pieces, tail }: Blocks, long: string | null | false, softBreaks: boolean, paths: PathNames): Layout | null | undefined {
+function layBlocks({ pieces, tail }: Blocks, long: string | null | false, softBreaks: boolean, paths: PathNames, names?: PlainNames): Layout | null | undefined {
   const parse = (text: string) => readingMarked.parse(text, { breaks: !softBreaks }) as string, waits = long === false ? null : undefined;
   let before: Laid | undefined;
   for (const piece of pieces) {
     if (!piece.laid) {
       const isLong = piece.text.length > QUICK, parsed = isLong ? parsedMarkdown(piece.text, softBreaks) : parse(piece.text);
       if (parsed === undefined) return waits;
-      piece.laid = finish(parsed, paths, isLong ? readDocument : parseDocument, before);
+      piece.laid = finish(parsed, paths, isLong ? readDocument : parseDocument, before, names);
     }
     before = piece.laid;
   }
   const isLong = tail.length > QUICK;
   if (isLong && typeof long !== 'string') return waits;
-  const last = finish(isLong ? long as string : parse(tail), paths, isLong ? readDocument : parseDocument, before).html;
+  const last = finish(isLong ? long as string : parse(tail), paths, isLong ? readDocument : parseDocument, before, names).html;
   return { pieces, tail: last, html: pieces.map(({ laid }) => laid!.html).join('') + last };
 }
 
@@ -298,12 +309,20 @@ function growChildren(box: Element, nodes: ChildNode[], next: ChildNode[], chang
 // One whose source is the same stays as it is, its picture with it; one that is another kind of block now, or whose drawn source changed, is made anew.
 const frameStays = (frame: Element, next: Element) => sourceOf(frame).isEqualNode(sourceOf(next))
   || !frame.classList.contains('is-diagram') && frame.childNodes.length === next.childNodes.length;
+const COPY = '[data-copy-code]';
+const say = (node: Element, words: string) => { if (node.textContent !== words) node.textContent = words; };
 function growFrame(frame: Element, next: Element, change: Change) {
-  const made = [...next.childNodes], copy = '[data-copy-code]';
+  const made = [...next.childNodes];
   if (!sourceOf(frame).isEqualNode(sourceOf(next))) [...frame.childNodes].slice(1).forEach((part, index) => grow(part, made[index + 1], change));
-  // Of its bar only the title and the copy button's name can read otherwise.
+  // A document from the same source reads otherwise in another language: its code's buttons, its callouts' titles.
+  else if (frame.classList.contains('is-document') && !frame.classList.contains('is-diagram')) grow(frame.childNodes[1], made[1], change);
   grow(frame.querySelector('span')!, next.querySelector('span')!, change);
-  growAttribute(frame.querySelector(copy)!, next.querySelector(copy)!, 'aria-label');
+  // The copy button's name and words, which are another language's after a switch; one that says it copied turns back by itself.
+  const copy = frame.querySelector(COPY)!, laid = next.querySelector(COPY)!;
+  growAttribute(copy, laid, 'aria-label');
+  if (copy.getAttribute('data-copied') !== 'true') say(copy, laid.textContent!);
+  // The line above a diagram that is not drawn is written again as the diagrams are put in (markdown-diagram.ts).
+  if (frame.querySelector(':scope > .reading-diagram-note')) frame.removeAttribute('data-drawn');
 }
 // Puts a growing reply on the page: every node before the first that reads otherwise, and every one after the last, stays the very one it was, with the
 // reader's selection, focus and scroll and its drawn diagram; those between grow into what they read now. They stay the reply's own children, as its styles expect.
@@ -362,19 +381,23 @@ export function usePaced(text: string, growing: boolean) {
 // laid out zero wide, a tall blank their paint containment clipped to nothing. paths: 'short' shows each path in the words by its file's name, the
 // full path on hover and kept for the modifier click (a role's report in the room); the words themselves are unchanged. lead: the answer is led by its
 // conclusion where it has one, with this row of tags under it, null for none (reply-lead.ts); one without a conclusion, or that calls the owner, has the
-// row under its words.
-export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead }: {
-  text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode;
+// row under its words. names: the team's, for the marks of members its paragraphs and items open with (its text has been through them already). to: whom
+// a written message goes to, its "@" mark opening the first line; above a paragraph that calls the owner it has a line of its own.
+export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead, names, to }: {
+  text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode; names?: PlainNames; to?: string;
 }) {
   const text = usePaced(whole, growing);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
-  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing} lead={lead} />;
+  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing} lead={lead} names={names} to={to} />;
   const written = parts.filter(part => part.token || part.text.trim()), last = written.length - 1;
-  return <div className="reading-owner-parts">{written.map((part, index) => {
-    const words = <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} growing={growing && index === last} writing={growing} />;
+  return <div className="reading-owner-parts">{to && written[0].token && <p className="reading-plain"><ToMark name={to} /></p>}{written.map((part, index) => {
+    const words = <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} growing={growing && index === last} writing={growing} names={names}
+      to={index || part.token ? undefined : to} />;
     return part.token ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span>{words}</div> : words;
   })}{lead && !growing && <div className="reading-proof">{lead}</div>}</div>;
 }
+
+const ToMark = ({ name }: { name: string }) => <span className="reading-room-to"><span className="reading-room-mark">@{name}</span></span>;
 
 // The reader's choices on a reply's code blocks, by the block's place in it: those switched to their source (the feed's click), long ones opened, and
 // copy buttons still saying they copied. Laid out again, a reply's blocks are new; the choices go back on them, and on a diagram's button as it is
@@ -390,15 +413,19 @@ function readChoices(reply: Element, { source, opened, copied }: CodeChoices) {
     frame.querySelector('[data-code-source]')?.setAttribute('aria-pressed', String(shown));
   });
 }
-function restoreChoices(reply: Element, { source, copied }: CodeChoices) {
+export function restoreChoices(reply: Element, { source, copied }: CodeChoices) {
   reply.querySelectorAll('.reading-code').forEach((frame, index) => {
     const toggle = frame.querySelector('[data-code-source]'), copy = frame.querySelector('[data-copy-code]'), kept = copied.get(index);
-    if (source.has(index)) {
-      frame.classList.add('is-source');
-      if (toggle) { toggle.textContent = t('预览'); toggle.setAttribute('aria-pressed', 'true'); }
+    const shown = source.has(index);
+    if (shown) frame.classList.add('is-source');
+    // A drawn diagram's button stays on the page with it: it is named here in the language of now.
+    if (toggle) { say(toggle, t(shown ? '预览' : '源码')); toggle.setAttribute('aria-label', t('源码')); toggle.setAttribute('aria-pressed', String(shown)); }
+    // The button itself goes back: its own timer still turns it back to 复制, and its animation does not play again. Its name is the new one's.
+    if (kept && copy && kept !== copy) {
+      const name = copy.getAttribute('aria-label');
+      if (name) kept.setAttribute('aria-label', name);
+      copy.replaceWith(kept);
     }
-    // The button itself goes back: its own timer still turns it back to 复制, and its animation does not play again.
-    if (kept && copy && kept !== copy) copy.replaceWith(kept);
   });
 }
 
@@ -415,28 +442,28 @@ const withRow = (words: ReactElement, lead: ReactNode, row: HTMLElement | null, 
 // growing: once the reply has been seen growing, it is laid out block by block at any length, and its new words are put beside the blocks already
 // on the page (placeBlocks). Any other reply is laid out whole: here, or in the worker when it is long. writing: words are still to come, here or in
 // another part of the message, so its code stays unfolded.
-function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead }: {
-  text: string; softBreaks: boolean; paths: PathNames; growing: boolean; writing: boolean; lead?: ReactNode;
+function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead, names, to }: {
+  text: string; softBreaks: boolean; paths: PathNames; growing: boolean; writing: boolean; lead?: ReactNode; names?: PlainNames; to?: string;
 }) {
   const ends = lead !== undefined && !growing, led = useMemo(() => ends ? leadText(words) : null, [words, ends]), text = led ?? words;
   const grew = useRef(false), ending = useRef(false);
   if (growing && typeof parsedMarkdown === 'function') grew.current = true;
   if (writing) ending.current = true;
-  const language = currentLanguage(), mode = `${softBreaks} ${paths} ${language}`, inBlocks = text.length <= QUICK || grew.current;
+  const language = currentLanguage(), mode = `${softBreaks} ${paths} ${language} ${names?.key ?? ''}`, inBlocks = text.length <= QUICK || grew.current;
   const [split] = useState(growingBlocks);
   const blocks = useMemo(() => inBlocks ? split(text, mode, growing) : null, [text, mode, inBlocks, growing]);
   const asked = blocks ? longPart(blocks, softBreaks) : text, long = useLongMarkdown(asked, asked.length <= QUICK, softBreaks);
   // undefined while a long version is still being parsed, null when the reply cannot be laid out. A long block the worker has done is read from
   // its cache, and long is null again for the part asked for next: that part being another one is what tells that there is more to lay out.
   const laid = useMemo(() => safely((): Layout | null | undefined => {
-    if (blocks) return layBlocks(blocks, long, softBreaks, paths);
+    if (blocks) return layBlocks(blocks, long, softBreaks, paths, names);
     if (typeof long !== 'string') return long === false ? null : undefined;
-    const { html } = finish(long, paths, readDocument);
+    const { html } = finish(long, paths, readDocument, undefined, names);
     return { pieces: [], tail: html, html };
   }), [blocks, asked, long, mode]);
   // Meanwhile what was shown stays, the quick version before it included: only a reply never laid out shows plain until then.
   const last = useRef({ laid: null as Layout | null, mode }), shown = laid !== undefined ? laid : last.current.mode === mode ? last.current.laid : null;
-  const html = shown && shown.html, plain = html == null;
+  const html = shown && (to ? openedBy(shown.html, to) : shown.html), plain = html == null;
   // Diagrams go in before the paint, so a reply growing under a drawn one never shows its source in between; the reader's choices on its
   // code blocks go back before them, and its scrolled boxes after them; its code is painted last, on the words that stand.
   const reply = useRef<HTMLDivElement>(null), choices = useRef<CodeChoices>({ source: new Set(), opened: new Set(), copied: new Map() }), diagrams = hasDiagrams(html);
@@ -490,7 +517,7 @@ function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead }
     return () => { stop(); leaveDiagrams(box); };
   }, [diagrams]);
   const under = ends && tagged && laid !== undefined;
-  if (html == null) return withRow(<p className="reading-plain"><PathText text={words} /></p>, lead, null, under);
+  if (html == null) return withRow(<p className="reading-plain">{to ? <><ToMark name={to} /> <PathText text={words} /></> : <PathText text={words} />}</p>, lead, null, under);
   const pressed = (event: MouseEvent) => { if (toggleCode(event.target as Element, codeWords())) painter.look(); };
   return withRow(<div ref={reply} className="reading-markdown" onClick={pressed} dangerouslySetInnerHTML={given.current} />, lead, row, under);
 }

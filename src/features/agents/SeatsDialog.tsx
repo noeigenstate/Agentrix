@@ -444,7 +444,7 @@ function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<t
   return { seatName };
 }
 
-function usePanels({ hasDrafts, saving, canReset, stale, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
+function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [nowOpen, setNowOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -475,11 +475,11 @@ function usePanels({ hasDrafts, saving, canReset, stale, discardShown, setDiscar
     }
     (panel.querySelector<HTMLElement>('button:not(:disabled)') ?? panel).focus({ preventScroll: true });
   }, [discardShown]);
-  // A focused button that becomes disabled or goes away (保存路由, 恢复默认, 重新载入配置) leaves the focus on the page, where Esc and Tab miss the dialog.
+  // A focused button that becomes disabled or goes away with any change (保存路由, a retired role's 停用) leaves the focus on the page, where Esc and Tab miss the dialog.
   useLayoutEffect(() => {
     const active = document.activeElement;
     if (active && (active === document.body || active.matches(':disabled'))) dialog.current?.focus({ preventScroll: true });
-  }, [saving, canReset, stale]);
+  });
   // Closing with an unsaved draft asks once, inline.
   const close = () => {
     if (!slow && (!hasDrafts || discardShown)) { leave(); return; }
@@ -987,6 +987,11 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
 }
 
 function TeamChart({ state }: DialogPart) {
+  // The button is gone once the library shows: its tab takes the focus first.
+  const openLibrary = () => {
+    state.panels.dialog.current?.querySelector<HTMLElement>('[data-routing-tab="library"]')?.focus({ preventScroll: true });
+    state.switchTab('library');
+  };
   const { info } = state.source, { enabled, working, baseline } = state.draft, { drag, order, onPointerDown, onClickCapture } = state.reorder;
   const lead = enabled.find(role => role.id === info.lead), team = enabled.filter(role => role.id !== info.lead);
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
@@ -1019,8 +1024,7 @@ function TeamChart({ state }: DialogPart) {
             <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
         </div>}
     </section>
-    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className="seats-btn seats-add-role" data-add-role
-      onClick={() => state.switchTab('library')}>
+    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className="seats-btn seats-add-role" data-add-role onClick={openLibrary}>
       <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{enabled.length}/{MAX_ENABLED_ROLES}</span>
     </button>}
   </div>;

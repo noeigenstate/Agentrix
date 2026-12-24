@@ -145,14 +145,17 @@ function watchMicrophone() {
 
 function start() {
   if (started) return; started = true;
-  window.agentrix.onVoiceState(model => set({ model }));
+  // The first answer, when it comes after news of the state, is older than what the news said.
+  let heard = false;
+  window.agentrix.onVoiceState(model => { heard = true; set({ model }); });
   window.agentrix.onVoiceCorrected?.(corrected);
-  void window.agentrix.getVoiceState().then(result => { if (result.ok) set({ model: result.value }); });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) return;
+  void window.agentrix.getVoiceState().then(result => { if (result.ok && !heard) set({ model: result.value }); });
+  // A request still looking for a microphone is dropped as a recording is cancelled.
+  const cancel = () => {
     if (looking) looking.dropped = true;
     if (snapshot.recording || stopping) void cancelDictation();
-  });
+  };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
   document.addEventListener('focusin', event => {
     const id = (event.target as Element | null)?.closest?.<HTMLElement>('[data-terminal-id]')?.dataset.terminalId;
     if (id) lastTerminal = id;
@@ -160,10 +163,10 @@ function start() {
   // While recording, Enter and Escape belong to dictation and never reach the terminal. Enter ends the recording
   // and puts the words in, as a second click does; sending is always the owner's own. Escape also drops one still being recognized.
   document.addEventListener('keydown', event => {
-    const taken = event.key === 'Escape' ? snapshot.recording || stopping : event.key === 'Enter' && snapshot.recording;
+    const taken = event.key === 'Escape' ? snapshot.recording || stopping || looking && !looking.dropped : event.key === 'Enter' && snapshot.recording;
     if (!taken || event.isComposing) return;
     event.preventDefault(); event.stopPropagation();
-    void (event.key === 'Escape' ? cancelDictation() : finish());
+    if (event.key === 'Escape') cancel(); else void finish();
   }, true);
 }
 
@@ -260,8 +263,8 @@ async function finish() {
   finally { stopping = null; if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
 }
 
-// While the first use looks for a microphone, another click or press is the same request, not one to end it. A window hidden
-// meanwhile drops it, as it cancels a recording.
+// While the first use looks for a microphone, another click or press is the same request, not one to end it. Escape or a window
+// hidden meanwhile drops it, as it cancels a recording.
 let looking: { dropped: boolean } | null = null;
 
 // Click once to start talking. Click again, press Enter or press Ctrl+T to insert the recognised text into this
@@ -277,7 +280,7 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
   if (snapshot.microphone === null) {
     const request = looking = { dropped: false };
     try { await watchMicrophone(); } finally { looking = null; }
-    // The window was hidden, or the box it was for went, meanwhile.
+    // It was cancelled, or the box it was for went, meanwhile.
     return !request.dropped && (composers.get(id) ?? null) === composer ? toggleDictation(id, sessionId, onError, label) : undefined;
   }
   if (snapshot.microphone === false) { void refreshMicrophone(); return onError(t('未检测到麦克风，请连接后重试。')); }

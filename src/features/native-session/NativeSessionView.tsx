@@ -29,10 +29,10 @@ import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { nativeBridge, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
-  leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+  leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeOut, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type Sent } from './draft-handoff.ts';
 import { takeFirstMessage } from '../../shared/first-message.ts';
-import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
+import { nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type RoutingNotice } from './native-model.ts';
@@ -132,6 +132,8 @@ function useNewRequests(ids: readonly string[], quiet: boolean) {
 // Everything the conversation and the lines at its end are drawn from; the handlers are steady (useSteady).
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
+  // The model of the turns before the first that names its own (a reopened conversation's history names none).
+  firstModel: string | null;
   // The entries grouped once, for the window over them and the feed alike.
   grouped: ReturnType<typeof blocks>; pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; roleAwaiting: boolean; speaker: ReturnType<typeof useLeadSpeaker>;
   // open: a message can go; writable: the draft can be changed, also while a switch takes no message; locked: a switch is under way, so the old session's
@@ -204,7 +206,7 @@ function conversationOf(view: ConversationView) {
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
       {pages.error && <p role="status">{pages.error}</p>}
       {opening && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>}</> } }}>
-    <ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} live={!view.settled} inserts={inserts} onError={view.onError}
+    <ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} live={!view.settled} model={view.firstModel} inserts={inserts} onError={view.onError}
       onOpenLink={view.onOpenLink} paused={view.paused}>{afterFeed}</ConversationFeed>
   </ConversationDecorations.Provider>;
 }
@@ -432,8 +434,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
   // Pictures alone are a message too.
   const send = async () => {
-    const value = text.trim(), pictures = carried;
-    if (!(value || pictures.length) || !open) return;
+    const value = text.trim();
+    if (!(value || carried.length) || !open) return;
     const action = composerAction(value, kind);
     if (action) { void actions.run(action, value); return; }
     // The line over the box says it (whom).
@@ -443,8 +445,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const to = targets, { lead, roles } = mentions.addressed, words = quoted({ quote, text: value });
     const marked = quoted({ quote, text: leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
     const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)];
-    const sending = sendOut(terminalId, sessionId, draftsOf(terminalId).box, ways);
+    const { box: draft } = draftsOf(terminalId), reading = reads.current.get(draft.id);
+    if (reading) setAside(terminalId, [draft]);
     emptyBox(terminalId); settle(); setError(null);
+    // A picture still being read goes with the message it was attached to, which waits for it among the unsent ones, and stays there when it cannot be read
+    // or the owner took it back meanwhile.
+    if (reading) await attaching.current;
+    const whole = !reading ? draft : reading.failed ? undefined : takeOut(terminalId, draft.id);
+    if (!whole) return;
+    const pictures = whole.images, sending = sendOut(terminalId, sessionId, whole, ways);
     // What was sent and the reply to it are shown, even when the owner had scrolled up to read.
     if ((await Promise.all([ways.includes(LEAD) && post(sending, marked, pictures), roles.length > 0 && talk(sending, words, pictures, roles, lead)])).some(Boolean)) toBottom();
   };
@@ -487,14 +496,17 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
   // Reads run one after another, so each counts the pictures the ones before it added; an error goes when the owner attaches again, not when another read ends well.
-  const attaching = useRef<Promise<void>>(Promise.resolve());
+  // reads: how many are on their way for each draft, and whether one went wrong since the owner last attached to it.
+  const attaching = useRef<Promise<void>>(Promise.resolve()), reads = useRef(new Map<string, { left: number; failed: boolean }>());
   const attach = (files: File[]) => {
-    const id = holdBox(terminalId);
+    const id = holdBox(terminalId), mine = reads.current.get(id) ?? { left: 0, failed: false };
     setError(null);
+    mine.left++; mine.failed = false; reads.current.set(id, mine);
     attaching.current = attaching.current.then(async () => {
       const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0));
       reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES) }));
-      if (problem) setError(problem);
+      if (!--mine.left) reads.current.delete(id);
+      if (problem) { mine.failed = true; setError(problem); }
     });
   };
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -537,6 +549,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
 
   // The working line and a request card speak as the conversation's turns do: the lead's role and the model's mark. The same speaker while what
   // names it stays, so the conversation is not made again for it.
+  const firstModel = useMemo(() => entries.find(entry => entry.model)?.model ?? model.model, [entries, model.model]);
   const voice = useMemo(() => model.model ?? latestModel(entries), [model.model, entries]), named = useLeadSpeaker(projectId, kind, voice);
   const speaker = useMemo(() => named, [named.name, named.detail, named.lead, named.members, kind, voice]); // eslint-disable-line react-hooks/exhaustive-deps -- the mark is kind and voice
   // The latest round, once it has ended, gets its status above the result and its actions under it; a turn that failed says how.
@@ -561,7 +574,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Only the owner's click on a message's 引用 gets to quoteMessage.
   const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !text) edit(prefill); input.current?.focus(); });
-  const retry = useSteady((request: string) => void tellLead({ ...blankDraft(), text: request })), resendPrompt = useSteady(resend);
+  const retry = useSteady((request: string) => void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) })), resendPrompt = useSteady(resend);
   const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
@@ -579,7 +592,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...repliesToLast(entries)]) ? notice.text : null;
   const noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
-  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, grouped, pending, change, decision, roleAwaiting, speaker,
+  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, firstModel, entries, grouped, pending, change, decision, roleAwaiting, speaker,
     open, writable, locked, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
     newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, reader, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
     discardPrompt, sendNow, showEarlier };
@@ -648,7 +661,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <DictationStart terminalId={terminalId} onStart={() => { dictated.current = holdBox(terminalId); }} />
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
       {working && <button type="button" className="icon-button" disabled={!open} title={t('中断（Esc）')} aria-label={t('中断（Esc）')} onClick={() => void stop()}><Stop size={15} weight="fill" /></button>}
-      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)} onClick={() => void send()}><PaperPlaneRight size={15} weight="fill" /></button>
+      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)} onClick={() => void send()}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;
 }

@@ -273,11 +273,13 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     return () => { running.dispose(); poll.current = null; };
   }, [project.id]);
   useEffect(() => { active(); }, [seen]);
+  // The owner's own change is read at once: a poll waits its turn where reading the Git status is slow.
+  const reread = () => { active(); setRevision(value => value + 1); git.refresh(); };
   const files = useExplorerFileActions(project, directory => {
-    active(); setRevision(value => value + 1);
+    reread();
     if (directory !== undefined) expand([directory]);
   }, onSelectFile, onFilesRemoved, onPathRenamed);
-  useEffect(() => { if (changeRevision) { active(); setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
+  useEffect(() => { if (changeRevision) { reread(); setGitRevision(value => value + 1); } }, [changeRevision]);
   // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.
   const closeMore = () => { setMoreOpen(false); more.current?.querySelector<HTMLButtonElement>('[aria-haspopup]')?.focus(); };
   useEffect(() => {
@@ -332,10 +334,10 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           <button aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>Git{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>
         {filesOpen && <div ref={tools} className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>
-          <button className="icon-button" aria-label={t('新建文件')} title={t('新建文件')} onClick={() => files.openCreate('file')}><FilePlus size={15} /></button>
-          <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={() => setRevision(r => r + 1)}><ArrowClockwise size={15} /></button>
+          <button className="icon-button" aria-label={t('新建文件')} title={t('新建文件')} onClick={() => files.openCreate('file')}><FilePlus size={16} /></button>
+          <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={() => setRevision(r => r + 1)}><ArrowClockwise size={16} /></button>
           <div className="explorer-more" ref={more}>
-            <button className="icon-button" aria-label={t('更多文件操作')} title={t('更多文件操作')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}><DotsThree size={17} weight="bold" /></button>
+            <button className="icon-button" aria-label={t('更多文件操作')} title={t('更多文件操作')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}><DotsThree size={20} weight="bold" /></button>
             {moreOpen && <div className="dropdown explorer-more-menu" role="menu" aria-label={t('更多文件操作')} onKeyDown={moveInMenu}
               onClick={event => { if (event.detail) setMoreOpen(false); else closeMore(); }}>
               <button role="menuitem" onClick={() => files.openCreate('directory')}><FolderPlus size={16} />{t('新建文件夹')}</button>

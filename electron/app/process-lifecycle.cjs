@@ -107,17 +107,54 @@ async function flushMemoryOnQuit(flush, nativeDrain, quitTimeout) {
   await flush(Math.min(MEMORY_FLUSH_MS, Math.max(1, deadline - Date.now())));
 }
 
+function canCloseWindow(window) {
+  return Boolean(window && !window.isDestroyed?.() && typeof window.close === 'function'
+    && typeof window.once === 'function' && typeof window.webContents?.once === 'function');
+}
+
+// Closes the main window and waits for it to either finish closing or be held open by beforeunload.
+function closeWindowForQuit(window, onCancel) {
+  if (!canCloseWindow(window)) return Promise.resolve(true);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.off?.('close', onClose);
+      window.off?.('closed', onClosed);
+      window.webContents?.off?.('will-prevent-unload', onPrevented);
+    };
+    const finish = closed => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!closed) onCancel?.();
+      resolve(closed);
+    };
+    const onClose = event => { if (event?.defaultPrevented === true) finish(false); };
+    const onClosed = () => finish(true);
+    const onPrevented = () => finish(false);
+    window.once('close', onClose);
+    window.once('closed', onClosed);
+    window.webContents.once('will-prevent-unload', onPrevented);
+    try {
+      window.close();
+    } catch (error) {
+      settled = true;
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 function registerQuit(host) {
   let phase;
-  host.app.on('before-quit', event => {
-    const { app, platform, quitting, window, showWindow, requestQuit, report, quitTimeout = QUIT_TIMEOUT } = host;
-    // On macOS the Dock's Quit and logging out reach here directly.
-    if (platform === 'darwin' && !quitting && window && !window.isDestroyed()) {
-      event.preventDefault(); showWindow(); requestQuit().catch(report); return;
-    }
-    if (phase === 'done') return;
-    event.preventDefault();
-    if (phase === 'draining') return;
+  const resetPendingClose = () => {
+    if (phase === 'closing') phase = undefined;
+    host.quitting = false;
+    host.updatesIpc?.cancelInstall?.();
+  };
+  const drain = () => {
+    const { app, report, quitTimeout = QUIT_TIMEOUT } = host;
+    if (phase === 'draining' || phase === 'done') return;
     phase = 'draining';
     // Once the deadline has reported the timeout, a late role rejection must not report it again.
     const drains = quitSteps(host, error => { if (phase === 'draining') report(error); });
@@ -129,7 +166,30 @@ function registerQuit(host) {
       if (result === 'timeout') report(new Error('Timed out waiting for shutdown cleanup.'));
       app.quit();
     });
+  };
+  host.app.on('before-quit', event => {
+    const { platform, quitting, window, showWindow, requestQuit, report } = host;
+    // On macOS the Dock's Quit and logging out reach here directly.
+    if (platform === 'darwin' && !quitting && window && !window.isDestroyed()) {
+      event.preventDefault(); showWindow(); requestQuit().catch(report); return;
+    }
+    if (phase === 'done') return;
+    event.preventDefault();
+    if (phase === 'draining' || phase === 'closing') return;
+    // Close the main window before draining so a beforeunload veto leaves running terminals and services intact.
+    if (canCloseWindow(window)) {
+      phase = 'closing';
+      host.quitting = true;
+      void closeWindowForQuit(window, resetPendingClose).then(closed => {
+        if (closed) drain();
+      }, error => {
+        resetPendingClose();
+        report?.(error);
+      });
+      return;
+    }
+    drain();
   });
 }
 
-module.exports = { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings };
+module.exports = { registerQuit, closeWindowForQuit, cleanStaleRuntimeFolders, startNativeWithWarnings };

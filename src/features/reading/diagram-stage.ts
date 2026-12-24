@@ -30,7 +30,9 @@ export const SAMPLE = 2, ENTER = 420, MARGIN = 12;
 // SAMPLES: the most points a diagram's lines are read at; each costs the window's thread 20-50 µs. SLICE: how long one turn
 // reads (ms), POINTS a line's points at a time, before the window's other work has its turn. LARGEST: a layer's longest side in
 // device pixels; a longer one is drawn at fewer and stretched, which its soft light and shadows do not show. The drawing is vector.
-const KEPT = 60, STEP = 120, SPREAD = 900, LIFT = 2, SHADE = 1.5, DROP = 3, BUDGET = 4, LARGEST = 4096, SAMPLES = 1000, COARSEST = 12;
+// BUDGET: what frames may cost on average (ms). STALL: the most one frame counts for, so one held up once (the first compiles
+// the shaders) does not alone put the average over it.
+const KEPT = 60, STEP = 120, SPREAD = 900, LIFT = 2, SHADE = 1.5, DROP = 3, BUDGET = 4, STALL = 40, LARGEST = 4096, SAMPLES = 1000, COARSEST = 12;
 const SLICE = 4, POINTS = 8;
 // A piece is known by the group it stands in: the diagram's text can give a box or a line any class.
 const NODE = ':scope > .nodes > .node', EDGE = ':scope > .edgePaths > g', LABEL = ':scope > .edgeLabels > g', REDUCED = '(prefers-reduced-motion: reduce)';
@@ -286,7 +288,8 @@ function frame(now: number) {
     if (painter) draw(entry, layout, now, step);
   }
   // Frames that keep costing more than the budget would slow the conversation's scrolling: the diagrams go still.
-  if (painter && moving) spent = frames++ ? spent * .95 + (performance.now() - started) * .05 : performance.now() - started;
+  const cost = Math.min(performance.now() - started, STALL);
+  if (painter && moving) spent = frames++ ? spent * .95 + cost * .05 : cost;
   if (frames > 60 && spent > BUDGET) { broken = true; return update(); }
   last = moving ? now : 0;
   if (moving) raf = requestAnimationFrame(frame);

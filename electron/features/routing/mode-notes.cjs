@@ -94,8 +94,8 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + 'Split batches only when a brief needs earlier results (depends_on rejects running roles). '
   + `Give each shared registry, index or router one owner (you or a role). Others use export names in ${ownerWords ? 'shared' : 'their briefs'} and edit their files only. `
   + 'Do not explore before dispatching unless the split needs it. '
-  + 'In the shared group chat, after any other start, @ each assigned role in the conversation language (e.g. @前端, @Frontend) '
-  + 'with its task in one or two sentences, then end the turn at once. '
+  + 'In the shared group chat, after any other start, give each assigned role a line opening with @ and its name in the conversation language '
+  + '(e.g. @前端, @Frontend) with its task in one or two sentences, then end the turn at once. Elsewhere, no @ on names. '
   + 'You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files. '
   + 'End only processes you started, by their noted process id, never by program name (Agentrix refuses taskkill /IM, pkill, killall), '
   + "even a final check's server. "

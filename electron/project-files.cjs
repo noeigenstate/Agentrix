@@ -182,6 +182,12 @@ function splitsText(data, offset, encoding, keepCRLF = false) {
   return (keepCRLF && left === 13 && right === 10) || (left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff);
 }
 
+// Whether the file still is the one a read or save answered with this revision for, told from its size and times alone.
+async function projectFileState(project, relativePath, revision) {
+  const stat = await fs.stat(await resolveProjectPath(project, relativePath));
+  return !stat.isFile() ? 'missing' : fileRevision(stat) === revision.split('#')[0] ? 'same' : 'changed';
+}
+
 async function readProjectFile(project, relativePath, request = 0) {
   if (!relativePath) throw new Error('请选择一个文件。');
   checkPageRequest(request);
@@ -344,4 +350,4 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
-module.exports = { findFiles, listDirectory, readProjectFile, saveProjectFile, resolveProjectPath, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };
+module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, resolveProjectPath, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };

@@ -79,7 +79,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
   const input = useRef<HTMLInputElement>(null), from = useRef(0), heightBefore = useRef(0);
   const matches = useMemo(() => open ? findMatches(text, query, matchCase) : [], [open, text, query, matchCase]);
   // Only a search and a step to another match select it. An edit finds the matches anew and leaves the caret where the owner types: selected, a match
-  // was overwritten by the next key. The one at or after the caret is then the next to show (`unseen`).
+  // was overwritten by the next key. The one at or after the caret is then the next to show (`unseen`), unless it is the one selected already.
   const searched = useRef(''), unseen = useRef(false);
   const select = (match: Match | undefined) => {
     const node = editor.current;
@@ -105,7 +105,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
     setIndex(next);
     // Opened with the words of the last search, the bar shows no match until asked; the words selected in the text are shown already.
     const node = editor.current, match = matches[next];
-    unseen.current = edited || reopened && (match?.start !== node?.selectionStart || match?.end !== node?.selectionEnd);
+    unseen.current = (edited || reopened) && (match?.start !== node?.selectionStart || match?.end !== node?.selectionEnd);
     if (!edited && !reopened) select(match);
   }, [matches]);
   const step = (direction: 1 | -1) => {
@@ -118,8 +118,13 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
     if (node) {
       heightBefore.current = node.clientHeight;
       const selected = node.value.slice(node.selectionStart, node.selectionEnd);
-      if (selected && !selected.includes('\n') && selected.length <= 200) setQuery(selected);
-      from.current = node.selectionStart;
+      const words = selected && !selected.includes('\n') && selected.length <= 200 ? selected : query;
+      setQuery(words); from.current = node.selectionStart;
+      // Asked again for the same words, the bar goes on from here: no new search tells it where the caret is.
+      if (open && words === query) {
+        const next = matchFrom(matches, node.selectionStart), match = matches[next];
+        setIndex(next); unseen.current = match?.start !== node.selectionStart || match.end !== node.selectionEnd;
+      }
     }
     setOpen(true);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
@@ -146,9 +151,9 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
     <input ref={input} value={query} placeholder={t('查找')} aria-label={t('查找')} spellCheck={false} onChange={event => { from.current = editor.current?.selectionStart ?? 0; setQuery(event.target.value); }} onKeyDown={keys} />
     <span className="editor-find-count" aria-live="polite">{count}</span>
     <button type="button" className="icon-button editor-find-case" aria-pressed={matchCase} title={t('区分大小写')} aria-label={t('区分大小写')} onClick={() => setMatchCase(value => !value)}>Aa</button>
-    <button type="button" className="icon-button" disabled={!matches.length} title={t('上一个（Shift+Enter）')} aria-label={t('上一个')} onClick={() => step(-1)}><ArrowUp size={14} /></button>
-    <button type="button" className="icon-button" disabled={!matches.length} title={t('下一个（Enter）')} aria-label={t('下一个')} onClick={() => step(1)}><ArrowDown size={14} /></button>
-    <button type="button" className="icon-button" title={t('关闭查找（Esc）')} aria-label={t('关闭查找')} onClick={close}><X size={14} /></button>
+    <button type="button" className="icon-button" disabled={!matches.length} title={t('上一个（Shift+Enter）')} aria-label={t('上一个')} onClick={() => step(-1)}><ArrowUp size={16} /></button>
+    <button type="button" className="icon-button" disabled={!matches.length} title={t('下一个（Enter）')} aria-label={t('下一个')} onClick={() => step(1)}><ArrowDown size={16} /></button>
+    <button type="button" className="icon-button" title={t('关闭查找（Esc）')} aria-label={t('关闭查找')} onClick={close}><X size={16} /></button>
   </div> : null;
   return { matches, index, bar };
 }

@@ -30,10 +30,19 @@ test('a round that stopped at a joined message has no answer: the words before i
   assert.equal(turnOpen(entries), false, 'the working line stands under the owner’s message, as before');
 });
 
-test('without the mark nothing changes: the next message opens its own round, and messages sent together are quoted together', () => {
+test('without the mark the next message opens its own round, whether or not the one before it was answered', () => {
   const apart = [user('u1', 1), said('a1', 2), user('u2', 3), said('a2', 4)], pair = [user('u1', 1), user('u2', 2), said('a', 3)];
   assert.deepEqual([askedIn(latestResult(apart, idle)), latestResult(apart, idle).request], [[['u2', false]], 'u2']);
-  assert.deepEqual([askedIn(latestResult(pair, idle)), latestResult(pair, idle).request], [[['u1', false], ['u2', true]], 'u2']);
+  assert.deepEqual([askedIn(latestResult(pair, idle)), latestResult(pair, idle).request], [[['u2', false]], 'u2']);
+});
+
+test('a round stopped or failed before any answer ends there: neither its message nor what joined it is quoted by the next one', () => {
+  const cut = [user('u1', 1), ran('look', 2, { failed: true }), user('more', 3, joined)];
+  for (const before of [cut.slice(0, 1), cut.slice(0, 2), cut, [...cut.slice(0, 2), said('half', 3), user('more', 4, joined)]]) {
+    const result = latestResult([...before, user('u2', 5), ran('next', 6), said('a2', 7)], idle);
+    assert.deepEqual([askedIn(result), result.request], [[['u2', false]], 'u2']);
+  }
+  assert.deepEqual(askedIn(latestResult([...cut, user('u2', 5), user('u3', 6, joined), said('a2', 7)], idle)), [['u2', false], ['u3', true]], 'what joined the new round is still its own');
 });
 
 test('a round Agentrix’s own notice began quotes the owner’s message that joined it, never the notice', () => {

@@ -6,13 +6,21 @@ const boundOf = s => s.cliProviderId || activityOf(s)?.bound(s) || s.reportedThr
 const matchesThread = (s, bound, id) => !bound || !id || bound === id || activityOf(s)?.matches?.(bound, id);
 // Prompts the CLI holds back while it works, as the prompt queue and the conversation's queue show them.
 const queuedOf = s => s.promptQueue.list?.().some(item => item.state === 'queued') || !!s.conversation?.queue?.length;
+const paneSessions = (sessions, project) => [...sessions.values()].filter(item => item.projectId === project.id || item.terminalId === project.id);
+// A pane at work, or about to be: a prompt the CLI holds back, a dispatch still out.
+const paneWorking = (s, held, now) => s.codexActivity === 'working'
+  || s.codexActivity !== 'complete' && (!!s.completionWork?.reading || queuedOf(s) || !!held?.count && !(Number.isFinite(held.deadline) && held.deadline <= now));
+const paneWaiting = s => s.codexActivity !== 'complete' && (!!s.needsInput || s.nativeState === 'waiting');
 
 // A native session's turn snapshots become its lights and the completion alert. `deps` is the app shell (main.cjs),
 // read on every call so its late values are current.
 function createTurnActivity(deps) {
-  const { Date = globalThis.Date, setTimeout = globalThis.setTimeout } = deps;
+  const { Date = globalThis.Date } = deps;
   // Publication observes an existing tracker; it never creates one.
   const dispatchOf = s => (s.calls || AgentCalls.forTerminal(deps.sessions, s.terminalId))?.openDispatch?.() || null;
+  // Another pane at work or waiting for the owner holds back the project's completion. One never used, interrupted or failed does not: nothing of it is still to come.
+  const othersHold = (project, s) => paneSessions(deps.sessions, project).some(item => item !== s && item.cliActive
+    && (paneWorking(item, dispatchOf(item), Date.now()) || paneWaiting(item)));
   function fallbackState(s, snapshot, queued, held) {
     if (!['complete', 'interrupted'].includes(snapshot.state)) { s.dispatchWait = null; return snapshot.state; }
     const previous = s.dispatchWait, now = Date.now();
@@ -50,7 +58,8 @@ function createTurnActivity(deps) {
     const queued = queuedOf(s), held = dispatchOf(s);
     s.dispatchHold = held;
     const state = s.completionWork?.state(snapshot, { queued, held }) || fallbackState(s, snapshot, queued, held);
-    if (snapshot.ended && snapshot.state === 'unknown' || snapshot.state === 'interrupted' || state === 'interrupted') store.expectCompletion(project.id, false);
+    const stopped = snapshot.ended && snapshot.state === 'unknown' || snapshot.state === 'interrupted' || state === 'interrupted';
+    if (stopped && !othersHold(project, s)) store.expectCompletion(project.id, false);
     snapshot = { ...snapshot, state };
     s.rootThreadId = snapshot.threadId;
     // Keep the last prompt that named work; bare continuations and background callbacks cannot replace it.
@@ -60,9 +69,7 @@ function createTurnActivity(deps) {
     s.codexActivity = snapshot.state;
     if (snapshot.state === 'complete' && snapshot.turnId) {
       s.lastCompletedAt = snapshot.updatedAt;
-      const allComplete = [...sessions.values()].filter(item => item.projectId === project.id || item.terminalId === project.id)
-        .every(item => !item.cliActive || item.codexActivity === 'complete');
-      if (allComplete && store.complete(project.id, `${snapshot.threadId}:${snapshot.turnId}`, snapshot.updatedAt)) notifyCompletion(project);
+      if (!othersHold(project, s) && store.complete(project.id, `${snapshot.threadId}:${snapshot.turnId}`, snapshot.updatedAt)) notifyCompletion(project);
     }
     if (['complete', 'interrupted'].includes(snapshot.state) && snapshot.threadId && project.kind !== 'ssh') void scrubProjectSkills(project).catch(() => {});
     broadcast();
@@ -71,4 +78,4 @@ function createTurnActivity(deps) {
   return { applyActivity, replayCompletion };
 }
 
-module.exports = { createTurnActivity };
+module.exports = { createTurnActivity, paneWorking, paneWaiting };

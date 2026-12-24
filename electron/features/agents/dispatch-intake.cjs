@@ -312,10 +312,11 @@ function createDispatchIntake(deps) {
     if (channel.exited) brokerImages.clear(terminalId);
   }
 
-  function recordRunSteps(terminalId, project, call, steps, removed) {
+  function recordRunSteps(s, project, call, steps, removed, origin) {
     const gone = Array.isArray(removed) ? removed : [];
     if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length && !gone.length) return false;
-    deps.roleWaits?.observeSteps({ terminalId, project, call, steps, ...(gone.length && { removed: gone }) });
+    const stale = !(belongsToLead(s, project, origin) && belongsToLead(s, project, owners.get(call)));
+    if (!stale) deps.roleWaits?.observeSteps({ terminalId: s.terminalId, project, call, steps, ...(gone.length && { removed: gone }) });
     const runId = call.key, cwd = call.cwd || project.path;
     const publish = result => {
       if (!result || result.available === false || !Number.isSafeInteger(result.revision)) return;
@@ -361,6 +362,7 @@ function createDispatchIntake(deps) {
   function bindDispatchInbox(s, project) {
     let entry = inboxes.get(s.terminalId);
     const binding = entry?.session !== s;
+    const prior = entry ? originOf(entry.session) : null;
     if (!entry) {
       entry = { session: s, project, key: s.sessionKey };
       const bootstrap = s.bootstrapFile && (deps.runtimeDir ? path.join(deps.runtimeDir, `${s.terminalId}.json`) : s.bootstrapFile);
@@ -371,7 +373,10 @@ function createDispatchIntake(deps) {
       entry.delivery?.dispose();
       delete entry.delivery;
       delete entry.deliveryKey;
-      entry.key = s.sessionKey; void entry.inbox.rotate(s.sessionKey);
+      entry.key = s.sessionKey; void entry.inbox.rotate(s.sessionKey, prior);
+    }
+    if (prior?.scope && prior.scope !== s.nativeSpec?.leadScope && prior.scope !== s.nativeSpec?.verifiedPendingScope) {
+      deps.roleWaits?.cancelTerminal(s.terminalId);
     }
     entry.session = s; entry.project = project;
     const calls = deps.callsOf?.(s, project);
@@ -512,7 +517,7 @@ function createDispatchIntake(deps) {
     }
     if (event.type === 'dispatch-steps') {
       if (project.kind === 'ssh') return false;
-      return acceptDispatch(s, event, callsOf(s, project), (steps, call, admitted) => recordRunSteps(s.terminalId, project, call, steps, admitted.removed), admissionKey);
+      return acceptDispatch(s, event, callsOf(s, project), (steps, call, admitted) => recordRunSteps(s, project, call, steps, admitted.removed, origin), admissionKey);
     }
     return applyCall(s, project, event, admissionKey, callsOf(s, project), origin ?? originOf(s));
   }
@@ -530,7 +535,7 @@ function createDispatchIntake(deps) {
     const current = lead => belongsToLead(lead, project, origin) && belongsToLead(lead, project, owners.get(call));
     const stale = !current(s);
     const notify = ending && !stale && (passThrough
-      ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
+      ? event.needsDecision === true || !(event.reason === 'exit' && (event.exitCode == null || event.exitCode === 0)) || event.outOfScopeCount > 0
       : !ownerRun || event.needsDecision || event.filesChangedCount > 0);
     const verify = notify && deps.roomHost?.needsLeadNotice && needsRoomCheck(event);
     const signed = event.version === 1 && !!admissionKey;
@@ -548,6 +553,7 @@ function createDispatchIntake(deps) {
     if ((declared || starting) && updated && !owners.has(updated)) owners.set(updated, origin);
     if (declared && !stale) followChannel(s, project, calls, event.id);
     if (ending) {
+      carried.get(s.remoteConnection)?.delete(event.id);
       brokerImages.clear(s.terminalId, event.id);
       if (project.kind !== 'ssh') deps.roleWaits?.roleEnded(s.terminalId, event.id);
     }
@@ -601,19 +607,24 @@ function createDispatchIntake(deps) {
   // session is back (bindDispatchInbox); the run is recorded ended at once.
   const carried = new WeakMap();
   function followChannel(s, project, calls, key) {
-    const channel = s.remoteConnection, terminalId = s.terminalId;
+    const channel = s.remoteConnection;
     if (project.kind !== 'ssh' || !channel?.onExit) return;
     let runs = carried.get(channel);
     if (!runs) {
-      carried.set(channel, runs = new Set());
+      carried.set(channel, runs = new Map());
       channel.onExit(() => {
-        brokerImages.clear(terminalId);
-        for (const run of runs) void endCarried(s, project, calls, run).catch(deps.report);
+        const pending = [...runs.entries()];
+        runs.clear();
+        for (const [run, target] of pending) {
+          brokerImages.clear(target.s.terminalId);
+          void endCarried(target.s, target.project, target.calls, run).catch(deps.report);
+        }
       });
     }
-    runs.add(key);
+    runs.set(key, { s, project, calls });
     if (channel.exited) {
-      brokerImages.clear(terminalId);
+      runs.delete(key);
+      brokerImages.clear(s.terminalId);
       void endCarried(s, project, calls, key).catch(deps.report);
     }
   }
@@ -630,9 +641,9 @@ function createDispatchIntake(deps) {
     const lead = deps.sessions.get(terminalId);
     if (lead?.nativeStructured && lead.status !== 'exited' && calls.dispatchLost && deps.callsOf(lead, project) === calls) return void await calls.dispatchLost(event);
     calls.dispatch(event);
-    if (!belongsToLead(s, project, owners.get(call))) return discardPrevious(key);
-    // The bounded call board already has the room line. Only an end that could not be saved needs it for the wake too.
     const owner = owners.get(call);
+    if (!owner || !belongsToLead(s, project, owner)) return discardPrevious(key);
+    // The bounded call board already has the room line. Only an end that could not be saved needs it for the wake too.
     owner.disconnected = true;
     owner.tell = !call.roomOwner && !deps.stashRemoteEnd?.(s, project, event);
   }
@@ -710,12 +721,15 @@ function createDispatchIntake(deps) {
           const end = receipt?.ended;
           if (end?.agent || end?.reason === 'restart-interrupted') {
             const { reason, exitCode, stoppedBy, detail } = end;
-            event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at };
+            event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at,
+              ...((end.needsDecision === true || receipt?.needsDecision === true) && { needsDecision: true }) };
           }
           else if (event.stoppedBy !== 'connection') {
             const stored = await deps.readLeadHandback?.(current(), project, event.id);
             if (stored?.state === 'ended') event = { ...event, reason: stored.reason, exitCode: stored.exitCode,
-              detail: stored.detail, stoppedBy: stored.stoppedBy, endedAt: Date.parse(stored.endedAt) };
+              detail: stored.detail, stoppedBy: stored.stoppedBy,
+              endedAt: typeof stored.endedAt === 'number' ? stored.endedAt : Date.parse(stored.endedAt),
+              ...((stored.needsDecision === true || Array.isArray(stored.needsDecision) && stored.needsDecision.length > 0) && { needsDecision: true }) };
           }
           // Recovery can store a reason such as "lost" that needs the same fallback as a signed end.
           event = admitDispatch(event)?.event;

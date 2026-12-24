@@ -11,6 +11,17 @@ export type ReaderPlace = { atEnd: () => boolean; hold: () => void };
 export const isNote = (entry: ConversationEntry) => entry.role === 'assistant' && !!entry.text && !entry.notice && !entry.mentionsOwner
   && !entry.generated && !entry.images?.length && !replyFiles(entry.text).length;
 
+// What the window saw of the rounds as they ended, kept past the feed that drew them, since the records tell neither: the last words of a round that did not
+// finish (cut), and the words a round closed on (answers), which a reply that no message opened leaves inside its own round.
+const cut = new Set<string>(), answers = new Set<string>();
+const keyOf = (projectId: string, id: string) => `${projectId}\n${id}`;
+export function sawEnd(projectId: string, last: ConversationEntry, { idle, unfinished }: { idle: boolean; unfinished: boolean }) {
+  if (unfinished) cut.add(keyOf(projectId, last.id));
+  if (idle && last.role === 'assistant') answers.add(keyOf(projectId, last.id));
+}
+export const wasCut = (projectId: string, id: string) => cut.has(keyOf(projectId, id));
+export const wasAnswer = (projectId: string, id: string) => answers.has(keyOf(projectId, id));
+
 const NOTES = '[data-round-note]', NEAR_END = 40;
 const nearEnd = (node: HTMLElement) => node.scrollHeight - node.clientHeight - node.scrollTop <= NEAR_END;
 
@@ -22,13 +33,32 @@ function holdView(scroller: HTMLElement | null) {
   requestAnimationFrame(() => requestAnimationFrame(() => { scroller.style.overflowAnchor = ''; }));
 }
 
+// The words selected on the page, if any. Asking the browser lays the page out, 20 ms and more as a reply ends in each of four cards, so once it has said
+// that nothing is selected it is not asked again until the selection changes.
+let asked: Document | undefined, nothing = false;
+function selectedWords() {
+  if (asked !== document) { asked = document; nothing = false; document.addEventListener('selectionchange', () => { nothing = false; }); }
+  if (nothing) return null;
+  const selection = getSelection();
+  nothing = !selection || selection.isCollapsed;
+  return nothing ? null : selection;
+}
+
 // Whether the reader is on a note: words selected in one, or one in view after scrolling up. At the end, the answer is what they follow.
 function inUse(turn: HTMLElement, scroller: HTMLElement | null, atEnd: boolean) {
-  const notes = [...turn.querySelectorAll<HTMLElement>(NOTES)], selection = getSelection();
-  if (selection && !selection.isCollapsed && notes.some(note => selection.containsNode(note, true))) return true;
-  if (atEnd || !scroller || !notes.length) return false;
+  const notes = turn.querySelectorAll<HTMLElement>(NOTES);
+  if (!notes.length) return false;
+  const selection = selectedWords();
+  if (selection && [...notes].some(note => selection.containsNode(note, true))) return true;
+  if (atEnd || !scroller) return false;
+  // They stand one under another: the first that ends below the view's top is found by halves, and is in view where it begins above the view's bottom.
   const view = scroller.getBoundingClientRect();
-  return notes.some(note => { const { top, bottom } = note.getBoundingClientRect(); return bottom > view.top && top < view.bottom; });
+  let first = 0, end = notes.length;
+  while (first < end) {
+    const middle = (first + end) >> 1;
+    if (notes[middle].getBoundingClientRect().bottom > view.top) end = middle; else first = middle + 1;
+  }
+  return first < notes.length && notes[first].getBoundingClientRect().top < view.bottom;
 }
 
 /** Folds a round's notes as it ends (fold), or once the reader has left them; gives what stops waiting for that. */

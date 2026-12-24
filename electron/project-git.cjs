@@ -1,4 +1,6 @@
 const { execFile } = require('node:child_process');
+const fs = require('node:fs');
+const nodePath = require('node:path');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
 const MAX_OUTPUT = 1024 * 1024, MAX_FILES = 5000, PAGE_SIZE = 40;
@@ -35,9 +37,12 @@ async function fileDiff(run, prefix, { path, staged, untracked }) {
   }
   if (!output) return '';
   // Even a literal directory selects its children. Require a single raw record with the exact repository path.
-  const first = output.indexOf('\0'), name = '\0' + prefix + path + '\0\0';
-  if (first < 0 || !output.startsWith(name, first)) throw new Error('无效的文件路径。');
-  return output.slice(first + name.length);
+  const first = output.indexOf('\0'), record = '\0' + prefix + path + '\0';
+  if (first < 0 || !output.startsWith(record, first)) throw new Error('无效的文件路径。');
+  const rest = output.slice(first + record.length);
+  if (!rest) return '';
+  if (!rest.startsWith('\0')) throw new Error('无效的文件路径。');
+  return rest.slice(1);
 }
 // A type change (a file that became a symbolic link, or back) is two sections of one path: a deletion, then an addition.
 const SECTION_START = /(?<=\n)(?=diff --git )/, HUNK_START = /(?<=\n)(?=@@ )/;
@@ -273,8 +278,66 @@ function parseSection(section, result) {
   for (const item of hunks) item.patch = [...header, item.header, ...item.lines.map(line => (line.type === '\\' ? '\\ ' : line.type) + line.text)].join('\n') + '\n';
   result.hunks.push(...hunks);
 }
+function canonicalPath(target) {
+  try {
+    return (fs.realpathSync.native || fs.realpathSync)(target);
+  } catch {
+    const resolved = nodePath.resolve(target);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+}
+
+function isGitDirectory(candidate) {
+  try {
+    return fs.existsSync(nodePath.join(candidate, 'HEAD'))
+      && (fs.existsSync(nodePath.join(candidate, 'objects')) || fs.existsSync(nodePath.join(candidate, 'commondir')));
+  } catch {
+    return false;
+  }
+}
+
+function localRepositoryKey(directory) {
+  if (typeof directory !== 'string' || !directory) return '';
+  const resolved = canonicalPath(directory);
+  let current = resolved;
+  try {
+    if (fs.existsSync(current) && !fs.statSync(current).isDirectory()) current = nodePath.dirname(current);
+  } catch {}
+  for (;;) {
+    const dotGit = nodePath.join(current, '.git');
+    try {
+      const stat = fs.statSync(dotGit);
+      if (stat.isDirectory()) {
+        if (isGitDirectory(dotGit)) return canonicalPath(dotGit);
+      } else if (stat.isFile() && stat.size <= 8192) {
+        const match = /^gitdir:[ \t]*([^\r\n]+)/.exec(fs.readFileSync(dotGit, 'utf8'));
+        if (match) {
+          const target = nodePath.resolve(current, match[1].trim());
+          if (isGitDirectory(target)) return canonicalPath(target);
+        }
+      }
+    } catch {}
+    const parent = nodePath.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return resolved;
+}
+
+function applyQueueKey(project) {
+  if (project.kind === 'ssh') return `ssh\0${project.id}\0${project.path}`;
+  return `local\0${localRepositoryKey(project.path)}`;
+}
+
+function applyOperationKey(project, value) {
+  const scope = project.kind === 'ssh'
+    ? project.path
+    : (typeof project.path === 'string' && project.path ? canonicalPath(project.path) : '');
+  return JSON.stringify([project.id, scope, value.path ?? null, value.patch, Boolean(value.cached), Boolean(value.reverse)]);
+}
+
 class ProjectGit {
-  constructor(remote) { this.remote = remote; this.pending = new Map(); this.prefixes = new Map(); }
+  constructor(remote) { this.remote = remote; this.pending = new Map(); this.prefixes = new Map(); this.applyQueues = new Map(); }
   async patchTarget(project, patch) {
     if (typeof patch !== 'string' || !patch) return [];
     if (project.kind !== 'ssh' && typeof project.path === 'string') {
@@ -285,11 +348,30 @@ class ProjectGit {
     }
     return parsePatchPaths(patch, this.prefixes.get(project.id) || '');
   }
+  enqueueApply(project, value, execute) {
+    // Serialize patch writes per repository so concurrent clicks never collide on .git/index.lock.
+    // Deduplicate only against an unsettled matching queue tail so double-clicks collapse while A -> B -> A runs in order.
+    const queueKey = applyQueueKey(project);
+    const opKey = applyOperationKey(project, value);
+    const previous = this.applyQueues.get(queueKey);
+    if (previous && !previous.settled && previous.key === opKey) return previous.task;
+    const prevDone = previous ? previous.done : Promise.resolve();
+    const entry = { key: opKey, task: null, done: null, settled: false };
+    entry.task = prevDone.then(async () => {
+      try {
+        return await execute();
+      } finally {
+        entry.settled = true;
+        if (this.applyQueues.get(queueKey) === entry) this.applyQueues.delete(queueKey);
+      }
+    });
+    entry.done = entry.task.then(() => {}, () => {});
+    this.applyQueues.set(queueKey, entry);
+    return entry.task;
+  }
   async read(project, action, value) {
     validateQuery(action, value);
-    const key = JSON.stringify([project.id, project.path, action, value]);
-    if (this.pending.has(key)) return this.pending.get(key);
-    const task = (async () => {
+    const execute = async () => {
       const raw = project.kind === 'ssh'
         ? await this.remote(project.id).request('git', { action, value })
         : await readGitRaw(project.path, action, value);
@@ -301,7 +383,11 @@ class ProjectGit {
         case 'diff': return parseDiff(raw);
         default: return { applied: raw.repository };
       }
-    })();
+    };
+    if (action === 'apply') return await this.enqueueApply(project, value, execute);
+    const key = JSON.stringify([project.id, project.path, action, value]);
+    if (this.pending.has(key)) return this.pending.get(key);
+    const task = execute();
     this.pending.set(key, task);
     try { return await task; } finally { if (this.pending.get(key) === task) this.pending.delete(key); }
   }

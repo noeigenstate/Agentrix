@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { findFiles, listDirectory, readProjectFile, saveProjectFile, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
+const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
 const { projectPaths } = require('../../project-paths.cjs');
 const { resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
@@ -45,13 +45,18 @@ function registerFilesIpc(deps) {
   handle('project:create-entry', (id, directory, name, kind) => fileOperations.create(findProject(id), directory, name, kind));
   handle('project:rename-entry', async (id, relative, name) => {
     const project = findProject(id);
-    if (affectsEditor(id, [relative], project.kind !== 'ssh') && !await allowEditorClose()) throw new Error('已取消重命名。');
+    if (affectsEditor(project.id, [relative], project.kind !== 'ssh') && !await allowEditorClose()) throw new Error('已取消重命名。');
     return fileOperations.rename(findProject(id), relative, name);
   });
-  handle('project:delete-entries', async (id, paths) => {
+  handle('project:delete-entries', (id, paths) => {
     const project = findProject(id);
-    if (Array.isArray(paths) && affectsEditor(id, paths, project.kind !== 'ssh') && !await allowEditorClose()) return { deleted: [] };
-    return fileOperations.remove(findProject(id), paths);
+    return fileOperations.remove(project, paths, async chosen => {
+      const current = findProject(id);
+      if (!affectsEditor(current.id, chosen, current.kind !== 'ssh')) return true;
+      if (!await allowEditorClose()) return false;
+      findProject(id);
+      return true;
+    });
   });
   handle('project:copy-entries', (id, paths) => fileOperations.copy(findProject(id), paths));
   handle('project:copy-paths', async (id, paths, format) => {
@@ -91,21 +96,38 @@ async function saveRemoteFile(remote, path, page, revision, content) {
 
 function registerFilePreviews({ handle, findProject, remoteFor, previewResources }) {
   const fileSaves = new Set();
-  async function readFile(id, relativePath, page = 0) {
+  async function locate(id, relativePath) {
     const project = findProject(id);
-    let location = { project, relative: relativePath };
-    if (project.kind !== 'ssh' && isPageFile(relativePath)) location = await previewLocation(project, relativePath, project.path, previewResources.getProjects?.() || []);
+    const location = { project, relative: relativePath };
+    if (project.kind !== 'ssh' && isPageFile(relativePath)) return previewLocation(project, relativePath, project.path, previewResources.getProjects?.() || []);
     if (project.kind === 'ssh' && isPageFile(relativePath)) {
       const remote = remoteFor(id); await remote.ready;
       const root = remote.info?.root || project.path, normalized = relativePath.replace(/\\/g, '/');
       location.relative = path.posix.relative(root, path.posix.resolve(root, normalized));
       if (location.relative === '..' || location.relative.startsWith('../')) throw failure('SSH_OUTSIDE', SSH_OUTSIDE);
     }
+    return location;
+  }
+  async function readFile(id, relativePath, page = 0) {
+    const project = findProject(id), location = await locate(id, relativePath);
     const preview = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
     if (['image', 'html', 'markdown', 'video'].includes(preview.kind)) return { ...preview, ...previewResources.open(location.project, location.relative, preview.kind, preview.mimeType) };
     return preview;
   }
   handle('project:file', readFile);
+  // A file that cannot be looked at now (an SSH project not connected, a file held by another program) is unknown, not an error: it is asked again later.
+  handle('project:file-state', async (id, relativePath, revision) => {
+    const remote = findProject(id).kind === 'ssh';
+    try {
+      const { project, relative } = await locate(id, relativePath);
+      if (!remote) return { remote, state: await projectFileState(project, relative, revision) };
+      const found = await remoteFor(id).request('stat', { path: relative });
+      return { remote, state: !found.file ? 'missing' : found.revision === revision.split('#')[0] ? 'same' : 'changed' };
+    } catch (error) {
+      const missing = ['ENOENT', 'ENOTDIR', 'MISSING'].includes(error.code) || remote && /^\[Errno (2|20)\]/.test(error.message);
+      return { remote, state: missing ? 'missing' : 'unknown' };
+    }
+  });
   handle('project:preview-close', id => previewResources.close(id));
   async function saveFile(id, relativePath, pageIndex, revision, content) {
     const project = findProject(id), normalized = editorPath(relativePath, project.kind !== 'ssh');

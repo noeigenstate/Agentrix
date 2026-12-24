@@ -32,7 +32,7 @@
   display: grid; align-content: start;
   mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent); animation: activity-fade linear both; animation-timeline: scroll(self); }
 .activity-call-rows li { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; height: 32px; }
-.activity-call-rows li::before { content: ''; position: absolute; inset: 0 -8px; border-radius: 8px; }
+.activity-call-rows li::before { content: ''; position: absolute; inset: 0 -8px; border-radius: var(--radius-control); }
 .activity-call-rows li:hover::before { background: var(--bg-hover); }
 .activity-call-rows li > * { position: relative; }
 /* The 16px icon box centres its mark: an inline SVG would sit on the text baseline, above the row's middle. */
@@ -83,7 +83,8 @@
 .activity-call-rows li .activity-row-end { text-align: right; }
 /* A call whose record can be read is one button filling the row (a plain call a div): its body holds the state icon and the two lines. Open = the selected fill and a 2px bar, so it reads in grey too. */
 .activity-call-rows li > .activity-call-open { margin: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.activity-call-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 8px; }
+.activity-call-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
+.activity-call-rows li:has(> .activity-call-open:active)::before { background: var(--bg-selected); }
 .activity-call-rows li:has(> .activity-call-open[aria-pressed="true"])::before { background: var(--bg-selected); }
 .activity-call-open[aria-pressed="true"]::before { content: ''; position: absolute; top: 8px; bottom: 8px; left: -8px; width: 2px; background: var(--select-bar); }
 .activity-call-open[aria-pressed="true"] .activity-call-sub { color: var(--flow-ink); }
@@ -154,7 +155,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-finished { margin-top: 8px; }
 .activity-finished-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0; border: 0; background: none; color: var(--flow-muted); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
 .activity-finished-head:hover { color: var(--flow-ink); }
-.activity-finished-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 8px; }
+.activity-finished-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
 .activity-finished-head svg { transition: transform .12s ease; }
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }

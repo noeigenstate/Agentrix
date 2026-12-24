@@ -292,7 +292,7 @@ test('editor guard clears request if send throws, and rename/delete re-check pro
     listen: () => {},
     findProject: id => { const p = projects.get(id); if (!p) throw new Error('project removed'); return p; },
     remoteFor: () => null,
-    fileOperations: { rename: () => { renamed++; }, remove: () => { removed++; } },
+    fileOperations: { rename: () => { renamed++; }, remove: async (_project, paths, beforeDelete) => { if (await beforeDelete(paths)) removed++; } },
     clipboardWrites: {},
     clipboard: {},
     affectsEditor: () => true,

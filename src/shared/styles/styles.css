@@ -67,30 +67,35 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 :root[data-platform="darwin"] .titlebar-tools { margin-right: 14px; }
 
 /* Buttons: the primary action is the one solid light block, the rest the control fill (white in the light theme) with a border; a control's height and radius
-   (--h-control, --radius-control), 14px text. A toggle that is on takes the primary text colour and the selected fill. */
+   (--h-control, --radius-control), 13px text, semibold on the primary one only. A toggle that is on takes the primary text colour and the selected fill. */
 .icon-button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: var(--h-control); height: var(--h-control); padding: 0; border: 0;
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); }
 .icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .icon-button.is-active { color: var(--text-1); background: var(--bg-selected); }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--h-control); padding: 0 16px; border: 1px solid var(--border);
-  border-radius: var(--radius-control); font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; color: var(--text-1); background: var(--bg-control); }
+  border-radius: var(--radius-control); font-size: var(--fs-ui); line-height: 20px; font-weight: var(--fw-regular); white-space: nowrap; color: var(--text-1); background: var(--bg-control); }
 .button:hover:not(:disabled) { background: var(--bg-hover); }
-.button.primary { border-color: var(--button-primary); color: var(--button-primary-text); background: var(--button-primary); }
+.button.primary { border-color: var(--button-primary); font-weight: var(--fw-strong); color: var(--button-primary-text); background: var(--button-primary); }
 /* The primary button's hover steps up to the primary text colour. */
 .button.primary:hover:not(:disabled) { border-color: var(--text-1); background: var(--text-1); }
-/* One button font size (14/600) and two heights: 32 standard, 28 inline (a small button, the titlebar's tools). */
+/* One button font size (13) and two heights: 32 standard, 28 inline (a small button, the titlebar's tools). */
 .button.small { height: 28px; padding: 0 12px; }
 .titlebar-tools .button { height: 28px; padding: 0 12px; gap: 6px; }
 /* A press sinks the button a little (transform only, so nothing moves around it), and a hover's fill and ink come and go softly on every button. Neither
    has weight, so a view's own transition wins; the window's buttons fill the bar's edge and stay still. */
-:where(button) { transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
-:where(.button, .icon-button) { transition-property: background-color, border-color, color, transform; transition-duration: .12s, .12s, .12s, var(--motion-press);
-  transition-timing-function: ease, ease, ease, var(--ease-out); }
-:is(.button, .icon-button):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); }
+:where(button) { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease, color var(--hover-ms) ease; }
+:where(.button, .icon-button, .seats-btn) { transition-property: background-color, border-color, color, transform;
+  transition-duration: var(--hover-ms), var(--hover-ms), var(--hover-ms), var(--press-ms); transition-timing-function: ease, ease, ease, var(--ease-out); }
+:is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); }
+/* A whole row (a menu's item, a category, a tab) only fills when pressed, and the chosen one stays as it is. :root lifts it over each row's own hover. */
+:root :is(.dropdown button, .select-menu li, .settings-nav button, .home-nav button, .seats-menu-item, .seats-gem, .seats-btn[role="tab"], .file-popup-folder button,
+  .about-row, .about-link):active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]) {
+  background: var(--bg-selected); transition-duration: var(--press-ms); }
 .text-button { display: inline-flex; gap: 5px; align-items: center; padding: 4px 0; border: 0; background: transparent; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .text-button:hover:not(:disabled) { color: var(--text-1); }
 .danger-text:not(:disabled) { color: var(--danger-text) !important; }
-.search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-2); background: var(--bg-input); }
+.search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); color: var(--text-2); background: var(--bg-input); }
 .search-input:focus-within { border-color: var(--focus-ring); }
 /* The field's focus is one 2px ring on the rounded box: its border and this outline. The shared :focus-visible ring would draw a square one inside. */
 .search-input:has(input:focus-visible) { outline: 1px solid var(--focus-ring); }
@@ -108,15 +113,28 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; font: 600 11px var(--font-ui); color: var(--text-3); white-space: nowrap; }
 .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
 
+/* What floats draws its shadow as a ring of its own over its edge. Drawn by the box it is one picture with the colour, which Chromium then does not take for a
+   solid ground, and the words over it lose their sub-pixel edges. Fixed, so a box that scrolls does not cut it. While the box opens (a transform) it holds the
+   fixed ring, which cannot show then: the shadow fades in when the opening has ended. */
+:is(.select-menu, .dropdown, .notice-toast, .seats-menu, .seats-nowbox, .settings-dialog, .file-popup, .seats-dialog, .member-window) { anchor-name: --raised; anchor-scope: --raised; }
+:is(.select-menu, .dropdown, .notice-toast, .seats-menu, .seats-nowbox, .settings-dialog, .file-popup, .seats-dialog, .member-window)::after {
+  content: ''; position: fixed; z-index: 1; inset: anchor(--raised top) anchor(--raised right) anchor(--raised bottom) anchor(--raised left);
+  border-radius: inherit; box-shadow: var(--shadow-pop); pointer-events: none; animation: raised-shadow-in var(--motion-fast) var(--ease-out) var(--motion-fast) backwards; }
+.notice-toast::after { animation-delay: var(--motion-enter); }
+:is(.settings-dialog, .file-popup, .seats-dialog, .member-window)::after { box-shadow: var(--shadow-dialog); animation-delay: var(--motion-dialog); }
+@keyframes raised-shadow-in { from { opacity: 0; } }
+
 /* Menus and pop-ups: the popup colour with a border, radius 16; hover is a fill. */
 .dropdown { position: absolute; top: 36px; right: 0; z-index: 50; width: 182px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-panel);
   background: var(--bg-menu); }
 .dropdown { transform-origin: top right; animation: dropdown-in var(--motion-fast) var(--ease-out); }
 @keyframes dropdown-in { from { opacity: 0; transform: translate3d(0, -4px, 0) scale(.97); } }
 .dropdown button { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
-  font-size: 12px; text-align: left; background: transparent; color: var(--text-1); }
+  font-size: var(--fs-ui); text-align: left; background: transparent; color: var(--text-1); }
+/* A row reaches the menu's edge: its focus ring lies inside it. */
+.dropdown button:focus-visible { outline-offset: -2px; }
 .dropdown button:hover:not(:disabled) { background: var(--bg-hover); }
-.menu-divider { height: 1px; margin: 4px 0; background: var(--divider); }
+.menu-divider { height: 1px; margin: 4px 0; background: var(--border); }
 /* These menus are as wide as their longest row, on one line in either language, and never wider than the window less its 8px edges. Each is placed by its drawn width
    as it opens; a card's 更多 menu by ProjectPanel.tsx, to either side, under or over its button. */
 .panel-menu, .app-menu, .terminal-context-menu, .explorer-context-menu { width: max-content; max-width: calc(100vw - 16px); }
@@ -147,6 +165,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 @keyframes notice-toast-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
 .notice-toast > svg { flex-shrink: 0; color: var(--text-2); }
 .error-toast > svg { color: var(--danger); }
+/* In the settings it waits out the dialog's opening: a scaled dialog holds its fixed children, so it would first be placed by the dialog, not the window. */
+.settings-dialog > .notice-toast { animation-delay: var(--motion-dialog); animation-fill-mode: backwards; }
 .workspace-warning { display: flex; align-items: center; gap: 8px; padding: 8px 24px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
 .startup-message { display: flex; height: 100%; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--text-2); }
 .startup-message h1 { font-size: 21px; }

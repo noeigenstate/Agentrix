@@ -921,3 +921,141 @@ test('"don\'t save" that stays on the page clears the message of the failed save
   const leaving = ui.guard(); ui.saves[1].resolve({ ok: false, error: 'transient' }); assert.equal(await leaving, true); await ui.settle();
   assert.doesNotMatch(text(ui), /transient/); assert.equal(textarea(ui).props.value, 'original');
 });
+
+// ---- a long Markdown document, put on the page in parts ----
+const { Marked } = require('marked');
+const { markdownEmphasis } = require('../src/shared/markdown-emphasis.ts');
+const { fillParts, finishParts, markdownParts } = require('../src/features/files/markdown-preview-parts.ts');
+
+const DOCUMENT = ['# 标题 *斜*', '', '先用 [说明][doc]、![图 *注*][pic] 和 **结果：**好，2*3*4。', '第二行', '    续行', '', '- [ ] 待办 `a`', '- [x] 完成', '  - 嵌套 [doc]', '', '- 松散', '',
+  '  第二段', '', '1. 一', '2. 二', '', '| 列 *a* | 值 |', '|---|---:|', '| **b** | [doc] |', '', '> 引用 _x_', '懒惰续行', '>', '> - 列表', '', '```js', 'const a = `1`;', '```', '',
+  '    缩进代码', '', '标题二', '===', '', '<div align="center">', '', '**居中** <kbd>K', '', '</div>', '', '<b>没闭合', '', '后文 <pre>原 *样*', '', '还在 *里面*</pre>', '', '---', '',
+  '<!-- 注释', '', '里面 -->', '', '尾段 https://example.com/a_b_c', '', '[doc]: https://example.com/doc "题"', '[pic]: a.png', ''].join('\n');
+
+test('a document in parts reads as marked makes it whole, whatever the size of the parts and with another document read beside it', () => {
+  const whole = text => new Marked(markdownEmphasis, { async: false, gfm: true }).parse(text);
+  for (const text of [DOCUMENT, DOCUMENT.replace(/\n/g, '\r\n'), `${DOCUMENT}\n`.repeat(3), '']) {
+    for (const size of [1, 60, 1e9]) {
+      const parts = markdownParts(text), other = markdownParts('[doc]\n\n[doc]: other');
+      let html = '';
+      do { html += parts.next(size); other.next(1); } while (!parts.done);
+      assert.equal(html, whole(text));
+    }
+  }
+});
+
+// The page stood in: a part's markup is one node, a <div> left open swallows the mark put after it, and the clock lets each turn put one part.
+class Stand {
+  constructor(html = null) { this.html = html; }
+  get nextSibling() { return this.owner[this.owner.indexOf(this) + 1] ?? null; }
+  remove() { this.owner.splice(this.owner.indexOf(this), 1); this.owner = null; }
+}
+class Mark extends Stand { hasAttribute() { return true; } }
+class Box {
+  nodes = [];
+  get firstChild() { return this.nodes[0] ?? null; }
+  get lastChild() { return this.nodes.at(-1) ?? null; }
+  hasChildNodes() { return this.nodes.length > 0; }
+  append(node) { node.owner = this.nodes; this.nodes.push(node); }
+  insertBefore(from, before) {
+    const moved = from.nodes.splice(0); for (const node of moved) node.owner = this.nodes;
+    this.nodes.splice(before ? this.nodes.indexOf(before) : this.nodes.length, 0, ...moved);
+  }
+}
+class Template {
+  content = new Box();
+  set innerHTML(html) {
+    const [part, after] = html.split('<i data-md-part-end></i>');
+    this.content.nodes.length = 0; this.content.append(new Stand(part));
+    if (after !== undefined && part.split('<div').length <= part.split('</div').length) this.content.append(new Mark());
+  }
+}
+function partsPage(t) {
+  let now = 0, turns = [], frames = [];
+  stubGlobals(t, { setTimeout: (...turn) => { turns.push(turn); return turn; }, clearTimeout: turn => { turns = turns.filter(one => one !== turn); },
+    requestAnimationFrame: run => { frames.push(run); return run; }, cancelAnimationFrame: run => { frames = frames.filter(one => one !== run); },
+    Element: Mark, document: { createElement: () => new Template(), createComment: () => new Stand() } });
+  t.mock.method(performance, 'now', () => now += 100);
+  const article = new Box(), shown = [], errors = [];
+  const turn = () => { for (const [run, , ...args] of turns.splice(0)) run(...args); };
+  const frame = () => { for (const run of frames.splice(0)) run(); };
+  return { article, errors, turn, frame, words: () => article.nodes.filter(node => node.html !== null).map(node => /段(\d+\w?)/.exec(node.html)?.[1] ?? node.html),
+    fill: (content, clean = template => template.content.firstChild.html) => fillParts(article, shown, content, clean, () => errors.push('told')) };
+}
+// A part for each paragraph.
+const paragraphs = (...names) => names.map(name => `段${name} ${'字'.repeat(6000)}`).join('\n\n');
+
+test('the first part is there at once and each later turn adds the next; what needs the whole document waits for it, a bounded turn a frame', t => {
+  const p = partsPage(t);
+  p.fill(paragraphs(1, 2, 3, 4));
+  assert.deepEqual(p.words(), ['1']);
+  p.turn();
+  assert.deepEqual(p.words(), ['1', '2']);
+  const ran = [], ask = name => finishParts(p.article, () => ran.push([name, p.words().length]));
+  assert.equal(ask('link'), true);
+  assert.deepEqual(p.words(), ['1', '2'], 'the click or key itself puts nothing');
+  p.turn();
+  assert.deepEqual(p.words(), ['1', '2'], 'the slow turn gave way to the frames');
+  p.frame();
+  assert.deepEqual([p.words(), ran], [['1', '2', '3'], []]);
+  ask('end'); p.frame();
+  assert.deepEqual(p.words(), ['1', '2', '3', '4']);
+  assert.deepEqual(ran, [['link', 4], ['end', 4]], 'each ran once, in order, with all of it there');
+  p.turn(); p.frame();
+  assert.equal(ask('late'), false, 'a whole document leaves the caller to act itself');
+  assert.deepEqual([p.words().length, ran.length], [4, 2], 'nothing is put or run twice');
+});
+
+test('a jump asked for while the file changes is made in the new content, and an error drops it', t => {
+  const p = partsPage(t), ran = [];
+  p.fill(paragraphs(1, 2, 3))();
+  const stop = p.fill(paragraphs(1, 2, 3));
+  finishParts(p.article, () => ran.push(p.words().join())); stop(); p.frame();
+  assert.deepEqual(ran, []);
+  p.fill(paragraphs(1, '2b', '3b')); p.frame(); p.frame();
+  assert.deepEqual(ran, ['1,2b,3b']);
+  let cleaned = 0;
+  p.fill(paragraphs(4, 5, 6), () => { if (cleaned++) throw new Error('no'); return 'ok'; });
+  finishParts(p.article, () => ran.push('failed')); p.frame();
+  p.fill(paragraphs(7, 8)); p.turn();
+  assert.deepEqual([ran.length, p.errors], [1, ['told']]);
+});
+
+test('no part is added while the page is scrolled, until what is there below runs out or the scrolling stops', t => {
+  const p = partsPage(t);
+  Object.assign(p.article, { scrollTop: 0, scrollHeight: 5000, clientHeight: 500 });
+  p.fill(paragraphs(1, 2, 3, 4));
+  p.article.scrollTop = 100; p.turn();
+  assert.deepEqual(p.words(), ['1']);
+  p.turn();
+  assert.deepEqual(p.words(), ['1', '2'], 'it stopped');
+  p.article.scrollTop = 4000; p.turn();
+  assert.deepEqual(p.words(), ['1', '2', '3'], 'the end of what is there is near');
+});
+
+test('new content takes the old one’s place part by part, an unchanged part keeps its nodes, and one stopped half way is taken over', t => {
+  const p = partsPage(t);
+  const finish = () => { finishParts(p.article, () => {}); for (let left = 4; left--;) p.frame(); };
+  p.fill(paragraphs(1, 2, 3, 4)); finish();
+  const [first] = p.article.nodes;
+  const stop = p.fill(paragraphs(1, '2b', '3b', 4));
+  p.turn();
+  assert.deepEqual(p.words(), ['1', '2b', '3', '4']);
+  assert.equal(p.article.nodes[0], first);
+  stop(); p.turn();
+  assert.deepEqual(p.words(), ['1', '2b', '3', '4'], 'a stopped one puts no more');
+  p.fill(paragraphs(1, '2c')); finish();
+  assert.deepEqual(p.words(), ['1', '2c']);
+});
+
+test('an element written as HTML and left open keeps what follows in its part, content put another way is replaced in one go, and an error is told once', t => {
+  const p = partsPage(t);
+  p.article.append(new Stand('short'));
+  p.fill(`<div>\n\n${paragraphs(1, 2)}\n\n</div>\n\n${paragraphs(3, 4)}`);
+  assert.equal(p.words().length, 2, 'what the div holds is one part, and all is there at once');
+  assert.match(p.article.nodes[0].html, /<div>[^]*段1[^]*段2[^]*<\/div>/);
+  let cleaned = 0;
+  p.fill(paragraphs(5, 6, 7), () => { if (cleaned++) throw new Error('no'); return 'ok'; });
+  p.turn(); p.turn();
+  assert.deepEqual(p.errors, ['told']);
+});

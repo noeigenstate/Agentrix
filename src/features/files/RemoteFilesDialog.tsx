@@ -7,6 +7,7 @@ import { fileIcon, folderIcon } from './file-icons';
 import { t } from '../../shared/i18n';
 import { commandShortcut } from '../../shared/platform';
 import { showModalHeld } from '../../shared/held-turns.ts';
+import { backdropClicked, backdropDown, backdropUp } from '../workspace/backdrop-close.ts';
 import {
   carriesFiles, conflictNames, isTextField, localPaths, moveSelection, parentOf, pasteGuard, progressPercent, selectRow, shortcutOf,
   type PendingConflict, type Selection,
@@ -206,10 +207,11 @@ function Toolbar({ working, count, pick, copy, paste, download }: ToolbarProps) 
 
 const conflictHeadings = { upload: '上传位置已有同名项', paste: '粘贴位置已有同名项', download: '下载位置已有同名项' } as const;
 
-type ConflictProps = { pending: PendingConflict; resolve: (pending: PendingConflict, mode: TransferConflictMode) => void; dismiss: () => void };
+type ConflictProps = { pending: PendingConflict; path: string; resolve: (pending: PendingConflict, mode: TransferConflictMode) => void; dismiss: () => void };
 
-function ConflictBar({ pending, resolve, dismiss }: ConflictProps) {
-  const place = pending.kind === 'download' ? `${pending.targetName}：` : '';
+// path: the folder shown. A conflict that comes after the owner went on to another folder says which one it is about.
+function ConflictBar({ pending, path, resolve, dismiss }: ConflictProps) {
+  const place = pending.kind === 'download' ? `${pending.targetName}：` : pending.directory === path ? '' : `${pending.directory || t('项目根目录')}：`;
   return <div className="remote-files-conflict" role="group" aria-label={t(conflictHeadings[pending.kind])}>
     <p role="alert"><strong>{t(conflictHeadings[pending.kind])}</strong>
       <span>{place}{t('{count} 个同名项：{names}', { count: pending.conflicts.length, names: conflictNames(pending.conflicts) })}</span></p>
@@ -267,6 +269,7 @@ function Row({ entry, busy, open, download, working = false, id, selected = fals
 export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Project; onClose: () => void; onChanged?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState(''), [revision, setRevision] = useState(0), [selection, setSelection] = useState<Selection>(EMPTY);
+  const press = useRef(false);
   const { listing, loading, error, more } = useRemoteListing(project.id, path, revision);
   const transfers = useTransfers(project, () => { setRevision(value => value + 1); onChanged?.(); });
   const progress = useFileProgress(project.id), focus = useShortcutFocus(project.id);
@@ -294,15 +297,16 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
     else if (event.key === 'Enter' && entry) { event.preventDefault(); if (entry.kind === 'directory') open(entry.path); else void transfers.downloadFile(entry); }
   };
   // A click on the backdrop lands on the dialog element itself; one inside the content lands on a child.
-  const backdrop = (event: MouseEvent<HTMLDialogElement>) => { if (event.target === event.currentTarget) onClose(); };
+  const backdrop = (event: MouseEvent<HTMLDialogElement>) => { if (backdropClicked(press, event)) onClose(); };
   // Escape leaves the dialog open while a transfer runs: its conflict, outcome or error is told here.
   const cancel = (event: SyntheticEvent<HTMLDialogElement>) => { if (transfers.working) event.preventDefault(); else onClose(); };
   const active = order.indexOf(selection.anchor);
-  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={cancel} onClick={backdrop}
+  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={cancel}
+    onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={backdrop}
     onKeyDown={onKeyDown} {...focus} {...drop.handlers}>
     <div className="dialog-content">
       <div className="dialog-heading"><h2>{t('远程文件')}</h2>
-        <button className="icon-button" type="button" aria-label={t('关闭')} title={t('关闭')} onClick={onClose}><X size={18} /></button></div>
+        <button className="icon-button" type="button" aria-label={t('关闭')} title={t('关闭')} onClick={onClose}><X size={16} /></button></div>
       <div className="remote-files-place">
         <button className="icon-button" type="button" aria-label={t('上一级')} title={t('上一级')} disabled={!path}
           onClick={() => open(parentOf(path))}><ArrowUp size={16} /></button>
@@ -312,7 +316,7 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
       </div>
       <Toolbar working={transfers.working} count={selected.length} pick={kind => void transfers.pick(path, kind)} copy={() => void transfers.copy(selected)}
         paste={() => void transfers.paste(path)} download={() => void transfers.download(selected)} />
-      {transfers.pending && <ConflictBar pending={transfers.pending} resolve={(pending, mode) => void transfers.resolve(pending, mode)} dismiss={transfers.dismiss} />}
+      {transfers.pending && <ConflictBar pending={transfers.pending} path={path} resolve={(pending, mode) => void transfers.resolve(pending, mode)} dismiss={transfers.dismiss} />}
       <ul className={`remote-files-list${drop.dragging ? ' is-drop-target' : ''}`} role="listbox" aria-multiselectable="true" aria-label={t('远程文件列表')}
         tabIndex={0} aria-activedescendant={active < 0 ? undefined : rowId(active)} aria-busy={loading} onKeyDown={listKeys}>
         {entries.map((entry, index) => <Row key={entry.path} entry={entry} id={rowId(index)} selected={chosen.has(entry.path)}

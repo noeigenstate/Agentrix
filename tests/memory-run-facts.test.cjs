@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { openMemoryDb, spoolWrite } = require('../electron/features/memory/db.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
+const { openMemoryDb, resolveDbPath, spoolWrite } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader, listRunFacts } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter, recordRunFact } = require('../electron/features/memory/write.cjs');
 
@@ -184,4 +186,53 @@ test('existing v5 run_facts upgrades in place for role-result-read facts without
     assert.deepEqual(listRunFacts(upgraded, { runId: 'run-a' }), [receipt, readOne, readTwo]);
     assert.throws(() => upgraded.exec('DELETE FROM run_facts'), /append-only/);
   } finally { upgraded.close(); }
+});
+
+// Every shape of folder a project can be, by name.
+function projectFolders(t) {
+  const { dir } = location(t), at = name => path.join(dir, name);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe', windowsHide: true });
+  for (const name of ['repo/sub', 'early', 'bare', 'broken/.git', 'repo/half/.git/objects', 'no-head/.git', 'set-bare', 'elsewhere']) fs.mkdirSync(at(name), { recursive: true });
+  for (const name of ['repo', 'no-head', 'set-bare', 'elsewhere']) initMemoryTestGit(at(name));
+  // A `.git` that is not whole is none to Git, which looks further up; a repository's own settings can take its work tree away or move it.
+  fs.writeFileSync(at('repo/half/.git/HEAD'), 'ref: refs/heads/main\n'); fs.writeFileSync(at('no-head/.git/HEAD'), '');
+  git(at('set-bare'), 'config', 'core.bare', 'true'); git(at('elsewhere'), 'config', 'core.worktree', at('early'));
+  git(at('repo'), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'first');
+  git(at('repo'), 'worktree', 'add', '-q', at('linked'));
+  openMemoryDb(resolveDbPath(at('repo'), { create: true }).dbPath).close();
+  // A record begun before the folder became a repository stays where it is.
+  fs.mkdirSync(at('early/.agentrix')); openMemoryDb(at('early/.agentrix/memory.db')).close(); initMemoryTestGit(at('early'));
+  git(at('bare'), 'init', '-q', '--bare');
+  const plain = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-plain-'));
+  t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
+  return { plain, repo: at('repo'), sub: at('repo/sub'), linked: at('linked'), early: at('early'), bare: at('bare'), broken: at('broken'), missing: at('missing'),
+    half: at('repo/half'), noHead: at('no-head'), setBare: at('set-bare'), elsewhere: at('elsewhere') };
+}
+
+test('the record’s place read from Git’s files is the one Git names, for every shape of project folder', t => {
+  const physical = found => found && { ...found, dir: path.normalize(found.dir), gitRoot: found.gitRoot && path.normalize(found.gitRoot) };
+  for (const [name, folder] of Object.entries(projectFolders(t))) {
+    assert.deepEqual(physical(resolveDbPath(folder, { fromFiles: true })), physical(resolveDbPath(folder)), name);
+  }
+});
+
+test('a folder whose Git files cannot be read is left to Git', t => {
+  const { repo, sub } = projectFolders(t), stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, options) => {
+    if (file === path.join(repo, '.git')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return stat(file, options);
+  });
+  assert.equal(resolveDbPath(sub, { fromFiles: true })?.isGit, true);
+});
+
+test('a project’s past seats are read without starting Git, which holds the window for each project', t => {
+  const { repo, linked, plain } = projectFolders(t), saved = process.env.PATH;
+  const db = openMemoryDb(resolveDbPath(repo).dbPath);
+  createMemoryWriter(db).createRun({ seat: 'devops', title: 'Prior run', started_at: 20 });
+  db.close();
+  t.after(() => { process.env.PATH = saved; });
+  process.env.PATH = '';
+  assert.equal(resolveDbPath(repo), null, 'no Git can start here');
+  const read = folder => createRunFacts({}).readUsedSeats({ kind: 'local', path: folder });
+  assert.deepEqual([read(repo), read(linked), read(plain)], [['devops'], ['devops'], []]);
 });

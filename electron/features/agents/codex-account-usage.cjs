@@ -32,11 +32,10 @@ function environmentFingerprint(env) {
   return createHmac('sha256', fingerprintKey).update(JSON.stringify(values)).digest('hex');
 }
 
-// An account's opaque name, the same for every reader of account/read in this process. Its key is this process's own,
-// apart from the scope fingerprints': main hands it to its local dispatch helpers (dispatch-control), whose names for a
-// worker's account then match main's. The identifiers never leave the process that read them; only the name does.
-const accountKey = randomBytes(32).toString('hex');
-const accountScopeId = (account, key = accountKey) => createHmac('sha256', Buffer.from(key, 'hex'))
+// Opaque name for account/read; main sets the userData key and shares it only with local dispatch helpers.
+let currentAccountKey = randomBytes(32).toString('hex');
+const setAccountKey = key => { if (typeof key === 'string' && /^[a-f\d]{64}$/.test(key)) currentAccountKey = key; };
+const accountScopeId = (account, key = currentAccountKey) => createHmac('sha256', Buffer.from(key, 'hex'))
   .update(JSON.stringify([account?.type, account?.id, account?.accountId, account?.email])).digest('hex');
 
 function extractCodexCreditFields(result) {
@@ -636,7 +635,8 @@ class CodexAccountUsage {
 }
 
 module.exports = {
-  CodexAccountUsage, readCodexAccount, accountScopeId, accountKey, consumeCodexResetCredit, usageAtLimit,
+  CodexAccountUsage, readCodexAccount, accountScopeId, setAccountKey, consumeCodexResetCredit, usageAtLimit,
   resetCreditMessage, accountResult, usageScope, configScope, accountConfigScope, scopePathKey,
   extractCodexCreditFields, parseCreditsSnapshot, hasAvailableCredits,
+  get accountKey() { return currentAccountKey; },
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Terminal as TerminalIcon } from '@phosphor-icons/react';
 import type { Settings } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -10,14 +10,15 @@ const fields = [
 ] as const;
 
 export function TerminalFontSettings({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
-  const [draft, setDraft] = useState({ terminalFontFamily: settings.terminalFontFamily, terminalCjkFontFamily: settings.terminalCjkFontFamily });
-  useEffect(() => { setDraft(previous => ({ ...previous, terminalFontFamily: settings.terminalFontFamily })); }, [settings.terminalFontFamily]);
-  useEffect(() => { setDraft(previous => ({ ...previous, terminalCjkFontFamily: settings.terminalCjkFontFamily })); }, [settings.terminalCjkFontFamily]);
+  // What is being typed, until the field is left: from then on it shows the saved font, also when the save failed.
+  const [draft, setDraft] = useState<{ [key in typeof fields[number]['key']]?: string }>({});
+  const save = (key: typeof fields[number]['key'], typed: string) => { const font = typed.trim(); if (font !== settings[key]) update({ [key]: font }); };
   return <>{fields.map(field => <label className="setting-row terminal-font-row" key={field.key}>
     <span><TerminalIcon size={19} /><span><b>{t(field.label)}</b><small>{t(field.hint)}</small></span></span>
-    <input aria-label={t(field.label)} list={field.key + '-suggestions'} value={draft[field.key]} placeholder={field.placeholder} maxLength={80}
-      onChange={event => setDraft({ ...draft, [field.key]: event.target.value })} onBlur={event => update({ [field.key]: event.target.value.trim() })}
-      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) update({ [field.key]: event.currentTarget.value.trim() }); }} />
+    <input aria-label={t(field.label)} list={field.key + '-suggestions'} value={draft[field.key] ?? settings[field.key]} placeholder={field.placeholder} maxLength={80}
+      onChange={event => setDraft({ ...draft, [field.key]: event.target.value })}
+      onBlur={event => { save(field.key, event.target.value); setDraft({ ...draft, [field.key]: undefined }); }}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) save(field.key, event.currentTarget.value); }} />
     <datalist id={field.key + '-suggestions'}>{field.names.map(name => <option value={name} key={name} />)}</datalist>
   </label>)}</>;
 }

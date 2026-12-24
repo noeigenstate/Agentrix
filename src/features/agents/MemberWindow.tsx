@@ -27,7 +27,7 @@ import {
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
 import { FileCards, Markdown, openLinkInPopup, openReplyLink, replyFiles, useReadingPaths, withoutDelivery } from '../reading/feed-parts';
-import { RoomTalkMessage, useRunTalk, type TalkMessage } from '../room/RoomTalk';
+import { ReportWords, RoomTalkMessage, useRunTalk, wordsOf, type TalkMessage } from '../room/RoomTalk';
 import './member-window.css';
 
 // Under the popup a file card opens (.file-popup-overlay, 60): at the style sheet's 300 the file would open behind this window.
@@ -135,7 +135,8 @@ function WindowHead({ id, name, seat, member, row, info, status: { mark, words }
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
       {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${HEAD_DOT[mark]}`} />}</span>
     <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}</span>
-    <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}><Ticking live={moving}>{words}</Ticking></span>
+    <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}>
+      {mark === 'awaiting' ? <span className="member-window-badge soft-tag">{words(0)}</span> : <Ticking live={moving}>{words}</Ticking>}</span>
     <span className="member-window-actions">
       {onMention && <button type="button" className="icon-button" aria-label={atLabel} title={t('在群聊里 @ 它')} onClick={onMention}><At size={16} /></button>}
       <button type="button" className="icon-button" data-close aria-label={t('关闭 {name} 的窗口', { name })} title={t('关闭（Esc）')} onClick={onClose}><X size={16} /></button>
@@ -251,13 +252,15 @@ function withoutLeadMark(report: string, lead: string) {
   return report.replace(new RegExp(`^\\s*@(?:${names})(?=[\\s:：,，]|$)[\\s:：,，]*`, 'i'), '');
 }
 
-// The report laid out as a reply of the conversation is (a feed of its own, reading.css; a paragraph that calls the owner set apart), without the
-// 【交付】 block that closes it, and the pictures and pages the whole report names, that block's too, as the room's card shows them.
-function ReportWords({ report, agent, projectId, onError }: { report: string; agent: RunView['agent']; projectId: string; onError: (message: string | null) => void }) {
-  const team = useTeam(projectId), pathLinks = useReadingPaths(projectId, onError), files = replyFiles(report);
-  const words = withoutDelivery(withoutLeadMark(report, roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥')));
+// The report laid out as the room lays it out (room/ReportWords.tsx) in a feed of its own (reading.css): its opening, the tags of its checks, the rest, a
+// paragraph that calls the owner set apart, without the 【交付】 block that closes it; and the pictures and pages the whole report names, that block's too.
+function FinalReport({ report, checks, agent, projectId, onError }: {
+  report: string; checks?: { passed: number; failed: number }; agent: RunView['agent']; projectId: string; onError: (message: string | null) => void;
+}) {
+  const team = useTeam(projectId), pathLinks = useReadingPaths(projectId, onError), files = replyFiles(report), { names } = wordsOf(team);
+  const said = withoutLeadMark(report, roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥')), words = withoutDelivery(names?.(said, false) ?? said);
   return <div className="member-window-report-text conversation-feed" data-agent={agent} {...pathLinks} onClick={event => reportClick(event, projectId, onError)}>
-    {words && <Markdown text={words} ownerAsk />}
+    {words && <div className="room-report-body"><ReportWords text={words} names={names} ownerAsk checks={checks} /></div>}
     {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}</div>;
 }
 
@@ -270,7 +273,7 @@ function Report({ view, row, state, time, projectId }: { view: RunView | null; r
   return <section className="member-window-report">
     <h3>{t(bad ? '最终汇报 · 没做完' : '最终汇报')}</h3>
     {reason && <p className="member-window-reason">{reason}</p>}
-    {view?.report && <ReportWords report={view.report} agent={view.agent} projectId={projectId} onError={setTrouble} />}
+    {view?.report && <FinalReport report={view.report} checks={view.result?.checks} agent={view.agent} projectId={projectId} onError={setTrouble} />}
     {trouble && <p className="member-window-error" role="alert">{trouble}</p>}
     {time && <p className="member-window-facts">{t('用时 {time}', { time })}</p>}
   </section>;

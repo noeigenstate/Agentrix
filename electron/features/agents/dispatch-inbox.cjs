@@ -55,8 +55,8 @@ class DispatchInbox {
     const origin = this.capture?.();
     return this.enqueue(() => this.receive(frame, acknowledge, origin));
   }
-  async rotate(key) {
-    return this.enqueue(async () => { await this.scan(); this.sessionKey = key; });
+  async rotate(key, origin) {
+    return this.enqueue(async () => { await this.scan(undefined, false, origin); this.sessionKey = key; });
   }
   async receive(frame, acknowledge, origin = this.capture?.()) {
     if (this.disposed) return { accepted: false };
@@ -147,7 +147,7 @@ class DispatchInbox {
       if (ack?.type === 'dispatch-ack' && ack.seq >= end.seq || (await this.readSaved(id, end.seq))?.mac === end.mac) return admitDispatch(end)?.event;
     } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
   }
-  async restore(id, receiptsOnly = false) {
+  async restore(id, receiptsOnly = false, origin) {
     const key = this.sessionKey, read = name => this.readSaved(id, name);
     const ack = await read('ack');
     if (ack?.type !== 'dispatch-ack') return;
@@ -168,36 +168,36 @@ class DispatchInbox {
       if (!event || !admitted && type !== 'dispatch-declared' && !(type === 'dispatch-start' && event.unconfirmed === true)) continue;
       if (this.disposed) return;
       // An earlier process acknowledged the frame, but its delivery can still be awaiting room verification.
-      if (await this.apply(event, key) === DispatchInbox.RETRY) return DispatchInbox.RETRY;
+      if (await this.apply(event, key, origin) === DispatchInbox.RETRY) return DispatchInbox.RETRY;
       admitted = true;
       ended = type === 'dispatch-end';
     }
     if (admitted) this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted, ended });
   }
-  async scan(runId, receiptsOnly = false) {
+  async scan(runId, receiptsOnly = false, origin) {
     if (!this.directory) return;
     try {
       const stat = await fs.lstat(this.directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('dispatch.outbox_unreadable');
       if (runId !== undefined) {
-        if (uuid(runId)) return await this.scanRun(runId, receiptsOnly);
+        if (uuid(runId)) return await this.scanRun(runId, receiptsOnly, origin);
         return;
       }
       const folders = await fs.readdir(this.directory, { withFileTypes: true }), names = new Set(folders.map(folder => folder.name));
       for (const id of this.settled.keys()) if (!names.has(id)) this.settled.delete(id);
       for (const folder of folders) {
         if (this.disposed) return;
-        if (uuid(folder.name) && folder.isDirectory() && !folder.isSymbolicLink()) await this.scanRun(folder.name);
+        if (uuid(folder.name) && folder.isDirectory() && !folder.isSymbolicLink()) await this.scanRun(folder.name, false, origin);
       }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse(null, 'dispatch.outbox_unreadable'); return; }
   }
-  async scanRun(id, receiptsOnly = false) {
+  async scanRun(id, receiptsOnly = false, origin) {
     if (this.settled.has(id)) return;
     const directory = path.join(this.directory, id);
     try {
       const stat = await fs.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return;
-      if (this.recover && !this.runs.has(id) && await this.restore(id, receiptsOnly) === DispatchInbox.RETRY) return;
+      if (this.recover && !this.runs.has(id) && await this.restore(id, receiptsOnly, origin) === DispatchInbox.RETRY) return;
       // A replayed end may immediately wake its whole batch. Recover its siblings' receipts before applying any event.
       if (receiptsOnly) return this.runs.get(id)?.delivered;
       const sequences = (await fs.readdir(directory)).filter(file => /^[1-9]\d*\.json$/.test(file))
@@ -206,7 +206,7 @@ class DispatchInbox {
         try {
           const frame = await readFrame(path.join(directory, seq + '.json'));
           if (frame.id !== id || frame.seq !== seq) this.refuse(frame, 'dispatch.invalid_event');
-          else await this.receive(frame);
+          else await this.receive(frame, undefined, origin);
         } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id, seq }, 'dispatch.outbox_unreadable'); }
       }
       const run = this.runs.get(id);

@@ -12,8 +12,10 @@ const sameFacts = (a: RoundFacts, b: RoundFacts) => a.files === b.files && a.che
 });
 // Whether there is anything to say of them: a row of tags at all.
 export const provesAny = ({ passed, failed, files }: RoundFacts) => passed + failed + files > 0;
-const isNews = (entry: ConversationEntry) => !entry.queued && !entry.notice;
-// The newest record of the round itself, past what waits for the next one and Agentrix's own lines.
+// The step of a "!" line, which the owner ran: no step of the agent's round, and nothing it says or ends on.
+export const ownerShell = (entry: ConversationEntry) => entry.role === 'tool' && entry.id.startsWith('shell:');
+const isNews = (entry: ConversationEntry) => !entry.queued && !entry.notice && !ownerShell(entry);
+// The newest record of the round itself, past what waits for the next one, the owner's "!" lines and Agentrix's own.
 export const lastSaid = (entries: readonly ConversationEntry[]) => lastWhere(entries, isNews);
 
 // The answer each ended round closed on, with what its steps prove. A round that closed on anything but words has none: those before its last step were

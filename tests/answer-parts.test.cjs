@@ -37,6 +37,20 @@ test('any other quote stays in the words, which are untouched: other words, more
   assert.deepEqual(read('> 界面保持现状\n\n好。\n\n> 别的话\n\n完。'), [['u1', '好。\n\n> 别的话\n\n完。']]);
 });
 
+test('a message of marks alone, or of nothing but a quoted line, is found by the words it has', () => {
+  assert.deepEqual(read('> ？\n\n在做。\n\n> 👍\n\n好。', [ask('a', '？'), ask('b', '👍')]), [['a', '在做。'], ['b', '好。']]);
+  assert.deepEqual(read('> ！\n\n好。', [ask('a', '？')]), [[null, '> ！\n\n好。']]);
+  assert.deepEqual(read('> 界面保持现状\n\n没有动。', [ask('a', '> 界面保持现状')]), [['a', '没有动。']]);
+  assert.deepEqual(read('> 用主色\n\n好。', [ask('a', '> **前端**：\n> 用主色')]), [[null, '> 用主色\n\n好。']], 'a quote that names who said it is not the owner’s words');
+});
+
+test('a message quoted a second time by another of its questions keeps that question in the words: never the whole message drawn twice', () => {
+  const list = [ask('a', '第一，把按钮改成蓝色。第二，加一个搜索框。')];
+  const text = '> 把按钮改成蓝色\n\n改好了。\n\n> 加一个搜索框\n\n加好了。', parts = [['a', '改好了。\n\n> 加一个搜索框\n\n加好了。']];
+  assert.deepEqual(read(text, list), parts);
+  for (let end = 1; end <= text.length; end++) assert.ok(read(text.slice(0, end), list, true).length <= 1, 'nor while it is written');
+});
+
 test('as an answer is written nothing drawn is taken back: a quote that may be a message’s waits, and the parts before it stay', () => {
   const whole = '先说一句。\n\n> 我：界面保持现状...\n\n没有动。\n\n> 别的话\n\n> 当前项目的逻辑流程\n\n分三步。', drawn = [];
   for (let end = 1; end <= whole.length; end++) drawn.push(read(whole.slice(0, end), asks, true));
@@ -68,21 +82,29 @@ test('a reply may quote the messages of its round sent before it; a list that re
 test('a reply that quotes may quote an earlier round’s message too: a reopened record splits the messages that came mid-turn into rounds of their own', () => {
   const reopened = round.map(({ joined, ...entry }) => entry), found = asksByReply(reopened), parts = splitAnswer(answer, found.get('a1'));
   assert.deepEqual(parts.map(part => part.ask?.id), ['u1', 'u3']);
-  assert.deepEqual(found.get('a1').map(one => one.id), ['u2', 'u3', 'u1'], 'its own round first');
+  assert.deepEqual(found.get('a1').map(one => one.id), ['u3', 'u2', 'u1'], 'its own round first');
   assert.deepEqual(asksByReply([...reopened, user('u4', '下一条'), says('a2', '没有引用。')], found).get('a2').map(one => one.id), ['u4'], 'one without a quote keeps to its round');
   const long = Array.from({ length: 40 }, (_, index) => [user(`m${index}`, `第 ${index} 条`), says(`r${index}`, '好')]).flat();
   assert.equal(asksByReply([...long, user('n', '最后'), says('z', '> 别的话\n\n好')]).get('z').length, 13, 'only the newest of them');
 });
 
+test('a round stopped before any answer lends the next one nothing, but a message of it that the next one quotes is found, by what follows the quote too', () => {
+  const cut = [user('u1', '界面保持现状'), step('t1', { failed: true }), user('u2', '给流程图', { joined: true }), user('u3', '下一条')], ids = list => list.map(one => one.id);
+  assert.deepEqual(asksByReply([...cut, says('a1', '好。')]).get('a1').map(({ id, inserted }) => [id, inserted]), [['u3', false]]);
+  const found = asksByReply([...cut, says('p1', '> 界面保持现状\n\n没动。'), says('a1', '好。')]);
+  assert.deepEqual([ids(found.get('p1')), ids(found.get('a1'))], [['u3', 'u2', 'u1'], ['u3', 'u2', 'u1']]);
+  assert.equal(splitAnswer('> 界面保持现状\n\n没动。', found.get('p1'))[0].ask.id, 'u1');
+});
+
 // The feed on its real grouping and rounds: the asks quoted at the head of the turn, and what the answer draws, in order.
 function feed(t) {
-  const Markdown = () => null, ReplyQuote = () => null, ReplyFacts = () => null, none = () => null;
+  const Markdown = () => null, ReplyQuote = () => null, ReplyFacts = () => null, none = () => null, Item = () => null;
   let decorations;
   const view = conversationView({
     './i18n': { t: text => text }, './Markdown': { Markdown }, './ReplyQuote': { quotedAsks: list => list, ReplyQuote }, './ResultCard': { ReplyFacts, RunningStatus: none },
     './useVisibleTail': require('../src/features/reading/useVisibleTail.ts'), './result-round': require('../src/features/reading/result-round.ts'),
     './reply-links.ts': { generatedCopies: () => new Map() }, './useReadingPaths': { useReadingPaths: () => ({ ref: { current: null } }) },
-    './Timeline': { TimelineStep: none, AgentTurnItem: none, AgentMark: none, stepTime: () => '' },
+    './Timeline': { TimelineStep: none, AgentTurnItem: Item, AgentMark: none, stepTime: () => '' },
     './FileCards': { FileCards: none, previewable: () => false }, './user-speaker.ts': { leadName: () => null, memberNames: () => [], userSpeaker: () => ({}) },
   }, { useContext: () => decorations, useMemo: run => run() });
   t.after(() => view.dispose());
@@ -93,7 +115,9 @@ function feed(t) {
     const turn = elements(tree).filter(node => node.props?.turn).map(node => elements(node.type.type(node.props)))
       .find(nodes => nodes.some(node => node.props?.entry?.id === 'a1' && node.props.agent));
     const reply = turn.find(node => node.props?.entry?.id === 'a1' && node.props.agent), names = list => list.map(one => one.id).join();
-    return { head: turn.filter(node => node.type === ReplyQuote).map(node => names(node.props.asks)).join(), drawn: elements(reply.type.type(reply.props)).flatMap(node =>
+    return { head: turn.filter(node => node.type === ReplyQuote).map(node => names(node.props.asks)).join(),
+      notes: turn.filter(node => node.type === Item && elements(node.props.children).some(({ props }) => props?.entry)).map(node => node.props.note),
+      drawn: elements(reply.type.type(reply.props)).flatMap(node =>
       node.type === ReplyQuote ? [names(node.props.asks)] : node.type === Markdown ? [[node.props.text.slice(0,3), node.props.growing, node.props.lead?.type === ReplyFacts ? 'tags' : node.props.lead]]
         : node.type === ReplyFacts ? ['tags'] : []) };
   };
@@ -102,7 +126,7 @@ const PARTS = ['u1', ['没有动', false, null], 'u3', ['分三步', false, null
 
 test('each part stands under its message and leads for itself, the tags come after the last; only a message left out is quoted at the head', t => {
   const draw = feed(t);
-  assert.deepEqual(draw(round), { head: 'u2', drawn: PARTS });
+  assert.deepEqual(draw(round), { head: 'u2', notes: [undefined], drawn: PARTS });
   assert.deepEqual(draw([...round, user('u4', '下一条')]).drawn, PARTS, 'the next message changes nothing in it');
   assert.deepEqual(draw([...round, user('u4', '下一条'), says('a2', '好')], { running: true }).drawn, PARTS);
   assert.deepEqual(draw(round, { running: true }).drawn, ['u1', ['没有动', false, undefined], 'u3', ['分三步', true, undefined]], 'the same parts while it is written');
@@ -110,8 +134,16 @@ test('each part stands under its message and leads for itself, the tags come aft
 
 test('one message answered without a quote is drawn as before, its tags with its conclusion; a split’s and a role’s quotes stay plain', t => {
   const draw = feed(t), plain = [user('u1', '界面保持现状'), step('t1'), says('a1', '没有动。第二句。')];
-  assert.deepEqual(draw(plain), { head: 'u1', drawn: [['没有动', false, 'tags']] });
-  assert.deepEqual(draw([plain[0], step('t1'), says('a1', '> 界面保持现状\n\n没有动。')]), { head: '', drawn: ['u1', ['没有动', false, 'tags']] });
+  assert.deepEqual(draw(plain), { head: 'u1', notes: [undefined], drawn: [['没有动', false, 'tags']] });
+  assert.deepEqual(draw([plain[0], step('t1'), says('a1', '> 界面保持现状\n\n没有动。')]), { head: '', notes: [undefined], drawn: ['u1', ['没有动', false, 'tags']] });
   assert.deepEqual(draw(round, { main: false }).drawn, [['> 界', false, undefined]]);
   assert.deepEqual(draw(round, { role: '前端' }).drawn, [['> 界', false, undefined]]);
+});
+
+test('an answer given on the way under its own quote stays in sight; what the last answer quotes too folds, and the head names neither', t => {
+  const draw = feed(t), both = [user('u1', '界面保持现状'), user('u2', '给我一张流程图')], first = says('p1', '> 界面保持现状\n\n没有动。');
+  const entries = [...both, first, step('t1'), says('a1', '> 给我一张流程图\n\n画好了。')];
+  assert.deepEqual([draw(entries).head, draw(entries).notes], ['', [undefined, undefined]]);
+  const again = [...both, first, step('t1'), says('a1', '> 界面保持现状\n\n没有动。\n\n> 给我一张流程图\n\n画好了。')];
+  assert.deepEqual([draw(again).head, draw(again).notes], ['', ['folded', undefined]]);
 });

@@ -1,12 +1,13 @@
 /* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most, a 64px head, a 248px task column only when there
    are several tasks. Colours are theme tokens only; states read by shape as well as colour (a square when stopped, a ring for the end point). */
 .member-window-overlay { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 24px;
-  background: color-mix(in srgb, var(--bg-app) 64%, transparent); -webkit-app-region: no-drag; }
+  background: var(--scrim); animation: settings-fade-in var(--motion-dialog) var(--ease-out); -webkit-app-region: no-drag; }
 /* Its height follows what it shows, from 320px to 600px and never past the dim's 24px edge: the head, then a row of 254px at least (64 + 254 and
    the border make 320), which gives way in a window too short for it; past 600px the log scrolls. */
-.member-window { --member-shadow: 0 16px 40px rgb(0 0 0 / .22); position: relative; isolation: isolate; display: grid; grid-template-columns: 248px minmax(0, 1fr);
+.member-window { position: relative; isolation: isolate; display: grid; grid-template-columns: 248px minmax(0, 1fr);
   grid-template-rows: 64px minmax(min(254px, 100vh - 114px), 1fr); width: min(880px, 100%); max-height: min(600px, 100%); min-width: 0; min-height: 0;
-  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card); box-shadow: var(--member-shadow); color: var(--text-1); font-size: 13px; line-height: 20px; }
+  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 20px;
+  animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .member-window.is-single { grid-template-columns: minmax(0, 1fr); }
 /* The dim around the window is see-through, and from 150% scale words on a see-through layer keep their sub-pixel edges only where Chromium knows a plain
    opaque box under all of them. A round box or a round clip is none. So the window clips nothing: a square sheet of its own colour lies under the words, 5px in
@@ -34,6 +35,8 @@
 .member-window-who b { font-size: 14px; font-weight: 600; }
 .member-window-who small, .member-window-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; }
 .member-window-status { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* Waiting for the owner is the amber soft tag (.soft-tag, styles.css), as on the member's card. */
+.member-window-badge { --tone: var(--warning); }
 .member-window-actions { flex: none; display: flex; gap: 4px; }
 
 /* State dots: running, waiting for the owner, starting (hollow), done, failed (square), a plain step (hollow grey). */
@@ -49,8 +52,9 @@
 .member-window-tasks h3 { margin: 0 8px 4px; color: var(--text-3); font-size: 12px; font-weight: 600; }
 .member-window-tasks ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .member-window-task { position: relative; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; grid-template-rows: 20px 20px; column-gap: 8px; align-items: center;
-  width: 100%; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); text-align: left; transition: background-color 120ms ease; }
+  width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; transition: background-color var(--hover-ms) ease; }
 .member-window-task:hover { background: var(--bg-hover); }
+.member-window-task:active:not([aria-selected="true"]) { background: var(--bg-selected); transition-duration: var(--press-ms); }
 .member-window-task[aria-selected="true"] { background: var(--bg-selected); }
 .member-window-task[aria-selected="true"]::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 4px; border-radius: 2px; background: var(--select-bar); }
 .member-window-task-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
@@ -125,8 +129,9 @@
 /* A row's words start and its time ends on the column's edges, under the title and its tag; its hover fill reaches 8px past them. */
 .member-window-steps { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
 .member-window-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px auto; align-items: center; column-gap: 8px; width: 100%; min-height: 32px;
-  padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); text-align: left; transition: background-color 120ms ease; }
+  padding: 4px 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; transition: background-color var(--hover-ms) ease; }
 button.member-window-step:hover { background: var(--bg-hover); }
+button.member-window-step:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
 /* Said words carry no mark: their text starts at the row's edge instead of after an empty icon column. */
 .member-window-step.is-say { grid-template-columns: minmax(0, 1fr) 16px auto; color: var(--text-2); }
 .member-window-step.is-say .member-window-mark { display: none; }
@@ -137,17 +142,18 @@ button.member-window-step:hover { background: var(--bg-hover); }
 .member-window-mark.is-ok { color: var(--success); }
 .member-window-mark.is-bad { color: var(--danger); }
 .member-window-mark.is-ask { color: var(--warning); }
-.member-window-caret { color: var(--text-3); transition: transform 120ms ease; }
+.member-window-caret { color: var(--text-3); transition: transform var(--motion-fast) var(--ease-out); }
 .member-window-step[aria-expanded="true"] .member-window-caret { transform: rotate(90deg); }
 /* The roles' talk of the run: chat messages among the steps (RoomTalk.tsx draws them). */
 .member-window-talk { margin: 4px 0; }
-.member-window-detail { margin: 0 0 4px 32px; padding: 8px 12px; border-radius: 8px; background: var(--bg-input); color: var(--text-2); font-size: 12px; line-height: 20px; }
+.member-window-detail { margin: 0 0 4px 32px; padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-2); font-size: 12px; line-height: 20px; }
 .member-window-detail code { display: block; font-family: var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
 .member-window-detail p { margin: 0; }
 .member-window-quiet { margin: 0; padding: 16px 0; color: var(--text-2); }
 .member-window-quiet b { display: block; margin-bottom: 4px; color: var(--text-1); font-weight: 600; }
 .member-window-error { margin: 8px 0 0; color: var(--danger); font-size: 12px; }
-.member-window-jump { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-menu); }
+/* Centred by translate: a press sets transform (styles.css). */
+.member-window-jump { position: absolute; bottom: 16px; left: 50%; translate: -50%; background: var(--bg-menu); }
 
 /* An idle member: one sentence and its model. */
 .member-window-idle { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px;

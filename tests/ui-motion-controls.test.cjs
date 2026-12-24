@@ -9,7 +9,7 @@ const MOVED = ['src/shared/styles/styles.css', 'src/shared/Select.css', 'src/fea
 
 test('the six motion tokens are defined once on :root', () => {
   assert.partialDeepStrictEqual(readCss('src/shared/styles/themes.css').rule(':root'), {
-    '--motion-press': '90ms', '--motion-fast': '150ms', '--motion-enter': '200ms', '--motion-dialog': '220ms',
+    '--press-ms': '90ms', '--motion-press': 'var(--press-ms)', '--motion-fast': '150ms', '--motion-enter': '200ms', '--motion-dialog': '220ms',
     '--ease-out': 'cubic-bezier(.2, .8, .2, 1)', '--ease-out-expo': 'cubic-bezier(.22, 1, .36, 1)',
   });
 });
@@ -22,7 +22,7 @@ test('motion on the tokens moves only transform and opacity, in keyframes and in
     for (const { value } of moves) for (const part of value.split(/,(?![^(]*\))/)) assert.match(part.trim(), /^(transform|opacity) /, `${file}: ${value}`);
   }
   const styles = readCss('src/shared/styles/styles.css');
-  assert.deepEqual(styles.rule(':is(.button, .icon-button):active:not(:disabled, .window-actions .icon-button)'), { transform: 'scale(.97)' });
+  assert.deepEqual(styles.rule(':is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button)'), { transform: 'scale(.97)' });
   assert.equal(styles.rule('button.button:disabled').opacity, '1');
 });
 

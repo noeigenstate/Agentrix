@@ -13,25 +13,33 @@ const LEAD_RUN_FORMAT = 'agentrix.lead-runs';
 const LEAD_RUN_LIMIT = 4 * 1024 * 1024;
 const RUNS_CACHE_LIMIT = 64;
 const SHARING_ERRORS = ['EPERM', 'EBUSY', 'EACCES'];
+const TRANSIENT_READ_ERRORS = ['EMFILE', 'ENFILE', 'EIO'];
+const changedReadError = () => Object.assign(new Error('Lead runs changed during read'), { changedWhileRead: true });
+const retryableReadError = error => error?.changedWhileRead === true || TRANSIENT_READ_ERRORS.includes(error?.code);
+const shouldRetryLeadFile = error => retryableReadError(error) || process.platform === 'win32' && SHARING_ERRORS.includes(error?.code);
 const runsCache = new Map();
 const physicalDirectoryAsync = value => fsp.realpath(value).catch(() => value);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
 const paneId = value => typeof value === 'string' && /^[a-z\d_-]{1,100}$/i.test(value);
 const leadRunFile = (bootstrap, id) => paneId(id) ? path.join(path.dirname(bootstrap), `lead-runs-${id}.json`) : null;
 
-function hasArtifactStamp(run, suffix = '') {
+function checkArtifactStamp(run, suffix = '') {
   const { folder, token } = run.artifacts ?? {};
-  if (!runId(token) || typeof folder !== 'string' || !path.isAbsolute(folder) || !/^agentrix-role-[a-z\d]+$/i.test(path.basename(folder))) return false;
+  if (!runId(token) || typeof folder !== 'string' || !path.isAbsolute(folder) || !/^agentrix-role-[a-z\d]+$/i.test(path.basename(folder))) return 'missing';
   try {
-    return isOwnedDirectory(fs.lstatSync(folder), process.getuid?.(), process.getuid ? 0o022 : 0)
+    const ok = isOwnedDirectory(fs.lstatSync(folder), process.getuid?.(), process.getuid ? 0o022 : 0)
       && readPrivateText(path.join(folder, '.agentrix-role' + suffix), 36) === token;
-  } catch { return false; }
+    return ok ? 'present' : 'missing';
+  } catch (error) {
+    return ['ENOENT', 'ENOTDIR'].includes(error?.code) ? 'missing' : 'unknown';
+  }
 }
 
+const hasArtifactStamp = (run, suffix = '') => checkArtifactStamp(run, suffix) === 'present';
 const answerRead = run => run.answerRead === true || hasArtifactStamp(run, '-read');
 function expired(run, now) {
   return run.end && now - (run.endedAt ?? run.observedEndAt) > LEAD_RUN_RETENTION
-    && (run.lost || answerRead(run) || !hasArtifactStamp(run));
+    && (run.lost || answerRead(run) || checkArtifactStamp(run) === 'missing');
 }
 
 const validPrivateStat = (stat, limit) => stat.isFile() && stat.size <= limit
@@ -258,7 +266,7 @@ function verifyLeadRuns(text, projectId, sign) {
   return body.runs.filter(run => runId(run?.id) && timestamp(run.updatedAt) !== undefined);
 }
 
-function readLeadRuns(file, projectId, sign) {
+function readLeadRunsOnce(file, projectId, sign) {
   try {
     const stat = fs.lstatSync(file);
     if (!validPrivateStat(stat, LEAD_RUN_LIMIT)) { runsCache.delete(file); return []; }
@@ -267,10 +275,10 @@ function readLeadRuns(file, projectId, sign) {
     const fd = fs.openSync(file, 'r');
     let text;
     try {
-      if (!sameFile(stat, fs.fstatSync(fd))) return [];
+      if (!sameFile(stat, fs.fstatSync(fd))) throw changedReadError();
       const buffer = Buffer.alloc(stat.size + 1);
       const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
-      if (bytes !== stat.size) return [];
+      if (bytes !== stat.size) throw changedReadError();
       text = buffer.toString('utf8', 0, bytes);
     } finally { fs.closeSync(fd); }
     const runs = verifyLeadRuns(text, projectId, sign);
@@ -278,9 +286,18 @@ function readLeadRuns(file, projectId, sign) {
     rememberLeadRuns(file, stat, projectId, sign.keyId, runs);
     return runs;
   } catch (error) {
-    if (SHARING_ERRORS.includes(error.code)) throw error;
+    if (SHARING_ERRORS.includes(error?.code) || retryableReadError(error)) throw error;
     runsCache.delete(file);
     return [];
+  }
+}
+
+function readLeadRuns(file, projectId, sign) {
+  for (let attempt = 0; ; attempt++) {
+    try { return readLeadRunsOnce(file, projectId, sign); }
+    catch (error) {
+      if (attempt === 4 || !error?.changedWhileRead) throw error;
+    }
   }
 }
 
@@ -293,10 +310,10 @@ async function readLeadRunsAsync(file, projectId, sign) {
     const handle = await fsp.open(file, 'r');
     let text;
     try {
-      if (!sameFile(stat, await handle.stat())) return [];
+      if (!sameFile(stat, await handle.stat())) throw changedReadError();
       const buffer = Buffer.alloc(stat.size + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== stat.size) return [];
+      if (bytesRead !== stat.size) throw changedReadError();
       text = buffer.toString('utf8', 0, bytesRead);
     } finally { await handle.close(); }
     const runs = verifyLeadRuns(text, projectId, sign);
@@ -304,7 +321,7 @@ async function readLeadRunsAsync(file, projectId, sign) {
     rememberLeadRuns(file, stat, projectId, sign.keyId, runs);
     return runs;
   } catch (error) {
-    if (SHARING_ERRORS.includes(error.code)) throw error;
+    if (SHARING_ERRORS.includes(error?.code) || retryableReadError(error)) throw error;
     runsCache.delete(file);
     return [];
   }
@@ -363,13 +380,13 @@ async function retryLeadFile(action) {
   for (let attempt = 0; ; attempt++) {
     try { return await action(); }
     catch (error) {
-      if (attempt === 4 || process.platform !== 'win32' || !SHARING_ERRORS.includes(error.code)) throw error;
+      if (attempt === 4 || !shouldRetryLeadFile(error)) throw error;
       await delay(10 * 2 ** attempt);
     }
   }
 }
 
-async function writeLeadRuns(file, value, stillCurrent) {
+async function writeLeadRuns(file, value, stillCurrent, durable = false) {
   const text = JSON.stringify(value), temporary = `${file}.${randomUUID()}.tmp`;
   if (Buffer.byteLength(text) > LEAD_RUN_LIMIT) return;
   try {
@@ -379,8 +396,10 @@ async function writeLeadRuns(file, value, stillCurrent) {
       const written = fs.lstatSync(temporary);
       fs.renameSync(temporary, file);
       runsCache.delete(file);
-      const current = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (!stillCurrent() && current && sameFile(written, current)) { fs.rmSync(file, { force: true }); runsCache.delete(file); }
+      if (!durable) {
+        const current = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!stillCurrent() && current && sameFile(written, current)) { fs.rmSync(file, { force: true }); runsCache.delete(file); }
+      }
     });
   } finally { try { fs.unlinkSync(temporary); } catch {} }
 }
@@ -416,7 +435,7 @@ function joinLiveTurn(run, prior, bootstrap) {
 }
 
 // Edits a lead's run list on disk, one edit at a time, each under the list's lock. An edit that returns false writes nothing.
-function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign }, now) {
+function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign, durable = false }, now) {
   const stillCurrent = () => {
     const current = manifestSession(bootstrap);
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
@@ -431,7 +450,7 @@ function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign
       if (edit(known) === false) return;
       const retained = [...known.values()].filter(run => !expired(run, now()));
       const body = { format: LEAD_RUN_FORMAT, version: 1, projectId, runs: retained };
-      await writeLeadRuns(file, { ...body, mac: sign(body).toString('hex') }, stillCurrent);
+      await writeLeadRuns(file, { ...body, mac: sign(body).toString('hex') }, stillCurrent, durable);
     })).catch(() => {});
     return queued;
   };
@@ -464,7 +483,7 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   async function load() {
     if (!stillCurrent()) return;
     let saved;
-    try { saved = await readAsync(); } catch { return; }
+    try { saved = await retryLeadFile(readAsync); } catch { return; }
     for (const entry of saved) {
       if (!belongs(entry) || expired(entry, now())) continue;
       if (!runs.has(entry.id) && !await validate(entry)) continue;
@@ -497,14 +516,14 @@ function sealLeadBatch(bootstrap, id, now = Date.now) {
 function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
   if (!session) return;
   const channel = readRoleConversation(bootstrap, session.projectDirectory, session);
-  return channel ? { ...session, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key) } : session;
+  return channel ? { ...session, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key), durable: true } : session;
 }
 
 async function manifestSessionAsync(bootstrap, session) {
   const resolved = session ?? await leadRunSessionAsync(bootstrap);
   if (!resolved) return;
   const channel = await readRoleConversationAsync(bootstrap, resolved.projectDirectory, resolved);
-  return channel ? { ...resolved, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key) } : resolved;
+  return channel ? { ...resolved, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key), durable: true } : resolved;
 }
 
 const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);

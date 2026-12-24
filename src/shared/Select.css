@@ -1,6 +1,7 @@
-/* The shared dropdown. Trigger: the control fill (white in light) with a border, 32px, radius 8, the same as a secondary button. Menu: as wide as the trigger, the popup colour wherever it opens,
-   with the one soft shadow in the app. */
-.select-trigger { display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: 14px var(--font-ui); text-align: left; color: var(--text-1); background: var(--bg-control); cursor: pointer; }
+/* The shared dropdown. Trigger: the control fill (white in light) with a border, 32px, the control corner, the same as a secondary button. Menu: as wide as the trigger,
+   the popup colour wherever it opens, with a menu's shadow (the ring in styles.css). */
+.select-trigger { display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); font: 14px var(--font-ui); text-align: left; color: var(--text-1); background: var(--bg-control); cursor: pointer; }
 .select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"] { border-color: var(--border-hover); }
 .select-trigger:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* Disabled shows muted text instead of fading (opacity pulled the text under 4.5:1), the way a disabled .button does. Exception to the project's disabled token (--text-disabled,
@@ -9,12 +10,7 @@
 .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger > svg { flex: none; color: var(--text-3); pointer-events: none; }
 .select-menu { position: fixed; z-index: 500; box-sizing: border-box; margin: 0; padding: 4px; overflow-y: auto; list-style: none;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-menu); anchor-name: --select-menu; }
-/* The shadow is a ring of its own over the menu's edge. Drawn by the menu it is one picture with the colour, which Chromium then does not take for a
-   solid ground, and over a list that scrolls the options lose their sub-pixel edges. Fixed, so the menu's own clip does not cut it; over the options,
-   so it never parts them from the colour. */
-.select-menu::after { content: ''; position: fixed; z-index: 1; inset: anchor(--select-menu top) anchor(--select-menu right) anchor(--select-menu bottom) anchor(--select-menu left);
-  border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); pointer-events: none; }
+  border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--bg-menu); }
 /* The menu comes out of the trigger once placed (data-side: the side it opened on): a short fade and a 4px slide from the trigger. The caret turns while open. */
 .select-trigger > svg:last-child { transition: transform var(--motion-fast) var(--ease-out); }
 .select-trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
@@ -22,10 +18,8 @@
 .select-menu[data-side="down"] { --select-from: -4px; }
 .select-menu[data-side="up"] { --select-from: 4px; }
 @keyframes select-menu-in { from { opacity: 0; transform: translate3d(0, var(--select-from), 0); } }
-/* While it slides, the menu holds the fixed ring inside its clip, where it cannot show: the shadow fades in when the slide has ended. */
-.select-menu[data-side]::after { animation: select-shadow-in var(--motion-fast) var(--ease-out) var(--motion-fast) backwards; }
-@keyframes select-shadow-in { from { opacity: 0; } }
-.select-menu li { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--font-ui); color: var(--text-1); cursor: pointer; }
+.select-menu li { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: var(--radius-control); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font: var(--fs-ui) var(--font-ui); color: var(--text-1); cursor: pointer; }
 .select-menu li[data-active="true"] { background: var(--bg-hover); }
 .select-menu li[aria-selected="true"] { font-weight: 600; color: var(--text-1); background: var(--bg-selected); }
 /* The selected row also carries a check in a fixed 16px column at the end of every row, so it reads in grayscale and the labels stay aligned. */

@@ -71,7 +71,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   const owner = useRef(conversation);
   // The ids already seen, and the list they were read from (seeEntries).
   const current = useRef(state), seen = useRef(new Set<string>()), shown = useRef<readonly { id: string }[]>([]);
-  const motion = useRef({ frame: 0, smooth: false, userUntil: 0, dragging: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
+  const motion = useRef({ frame: 0, smooth: false, userUntil: 0, dragging: false, moved: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
   const update = useCallback((next: FollowState) => {
     if (next.stuck === current.current.stuck && next.unseen === current.current.unseen) return;
     current.current = next; setState(next);
@@ -86,8 +86,8 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     // Keep smooth jumps protected for their whole animation, including intermediate scroll events.
     scroll.smooth = behavior === 'smooth';
     scrollToLatest(node, behavior);
-    // Where the jump ends, known from the reading before it: the layout is not read back after the write.
-    scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight };
+    // Where the jump ends, known from the reading before it: the layout is not read back after the write. The browser may stop a fraction short of it.
+    scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight - 1 };
   }, [container]);
   const toBottom = useCallback((behavior: ScrollBehavior = 'instant') => { update({ stuck: true, unseen: 0 }); pin(behavior); }, [pin, update]);
   // The reader folds or unfolds something: the view stays on it, where following the end would take what was just opened away. Read in the frame that
@@ -138,8 +138,11 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       }
     };
     const onScroll = () => {
-      const next = metrics(node), previous = scroll.previous || next;
       const user = scroll.dragging || scroll.touchY !== null || performance.now() < scroll.userUntil;
+      // The jump of our own pin, whose end is known: reading it here laid the page out once more in every frame of a reply being written.
+      if (!user && scroll.frame && !scroll.smooth && current.current.stuck) return;
+      scroll.moved = true;
+      const next = metrics(node), previous = scroll.previous || next;
       const stuck = shouldStickToBottom(current.current.stuck, next, previous, !!scroll.frame || scroll.smooth, user);
       if (stuck !== current.current.stuck) update({ stuck, unseen: stuck ? 0 : current.current.unseen });
       if (scroll.smooth && bottomDistance(next) <= 1) scroll.smooth = false;
@@ -158,7 +161,12 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     };
     const endTouch = () => { userInput(false); scroll.touchY = null; };
     const onJump = () => userInput(true);
-    const onScrollEnd = () => { scroll.smooth = false; if (current.current.stuck) pin(); };
+    // Our own pin ends in this event too, in every frame of a reply being written: it is at the end already, and reading that lays the page out.
+    const onScrollEnd = () => {
+      const { moved } = scroll;
+      scroll.smooth = false; scroll.moved = false;
+      if (moved && current.current.stuck) pin();
+    };
     node.addEventListener('scroll', onScroll, { passive: true });
     node.addEventListener('scrollend', onScrollEnd);
     node.addEventListener('wheel', onWheel, { passive: true });
