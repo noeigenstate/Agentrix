@@ -4123,5 +4123,13 @@
   "答复只留要紧的": "Answers keep to the point",
   "一轮结束后，过程话收成一行，检查清单点标签才展开，宽窗口里的正文也不再拉得很长。": "When a round ends, its working notes fold into one line, the checks open from their tag, and lines no longer run across a wide window.",
   "跳转后停得住": "Jumps stay put",
-  "点“需要你决定”或引用跳到那条消息后会停在那里，不再被拉回底部。": "Going to a message from “Needs your decision” or a quote now stays there instead of returning to the end."
+  "点“需要你决定”或引用跳到那条消息后会停在那里，不再被拉回底部。": "Going to a message from “Needs your decision” or a quote now stays there instead of returning to the end.",
+  "逐条引用回答": "Answers by question",
+  "连着发几条消息时，每段回答上面都引用你的原话，点一下就能跳回那条消息。": "When you send several messages in a row, each part of the answer quotes your own words above it, and a click goes back to that message.",
+  "回答更像人话": "Answers in plain words",
+  "用平常说话的句子来答，不再是一排加粗小标题，也不附带没问的内容。": "Replies read like someone talking to you: no rows of bold labels and nothing you did not ask for.",
+  "检查结果不误报": "Honest check results",
+  "只有真正跑过的检查才显示通过，搜索里出现测试命令不再算数。": "Only checks that really ran are shown as passed; a search that mentions a test command no longer counts.",
+  "中途补充不遗漏": "Nothing added is lost",
+  "它干活时你追加的消息算进同一轮，最后会一起回答，漏答的会留在回答顶部。": "Messages you add while it works belong to the same round and are answered together; one it leaves out stays at the top of the answer."
 }
