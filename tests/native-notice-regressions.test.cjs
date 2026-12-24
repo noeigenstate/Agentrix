@@ -14,6 +14,19 @@ const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
 const SOON = 4000;
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+function withinReal(promise, label, ms = 3000) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = realSetTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => realClearTimeout(timer));
+}
 
 function makeTempDir(t, prefix = 'agx-notice-reg-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,7 +35,7 @@ function makeTempDir(t, prefix = 'agx-notice-reg-') {
 }
 
 function makeClaudeHarness(t, opts = {}) {
-  const cwd = makeTempDir(t, 'agx-claude-reg-');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-reg-'));
   const events = [];
   const fake = opts.fake || fakeSdk(opts.sdkOpts);
   const spec = {
@@ -30,6 +43,7 @@ function makeClaudeHarness(t, opts = {}) {
     runtimeSessionId: 'rt-1', providerSessionId: null,
     model: opts.model || 'model-a', effort: 'high', fast: false,
     env: { PATH: '', HOME: cwd, CLAUDE_CONFIG_DIR: path.join(cwd, 'claude') },
+    ...(opts.spec || {}),
   };
   const session = createClaudeSession(spec, e => { events.push(e); opts.onEvent?.(e); }, {
     loadSdk: async () => fake.sdk,
@@ -38,7 +52,13 @@ function makeClaudeHarness(t, opts = {}) {
     usage: { record: () => ({ snapshot: {}, deltaUsdMicros: 0 }) },
     ...(opts.deps || {}),
   });
-  t.after(() => session.close());
+  t.after(async () => {
+    t.mock.timers.reset();
+    opts.onCleanup?.();
+    fake.end?.();
+    try { await withinReal(session.close(), 'session.close()'); }
+    finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+  });
   return { cwd, events, fake, spec, session };
 }
 
@@ -84,7 +104,7 @@ function makeRouterHarness(t, opts = {}) {
       let state = 'stopped';
       const stream = createEventStream(spec, emit, () => Date.now());
       const rt = {
-        spec, stream, sends: [], closes: 0,
+        spec, stream, sends: [], closes: 0, emitRaw: emit,
         setState(next) { state = next; stream.publish('session.state', { state: next, reason: null }); },
         async start() {
           if (opts.onStart) return opts.onStart(rt, spec, stream);
@@ -109,7 +129,7 @@ function makeRouterHarness(t, opts = {}) {
         ...(opts.inPlaceRouting && { applyRouting: target => opts.onApplyRouting(rt, target) }),
         status: () => ({ state, requests: [] }),
         snapshot: () => ({ ...stream.snapshot(), state }),
-        async close() { rt.closes++; state = 'stopped'; },
+        async close() { if (opts.onClose) await opts.onClose(rt, stream); rt.closes++; state = 'stopped'; },
       };
       created.push(rt);
       return rt;
@@ -121,7 +141,9 @@ function makeRouterHarness(t, opts = {}) {
       projectId: 'p1', terminalId: id, cwd: '/fake', agent, owner: 'gui',
       kind: opts.kind || 'local', model: 'model-a', effort: 'high', fast: false, providerSessionId: 'prov-1',
     }),
-    emit: () => {},
+    emit: opts.emit || (() => {}),
+    observeNativeMemory: opts.observeNativeMemory,
+    rememberNativeInput: opts.rememberNativeInput,
     chooseSwitchTarget: opts.chooseSwitchTarget,
     savePendingLeadSwitch: opts.savePendingLeadSwitch,
     settleLeadSwitch: (id, st) => flushes.push({ id, phase: st?.phase, outcome: st?.outcome }),
@@ -676,7 +698,8 @@ test('SSH notice that fails to save on disk keeps its arrival order ahead of lat
   const idA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const idB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: idA, reason: 'exit', exitCode: 0 });
-  assert.equal(h.reports.length, 1);
+  // Reading the folder fails as well where a file in its place is told apart from no folder (not on Windows).
+  assert.ok(h.reports.length, 'the save that failed is reported');
 
   fs.rmSync(roleDir);
   fs.mkdirSync(roleDir, { recursive: true });
@@ -749,6 +772,7 @@ test('a late rejection from an earlier Claude interrupt does not mark the next t
   const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
   const claude = makeClaudeHarness(t, {
     fake,
+    onCleanup: () => int1Gate.resolve(),
     onEvent: e => {
       if (e.type === 'routing.updated' && e.payload.observed?.model) ready.resolve();
       if (e.type === 'input.receipt' && e.payload.status === 'delivered') waitDelivered(e.payload.clientMessageId).resolve();
@@ -758,12 +782,12 @@ test('a late rejection from an earlier Claude interrupt does not mark the next t
   session = claude.session;
   await session.start();
   await session.send({ clientMessageId: 'm1', text: 'turn 1' });
-  await ready.promise;
+  await withinReal(ready.promise, 'turn 1 ready');
   fake.emit({ type: 'assistant', uuid: 'a1', user_message_uuid: 'm1', message: { id: 'a1', content: [{ type: 'text', text: 'busy 1' }] } });
   await flushTicks();
 
   const stop1 = session.interrupt({ keepQueue: false }).catch(error => error);
-  await int1Entered.promise;
+  await withinReal(int1Entered.promise, 'interrupt 1');
   fake.emit({
     type: 'result', uuid: 'res-1', user_message_uuid: 'm1', user_message_uuids: ['m1'],
     is_error: true, subtype: 'error_during_execution', queued_turn_count: 0, total_cost_usd: 0, modelUsage: {},
@@ -772,16 +796,16 @@ test('a late rejection from an earlier Claude interrupt does not mark the next t
   assert.equal(session.snapshot().state, 'idle');
 
   await session.send({ clientMessageId: 'm2', text: 'turn 2' });
-  await waitDelivered('m2').promise;
+  await withinReal(waitDelivered('m2').promise, 'm2 delivered');
   fake.emit({ type: 'assistant', uuid: 'a2', user_message_uuid: 'm2', message: { id: 'a2', content: [{ type: 'text', text: 'busy 2' }] } });
   const role2 = randomUUID();
   await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: role2, reason: 'exit', exitCode: 0 });
-  await waitDelivered(role2).promise;
+  await withinReal(waitDelivered(role2).promise, 'role2 delivered');
 
   const stop2 = session.interrupt({ keepQueue: false });
-  await int2Entered.promise;
+  await withinReal(int2Entered.promise, 'interrupt 2');
   int1Gate.reject(new Error('late interrupt failure'));
-  assert.match((await stop1)?.message || '', /late interrupt failure/);
+  assert.match((await withinReal(stop1, 'stop1'))?.message || '', /late interrupt failure/);
 
   const closing = session.close();
   await flushTicks();
@@ -792,7 +816,7 @@ test('a late rejection from an earlier Claude interrupt does not mark the next t
     type: 'result', uuid: 'res-2', user_message_uuid: 'm2', user_message_uuids: ['m2'],
     is_error: true, subtype: 'error_during_execution', queued_turn_count: 1, total_cost_usd: 0, modelUsage: {},
   });
-  await Promise.all([stop2, closing]);
+  await withinReal(Promise.all([stop2, closing]), 'stop2 and close');
   const receipts = claude.events.filter(e => e.type === 'input.receipt' && e.payload.clientMessageId === role2).map(e => e.payload.status);
   assert.deepEqual(receipts, ['queued', 'delivered', 'rejected']);
   assert.equal(h.notices.has(`finished:${role2}`), false, 'unread role notice is retained instead of marked consumed');
@@ -827,21 +851,21 @@ test('a late Claude result during close() with an active background task settles
   session = claude.session;
   await session.start();
   await session.send({ clientMessageId: 'm1', text: 'working' });
-  await ready.promise;
+  await withinReal(ready.promise, 'm1 ready');
   fake.emit({ type: 'assistant', uuid: 'a1', user_message_uuid: 'm1', message: { id: 'a1', content: [{ type: 'text', text: 'busy' }] } });
   fake.emit({ type: 'system', subtype: 'task_started', task_id: 'bg-1', run_id: 1, is_backgrounded: true });
   await flushTicks();
   const roleId = randomUUID();
   await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
-  await waitDelivered(roleId).promise;
+  await withinReal(waitDelivered(roleId).promise, 'roleId delivered');
   assert.equal(session.activity().count, 1);
 
   const stopP = session.interrupt({ keepQueue: false });
-  await interrupted.promise;
+  await withinReal(interrupted.promise, 'interrupt');
   const closeP = session.close();
   await flushTicks();
   t.mock.timers.tick(750);
-  await stopTaskCalled.promise;
+  await withinReal(stopTaskCalled.promise, 'stopTask');
   await flushTicks();
   assert.deepEqual(stoppedTasks, ['bg-1']);
 
@@ -858,9 +882,191 @@ test('a late Claude result during close() with an active background task settles
   fake.emit({ type: 'system', subtype: 'task_notification', task_id: 'bg-1', run_id: 2, status: 'stopped' });
   await flushTicks();
   t.mock.timers.tick(25);
-  await Promise.all([stopP, closeP]);
+  await withinReal(Promise.all([stopP, closeP]), 'stopP and closeP');
   assert.equal(fake.closes.length, 1);
   const receipts = claude.events.filter(e => e.type === 'input.receipt' && e.payload.clientMessageId === roleId).map(e => e.payload.status);
   assert.deepEqual(receipts, ['queued', 'delivered', 'rejected']);
   assert.equal(h.notices.has(`finished:${roleId}`), false, 'unread role notice is preserved during close');
+});
+
+for (const status of ['interrupted', 'failed']) {
+  for (const delivered of [false, true]) {
+    test(`host keeps a started role notice retryable when turn.completed (${status}, delivered=${delivered}) precedes rejected`, async () => {
+      const h = makeHostFixture({ onSend: async msg => ({ clientMessageId: msg.clientMessageId, status: 'queued' }) });
+      const roleId = randomUUID();
+      await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+      h.host.roleInputEvent(h.pane, { type: 'turn.started', transport: 'claude-sdk', turnId: 't-1', payload: { origin: 'automatic', clientMessageId: roleId } });
+      h.host.roleInputEvent(h.pane, { type: 'input.receipt', payload: { clientMessageId: roleId, status: 'queued' } });
+      if (delivered) h.host.roleInputEvent(h.pane, { type: 'input.receipt', payload: { clientMessageId: roleId, status: 'delivered' } });
+      h.host.roleInputEvent(h.pane, { type: 'turn.completed', turnId: 't-1', payload: { status } });
+      assert.equal(h.notices.has(`finished:${roleId}`), false, 'non-completed turn end must not mark notice consumed before receipt');
+      h.host.roleInputEvent(h.pane, { type: 'input.receipt', payload: { clientMessageId: roleId, status: 'rejected' } });
+      h.host.roleInputEvent(h.pane, { type: 'session.state', payload: { state: 'idle', reason: null } });
+      await h.host.flushRoleEnds('t1');
+      assert.equal(h.sent.length, 2, 'notice resent once after late rejected receipt');
+      assert.notEqual(h.sent[1].id, roleId);
+      h.host.roleInputEvent(h.pane, { type: 'input.receipt', payload: { clientMessageId: h.sent[1].id, status: 'consumed' } });
+      assert.equal(h.notices.has(`finished:${roleId}`), true);
+    });
+  }
+}
+
+for (const flag of ['isMeta', 'is_meta', 'isCompactSummary', 'local_command_run']) {
+  test(`streamed words marked ${flag} are no reply to a notice`, async t => {
+    const fake = fakeSdk({ auto: false, interruptResult: false }), delivered = Promise.withResolvers();
+    let session;
+    const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
+    ({ session } = makeClaudeHarness(t, { fake, onEvent: e => {
+      if (e.type === 'input.receipt' && e.payload.status === 'delivered') delivered.resolve();
+      h.host.roleInputEvent(h.pane, e);
+    } }));
+    await session.start();
+    const roleId = randomUUID(), stream = (event, extra) => fake.emit({ type: 'stream_event', event, ...extra });
+    await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+    await withinReal(delivered.promise, 'roleId delivered');
+    const read = async extra => {
+      stream({ type: 'message_start', message: { id: `m-${!!extra}`, content: [] } }, extra);
+      stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'words' } }, extra);
+      await flushTicks();
+      return h.notices.has(`finished:${roleId}`);
+    };
+    assert.deepEqual([await read({ [flag]: true }), await read()], [false, true]);
+  });
+}
+
+test('host settles an interrupted delivered started notice on idle when no rejected receipt arrives', async () => {
+  const h = makeHostFixture({ onSend: async msg => ({ clientMessageId: msg.clientMessageId, status: 'queued' }) });
+  const roleId = randomUUID();
+  await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+  h.host.roleInputEvent(h.pane, { type: 'turn.started', transport: 'claude-sdk', turnId: 't-1', payload: { origin: 'automatic', clientMessageId: roleId } });
+  h.host.roleInputEvent(h.pane, { type: 'input.receipt', payload: { clientMessageId: roleId, status: 'delivered' } });
+  h.host.roleInputEvent(h.pane, { type: 'turn.completed', turnId: 't-1', payload: { status: 'interrupted' } });
+  h.host.roleInputEvent(h.pane, { type: 'session.state', payload: { state: 'idle', reason: null } });
+  await h.host.flushRoleEnds('t1');
+  assert.equal(h.sent.length, 1, 'never resends without a rejection receipt');
+  assert.equal(h.notices.has(`finished:${roleId}`), true, 'settles on idle without leaking');
+});
+
+for (const outcome of ['consumed', 'uncertain']) {
+  test(`lone delivered role notice at 1500ms (${outcome}) never duplicates after interrupt`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const fake = fakeSdk({ auto: false, interruptResult: false });
+    const origQuery = fake.sdk.query;
+    const interrupted = Promise.withResolvers(), delivered = Promise.withResolvers();
+    fake.sdk.query = spec => {
+      const q = origQuery(spec);
+      return { ...q, async interrupt() { await q.interrupt(); interrupted.resolve(); } };
+    };
+    let session;
+    const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
+    const claude = makeClaudeHarness(t, {
+      fake,
+      onEvent: e => {
+        if (e.type === 'input.receipt' && e.payload.status === 'delivered') delivered.resolve();
+        h.host.roleInputEvent(h.pane, e);
+      },
+    });
+    session = claude.session;
+    await session.start();
+    const roleId = randomUUID();
+    await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+    await withinReal(delivered.promise, 'roleId delivered');
+    await flushTicks();
+
+    let stopped = false;
+    const stopP = session.interrupt({ keepQueue: false }).finally(() => { stopped = true; });
+    await withinReal(interrupted.promise, 'interrupt');
+    t.mock.timers.tick(1500);
+    await flushTicks();
+    assert.equal(stopped, false, 'interrupt waits past 750ms while lone delivered notice is unconsumed');
+    assert.equal(fake.closes.length, 0, 'waits past 750ms while lone delivered notice is unconsumed');
+    fake.emit({
+      type: 'result', uuid: 'res-1',
+      ...(outcome === 'consumed' ? { user_message_uuid: roleId, user_message_uuids: [roleId] } : {}),
+      is_error: true, subtype: 'error_during_execution', queued_turn_count: 0, total_cost_usd: 0, modelUsage: {},
+    });
+    await withinReal(stopP, 'stopP');
+    await flushTicks();
+    await h.host.flushRoleEnds('t1');
+    assert.equal(h.sent.length, 1, `${outcome}: never duplicates`);
+    assert.equal(h.notices.has(`finished:${roleId}`), true, `${outcome}: settles consumed`);
+  });
+}
+
+for (const [label, rpcTimeoutMs, expectedMs] of [['default 8000ms', undefined, 8000], ['custom rpcTimeoutMs', 500, 500]]) {
+  test(`direct interrupt({ keepQueue: false }) with lone unread notice bounds wait to ${label} and close() does not wait again`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const fake = fakeSdk({ auto: false, interruptResult: false });
+    const origQuery = fake.sdk.query;
+    const interrupted = Promise.withResolvers(), delivered = Promise.withResolvers();
+    fake.sdk.query = spec => {
+      const q = origQuery(spec);
+      return { ...q, async interrupt() { await q.interrupt(); interrupted.resolve(); } };
+    };
+    let session;
+    const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
+    const claude = makeClaudeHarness(t, {
+      fake,
+      spec: rpcTimeoutMs === undefined ? {} : { rpcTimeoutMs },
+      onEvent: e => {
+        if (e.type === 'input.receipt' && e.payload.status === 'delivered') delivered.resolve();
+        h.host.roleInputEvent(h.pane, e);
+      },
+    });
+    session = claude.session;
+    await session.start();
+    const roleId = randomUUID();
+    await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+    await withinReal(delivered.promise, 'roleId delivered');
+    await flushTicks();
+
+    let stopped = false;
+    const stopP = session.interrupt({ keepQueue: false }).finally(() => { stopped = true; });
+    await withinReal(interrupted.promise, 'interrupt');
+    t.mock.timers.tick(expectedMs - 1);
+    await flushTicks();
+    assert.equal(stopped, false, `still waiting before ${expectedMs}ms bound`);
+    t.mock.timers.tick(1);
+    await withinReal(stopP, 'bounded interrupt');
+    assert.equal(stopped, true, `interrupt resolved at ${expectedMs}ms`);
+
+    await withinReal(session.close(), 'session.close() without extra 750ms wait');
+    assert.equal(fake.closes.length, 1, 'close() retired immediately after interrupt timeout');
+  });
+}
+
+test('forwardRetiringReceipt forwards matching-provider retiring receipts to observeNativeMemory and ignores foreign providers', async t => {
+  const memoryEvents = [];
+  const h = makeRouterHarness(t, {
+    inPlaceRouting: true,
+    onApplyRouting: async () => { throw new Error('routing_failed'); },
+    onClose: async (rt, stream) => {
+      if (rt !== h.created[0]) return;
+      // Another CLI's receipt is dropped whole: numbered ahead, it would else hide the CLI's own that follows.
+      const raw = stream.historyEvent('input.receipt', { clientMessageId: 'owner-foreign', status: 'rejected' });
+      const foreign = { ...raw, provider: 'codex', transport: 'codex-app-server', sequence: stream.snapshot().lastSequence + 100, replay: false };
+      assert.ok(foreign.connectionEpoch && foreign.sequence > 100, 'the receipt gets as far as the check of its CLI');
+      rt.emitRaw(foreign);
+      stream.publish('input.receipt', { clientMessageId: 'owner-q', status: 'rejected' });
+    },
+    observeNativeMemory: (_spec, event) => {
+      if (event.type === 'input.receipt') memoryEvents.push({ id: event.payload.clientMessageId, status: event.payload.status });
+    },
+    onSend: async (_rt, input, stream) => {
+      stream.publish('input.receipt', { clientMessageId: input.clientMessageId, status: 'queued' });
+      return { clientMessageId: input.clientMessageId, status: 'queued' };
+    },
+  });
+  const { runtimeSessionId } = await h.router.start('t1', { agent: 'claude' });
+  const rt0 = h.created[0];
+  await h.router.send('t1', runtimeSessionId, { clientMessageId: 'owner-q', text: 'keep me clean' }, 'owner');
+  await h.router.applyRouting('t1', { model: 'model-b', effort: 'low', fast: false });
+  await h.router.settled();
+  assert.ok(rt0.closes >= 1);
+  assert.deepEqual(
+    memoryEvents.filter(e => e.id === 'owner-q'),
+    [{ id: 'owner-q', status: 'queued' }, { id: 'owner-q', status: 'rejected' }],
+    'retiring rejected receipt must reach observeNativeMemory so owner input memory clears it',
+  );
+  assert.equal(memoryEvents.some(e => e.id === 'owner-foreign'), false, 'foreign provider receipt must not reach observeNativeMemory');
 });

@@ -9,7 +9,6 @@ import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } fro
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { currentLanguage, t } from '../../shared/i18n';
-import { motionReduced } from '../../shared/motion.ts';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { actionText } from '../agents/action-text';
@@ -31,7 +30,7 @@ import { nativeBridge, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
   leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeOut, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type Sent } from './draft-handoff.ts';
-import { takeFirstMessage } from '../../shared/first-message.ts';
+import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
@@ -55,6 +54,9 @@ const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ d
 
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
+// A stop the owner asked for, by the round it was for, and how long it waits for main's answer before it can be asked again.
+type StopAsk = { round: string; answered?: true };
+const STOP_MS = 10_000;
 // The routing notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
 const toldRouting = new Map<string, number>();
 
@@ -138,7 +140,8 @@ type ConversationView = {
   grouped: ReturnType<typeof blocks>; pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; roleAwaiting: boolean; speaker: ReturnType<typeof useLeadSpeaker>;
   // open: a message can go; writable: the draft can be changed, also while a switch takes no message; locked: a switch is under way, so the old session's
   // requests wait unanswered (main settles them as it stops that session).
-  open: boolean; writable: boolean; locked: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
+  open: boolean; writable: boolean; locked: boolean; working: boolean; stopping: boolean; waiting: boolean;
+  settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
   errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
   // The members' receipts of the lead's messages that went to them as well (withMembers), and whether the card is hidden (its clocks wait).
   receipts: LeadReceipts; paused: boolean;
@@ -165,7 +168,7 @@ function conversationOf(view: ConversationView) {
   const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
     : working ? <WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind} startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt}
       sessionId={sessionId} waiting={model.requests.length > 0 || !!view.decision || view.roleAwaiting} paused={view.paused}
-      label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
+      label={view.stopping ? t('正在停止') : model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
   // An answer has its round's checks behind its tags; a round that closed on none lists them here.
@@ -228,6 +231,18 @@ function useDrafts(terminalId: string, handoff: Handoff, readTeam: () => Promise
   return drafts;
 }
 
+const seatsOf = ({ targets }: Draft) => targets.map(wayOf).join('\n');
+// A draft a mark was put on and taken back from is the message it was before again, with the send it came back from and why, as long as nothing else of it
+// changed and main's word on that send still leaves it to the same ones.
+function restoreSend(terminalId: string, before: Draft) {
+  const now = draftOf(terminalId, before.id), { from, why } = before;
+  if (!now || now.from || !from || now.text !== before.text || now.quote !== before.quote || now.images !== before.images || seatsOf(now) !== seatsOf(before)) return;
+  if (!from.ways.every(way => ['refused', 'unknown'].includes(from.send.ways.get(way) ?? ''))) return;
+  const whole = { targets: now.targets, from, why };
+  reviseDraft(terminalId, before.id, () => whole);
+  if (from.send.resendOf) standFor(terminalId, from.send.resendOf, from.ways.filter(way => way !== LEAD));
+}
+
 // Where the owner was typing in the box of a view that goes. Another session's view that takes its place in the same commit goes on from there, so a key
 // typed as a switch ends lands where the last one did.
 let typingAt: { terminalId: string; start: number; end: number } | null = null;
@@ -286,6 +301,17 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const routingNote = useRoutingNote(sessionId, model.routingNotice);
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
+  // The round the owner stopped, until it ends: the stop is told the moment it is asked, and can be pressed again as long as the round goes on.
+  // A stop main has not answered in STOP_MS is told no more. newestStop: the only one whose answer counts; none once the work ended, so a round without a
+  // number hands none on to the next.
+  const roundKey = model.round?.id ?? sessionId, [stopAsk, setStopAsk] = useState<StopAsk | null>(null), stopping = working && stopAsk?.round === roundKey;
+  const newestStop = useRef<StopAsk | null>(null);
+  useEffect(() => {
+    if (!stopAsk || stopAsk.answered) return;
+    const timer = setTimeout(() => setStopAsk(current => current?.answered ? current : null), STOP_MS);
+    return () => clearTimeout(timer);
+  }, [stopAsk]);
+  useLayoutEffect(() => { if (!working) { newestStop.current = null; setStopAsk(null); } }, [working]);
   // A session that failed while its conversation is known goes back into it as one that was cut off does (NativeCutOff).
   const cutOff = isCutOff(model), broken = model.session?.state === 'failed', resumable = cutOff || broken && !!model.conversation;
   // A hidden card keeps the conversation it drew: what comes meanwhile is still heard (the drafts, receipts and notices below), and drawn once it shows.
@@ -315,16 +341,20 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
   const settle = () => { setWalked(null); palette.dismiss(false); recall.forget(); actions.forget(); };
   const edit = (value: string) => { write({ text: value }); settle(); };
+  // The draft as it was before the marks main has not answered for yet.
+  const unmarked = useRef<Draft | null>(null);
   const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || isCommandDraft(text), edit, onError: setError, targets,
     onTargets: marks => write({ targets: marks }), reveal: () => toBottom(),
     holdTargets: () => {
-      const draft = holdBox(terminalId);
-      return { draft, mark: change => reviseDraft(terminalId, draft, ({ targets: marks }) => ({ targets: [...change(marks)] })), held: () => !!draftOf(terminalId, draft) };
+      const draft = holdBox(terminalId), now = draftsOf(terminalId).box;
+      const before = unmarked.current?.id === draft && mentions.proving(draft, now.targets) ? unmarked.current : unmarked.current = now;
+      return { draft, mark: change => reviseDraft(terminalId, draft, ({ targets: marks }) => ({ targets: [...change(marks)] })), held: () => !!draftOf(terminalId, draft),
+        restore: () => restoreSend(terminalId, before) };
     } });
 
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
-  const { stuck, unseen, toBottom, ready, holdPosition } = useStickToBottom(scroller, content, entries, sessionId);
+  const { stuck, unseen, toBottom, ready, holdPosition, following } = useStickToBottom(scroller, content, entries, sessionId);
   const atEnd = useSteady(() => stuck), hold = useSteady(() => holdPosition()), reader = useMemo(() => ({ atEnd, hold }), [atEnd, hold]);
   // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
   // pages (an older main has none: the window shows what it holds), and only then the room's history above. The feed draws the same groups, so a
@@ -391,13 +421,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // A message for the lead alone that does not come from the box, sent as it is and recorded as any other.
   const tellLead = (draft: Draft) => post(sendOut(terminalId, sessionId, draft), draft.text, draft.images);
   // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages, read as
-  // the box reads its words: a command does what it does from the box, and a message refused waits among the unsent drafts.
+  // the box reads its words: a command does what it does from the box, and a message refused waits among the unsent drafts. One that comes under a session
+  // already open goes at once.
+  const readWaiter = () => heldFirstMessage(terminalId), waiter = useSyncExternalStore(watchFirstMessage, readWaiter, readWaiter);
   useEffect(() => {
-    const first = open ? takeFirstMessage(terminalId) : null;
+    const first = open && waiter ? takeFirstMessage(terminalId) : null;
     if (!first) return;
     const words = first.text.trim(), action = composerAction(words, kind);
     if (action) void actions.run(action, words, false); else void tellLead({ ...blankDraft(), text: first.text });
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once, when the box opens
+  }, [open, waiter]); // eslint-disable-line react-hooks/exhaustive-deps -- each is taken once, when it is there and the box is open
   // The members main's room names in its answer, each by itself; one whose word comes later, or came first, is told by the room (draft-handoff.ts). A role that never got a message
   // the lead got too is named here, since no bubble of its own does, unless its unsent draft names it.
   const talk = async (sending: Sent, words: string, pictures: string[], roles: readonly MentionTarget[], withLead = false) => {
@@ -433,6 +465,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // the box showed them: the lead's message is the send's one message), and the marked roles get it through main's room at once, even while the lead
   // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
   // Pictures alone are a message too.
+  // A mark main has not answered for yet is waited for first, the draft still in the box: not borne out, or once the draft is changed or the box shut, nothing
+  // goes. The newest press alone counts.
+  const openNow = useRef(open), newestSend = useRef<object | null>(null);
+  useLayoutEffect(() => { openNow.current = open; return () => { openNow.current = false; }; }, [open]);
   const send = async () => {
     const value = text.trim();
     if (!(value || carried.length) || !open) return;
@@ -442,10 +478,24 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (box.nobody) return;
     // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
     if (walked !== null) write({ text: walked });
-    const to = targets, { lead, roles } = mentions.addressed, words = quoted({ quote, text: value });
-    const marked = quoted({ quote, text: leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
-    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)];
-    const { box: draft } = draftsOf(terminalId), reading = reads.current.get(draft.id);
+    // What was sent and the reply to it are shown at once, even when the owner had scrolled up to read; refused by everybody, the view goes back to
+    // where they were reading, unless they have moved it since (as the view is, not as it was last drawn: a refusal can come before that).
+    const readingAt = stuck ? undefined : scroller.current?.scrollTop;
+    const goBack = () => { if (readingAt === undefined || !following()) return; hold(); scroller.current?.scrollTo({ top: readingAt, behavior: 'instant' }); };
+    const press = newestSend.current = {}, asked = draftsOf(terminalId).box, proof = asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
+    if (proof) {
+      const attached = reads.current.get(asked.id), pasted = pastes.current;
+      toBottom();
+      const borne = await proof, now = draftsOf(terminalId).box;
+      if (newestSend.current !== press) return;
+      // A picture the box was already reading goes with it; one attached or taken off since is a change like any other.
+      const changed = now.id !== asked.id || now.text !== asked.text || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
+        || pastes.current !== pasted || asked.images.some(picture => !now.images.includes(picture));
+      if (!borne || !openNow.current || attached?.failed || changed) { goBack(); return; }
+    }
+    const { box: draft } = draftsOf(terminalId), lead = draft.targets.some(target => target.lead), roles = draft.targets.filter(target => !target.lead), words = quoted({ quote, text: value });
+    const marked = quoted({ quote, text: leadMarked(lead ? [...draft.targets.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
+    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)], reading = reads.current.get(draft.id);
     if (reading) setAside(terminalId, [draft]);
     emptyBox(terminalId); settle(); setError(null);
     // A picture still being read goes with the message it was attached to, which waits for it among the unsent ones, and stays there when it cannot be read
@@ -454,8 +504,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const whole = !reading ? draft : reading.failed ? undefined : takeOut(terminalId, draft.id);
     if (!whole) return;
     const pictures = whole.images, sending = sendOut(terminalId, sessionId, whole, ways);
-    // What was sent and the reply to it are shown, even when the owner had scrolled up to read.
-    if ((await Promise.all([ways.includes(LEAD) && post(sending, marked, pictures), roles.length > 0 && talk(sending, words, pictures, roles, lead)])).some(Boolean)) toBottom();
+    toBottom();
+    const sentTo = await Promise.all([ways.includes(LEAD) && post(sending, marked, pictures), roles.length > 0 && talk(sending, words, pictures, roles, lead)]);
+    if (!sentTo.some(Boolean)) goBack();
   };
   const voiceInput = useRef({ writable, edit, walked });
   voiceInput.current = { writable, edit, walked };
@@ -496,11 +547,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
   // Reads run one after another, so each counts the pictures the ones before it added; an error goes when the owner attaches again, not when another read ends well.
-  // reads: how many are on their way for each draft, and whether one went wrong since the owner last attached to it.
-  const attaching = useRef<Promise<void>>(Promise.resolve()), reads = useRef(new Map<string, { left: number; failed: boolean }>());
+  // reads: how many are on their way for each draft, and whether one went wrong since the owner last attached to it. pastes: how often the owner did.
+  const attaching = useRef<Promise<void>>(Promise.resolve()), reads = useRef(new Map<string, { left: number; failed: boolean }>()), pastes = useRef(0);
   const attach = (files: File[]) => {
     const id = holdBox(terminalId), mine = reads.current.get(id) ?? { left: 0, failed: false };
-    setError(null);
+    setError(null); pastes.current++;
     mine.left++; mine.failed = false; reads.current.set(id, mine);
     attaching.current = attaching.current.then(async () => {
       const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0));
@@ -530,7 +581,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   // The owner's stop (Esc or the button) ends the reply and clears the queue; a queued card's 立刻发 ends only the reply, so the queue goes on with it.
   const interrupt = async (options?: { keepQueue: true }) => {
+    const ask: StopAsk = newestStop.current = { round: roundKey };
+    setStopAsk(ask);
     const bridge = nativeBridge(), result = await (options ? bridge?.interrupt(terminalId, sessionId, options) : bridge?.interrupt(terminalId, sessionId))?.catch(failure);
+    if (newestStop.current !== ask) return;
+    setStopAsk(current => current && result?.ok ? { ...current, answered: true } : null);
     if (result && !result.ok) setError(result.error);
   };
   const stop = () => interrupt();
@@ -593,7 +648,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, firstModel, entries, grouped, pending, change, decision, roleAwaiting, speaker,
-    open, writable, locked, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
+    open, writable, locked, working, stopping, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
     newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, reader, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
     discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
@@ -629,7 +684,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       {!stuck && <div className="reading-latest">
         {unseen > 0 && <span className="reading-unseen" role="status">{t('{count} 条新消息', { count: unseen })}</span>}
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')}
-          onClick={() => toBottom(motionReduced() ? 'instant' : 'smooth')}><ArrowDown size={18} /></button>
+          onClick={toBottom}><ArrowDown size={18} /></button>
       </div>}
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote && <NativeToast text={routingNote.text} onDismiss={routingNote.dismiss} />}
@@ -660,7 +715,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={15} disabled={!writable} onError={setError} />
       <DictationStart terminalId={terminalId} onStart={() => { dictated.current = holdBox(terminalId); }} />
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
-      {working && <button type="button" className="icon-button" disabled={!open} title={t('中断（Esc）')} aria-label={t('中断（Esc）')} onClick={() => void stop()}><Stop size={15} weight="fill" /></button>}
+      {working && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
+        aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={15} className="loading-spinner" /> : <Stop size={15} weight="fill" />}</button>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)} onClick={() => void send()}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

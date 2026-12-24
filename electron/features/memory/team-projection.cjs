@@ -9,7 +9,7 @@
 // An invalidated entry reaches no model. A locked entry is the owner's: it leads every brief that may see it and no budget drops it.
 const { bytes, getRow, hasTeamEntries, prefixBytes } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
-const { anchorsReverted, runsHoldingOlder } = require('./team-evidence.cjs');
+const { anchorsReverted, openRunsByContract, revertedCommits, runsHoldingOlder } = require('./team-evidence.cjs');
 
 const REVIEW = /^(review|审查)$/i;
 const LIVE = new Set(['verified', 'locked']);
@@ -67,26 +67,70 @@ function visibleRows(db, viewer) {
 
 // What the evidence says about a live entry now, computed at read time: every commit it is tied to was reverted, or (for
 // the owner's list) roles still running hold an older version of this contract.
-function flagsOf(db, row, history) {
+function flagsOf(db, row, history, batch = null, anchors = null) {
   if (!LIVE.has(row.state)) return { flags: [] };
-  const holding = history && row.kind === 'contract' ? runsHoldingOlder(db, row) : [];
-  return { flags: [...(anchorsReverted(db, row.id) ? ['anchor_reverted'] : []), ...(holding.length ? ['contract_outdated'] : [])],
+  const holding = history && row.kind === 'contract' ? runsHoldingOlder(db, row, batch?.openContracts) : [];
+  let reverted;
+  if (batch && anchors) {
+    const commits = anchors.filter(anchor => anchor.type === 'commit' && anchor.proven);
+    reverted = commits.length > 0 && commits.every(anchor => batch.reverted.has(anchor.ref));
+  } else {
+    reverted = anchorsReverted(db, row.id);
+  }
+  return { flags: [...(reverted ? ['anchor_reverted'] : []), ...(holding.length ? ['contract_outdated'] : [])],
     ...(holding.length && { outdated_runs: holding }) };
 }
 
-function entryOf(db, row, history) {
+function loadEntryBatch(db, rows, history) {
+  const idsJson = JSON.stringify(rows.map(row => row.id));
+  const anchorsByEntry = new Map(), eventsByEntry = new Map(), tasksById = new Map();
+  const commitShas = new Set();
+  for (const row of db.prepare('SELECT * FROM team_entry_anchors WHERE entry_id IN (SELECT value FROM json_each(?)) ORDER BY entry_id, seq').all(idsJson)) {
+    const anchor = { type: row.anchor_type, ref: row.ref, detail: row.detail, proven: row.proven === 1, origin: row.origin ?? 'proposal' };
+    let list = anchorsByEntry.get(row.entry_id);
+    if (!list) { list = []; anchorsByEntry.set(row.entry_id, list); }
+    list.push(anchor);
+    if (anchor.type === 'commit' && anchor.proven) commitShas.add(anchor.ref);
+  }
+  if (history) {
+    for (const row of db.prepare('SELECT * FROM team_entry_events WHERE entry_id IN (SELECT value FROM json_each(?)) ORDER BY entry_id, seq').all(idsJson)) {
+      let list = eventsByEntry.get(row.entry_id);
+      if (!list) { list = []; eventsByEntry.set(row.entry_id, list); }
+      list.push(row);
+    }
+  }
+  const taskIds = [...new Set(rows.map(row => row.task_id).filter(Boolean))];
+  if (taskIds.length) {
+    for (const task of db.prepare('SELECT id,title FROM tasks WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(taskIds))) {
+      tasksById.set(task.id, task);
+    }
+  }
+  const needsContracts = history && rows.some(row => LIVE.has(row.state) && row.kind === 'contract');
+  return {
+    anchorsByEntry, eventsByEntry, tasksById,
+    reverted: commitShas.size ? revertedCommits(db, commitShas) : new Set(),
+    openContracts: needsContracts ? openRunsByContract(db) : [],
+  };
+}
+
+function entryOf(db, row, history, batch = null) {
   // An anchor without an origin and an event without a note come from a file this release has not opened for writing yet.
-  const anchors = db.prepare('SELECT * FROM team_entry_anchors WHERE entry_id=? ORDER BY seq').all(row.id)
-    .map(({ anchor_type: type, ref, detail, proven, origin = 'proposal' }) => ({ type, ref, detail, proven: proven === 1, origin }));
-  const events = history ? db.prepare('SELECT * FROM team_entry_events WHERE entry_id=? ORDER BY seq').all(row.id) : [];
+  const anchors = batch ? (batch.anchorsByEntry.get(row.id) ?? [])
+    : db.prepare('SELECT * FROM team_entry_anchors WHERE entry_id=? ORDER BY seq').all(row.id)
+      .map(({ anchor_type: type, ref, detail, proven, origin = 'proposal' }) => ({ type, ref, detail, proven: proven === 1, origin }));
+  const events = history
+    ? (batch ? (batch.eventsByEntry.get(row.id) ?? []) : db.prepare('SELECT * FROM team_entry_events WHERE entry_id=? ORDER BY seq').all(row.id))
+    : [];
   // The task is named beside its id: an id alone tells an owner nothing.
-  const task = row.task_id ? db.prepare('SELECT id,title FROM tasks WHERE id=?').get(row.task_id) : null;
+  const task = row.task_id
+    ? (batch ? (batch.tasksById.get(row.task_id) ?? null) : db.prepare('SELECT id,title FROM tasks WHERE id=?').get(row.task_id))
+    : null;
   return {
     id: row.id, key: row.entry_key, version: row.version, kind: row.kind, layer: row.layer, state: row.state, state_evidence: row.state_evidence,
     task_id: row.task_id, ...(task && { task: { id: task.id, title: task.title } }), title: row.title,
     fields: json(row.fields_json), paths: json(row.scope_paths_json),
     author: { kind: row.author_kind, seat: row.author_seat, agent: row.author_agent, model: row.author_model, run_id: row.author_run },
-    created_at: row.created_at, anchors, ...flagsOf(db, row, history),
+    created_at: row.created_at, anchors, ...flagsOf(db, row, history, batch, anchors),
     ...(history && { events: events.map(({ from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at, note = null }) =>
       ({ from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at, note })) }),
   };
@@ -95,7 +139,9 @@ function entryOf(db, row, history) {
 // The entries this reader may see, newest first. viewer: { lead: true }, or { runId, taskId } of a role's bound run.
 function teamEntries(db, viewer, { history = false, limit = 200 } = {}) {
   const { kind, rows } = visibleRows(db, viewer);
-  return { viewer: kind, entries: rows.slice(0, limit).map(row => entryOf(db, row, history)), has_more: rows.length > limit };
+  const page = rows.slice(0, limit);
+  const batch = page.length ? loadEntryBatch(db, page, history) : null;
+  return { viewer: kind, entries: page.map(row => entryOf(db, row, history, batch)), has_more: rows.length > limit };
 }
 
 const visibleEntryIds = (db, viewer) => visibleRows(db, viewer).rows.map(row => row.id);

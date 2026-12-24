@@ -65,7 +65,8 @@ test('icons of one kind have one size: 16 in a 32px button, 20 for 更多, 12 fo
     'features/files/ProjectExplorer.tsx': [['FolderOpen', 16], ['FilePlus', 16], ['ArrowClockwise', 16], ['DotsThree', 20]], 'features/files/ExplorerFileActions.tsx': [['X', 16], ['X', 12]],
     'features/files/RemoteFilesDialog.tsx': [['DownloadSimple', 15], ['X', 16], ['ArrowUp', 16], ['ArrowClockwise', 16]],
     'features/files/CodeEditor.tsx': [['ArrowUp', 16], ['ArrowDown', 16], ['X', 16]],
-    'features/files/FilePreview.tsx': [['X', 14], ['MagnifyingGlassMinus', 16], ['MagnifyingGlassPlus', 16], ['ArrowClockwise', 16], ['Copy', 16], ['CaretLeft', 16], ['CaretRight', 16]],
+    'features/files/FilePreview.tsx': [['X', 14],
+      ['MagnifyingGlassMinus', 16], ['MagnifyingGlassPlus', 16], ['ArrowClockwise', 16], ['Check', 16], ['Copy', 16], ['CaretLeft', 16], ['CaretRight', 16]],
     'features/git/GitDiffView.tsx': [['X', 14], ['ArrowClockwise', 16]], 'features/git/GitPanel.tsx': [['ArrowClockwise', 16]],
   };
   for (const [file, sizes] of Object.entries(expected)) assert.deepEqual(buttonIcons(file), sizes, file);
@@ -127,20 +128,23 @@ test('controls take the shared radius, panels the panel one; pop-ups and the pan
   for (const css of [dash, native]) assert.deepEqual(css.blocks.filter(({ selector, properties }) => /data-theme="light"/.test(selector) && (properties['box-shadow'] || properties.background)), []);
 });
 
-test('a pressed row or tab only takes the selected fill; a small button sinks for --press-ms', () => {
+test('a pressed row or tab only takes the selected fill; a small button sinks at once and is let go for --press-ms', () => {
   const git = sheet('git/git.css'), team = sheet('agents/team-directory.css'), memory = sheet('team-memory/team-memory.css'), activity = sheet('agents/activity-pane.css');
   const rows = [[files, '.explorer-tabs button:active:not([aria-pressed="true"])'], [files, '.tree-row:active'], [files, '.remote-files-row:active:not(:has(button:not(.remote-files-name):active))'],
     [workspace, '.recent-open:active:not(:disabled)'], [workspace, '.terminal-tab:active'], [git, 'button.git-file:active'], [git, '.git-commit-row:active:not([aria-expanded="true"])'],
-    [git, '.git-change-group summary:active'], [team, '.team-member-main:active'], [team, '.team-config:active'], [memory, '.tm-fold:active'],
+    [git, '.git-change-group summary:active'], [team, '.team-config:active'], [memory, '.tm-fold:active'],
     [activity, '.activity-call-rows li:has(> .activity-call-open:active)::before']];
   for (const [css, selector] of rows) {
     assertRule(css, selector, { background: 'var(--bg-selected)' });
     assert.equal(css.rule(selector).transform, undefined, selector);
   }
+  // A member's row paints from a variable its other parts read too.
+  assertRule(team, '.team-member .team-member-main:active', { '--row': 'var(--bg-selected)' });
   const buttons = [[files, ':is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button)'], [git, ':is(.git-hunk-action, .git-history-pages button)'], [workspace, '.status-button']];
   for (const [css, selector] of buttons) {
     assert.match(css.rule(selector).transition, /transform var\(--press-ms\) var\(--ease-out\)$/, selector);
-    assert.deepEqual(css.rule(`${selector}:active:not(:disabled)`), { transform: 'scale(.97)' }, selector);
+    assert.deepEqual(css.rule(`${selector}:active:not(:disabled)`), { transform: 'scale(.97)', 'transition-duration': '0s' }, selector);
+    assert.equal(css.rule(`${selector}:hover`)['transition-duration'], '0s, 0s, var(--press-ms)', selector);
   }
   for (const css of [files, workspace, git, team, memory, activity]) assert.ok(!css.declarations.some(({ value }) => /--motion-press/.test(value)));
 });

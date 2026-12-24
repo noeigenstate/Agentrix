@@ -638,6 +638,56 @@ test('a quote goes back to its message at once when motion is off, or reduced by
   assert.deepEqual(lit, Array(4).fill(['is-flash', '-is-flash']).flat(), 'the still background marks the message for the same moment');
 });
 
+test('a quote’s message above what a long conversation draws is brought in page by page, then lit; with no page left nothing is asked', async t => {
+  let pages = 0, last = 3;
+  let shown;
+  const lit = [], lighted = new Promise(resolve => { shown = resolve; });
+  const message = { dispatchEvent() {}, scrollIntoView() {}, classList: { add: name => { lit.push(name); shown(); }, remove() {} } };
+  const earlier = { click: () => { pages++; } };
+  const feed = { isConnected: true, querySelector: selector => selector.startsWith('[data-reading-entry') ? pages === 3 ? message : null : pages < last ? earlier : null,
+    querySelectorAll: () => Array(pages) };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  stubGlobals(t, { CSS: { escape: text => text }, document: { documentElement: { dataset: {} } }, matchMedia: () => ({ matches: false }), requestAnimationFrame: () => 0 });
+  const hooks = { useState: initial => [initial, () => {}], useRef: initial => ({ current: initial }), useLayoutEffect() {} };
+  const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', { ...noTeam, react: hooks });
+  const click = () =>
+    ReplyQuote({ asks: [{ id: 'u', text: 'which colour?', at: 0 }], projectId: 'p' }).props.onClick({ target: { closest: () => null }, currentTarget: { closest: () => feed } });
+  click(); await lighted; assert.deepEqual([pages, lit], [3, ['is-flash']]);
+  pages = 0; last = 0; click(); await null; assert.deepEqual([pages, lit.length], [0, 1]);
+});
+
+test('a message lit again is lit for its whole moment from the last jump', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  stubGlobals(t, { CSS: { escape: text => text }, document: { documentElement: { dataset: {} } }, matchMedia: () => ({ matches: false }) });
+  const lit = new Set(), message = { dispatchEvent() {}, scrollIntoView() {}, classList: { add: name => lit.add(name), remove: name => lit.delete(name) } };
+  const hooks = { useState: initial => [initial, () => {}], useRef: initial => ({ current: initial }), useLayoutEffect() {} };
+  const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', { ...noTeam, react: hooks });
+  const jump = () => ReplyQuote({ asks: [{ id: 'u', text: 'which colour?', at: 0 }], projectId: 'p' }).props
+    .onClick({ target: { closest: () => null }, currentTarget: { closest: () => ({ querySelector: () => message }) } });
+  jump(); t.mock.timers.tick(900); jump(); t.mock.timers.tick(1199); assert.equal(lit.has('is-flash'), true);
+  t.mock.timers.tick(1); assert.equal(lit.has('is-flash'), false);
+});
+
+// The one function every copy button and the message menu tell their copy with.
+test('only the newest copy at a place counts: its moment starts anew, an older failure changes nothing, and a call that throws or rejects takes 已复制 back with the reason', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { copyTold } = require('../src/features/reading/useStickToBottom.ts'), answers = [], errors = [], place = {};
+  let told = false, copy = () => new Promise((resolve, reject) => answers.push({ resolve, reject }));
+  stubGlobals(t, { window: { agentrix: { copy: text => copy(text) } } });
+  const press = () => copyTold(place, 'words', now => { told = now; }, error => errors.push(error)), settle = async () => { for (let turn = 0; turn < 20; turn++) await null; };
+  press(); assert.equal(told, true, 'at once'); t.mock.timers.tick(1000); press(); t.mock.timers.tick(1399); assert.equal(told, true);
+  answers[0].resolve({ ok: false, error: 'stale' }); await settle(); assert.deepEqual([told, errors], [true, []]);
+  t.mock.timers.tick(1); assert.equal(told, false);
+  press(); answers[2].resolve({ ok: false, error: 'busy' }); await settle(); assert.deepEqual([told, errors], [false, ['busy']]);
+  press(); answers[3].reject(new Error('gone')); await settle(); assert.deepEqual([told, errors], [false, ['busy', 'gone']]);
+  copy = () => { throw new Error('no bridge'); }; press(); await settle(); assert.deepEqual([told, errors.at(-1)], [false, 'no bridge']);
+  const { readFileSync } = require('node:fs');
+  for (const file of ['ConversationFeed', 'MessageMenu', 'ResultCard']) {
+    const source = readFileSync(path.join(__dirname, `../src/features/reading/${file}.tsx`), 'utf8');
+    assert.match(source, /copyTold\(/); assert.doesNotMatch(source, /agentrix\.copy\(/, `${file} has no copy of its own`);
+  }
+});
+
 test('the feed draws from the groups a view hands it and groups nothing again; without them it groups the entries itself', t => {
   stubGlobals(t, { document: { documentElement: { dataset: {}, lang: '' }, compatMode: 'CSS1Compat', getElementById: () => null } });
   const visibleTail = require('../src/features/reading/useVisibleTail.ts');
@@ -710,7 +760,7 @@ test('the save-as channel is registered in the main process, the preload and the
   const saveDialog = { canceled: false, filePath: 'chosen' }, window = {};
   const { saveDialogOptions, saveTarget } = require('../electron/image-save.cjs');
   registerImageSave({ findProject: id => ({ kind: id === 'ssh' ? 'ssh' : 'local' }), isGeneratedImage: file => file === 'fixture.png',
-    fs: { statSync: () => ({ isFile: () => true }), promises: {
+    fs: { promises: { stat: async () => ({ isFile: () => true }),
       writeFile: async (...args) => writes.push(['write', ...args]), copyFile: async (...args) => writes.push(['copy', ...args]),
     } }, window, dialog: { showSaveDialog: async (parent, options) => {
       assert.equal(parent, window); assert.equal(options.defaultPath, path.join('pictures', 'fixture.png')); return saveDialog;
@@ -853,15 +903,15 @@ test('a reply file link opens the message menu with 复制路径, 复制图片�
     assert.deepEqual(buttons.map(button => [].concat(button.props.children).at(-1)), label ? ['Quote', 'Copy', label] : ['Quote', 'Copy']);
     if (!label) continue;
     h.calls.length = 0;
-    const { buttons: [, , copyPath] } = h.menuItems(place, { onCopy: (text, isPath) => h.calls.push(['copy', text, isPath]) });
+    const { buttons: [, , copyPath] } = h.menuItems(place, { onCopy: text => h.calls.push(['copy', text]) });
     copyPath.props.onClick();
-    assert.deepEqual(h.calls, [['close'], ['copy', paths[link], true]]);
+    assert.deepEqual(h.calls, [['close'], ['copy', paths[link]]]);
   }
-  // Copying a path writes it to the app clipboard and tells 已复制; a plain Copy tells nothing.
+  // Copying writes to the app clipboard and tells 已复制 in the same frame, before main has answered.
   h.calls.length = 0; h.slots[0] = null;
   h.card({ text: 'reply', pathOf }).props.onContextMenu(on('shot.png')); await settle();
   const copy = h.card({ text: 'reply', pathOf }).props.children[1].props.onCopy;
-  copy('/srv/project/shot.png', true); await settle();
+  copy('/srv/project/shot.png'); assert.equal(h.slots[2], 'Copied'); await settle();
   assert.deepEqual(h.calls.filter(call => call[0] === 'copy'), [['copy', '/srv/project/shot.png']]);
   assert.equal(h.slots[2], 'Copied');
   // Without pathOf (a user's message, a feed without the reader) a link keeps its own right click.
@@ -883,6 +933,7 @@ test('Copy writes plain text through the app clipboard and reports a failure; Qu
   const menu = h.card({ onError: error => errors.push(error) }).props.children[1];
   menu.props.onCopy('plain words'); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(h.calls, [['copy', 'plain words']]); assert.deepEqual(errors, ['no clipboard']);
+  assert.equal(h.slots[2], '', 'a copy that failed takes its 已复制 back');
   const blocked = h.menuItems({ x: 0, y: 0, selected: '' }, { quote: { disabled: 'busy', pick() { throw new Error('must not quote'); } } }).buttons[0];
   assert.equal(blocked.props.disabled, true); assert.equal(blocked.props.title, 'busy');
 });

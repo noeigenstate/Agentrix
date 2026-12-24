@@ -65,14 +65,14 @@ try {
   await page.evaluate(id => window.agentrix.writeTerminal(id, '\x03'), terminalId);
   await waitFor(async () => (await terminal()).shellReady, 'back at the cmd prompt after Codex stops');
   shellSession = (await terminal()).sessionId;
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'exiting Codex keeps the project in the grid');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'exiting Codex keeps the project in the grid');
   await shell.waitFor({ state: 'hidden' });
   await terminalsSettled(page);
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'cd sub\r'), terminalId);
   await waitFor(async () => { const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'workspace.json'), 'utf8')); return saved.projects[0].restore.cwd === path.join(project.path, 'sub'); }, 'the prompt reports the new directory');
   // Plain shells stay running in the grid; reveal one before checking its rendered prompt.
   await panel.locator('.panel-name').click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await shell.waitFor({ state: 'visible' });
   await terminalsSettled(page);
   const rows = shell.locator('.xterm-rows');
@@ -92,7 +92,7 @@ try {
   await page.screenshot({ path: path.join(output, 'cmd-prompt.png') });
   // The title bar's first page button is 总览 (the sidebar has no way back); this fixture does not pin a language.
   await page.locator('.titlebar .home-nav button').first().click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await shell.waitFor({ state: 'hidden' });
   const returned = await terminal();
   assert.equal(returned.sessionId, shellSession, 'returning to the grid preserves the cmd session');

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ArrowsClockwise, CaretRight, DownloadSimple, Info, ListBullets } from '@phosphor-icons/react';
 import type { AppUpdateState, Distribution } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
+import { spread } from '../../shared/held-turns.ts';
 import { ReleaseNotes } from '../guide/ReleaseNotes';
 import { BetaAgreementDialog } from './BetaAgreementDialog';
 import { BETA_AGREEMENT_VERSION } from './beta-agreement';
@@ -86,6 +87,20 @@ export function UpdateChannel({ updates, onChanged }: { updates: AppUpdateState;
   </div>;
 }
 
+// The release notes: as many as fill the page show at once and the others, below its edge, follow in the coming frames, so that no frame lays out all of them.
+const NOTES_AT_ONCE = 8, NOTE_LOAD = 30;
+export function Changelog() {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const notes = [...list.current?.querySelectorAll<HTMLElement>('li') ?? []].slice(NOTES_AT_ONCE);
+    const show = (note: HTMLElement) => { note.style.removeProperty('display'); };
+    notes.forEach(note => { note.style.display = 'none'; });
+    const stop = spread(notes, show, { load: () => NOTE_LOAD });
+    return () => { stop(); notes.forEach(show); };
+  }, []);
+  return <div ref={list}><ReleaseNotes /></div>;
+}
+
 // The parts marked data-drawn-later are drawn just after the page's frame at its first look (useRowsInTurn in SettingsDialog.tsx).
 export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownloadPage }: { updates: AppUpdateState | null; onCheck: () => void; onInstall: () => void; onDownloadPage: () => void }) {
   const [page, setPage] = useState<Page | null>(null);
@@ -96,7 +111,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
   const back = <button type="button" className="text-button" onClick={() => setPage(null)}><ArrowLeft size={15} />{t('返回更新与关于')}</button>;
   if (page === 'changelog') return <div className="about-page">{back}
     <h3 className="about-heading">{t('更新日志')}{version && <span>v{version}</span>}</h3>
-    <ReleaseNotes />
+    <Changelog />
     <LinkRow title={t('在 GitHub 查看全部版本')} page="releases" />
   </div>;
   if (page === 'info') return <div className="about-page">{back}

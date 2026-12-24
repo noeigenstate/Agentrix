@@ -113,10 +113,26 @@ function resolveCheckAnchors(db, runId) {
 }
 
 // A commit is reverted when a proven revert of it stands, that is, the reverting commit was not reverted in turn.
-function isReverted(db, sha, depth = 0) {
+function isReverted(db, sha, depth = 0, cache = null) {
   if (depth > 8) return false;
-  return rowStatement(db, `SELECT r.commit_sha AS sha FROM change_links l JOIN changes t ON t.id=l.target_change_id JOIN changes r ON r.id=l.commit_change_id
-    WHERE l.link_kind='reverts' AND l.confidence='proven' AND t.commit_sha=?`).all(sha).some(row => !isReverted(db, row.sha, depth + 1));
+  const key = cache ? `${depth}\0${sha}` : null;
+  if (cache?.results.has(key)) return cache.results.get(key);
+  let reverts = cache?.edges.get(sha);
+  if (!reverts) {
+    reverts = rowStatement(db, `SELECT r.commit_sha AS sha FROM change_links l JOIN changes t ON t.id=l.target_change_id JOIN changes r ON r.id=l.commit_change_id
+      WHERE l.link_kind='reverts' AND l.confidence='proven' AND t.commit_sha=?`).all(sha).map(row => row.sha);
+    cache?.edges.set(sha, reverts);
+  }
+  const result = reverts.some(next => !isReverted(db, next, depth + 1, cache));
+  cache?.results.set(key, result);
+  return result;
+}
+
+// Reverted status computed with depth-aware memoization for batched entry projections, matching per-SHA evaluation.
+function revertedCommits(db, shas) {
+  const cache = { edges: new Map(), results: new Map() }, reverted = new Set();
+  for (const sha of shas) if (isReverted(db, sha, 0, cache)) reverted.add(sha);
+  return reverted;
 }
 
 // True when the entry is tied to commits and every one of them is reverted.
@@ -193,16 +209,31 @@ function outdatedContracts(db, runId, changedFiles = [], also = new Map()) {
   return [...stale, ...touched.map(contract => ({ key: contract.key, held: 0, current: contract }))];
 }
 
-// The runs still open that hold an older version of a live contract.
-function runsHoldingOlder(db, contract) {
+// Open runs with their latest delivered contract versions, loaded once for batched contract checks.
+function openRunsByContract(db) {
   if (!hasRunFacts(db)) return [];
   const open = rowStatement(db, `SELECT r.id,r.seat FROM runs r WHERE r.ended_at IS NULL AND EXISTS (
     SELECT 1 FROM run_facts f WHERE f.run_id=r.id AND f.type='contracts-delivered')`).all();
-  return open.map(run => ({ run_id: run.id, seat: run.seat, version: deliveredContracts(db, run.id).get(contract.entry_key) }))
+  if (!open.length) return [];
+  const byRun = new Map(open.map(run => [run.id, { run_id: run.id, seat: run.seat, held: new Map() }]));
+  const facts = rowStatement(db, "SELECT run_id,fact_json FROM run_facts WHERE type='contracts-delivered' AND run_id IN (SELECT value FROM json_each(?)) ORDER BY occurred_at,rowid")
+    .all(JSON.stringify(open.map(run => run.id)));
+  for (const { run_id: runId, fact_json: fact } of facts) {
+    const held = byRun.get(runId)?.held;
+    if (held) for (const { key, version } of JSON.parse(fact).contracts) held.set(key, version);
+  }
+  return [...byRun.values()];
+}
+
+// The runs still open that hold an older version of a live contract.
+function runsHoldingOlder(db, contract, preloaded = null) {
+  if (!hasRunFacts(db)) return [];
+  const runs = preloaded ?? openRunsByContract(db);
+  return runs.map(run => ({ run_id: run.run_id, seat: run.seat, version: run.held.get(contract.entry_key) }))
     .filter(run => run.version !== undefined && run.version !== contract.version);
 }
 
 module.exports = {
   anchorCommitToEntries, anchorsReverted, anchorTaskCommits, checkProves, entriesOnCommit, handbackState, hasPromotionProof, isConstraintCheck,
-  missingChecksText, missingConstraintChecks, namedCheck, outdatedContracts, resolveCheckAnchors, runScopeFiles, runsHoldingOlder,
+  missingChecksText, missingConstraintChecks, namedCheck, openRunsByContract, outdatedContracts, resolveCheckAnchors, revertedCommits, runScopeFiles, runsHoldingOlder,
 };

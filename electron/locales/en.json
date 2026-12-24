@@ -4147,5 +4147,13 @@
   "启动和对话更快": "Faster start and chats",
   "打开软件更快，长对话、大文档预览和几个项目同时输出时也更顺。": "The app opens faster, and long conversations, large previews and several projects at once run more smoothly.",
   "界面质感统一": "One look throughout",
-  "窗口、菜单和按钮用同一套阴影、背景和按下效果。": "Windows, menus and buttons share the same shadow, backdrop and press effect."
+  "窗口、菜单和按钮用同一套阴影、背景和按下效果。": "Windows, menus and buttons share the same shadow, backdrop and press effect.",
+  "点了就有反应": "Instant response",
+  "打开项目、文件、改动和成员窗口快了好几倍，按下就有反应，真要等的会马上显示进行中。": "Projects, files, changes and member windows open several times faster; every press answers at once, and what takes longer says so right away.",
+  "界面更精致": "A finer look",
+  "背景、边框、文字和按钮的层次重新调过，深色和浅色主题都更干净清楚。": "Backgrounds, borders, text and buttons have clearer levels, so the dark and the light theme both look cleaner.",
+  "改动处理更快": "Faster changes",
+  "查看改动、暂存、撤销和翻提交历史都更快，编码特殊的文件会先说明，不会写坏内容。": "Viewing, staging and undoing changes and paging through the history are faster; a file in an unusual encoding is explained and never damaged.",
+  "第一条不丢": "First message kept",
+  "会话还没启动好就发的消息会一直保留，启动失败时原样回到输入框，不会重复发送。": "A message sent before the conversation has started is kept, comes back to the box if the start fails, and is never sent twice."
 }

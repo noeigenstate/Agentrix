@@ -4,7 +4,6 @@
 // takes it once. At any other time a copy that arrives is taken off the entry and its content ignored, so none makes or removes a draft.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MentionTarget, MessageQuote } from '../reading/feed-parts';
-import { takeFirstMessage } from '../../shared/first-message.ts';
 import { anotherConversation, CONVERSATION_LEFT, deliveryTold, isPerson, isStranger, knowTeam, namedNow, personOf, ROOM_RETURNED, ROOM_TOLD, RUNS_KNOWN, STRANGER, takesPlace,
   unlisted, wordsOn, type DeliveryTold, type RoomMember, type RoomReturned, type RoomTold } from '../../shared/room-types.ts';
 import { onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
@@ -41,10 +40,9 @@ const sends = new Map<string, readonly Sent[]>();
 // drawn in its place or by main's answer. Those after the first find nothing here and change nothing.
 const leaving = new Map<string, string>();
 const tell = () => listeners.forEach(listener => listener());
-// Listened to from the start: nothing is kept here before it, so nothing outlives its terminal, whatever was kept first. A first message still waiting for
-// the session to start (first-message.ts) goes as well.
+// Listened to from the start: nothing is kept here before it, so nothing outlives its terminal, whatever was kept first.
 onWorkspaceGone(({ terminalIds }) => {
-  for (const id of terminalIds) { for (const kept of [held, cards, sends, leaving]) kept.delete(id); takeFirstMessage(id); }
+  for (const id of terminalIds) for (const kept of [held, cards, sends, leaving]) kept.delete(id);
   tell();
 });
 export const watchDrafts = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

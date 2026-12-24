@@ -127,3 +127,25 @@ test('a commit’s cut SHA shows whole in its tooltip, and its time is written i
   language = 'en';
   assert.match(time(), /^a · 1\/5\/2026, 3:04:05\sPM$/);
 });
+
+test('a step on a change is marked on its own button from the click, its question included, until the read after it is in', async t => {
+  const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+  const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+  const output = 'diff --git a/a.txt b/a.txt\nindex 1111111..2222222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n@@ -9 +9 @@\n-old\n+new\n';
+  const answer = { ok: true, value: parseDiff({ repository: true, output }) }, waits = [];
+  const held = () => new Promise(resolve => waits.push(resolve)), settle = async () => { for (let turn = 0; turn < 20; turn++) await null; };
+  stubGlobals(t, { window: { agentrix: { gitDiff: held, confirmGitRevert: held, gitApply: held } } }, () => h.dispose());
+  const load = rendererLoader();
+  const h = hookHarness('src/features/git/GitDiffView.tsx', { './git-diff': load('src/features/git/git-diff.ts'), './git-status': load('src/features/git/git-status.ts'),
+    './i18n': { t: text => text }, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) });
+  const props = { projectId: 'p', filePath: 'a.txt', mode: 'worktree', onClose() {}, onOpenFile() {}, onError() {}, onChanged() {} };
+  const reverts = () => elements(h.render('GitDiffView', props).result).filter(node => node.type.name === 'HunkView')
+    .map(node => elements(node.type(node.props)).find(button => button.props.className === 'git-hunk-action git-revert').props);
+  const busy = () => reverts().map(button => [button['aria-busy'], button.disabled]), WAITS = [[false, true], [true, true]], IDLE = [[false, false], [false, false]];
+  reverts(); waits.shift()(answer); await settle();
+  reverts()[1].onClick(); assert.deepEqual(busy(), WAITS, 'while the owner is asked');
+  waits.shift()({ ok: true, value: false }); await settle(); assert.deepEqual(busy(), IDLE, 'refused');
+  reverts()[1].onClick(); waits.shift()({ ok: true, value: true }); await settle(); assert.deepEqual(busy(), WAITS, 'being applied');
+  waits.shift()({ ok: true, value: { applied: true } }); await settle(); assert.deepEqual(busy(), WAITS, 'read again, not done yet');
+  waits.shift()(answer); await settle(); assert.deepEqual(busy(), IDLE);
+});

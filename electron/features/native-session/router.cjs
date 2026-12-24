@@ -798,10 +798,19 @@ function createRouter({
     }
     return event;
   }
+  function forwardRetiringReceipt(record, event) {
+    if (closed || record.reconnecting || event.replay || event.type !== 'input.receipt'
+      || event.provider !== record.spec.agent || !ownEvent(record, event)) return;
+    record.epoch = event.connectionEpoch; record.sequence = event.sequence;
+    if (!receiveInput(record, event)) return;
+    rememberRuntimeEvent(record.spec, event);
+    record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
+    record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: false, occurredAtMs: event.occurredAtMs, silent: false });
+  }
   function forward(record, event, memoryOnly = false) {
-    const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
-    const active = sessions.get(id) === record;
-    if (!active && !record.releasing || record.retiring) return;
+    const { spec, nativePolicy } = record, { agent, terminalId: id } = spec, active = sessions.get(id) === record;
+    if (record.retiring) { if (active && !memoryOnly) forwardRetiringReceipt(record, event); return; }
+    if (!active && !record.releasing) return;
     if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
     if (!ownEvent(record, event)) return;
     event = afterSwitchStop(record, event);

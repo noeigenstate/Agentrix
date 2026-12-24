@@ -75,6 +75,8 @@ function component(file, name, props, bridge) {
     : dependency === './editor-commands' || dependency.endsWith('.css') ? {}
     : dependency === './FilePreview' ? { TextContent: function TextContent() {}, typedPage }
     : dependency === './file-popup' ? popupModule(bridge)
+    : dependency.endsWith('/ready-view') ? { readyView: () => function Markdown() {} }
+    : dependency.endsWith('/useSlow') ? { useSlow: busy => busy }
     : dependency.endsWith('/i18n') ? { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]) }
     : original(dependency);
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -549,6 +551,21 @@ test('a refresh keeps the editor, read-only until the new text is in, at its lin
   assert.deepEqual(place(), ['one longer\ntwo\nthree', 12, 17, 40, 3]);
   await refresh(); reads[2].resolve(preview('one\nt', 'r3')); await ui.settle();
   assert.deepEqual(place(), ['one\nt', 5, 5, 40, 3], 'a shorter text: the nearest place there is');
+});
+
+test('the page before stays, read-only, until the next is in, which opens at its top; a refresh after it keeps its place again', async t => {
+  const reads = [], ui = editor(false, { readFile: () => { const pending = deferred(); reads.push(pending); return pending.promise; } });
+  t.after(() => ui.restore()); ui.render(); reads[0].resolve(preview('first', 'r1', 'text', 0, 3)); await ui.settle();
+  const node = textarea(ui).props.ref.current = { value: 'first', selectionStart: 3, selectionEnd: 3, scrollTop: 40, scrollLeft: 0, asked: 0, setSelectionRange() { this.asked++; } };
+  const sheet = () => find(ui, element => element.type?.name === 'CodeEditor').key, before = sheet();
+  button(ui, '下一页').props.onClick(); await ui.settle();
+  assert.deepEqual([textarea(ui).props.value, textarea(ui).props.readOnly, button(ui, '下一页').props.disabled], ['first', true, true]);
+  reads[1].resolve(preview('second', 'r1', 'text', 1, 3)); await ui.settle();
+  assert.deepEqual([textarea(ui).props.value, textarea(ui).props.readOnly, node.asked], ['second', false, 0], 'the caret and scroll of the page before are not carried over');
+  assert.notEqual(sheet(), before, 'another editor, at its top');
+  const second = sheet(); button(ui, '刷新文件').props.onClick(); await ui.settle();
+  reads[2].resolve(preview('second, longer', 'r2', 'text', 1, 3)); await ui.settle();
+  assert.deepEqual([sheet(), node.asked], [second, 1]);
 });
 
 test('a refresh with unsaved edits asks first, and cancel reads nothing and keeps them', async t => {

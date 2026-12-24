@@ -83,9 +83,11 @@ async function measure(scale: number): Promise<TitlebarStyle> {
   document.body.append(host);
   try {
     const bar = getComputedStyle(host.querySelector('.titlebar')!), nav = getComputedStyle(host.firstElementChild!), button = getComputedStyle(host.querySelector('button')!), badge = getComputedStyle(host.querySelector('.home-nav-count')!);
+    // Read in the title bar, whose buttons have fills of their own (themes.css).
+    const probe = host.querySelector<HTMLElement>('.titlebar')!;
     const colors = Object.fromEntries(Object.entries(TOKENS).map(([name, token]) => {
-      host.style.color = `var(${token})`;
-      return [name, colorHex(getComputedStyle(host).color)];
+      probe.style.color = `var(${token})`;
+      return [name, colorHex(getComputedStyle(probe).color)];
     })) as TitlebarStyle['colors'];
     const pixels = iconPixels(devicePixelRatio);
     // Called from an effect, React cannot flush the icons' own render until its commit is over.

@@ -408,12 +408,12 @@ test('splits have no title or status bars: a corner cluster (grip, restart, clos
   const css = readCss('src/features/workspace/workspace.css');
   assert.deepEqual(css.blocks.filter(({ selector }) => /terminal-split-header|terminal-split-footer|split-status/.test(selector)), []);
   assertRule(css, '.terminal-split-tools', { position: 'absolute', opacity: '0', 'pointer-events': 'none',
-    border: '1px solid var(--border)', background: 'var(--bg-card)' }, 'hidden, it takes no click; shown, no words come through it');
+    border: '1px solid var(--hairline)', background: 'var(--bg-card)' }, 'hidden, it takes no click; shown, no words come through it');
   assertRule(css, '.focus-mode .terminal-split-tools', { background: 'var(--bg-app)' });
   const shows = css.blocks.filter(({ selector, properties }) => selector.includes('.terminal-split-tools') && properties.opacity === '1');
   assert.deepEqual(shows.map(({ selectors, properties }) => [selectors, properties]), [[
     ['.terminal-split:is([data-tools-near], .drag-source) > .terminal-split-tools', '.terminal-split-tools:has(:focus-visible)'],
-    { opacity: '1', 'pointer-events': 'auto' },
+    { opacity: '1', 'pointer-events': 'auto', 'transition-duration': '0s' },
   ]], 'shown at the split’s top edge, while it is dragged or with the keyboard on a button; not by a hover or a focus elsewhere in the split');
   const { TERMINAL_SPLITS } = loadUI('workspace/useProjectReorder.ts', { motion: {}, 'held-turns.ts': {} });
   const split = { dataset: { terminalId: 'codex' } }, grip = { closest: selector => selector === '[data-terminal-id]' ? split : null };

@@ -1,12 +1,14 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, CaretLeft, CaretRight, File, FileText, FilmStrip, Folder, Globe, Image as ImageIcon, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FilePreview as Preview } from '../../shared/types';
 import { TextContent, typedPage } from './FilePreview';
 import { closePopup, openLinkInPopup, showPopup, type PopupTarget } from './file-popup';
 import { t } from '../../shared/i18n';
+import { readyView } from '../../shared/ready-view';
+import { useSlow } from '../../shared/useSlow';
 import { HIDDEN_NOTE } from '../../shared/useFittingHint.ts';
 import './file-popup.css';
-const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({ default: module.MarkdownPreview })));
+const MarkdownPreview = readyView(() => import('./MarkdownPreview'), module => module.MarkdownPreview, { waiting: '正在渲染 Markdown…' });
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), iframe:not([tabindex="-1"]), video, [tabindex="0"]';
 
@@ -109,7 +111,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const [arrived, setArrived] = useState<string | null>(null);
   const pageIndex = selected?.target === target ? selected.page : 0;
   const { shown, textPage } = usePopupContent(target, pageIndex);
-  const loading = !shown;
+  const loading = !shown, slow = useSlow(loading);
   const card = useRef<HTMLDivElement>(null);
   const holdFocus = useHeldFocus(card, target, shown);
   const fileName = target.path.split(/[\\/]/).filter(Boolean).at(-1) || target.path;
@@ -128,7 +130,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const preview = shown?.kind === 'preview' ? shown.preview : null;
   const Icon = target.kind === 'folder' ? Folder : target.kind === 'image' || target.kind === 'picture' || preview?.kind === 'image' ? ImageIcon : preview?.kind === 'video' ? FilmStrip : preview?.kind === 'html' ? Globe : FileText;
   let body: ReactNode;
-  if (!shown) body = <div className="file-popup-message"><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</div>;
+  if (!shown) body = <div className="file-popup-message">{slow && <><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
   else if (shown.kind === 'error') body = <div className="file-popup-message" role="status"><Icon size={28} /><p>{t(shown.message)}</p></div>;
   else if (shown.kind === 'folder' && target.kind === 'folder') body = <div className="file-popup-folder" role="list">
     {parent !== null && <button type="button" role="listitem" onClick={() => showPopup({ ...target, path: parent })}><ArrowUp size={15} />{t('上一级')}</button>}
@@ -140,14 +142,14 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
     {shown.listing.nextOffset != null && <button type="button" disabled={!shown.loadMore} onClick={shown.loadMore}>{shown.loadMore ? t('加载更多') : t('正在读取…')}</button>}
   </div>;
   // Only its web links work: it has no folder of its own here for relative links and pictures to come from.
-  else if (shown.kind === 'document') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={shown.content} baseUrl="about:blank" onOpenLink={openLink} /></Suspense></div>;
+  else if (shown.kind === 'document') body = <div className="file-popup-document"><MarkdownPreview content={shown.content} baseUrl="about:blank" onOpenLink={openLink} /></div>;
   else if (shown.kind === 'picture') body = <Picture url={shown.url} name={fileName} />;
   else if (preview?.kind === 'image') body = <Picture url={preview.url} name={fileName} />;
   // Tab passes over the frame until its page has arrived: the arrival moves the frame to another process, which takes the focus from it before
   // the frame tells of its load. So the load checks the focus too, as the window is not told on every platform.
   else if (preview?.kind === 'html') body = <iframe className="html-preview-frame" title={t('HTML 页面预览')} src={preview.url} sandbox="allow-scripts"
     referrerPolicy="no-referrer" tabIndex={arrived === preview.url ? undefined : -1} onLoad={() => { setArrived(preview.url); holdFocus(); }} />;
-  else if (preview?.kind === 'markdown') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={preview.content} baseUrl={preview.url} onOpenLink={openLink} /></Suspense></div>;
+  else if (preview?.kind === 'markdown') body = <div className="file-popup-document"><MarkdownPreview content={preview.content} baseUrl={preview.url} onOpenLink={openLink} /></div>;
   else if (preview?.kind === 'video') body = <div className="file-popup-video"><video src={preview.url} controls autoPlay preload="metadata" playsInline aria-label={t('视频预览')} /></div>;
   else if (preview?.kind === 'text') body = <TextContent key={pageIndex} content={preview.content} />;
   else body = <div className="file-popup-message"><FileText size={28} /><p>{preview?.kind === 'unsupported' ? t(preview.reason) : t('无法预览此文件。')}</p></div>;

@@ -3,6 +3,93 @@ const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
+const SVG_THEME_CACHE_LIMIT = 64;
+const svgThemeCache = new Map();
+
+function themedProjectImage(image, theme) {
+  if (typeof image !== 'string' || !image.startsWith('data:image/svg+xml;')) return image;
+  const key = (theme === 'light' ? 'L' : 'D') + '\0' + image;
+  if (svgThemeCache.has(key)) {
+    const hit = svgThemeCache.get(key);
+    svgThemeCache.delete(key);
+    svgThemeCache.set(key, hit);
+    return hit;
+  }
+  const themed = projectSvgForTheme(image, theme);
+  svgThemeCache.set(key, themed);
+  if (svgThemeCache.size > SVG_THEME_CACHE_LIMIT) svgThemeCache.delete(svgThemeCache.keys().next().value);
+  return themed;
+}
+
+const monotonicNow = () => performance.now();
+
+// Coalesces bursty workspace broadcasts into one frame update, skips identical payloads, and runs watcher sync only on project list changes.
+function createStateBroadcaster({
+  send, publicState, syncWatchers, syncWindows, updateIndicators, checkLeadStates, projectKey,
+  report = () => {}, isQuitting = () => false, now = monotonicNow, scheduleDelayMs = 700, coalesceMs = 16,
+}) {
+  let queued = false, trailingTimer = null, stateTimer = null;
+  let lastFlushAt = null, lastSentJson = null, lastProjectKey;
+  function clearTimers() {
+    clearTimeout(stateTimer); stateTimer = null;
+    clearTimeout(trailingTimer); trailingTimer = null;
+  }
+  function safe(fn) {
+    try { fn(); }
+    catch (error) { try { report(error); } catch {} }
+  }
+  function flush() {
+    queued = false;
+    clearTimers();
+    if (isQuitting()) return;
+    if (checkLeadStates) safe(checkLeadStates);
+    if (syncWindows) safe(syncWindows);
+    if (syncWatchers) safe(() => {
+      const rawKey = projectKey ? projectKey() : undefined;
+      const nextKey = typeof rawKey === 'string' || rawKey === undefined ? rawKey : JSON.stringify(rawKey);
+      if (!projectKey || nextKey !== lastProjectKey) {
+        if (syncWatchers() !== false) lastProjectKey = nextKey;
+      }
+    });
+    if (updateIndicators) safe(updateIndicators);
+    safe(() => {
+      const state = publicState();
+      const serialized = JSON.stringify(state);
+      if (serialized === lastSentJson) return;
+      if (send('workspace:changed', state) === false) return;
+      lastSentJson = serialized;
+      lastFlushAt = now();
+    });
+  }
+  function broadcast() {
+    if (isQuitting()) return;
+    clearTimeout(stateTimer); stateTimer = null;
+    if (queued || trailingTimer) return;
+    const elapsed = lastFlushAt === null ? coalesceMs : now() - lastFlushAt;
+    if (coalesceMs > 0 && elapsed >= 0 && elapsed < coalesceMs) {
+      trailingTimer = setTimeout(() => { trailingTimer = null; flush(); }, coalesceMs - elapsed);
+      trailingTimer.unref?.();
+      return;
+    }
+    queued = true;
+    queueMicrotask(() => { if (queued) flush(); });
+  }
+  function scheduleState() {
+    if (isQuitting() || stateTimer || queued || trailingTimer) return;
+    stateTimer = setTimeout(() => { stateTimer = null; flush(); }, scheduleDelayMs);
+    stateTimer.unref?.();
+  }
+  function reset() {
+    lastSentJson = null;
+    lastFlushAt = null;
+  }
+  function dispose() {
+    queued = false;
+    clearTimers();
+  }
+  return { broadcast, scheduleState, flush, reset, dispose };
+}
+
 // A slash command the CLI recorded is shown as the command line it ran, never as the record's tags.
 const typedInput = (s, text) => adapterOf(s.agent)?.transcript?.commandLine?.(text) || text;
 
@@ -79,7 +166,7 @@ function createPublicState(host) {
           id: p.id, name: p.name, path: p.path, unread: p.unread, lastCompletedAt: p.lastCompletedAt,
           awaitingDecision: decisions?.forProject(terminals.map(item => item.id)) ?? null,
           kind: p.kind || 'local', ssh: p.ssh || null,
-          ...(p.image ? { image: projectSvgForTheme(p.image, store.settings.theme) } : {}),
+          ...(p.image ? { image: themedProjectImage(p.image, store.settings.theme) } : {}),
           ...(p.imageMode ? { imageMode: p.imageMode } : {}),
           branch: getBranch(p.id) || '',
           terminals, sessionId: first.sessionId, status,
@@ -130,4 +217,4 @@ function createPublicState(host) {
   return { findProject, folderOf, publicState, terminalIds, shownTerminalIds, reorderTerminals, disposeProjectTerminals };
 }
 
-module.exports = { briefAction, createPublicState, projectTerminalIds, terminalUsage };
+module.exports = { briefAction, createPublicState, createStateBroadcaster, projectTerminalIds, terminalUsage, themedProjectImage };

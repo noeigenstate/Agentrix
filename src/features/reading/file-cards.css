@@ -1,6 +1,6 @@
 /* Cards for the documents, pages and videos a group of steps wrote: a row of small windows on the page. */
 .file-cards { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 8px 0 12px; }
-.file-card { display: flex; flex-direction: column; width: 240px; max-width: 100%; border: 1px solid var(--divider);
+.file-card { display: flex; flex-direction: column; width: 240px; max-width: 100%; border: 1px solid var(--hairline);
   border-radius: var(--radius-panel); overflow: hidden; background: var(--bg-app); contain: layout paint; }
 .file-card.is-video { width: 267px; }
 /* An image keeps its own shape, as large as a reader needs to see it; the frame waits at the usual size until it loads. */

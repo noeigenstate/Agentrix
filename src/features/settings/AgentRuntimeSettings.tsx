@@ -44,21 +44,27 @@ const failure = (error: unknown) => ({ ok: false as const, error: error instance
 // Sessions main counts as not yet on the new path; absent from an older main, then nothing is claimed.
 const waitingOf = (usage: NativeUsage) => (typeof usage.switches?.waiting === 'number' ? usage.switches.waiting : null);
 
+// Whether a key is saved as main said last (never the key), so a page opened again does not begin at 正在读取….
+let lastSaved: boolean | null = null;
+
 function useRuntimeSettings(projectId?: string) {
   const bridge = nativeBridge(), revision = useUsageRevision();
   const [settings, setSettings] = useState<NativeSettings | null>(null);
-  const [keyStatus, setKeyStatus] = useState<{ saved: boolean | null; error?: string }>({ saved: null });
+  const [keyStatus, setKeyStatus] = useState<{ saved: boolean | null; reading: boolean; error?: string }>({ saved: lastSaved, reading: true });
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<ConnectionTest | null>(null), [testing, setTesting] = useState(false), [testError, setTestError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState<number | null>(null);
   // A save or clear can overtake a read. Only the latest status may enable billing or a connection test.
   const keyRequest = useRef(0);
-  const refreshKey = async () => {
+  // What is known stays while it is read again. accepted: what main just took, a key saved or cleared.
+  const refreshKey = async (accepted?: boolean) => {
     if (!bridge) return;
     const request = ++keyRequest.current;
-    setKeyStatus({ saved: null });
+    setKeyStatus(current => ({ saved: accepted ?? current.saved, reading: true }));
     const status = await Promise.resolve().then(() => bridge.keyStatus()).catch(failure);
-    if (request === keyRequest.current) setKeyStatus(status.ok ? { saved: status.value.saved } : { saved: null, error: status.error });
+    if (request !== keyRequest.current) return;
+    lastSaved = status.ok ? status.value.saved : null;
+    setKeyStatus({ saved: lastSaved, reading: false, ...(!status.ok && { error: status.error }) });
   };
   useEffect(() => {
     if (!bridge) return;
@@ -79,14 +85,24 @@ function useRuntimeSettings(projectId?: string) {
   }, [projectId, revision]);
   if (!bridge) return null;
 
-  // One change at a time; a refused one leaves the page as it was and says why.
-  const run = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>, done: () => void) => {
+  // One change at a time, shown at once; a refused one puts back what was there and says why.
+  const send = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
     setBusy(true); setError(null);
-    const result = await action().catch(failure);
+    const result = await Promise.resolve().then(action).catch(failure);
     setBusy(false);
-    // Any accepted change of the key makes an earlier test result stale.
-    if (result.ok) { setTest(null); done(); usageChanged(); } else setError(result.error);
+    if (!result.ok) setError(result.error);
+    return result.ok;
   };
+  // Any accepted change of the path makes an earlier test result stale.
+  const pathChanged = () => { setTest(null); usageChanged(); };
+  const change = async (patch: Partial<NativeSettings>) => {
+    const before = settings;
+    setSettings(current => current && { ...current, ...patch });
+    const saved = await send(() => bridge.setSettings(patch));
+    if (!saved) setSettings(before);
+    return saved;
+  };
+  const changeKey = async (action: Parameters<typeof send>[0], saved: boolean) => { if (await send(action)) { pathChanged(); void refreshKey(saved); } };
   // Only the owner's click runs it, and the key never comes back in the answer.
   const runTest = async () => {
     setTesting(true); setTest(null); setTestError(null);
@@ -95,17 +111,11 @@ function useRuntimeSettings(projectId?: string) {
     if (result.ok) setTest(result.value); else setTestError(result.error);
   };
   // Whether a reset is used when the limit is reached is only read when it happens: saving it is not a change of path, so no test result goes stale and nothing is reconciled.
-  const setAutoReset = async (codexAutoReset: boolean) => {
-    setBusy(true); setError(null);
-    const result = await Promise.resolve().then(() => bridge.setSettings({ codexAutoReset })).catch(failure);
-    setBusy(false);
-    if (result.ok) setSettings(current => current && { ...current, codexAutoReset }); else setError(result.error);
-  };
+  const setAutoReset = (codexAutoReset: boolean) => change({ codexAutoReset });
   // A new billing choice changes the path as a key does: an earlier test is stale and the usage card reads again.
-  const setBilling = (claudeBilling: ClaudeBilling) => void run(() => bridge.setSettings({ claudeBilling }),
-    () => setSettings(current => current && { ...current, claudeBilling }));
-  const save = (secret: string) => void run(() => bridge.keySave(secret), refreshKey);
-  const clear = () => void run(() => bridge.keyClear(), refreshKey);
+  const setBilling = async (claudeBilling: ClaudeBilling) => { if (await change({ claudeBilling })) pathChanged(); };
+  const save = (secret: string) => void changeKey(() => bridge.keySave(secret), true);
+  const clear = () => void changeKey(() => bridge.keyClear(), false);
   return { settings, keyStatus, refreshKey, save, clear, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling };
 }
 
@@ -122,14 +132,16 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   claudeBackgroundTasks?: boolean; onClaudeBackgroundTasks?: (value: boolean) => void;
 }) {
   const runtime = useRuntimeSettings(projectId), saved = runtime?.keyStatus.saved ?? null;
+  // What acts on the key waits for main's latest word; what only shows it does not.
+  const confirmed = runtime?.keyStatus.reading ? null : saved;
   const [key, setKey] = useState('');
   const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null), focused = useRef(false);
   // Once, when the page opened for it first knows whether a key is saved: saving or clearing a key later never moves the owner's focus.
   useEffect(() => {
-    if (!focusOnOpen || saved === null || focused.current) return;
+    if (!focusOnOpen || confirmed === null || focused.current) return;
     focused.current = true;
-    (saved ? testButton : keyField).current?.focus();
-  }, [focusOnOpen, saved]);
+    (confirmed ? testButton : keyField).current?.focus();
+  }, [focusOnOpen, confirmed]);
   if (!runtime) return <p className="settings-note"><Info size={15} /><span>{t('这个版本没有原生会话。')}</span></p>;
   const { settings, keyStatus, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling } = runtime;
   const statusText = keyStatus.error !== undefined ? t('读取失败') : saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存');
@@ -145,8 +157,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   return <>
     <p className="agents-intro">{t('Claude 在应用自己的界面里运行，按「Claude 计费方式」计费：选 API 用保存的 API 密钥按量计费，密钥无效或余额用完时自动改用 Claude Code 自己的登录（Pro/Max 套餐）；选订阅始终用 Claude Code 自己的登录。')}</p>
     <label className="setting-row"><span><CreditCard size={19} /><span><b>{t('Claude 计费方式')}</b><small>{t('你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录，不受这里影响。')}</small></span></span>
-      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || saved === null || busy || testing}
-        options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) setBilling(value); }} /></label>
+      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || confirmed === null || busy || testing}
+        options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) void setBilling(value); }} /></label>
     {/* API chosen with no key saved: sessions run on the sign-in until one is, and the owner is sent to the key field. */}
     {billing === 'api' && saved === false && <p className="settings-note" role="status"><WarningCircle size={15} />
       <span>{t('选了 API，但还没有保存 API 密钥，现在用 Claude Code 自己的登录。')}</span>
@@ -160,12 +172,12 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
         <input ref={keyField} type="password" autoComplete="off" spellCheck={false} aria-label={t('Anthropic API 密钥')} placeholder={saved ? t('输入新的密钥以替换') : 'sk-ant-…'} value={key} disabled={busy || testing}
           onChange={event => setKey(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) saveKey(); }} />
         <button type="button" className="button secondary small" disabled={busy || testing || !key.trim()} onClick={saveKey}>{t('保存')}</button>
-        {saved && <button type="button" className="text-button" disabled={busy || testing} onClick={runtime.clear}>{t('清除')}</button>}
+        {saved && <button type="button" className="text-button" disabled={!confirmed || busy || testing} onClick={runtime.clear}>{t('清除')}</button>}
       </span></div>
     {keyStatus.error !== undefined && <p className="form-error runtime-error"><span role="alert">{keyStatus.error}</span>{' '}
-      <button type="button" className="text-button" disabled={busy || testing} onClick={runtime.refreshKey}>{t('重试')}</button></p>}
+      <button type="button" className="text-button" disabled={busy || testing} onClick={() => void runtime.refreshKey()}>{t('重试')}</button></p>}
     <div className="setting-row runtime-test-row"><span><PlugsConnected size={19} /><span><b>{t('检查连接')}</b><small>{t('只在你点击时运行，不会自动检查')}</small></span></span>
-      <button type="button" ref={testButton} className="button secondary small" disabled={!saved || busy || testing}
+      <button type="button" ref={testButton} className="button secondary small" disabled={!confirmed || busy || testing}
         title={saved === false ? t('先保存 API 密钥') : undefined} onClick={() => void runTest()}>{t('测试连接')}</button></div>
     {testing && <p className="runtime-testing" role="status"><CircleNotch size={14} className="loading-spinner" aria-hidden="true" />{t('正在测试连接…')}</p>}
     {testError && <p className="form-error runtime-error" role="alert">{t('测试没有完成：{message}', { message: testError })}</p>}
@@ -176,7 +188,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
       </li>)}</ul>
       <small className="runtime-test-time">{t('检测于 {time}', { time: clockWords(test.checkedAt) })}</small>
     </div>}
-    <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Claude Code 权限')}</b><small>{t('立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；成员不受影响。')}</small></span></span>
+    <label className="setting-row starts-group"><span><ShieldCheck size={19} /><span><b>{t('Claude Code 权限')}</b>
+      <small>{t('立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；成员不受影响。')}</small></span></span>
       <Select label={t('Claude Code 权限')} className="runtime-select" value={claudePermissionOf(claudePermissions)} disabled={!onClaudePermissions}
         options={CLAUDE_PERMISSION_OPTIONS().map(({ value, label, hint }) => ({ value, label, description: hint }))} onChange={value => onClaudePermissions?.(claudePermissionOf(value))} /></label>
     <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Codex 权限')}</b><small>{t('只影响之后新建的原生 Codex 会话；正在运行的用 /permissions 切换；成员不受影响。')}</small></span></span>
@@ -185,7 +198,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
       <Select label={t('Antigravity 权限')} className="runtime-select" value={agyPermissionOf(agyPermissions)} disabled={!onAgyPermissions}
         options={AGY_PERMISSIONS.map(value => ({ value, label: t(value === 'full' ? '自动允许（默认）' : '先询问') }))}
         onChange={value => onAgyPermissions?.(agyPermissionOf(value))} /></label>
-    <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('额度用完时自动使用重置次数')}</b><small>{t('到达上限时自动用掉 1 次重置，用掉不能撤销')}</small></span></span>
+    <label className="setting-row starts-group"><span><ArrowCounterClockwise size={19} /><span><b>{t('额度用完时自动使用重置次数')}</b><small>{t('到达上限时自动用掉 1 次重置，用掉不能撤销')}</small></span></span>
       <input type="checkbox" aria-label={t('额度用完时自动使用重置次数')} checked={settings?.codexAutoReset ?? false} disabled={!settings || busy} onChange={event => void setAutoReset(event.target.checked)} /></label>
     <label className="setting-row"><span><TreeStructure size={19} /><span><b>{t('允许 Claude Code 后台任务')}</b><small>{t('关闭时，Claude Code 不能把命令或助手放到后台；并行工作通过助手进行。下一次启动的会话生效。')}</small></span></span>
       <input type="checkbox" aria-label={t('允许 Claude Code 后台任务')} checked={claudeBackgroundTasks === true} disabled={!onClaudeBackgroundTasks} onChange={event => onClaudeBackgroundTasks?.(event.target.checked)} /></label>

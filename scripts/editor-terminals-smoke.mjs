@@ -94,7 +94,7 @@ try {
     assert.ok(visible.includes(`INDEPENDENT_${index}`));
     assert.ok(!visible.includes(`INDEPENDENT_${1 - index}`));
   }
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await page.locator('.terminal-split').count(), 2);
   const boxes = await page.locator('.terminal-split').evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }));
   assert.ok(boxes.every(box => box.width > 200 && box.height > 150));
@@ -251,7 +251,7 @@ try {
   assert.equal((await state()).terminals[1].cliActive, false);
   const secondSession = (await state()).terminals[1].sessionId;
   await page.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await split(ownerId).locator('.xterm-helper-textarea').waitFor({ state: 'attached' });
   assert.equal(await split(ownerId).locator('.reading-view').count(), 0);
   await split(leadId).hover({ position: { x: 30, y: 20 } }); // its tools show at its top edge

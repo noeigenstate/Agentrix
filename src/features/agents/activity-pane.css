@@ -102,7 +102,7 @@
 .activity-metrics { display: grid; gap: 8px; }
 .activity-metric { display: grid; grid-template-columns: 88px minmax(0, 1fr) 48px; grid-template-rows: 32px; column-gap: 8px; align-items: center; }
 .activity-metric > .activity-metric-label { grid-area: 1 / 1; overflow: hidden; font-size: 13px; line-height: 20px; color: var(--flow-muted); text-overflow: ellipsis; white-space: nowrap; }
-.activity-metric-label b { font-weight: 600; color: var(--flow-ink); font-variant-numeric: tabular-nums; }
+.activity-metric-label b { font-weight: var(--fw-regular); color: var(--flow-ink); font-variant-numeric: tabular-nums; }
 /* English labels are longer ("This conversation"): the label column is 112px there, the same for the 通道 rows below, so both stay aligned. Chinese keeps 88px. */
 .activity-metric:lang(en) { grid-template-columns: 112px minmax(0, 1fr) 48px; }
 .activity-metric > .activity-meter { grid-area: 1 / 2; }
@@ -124,7 +124,7 @@
 .api-agent-title { margin: 0 0 2px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
 h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* A newer release of the CLI: a quiet word after its name that opens the agents settings (AgentsSettings.tsx). */
-.api-agent-update { flex: none; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border-hover); border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500;
+.api-agent-update { flex: none; margin-left: 4px; padding: 0 6px; border: 1px solid var(--hairline); border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500;
   line-height: 16px; color: var(--flow-muted); background: none; cursor: pointer; white-space: nowrap; }
 .api-agent-update:hover { color: var(--flow-ink); background: var(--bg-hover); }
 .api-agent-update:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
@@ -153,7 +153,8 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-call-notice > span[role="alert"] { flex-basis: 100%; }
 /* Spacing alone sets the folded list apart: 16px from the groups above, as between two groups. */
 .activity-finished { margin-top: 8px; }
-.activity-finished-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0; border: 0; background: none; color: var(--flow-muted); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.activity-finished-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0; border: 0; background: none; color: var(--flow-muted); font: inherit;
+  font-size: 12px; text-align: left; cursor: pointer; }
 .activity-finished-head:hover { color: var(--flow-ink); }
 .activity-finished-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
 .activity-finished-head svg { transition: transform .12s ease; }
@@ -172,9 +173,9 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 }
 .activity-routing-rows:lang(en) { --routing-label-width: 128px; }
 .activity-routing-rows[data-dense] { --routing-row-height: 24px; }
-/* Not in effect (the conversation runs without the team): the whole row, the model's name too, in the secondary ink at regular weight,
+/* Not in effect (the conversation runs without the team): the whole row, the model's name too, in the secondary ink,
    so it reads as off without fading below the contrast text needs. */
-.activity-routing-row.is-unavailable .activity-routing-model { color: var(--flow-muted); font-weight: 400; }
+.activity-routing-row.is-unavailable .activity-routing-model { color: var(--flow-muted); }
 /* The model's name takes the room it needs first; the setting has what is left and ends in an ellipsis (its title holds it whole),
    so a wider system font or a longer setting never cuts the name while the row has room for it. */
 .activity-routing-row {
@@ -196,7 +197,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-routing-hammer { animation: none; } }
 .activity-routing-setting { overflow: hidden; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .activity-routing-fast-icon { display: none; }
-.activity-routing-key strong { color: var(--flow-ink); font-weight: 500; }
+.activity-routing-key strong { color: var(--flow-ink); font-weight: var(--fw-regular); }
 
 /* A half-width row gives the model a full line. The lead's restart note keeps the full width. */
 .activity-routing-rows[data-compact] { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }

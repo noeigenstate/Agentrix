@@ -48,7 +48,7 @@
 /* The cards start at the node's right edge, 14px from the rail and nearer to it than the name label, which stays beside the node. */
 .reading-step-body > .reading-turn { margin-left: calc(var(--reading-inset) - var(--step-lead) - var(--turn-pad)); }
 .reading-step.is-agent .reading-step-head { padding-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
-.reading-step-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.reading-step-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .reading-step-label { font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); color: var(--flow-ink);
   flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The speaker's model beside its role: quieter, and on a narrow card it is cut short first so the head stays one line with its time. */
@@ -65,7 +65,7 @@
 .reading-step:not(.is-latest) .reading-step-label { color: var(--flow-muted); }
 /* Child content shares the reply's width; only tool groups take a modest inset, never another avatar column. */
 .reading-turn { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-.reading-turn-item-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.reading-turn-item-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .reading-turn-message { min-width: 0; }
 .reading-turn-message > .reading-turn-item-body > time { padding-left: var(--turn-pad); }
 .reading-turn-tools { position: relative; min-width: 0; padding-left: var(--turn-pad); }
@@ -110,7 +110,7 @@
 /* A group of steps: a card pill; opened, a card holding the pill and the steps. A step that failed is an error well in it; its red cross is the only colour. */
 .reading-tools { align-self: flex-start; max-width: 100%; display: flex; flex-direction: column; border-radius: var(--radius-panel); }
 .reading-tools.is-open { align-self: stretch; background: var(--soft); }
-.reading-tools-head { display: inline-flex; align-self: flex-start; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; max-width: 100%; min-height: var(--pill-h);
+.reading-tools-head { display: inline-flex; align-self: flex-start; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-width: 0; max-width: 100%; min-height: var(--pill-h);
   padding: 6px var(--space-3); border: 0;
   border-radius: var(--radius-panel); font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: var(--lh-ui); color: var(--flow-muted); background: var(--soft);
   cursor: pointer; }

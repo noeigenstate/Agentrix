@@ -85,7 +85,7 @@ export async function launch(ctx) {
 }
 
 export async function expand(ctx) {
-  if (!(await ctx.page.locator('.focus-mode').count())) await ctx.page.locator('[data-project-id="' + ctx.projectId + '"] .panel-name').click();
+  if (!(await ctx.page.locator('.app-shell.focus-mode').count())) await ctx.page.locator('[data-project-id="' + ctx.projectId + '"] .panel-name').click();
 }
 
 // The cheapest listed model of each CLI in the isolated app's own catalog: Codex for the lead and writers, Claude for the scoped and

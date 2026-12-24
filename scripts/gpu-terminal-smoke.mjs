@@ -36,7 +36,7 @@ try {
   assert.equal((await state()).ownerShell, true);
   assert.equal(await page.locator(`.terminal-split[data-terminal-id="${terminalId}"]:visible`).count(), 0, 'a plain shell stays off the small card');
   await page.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
-  await page.locator('.focus-mode').waitFor();
+  await page.locator('.app-shell.focus-mode').waitFor();
   await terminalsSettled(page);
   const host = page.locator(`.terminal-split[data-terminal-id="${terminalId}"]:visible .terminal-host`);
   await host.waitFor();
@@ -84,7 +84,7 @@ try {
   await waitFor(async () => (await host.getAttribute('data-has-selection')) === 'true', 'text selected');
   await page.keyboard.press('Control+c');
   await waitFor(async () => (await page.evaluate(() => window.agentrix.readClipboard())).value.includes('GPU_TERMINAL_OK'), 'selection copied');
-  assert.equal(await page.locator('.focus-mode').count(), 1, 'selecting and copying keeps the project open');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 1, 'selecting and copying keeps the project open');
 
   // Switching renderers keeps the session and its text.
   await page.evaluate(() => window.agentrix.settings({ terminalRenderer: 'dom' }));

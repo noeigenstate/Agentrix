@@ -12,7 +12,7 @@ const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs
 const { createRoomHost } = require('./app/room-host.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
-const { createPublicState, projectTerminalIds } = require('./app/public-state.cjs');
+const { createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
 const { openMainWindow, loadMainWindow, registerLaunchRequests } = require('./app/window-startup.cjs');
@@ -357,7 +357,9 @@ const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'Syste
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) {
   memberAvailability.observeWindowMessage(channel);
-  if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
+  if (!window || window.isDestroyed() || window.webContents?.isDestroyed?.()) return false;
+  window.webContents.send(channel, ...args);
+  return true;
 }
 let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '', voicePrepareTimer, voiceSegments;
 function refreshMemberPresence() {
@@ -391,30 +393,34 @@ const cliUpdates = createCliUpdates({ agents, translate: t, onChange: state => s
   fetch: (url, options) => electronNet.fetch(url, options), programs: { claude: () => claudeLocator.peek()?.native?.path, codex: () => codexLocator.peek()?.file },
   busy: agent => [...sessions.values()].some(s => s.agent === agent && s.cliActive && s.status !== 'exited' && store.findTerminal(s.terminalId)?.project.kind !== 'ssh'),
   roles: agent => AgentCalls.runningRole(sessions, agent) });
-function broadcast() {
+function checkLeadPresence() {
   const leadStates = JSON.stringify([...sessions].map(([id, session]) => {
     const remote = session.remoteConnection || session.terminal;
     return [id, session.agent, session.cliActive, session.status === 'exited', !!session.bootstrapFile, remote?.connected === true && !remote.closed];
   }));
-  if (leadStates !== leadPresence) {
-    leadPresence = leadStates;
-    refreshMemberPresence();
-    for (const [id, session] of sessions) {
-      const remote = session.remoteConnection || session.terminal;
-      if (session.cliActive && session.status !== 'exited' && remote?.connected === true && !remote.closed) {
-        void roomHost?.refreshRoom(session.projectId, id).catch(report);
-      }
+  if (leadStates === leadPresence) return;
+  leadPresence = leadStates;
+  refreshMemberPresence();
+  for (const [id, session] of sessions) {
+    const remote = session.remoteConnection || session.terminal;
+    if (session.cliActive && session.status !== 'exited' && remote?.connected === true && !remote.closed) {
+      void roomHost?.refreshRoom(session.projectId, id).catch(report);
     }
   }
-  dashboardWindow?.sync();
-  labWindow?.sync();
-  routing?.syncWatchers();
-  clearTimeout(stateTimer);
-  stateTimer = null;
-  updateIndicators();
-  send('workspace:changed', publicState());
 }
-function scheduleState() { if (!quitting && !stateTimer) stateTimer = setTimeout(() => { stateTimer = null; broadcast(); }, 700); }
+const stateBroadcaster = createStateBroadcaster({
+  send,
+  publicState,
+  report,
+  checkLeadStates: checkLeadPresence,
+  syncWindows: () => { dashboardWindow?.sync(); labWindow?.sync(); },
+  syncWatchers: () => { if (!routing) return false; routing.syncWatchers(); return true; },
+  projectKey: () => JSON.stringify((store?.projects || []).map(p => [p.id, p.kind, p.path])),
+  updateIndicators: () => updateIndicators(),
+  isQuitting: () => quitting,
+});
+function broadcast() { stateBroadcaster.broadcast(); }
+function scheduleState() { stateBroadcaster.scheduleState(); }
 function report(error) { send('app:error', String(error?.message || error)); }
 
 function publicState() {
@@ -515,7 +521,7 @@ app.whenReady()
         return { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
           appliedRouting: session.remoteConnection?.appliedRouting, confirmedLead, switchState: session.switchState || null };
       },
-      getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats,
+      getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
@@ -584,7 +590,7 @@ app.whenReady()
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
-      resetRenderer: page => { detachTerminalViews(sessions, page); activeTerminal = null; activeFileTree = null; resetEditor(); },
+      resetRenderer: page => { detachTerminalViews(sessions, page); activeTerminal = null; activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },
@@ -597,6 +603,7 @@ app.whenReady()
       get updatesIpc() { return updatesIpc; }, get attentionTimer() { return attentionTimer; },
     };
     openMainWindow(windowStartup, shellIcon);
+    window.webContents.prependListener('did-finish-load', () => stateBroadcaster.reset());
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
       install.commands && install.page.startsWith('https://') ? [install.page] : []));
     if (installPages.size) window.webContents.setWindowOpenHandler(({ url }) => {
@@ -626,7 +633,7 @@ registerQuit({
   flushMemory: memory.flush,
   cliUpdates, disposeSessionFiles, roomHost,
   closeRemoteLinks: () => remoteConnection.closeAllLinks?.({ force: true }),
-  clearTimers: () => { for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
+  clearTimers: () => { stateBroadcaster.dispose(); for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },

@@ -11,12 +11,12 @@
 /* A role at work: a dot, "正在处理 任务标题 · 跑检查" and its clock, borderless; a click opens the member window on the run. */
 .room-run-line { align-self: flex-start; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: calc(100% + 8px); min-height: var(--h-control); margin-left: -8px;
   padding: 0 8px; border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text, 1)); color: var(--text-2);
-  text-align: left; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
-.room-run-line:hover { background: var(--bg-hover); color: var(--text-1); }
+  text-align: left; cursor: pointer; transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease; }
+.room-run-line:hover { background: var(--bg-hover); color: var(--text-1); transition-duration: 0s; }
 .room-run-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--running); }
 .room-run-dot.is-waiting { background: var(--warning); }
 .room-run-what { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.room-run-state { font-weight: var(--fw-strong); color: var(--text-1); }
+.room-run-state { color: var(--text-1); }
 .room-run-clock { flex: none; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .room-dot { flex: none; margin: 0 4px; font-style: normal; color: var(--text-3); }
 

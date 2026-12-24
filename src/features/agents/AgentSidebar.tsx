@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import type { Project } from '../../shared/types';
 import { useActiveTerminal } from '../terminal/active-terminal';
 import { leadInUse } from '../terminal/terminal-visibility.ts';
@@ -10,10 +10,24 @@ import { memberSeat, roomMention } from './team-directory.ts';
 import { MEMBER_WINDOW, runIdOf, type MemberWindowRequest } from './member-window.ts';
 import { t } from '../../shared/i18n';
 
-// The member directory is drawn only in conductor mode, so it loads apart (its own chunk) the first time a project runs a team; the member
-// window (with the worker's terminal) the first time one opens.
-const TeamDirectory = lazy(() => import('./TeamDirectory').then(module => ({ default: module.TeamDirectory })));
-const MemberWindow = lazy(() => import('./MemberWindow').then(module => ({ default: module.MemberWindow })));
+// Code that loads apart (its own chunk), ahead of its first use in an idle moment. React holds back what a lazy component shows for some 300 ms after its
+// fallback, also when the code is in, so what is loaded is mounted itself; a view keeps the one it mounted with.
+function ahead<P extends object>(read: () => Promise<ComponentType<P>>) {
+  let ready: ComponentType<P> | null = null;
+  const load = () => read().then(component => { ready = component; return { default: component }; });
+  const Lazy = lazy(load) as unknown as ComponentType<P>;
+  return { load, now: () => ready ?? Lazy };
+}
+// The member directory is drawn only in conductor mode, the member window (with the worker's terminal) only when one opens.
+const teamDirectory = ahead(() => import('./TeamDirectory').then(module => module.TeamDirectory));
+const memberWindow = ahead(() => import('./MemberWindow').then(module => module.MemberWindow));
+function useCodeAhead() {
+  useEffect(() => {
+    if (typeof requestIdleCallback !== 'function') return;
+    const idle = requestIdleCallback(() => { for (const { load } of [teamDirectory, memberWindow]) load().catch(() => {}); });
+    return () => cancelIdleCallback(idle);
+  }, []);
+}
 const showRoomAlways = () => Promise.resolve(true);
 
 // The member window, asked for by the directory or the conversation (openMemberWindow) for the projects this host answers (ids, one per line).
@@ -21,13 +35,14 @@ const showRoomAlways = () => Promise.resolve(true);
 // calls: the expanded project, whose called model's row (the model list, the narrow window's chip) asks for its member by the call, answered for its
 // terminals (one per line); the overview has none.
 function useMemberWindow(projectIds: string, calls: { projectId: string; terminalIds: string } | null = null) {
-  const [request, setRequest] = useState<(MemberWindowRequest & { serial: number }) | null>(null);
+  const [request, setRequest] = useState<(MemberWindowRequest & { serial: number; Window: ReturnType<typeof memberWindow.now> }) | null>(null);
+  useCodeAhead();
   const callProject = calls?.projectId ?? null, callTerminals = calls?.terminalIds ?? '';
   useEffect(() => {
     let serial = 0;
     const show = (detail: MemberWindowRequest) => {
       const trigger = detail.trigger ?? (typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null);
-      setRequest({ ...detail, trigger, serial: ++serial });
+      setRequest({ ...detail, trigger, serial: ++serial, Window: memberWindow.now() });
     };
     const projects = new Set(projectIds.split('\n')), mine = new Set(callTerminals.split('\n'));
     const listen = (event: Event) => {
@@ -64,8 +79,11 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
   const { request, close } = useMemberWindow(project.id, { projectId: project.id, terminalIds: terminals.map(terminal => terminal.id).join('\n') });
   // @ from the window: the room comes back first (an open preview asks about unsaved edits), then the composer gets the member.
   const mention = (seat: string) => void (async () => { close(false); if (previewOpen && !await onShowRoom()) return; roomMention({ projectId: project.id, action: 'add', seat }); })();
-  const panel = conductor
-    ? <Suspense fallback={null}><TeamDirectory project={project} lead={selected} previewOpen={previewOpen} onShowRoom={onShowRoom} /></Suspense>
+  const directory = useRef<ReturnType<typeof teamDirectory.now> | null>(null);
+  if (conductor) directory.current ??= teamDirectory.now();
+  const Directory = directory.current;
+  const panel = conductor && Directory
+    ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} onShowRoom={onShowRoom} /></Suspense>
     : <>
       <MainModelGroup terminal={selected} />
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />
@@ -73,7 +91,7 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
   return <>
     {children({ panel, running: countRunning(callSources(terminals)) })}
     {request && <Suspense fallback={null}>
-      <MemberWindow key={request.serial} project={project} lead={selected} request={request} onClose={close} onMention={mention} />
+      <request.Window key={request.serial} project={project} lead={selected} request={request} onClose={close} onMention={mention} />
     </Suspense>}
   </>;
 }
@@ -86,8 +104,10 @@ export function OverviewMemberWindow({ projects }: { projects: readonly Project[
   return request && project ? <Suspense fallback={null}><CardMemberWindow key={request.serial} project={project} request={request} onClose={close} /></Suspense> : null;
 }
 
-function CardMemberWindow({ project, request, onClose }: { project: Project; request: MemberWindowRequest; onClose: (refocus: boolean) => void }) {
+function CardMemberWindow({ project, request, onClose }: {
+  project: Project; request: NonNullable<ReturnType<typeof useMemberWindow>['request']>; onClose: (refocus: boolean) => void;
+}) {
   const lead = leadInUse(project.terminals, useActiveTerminal(project.id));
   const mention = (seat: string) => { onClose(false); roomMention({ projectId: project.id, action: 'add', seat }); };
-  return <MemberWindow project={project} lead={lead} request={request} onClose={onClose} onMention={mention} />;
+  return <request.Window project={project} lead={lead} request={request} onClose={onClose} onMention={mention} />;
 }

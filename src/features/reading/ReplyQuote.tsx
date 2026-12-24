@@ -21,13 +21,38 @@ const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [un
 export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.text.trim() || !!ask.images?.length);
 
 // The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it. With motion reduced it is there at
-// once, still lit: the light is a background that does not move.
+// once, still lit: the light is a background that does not move. One above what a long conversation draws is brought in first, page by page, as its
+// 显示更早的对话 does.
 function jumpTo(from: Element, id: string) {
-  const target = from.closest('.conversation-feed')?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(id)}"]`);
-  if (!target) return;
+  const feed = from.closest('.conversation-feed'), find = () => feed?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(id)}"]`);
+  const target = find();
+  if (target) light(target); else if (feed) void bringIn(feed, find).then(found => { if (found) light(found); });
+}
+
+const PAGE_MS = 5000, MOST_PAGES = 40;
+async function bringIn(feed: Element, find: () => HTMLElement | null | undefined) {
+  const drawn = () => feed.querySelectorAll('[data-reading-entry]').length;
+  for (let page = 0; page < MOST_PAGES; page++) {
+    const earlier = feed.querySelector<HTMLButtonElement>(':scope > .reading-earlier:not(:disabled)'), before = drawn(), until = performance.now() + PAGE_MS;
+    if (!earlier) return null;
+    earlier.click();
+    while (drawn() === before) {
+      if (!feed.isConnected || performance.now() > until) return null;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    const found = find();
+    if (found) return found;
+  }
+  return null;
+}
+
+// Lit again, a message is lit for the whole moment from then.
+const lights = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+function light(target: HTMLElement) {
   jumpToMessage(target);
   target.classList.add('is-flash');
-  setTimeout(() => target.classList.remove('is-flash'), FLASH_MS);
+  clearTimeout(lights.get(target));
+  lights.set(target, setTimeout(() => target.classList.remove('is-flash'), FLASH_MS));
 }
 
 // A message's pictures as 48px squares, in the order its words named them; a click shows one large in the popup a message's pictures use.

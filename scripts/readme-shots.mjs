@@ -165,7 +165,7 @@ async function recordDemo({ page, work, project, say, state, panel }) {
     await waitFor(async () => (await state(2)).unread > 0, 'dashboard finished');
     await page.waitForTimeout(4200);
     await panel(0).getByRole('button', { name: `进入 ${project(0).name}`, exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+    await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await page.mouse.move(800, 2);
     await page.waitForTimeout(3000);
     await openTeam(page);
@@ -173,7 +173,7 @@ async function recordDemo({ page, work, project, say, state, panel }) {
     await closeTeam(page);
     await page.waitForTimeout(1200);
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+    await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await page.waitForTimeout(3500);
   } finally {
     await client.send('Page.stopScreencast').catch(error => { frameError ??= error; });
@@ -282,7 +282,7 @@ async function detailShots(application, page, { panel, project }, shot) {
   // The storefront, expanded: its laid-out answer and the picture it names, with the activity pane, while its tests run.
   await resize(application, page, 1040);
   await panel(0).getByRole('button', { name: '进入 商城前端', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const reader = panel(0).locator('.reading-view');
   await reader.getByRole('heading', { name: '方案', exact: true }).waitFor();
   await reader.locator('table').waitFor();
@@ -306,11 +306,11 @@ async function detailShots(application, page, { panel, project }, shot) {
   await diff.getByRole('button', { name: '关闭更改视图', exact: true }).click();
   await teamShot(application, page, project(0).id, shot);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
 
   // Dictation over the payments card, from its message box.
   await panel(1).getByRole('textbox').click();
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'typing in a card keeps it small');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'typing in a card keeps it small');
   await page.keyboard.press('Control+t');
   await page.locator('.voice-overlay .voice-title').filter({ hasText: '正在聆听…' }).waitFor();
   await page.locator('.voice-overlay .voice-stage.is-recording').waitFor();

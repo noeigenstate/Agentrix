@@ -8,15 +8,15 @@
 .git-branch strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-strong); }
 .git-branch > span { margin-left: auto; white-space: nowrap; font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-mono); color: var(--text-3); }
 .git-working h3, .git-history h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-2) var(--space-1);
-  font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: var(--fw-strong); border-top: 1px solid var(--divider); }
+  font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: var(--fw-regular); border-top: 1px solid var(--divider); }
 .git-working h3 > span { margin-left: auto; }.git-history h3 .loading-spinner { margin-left: auto; }
 .git-empty, .git-error { font-size: var(--fs-meta); line-height: var(--lh-meta); padding: var(--space-2); margin: 0; overflow-wrap: anywhere; }
-.git-empty { color: var(--text-2); }.git-error { color: var(--danger); font-weight: var(--fw-strong); }
+.git-empty { color: var(--text-2); }.git-error { color: var(--danger); }
 .git-change-group { margin-bottom: var(--space-1); }
 .git-file { display: flex; gap: var(--space-2); align-items: center; width: 100%; min-height: 28px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); border: 0;
   border-radius: var(--radius-control); background: transparent; text-align: left; font-size: var(--fs-ui); line-height: var(--lh-ui); }
 button.git-file:hover { background: var(--bg-hover); }
-button.git-file:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
+button.git-file:active { background: var(--bg-selected); transition-duration: 0s; }
 .git-file-deleted .git-file-path { text-decoration: line-through; }
 .git-file-path { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-badge { flex-shrink: 0; min-width: var(--space-3); text-align: center; font: var(--fw-strong) var(--fs-meta)/var(--lh-meta) var(--font-mono); }
@@ -28,15 +28,15 @@ button.git-file:active { background: var(--bg-selected); transition-duration: va
 .git-commit-row { display: flex; width: 100%; height: 58px; align-items: center; gap: var(--space-1); padding: 0 var(--space-1) 0 0; border: 0; border-radius: var(--radius-control);
   background: transparent; text-align: left; }
 .git-commit-row:hover, .git-commit-row[aria-expanded="true"] { background: var(--bg-hover); }
-.git-commit-row:active:not([aria-expanded="true"]) { background: var(--bg-selected); transition-duration: var(--press-ms); }
+.git-commit-row:active:not([aria-expanded="true"]) { background: var(--bg-selected); transition-duration: 0s; }
 .git-graph { height: 58px; flex-shrink: 0; overflow: hidden; }
 .git-graph path { fill: none; stroke: currentColor; stroke-width: 1.6; }.git-graph circle { fill: currentColor; stroke: var(--bg-sidebar); stroke-width: 1; }
 .git-lane-0 { color: var(--text-1); }.git-lane-1 { color: var(--text-2); }.git-lane-2 { color: var(--text-3); }.git-lane-3 { color: var(--text-disabled); }
 .git-commit-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.git-commit-copy strong { font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: var(--fw-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-commit-copy strong { font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: var(--fw-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-commit-copy small, .git-refs { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-commit-row > svg:last-child:not(.git-graph) { flex-shrink: 0; }
-.git-commit-detail { margin: 0 0 var(--space-2) var(--space-2); padding: var(--space-2) 0; border-left: 1px solid var(--border); }
+.git-commit-detail { margin: 0 0 var(--space-2) var(--space-2); padding: var(--space-2) 0; border-left: 1px solid var(--hairline); }
 .git-commit-detail p { margin: var(--space-1) var(--space-2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-2); }
 .git-commit-expanded { display: grid; }.git-continuation { position: relative; }.git-continuation svg { position: absolute; inset: 0; width: 100%; height: 100%; }.git-continuation path { fill: none; stroke: currentColor; stroke-width: 1.6; }
 .git-commit-detail p.git-error { color: var(--danger); }
@@ -45,7 +45,7 @@ button.git-file:active { background: var(--bg-selected); transition-duration: va
   text-overflow: ellipsis; user-select: text; }
 .git-history-pages { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin: var(--space-2);
   font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-3); }
-.git-history-pages button { height: var(--h-control); padding: 0 var(--space-3); border-radius: var(--radius-control); border: 1px solid var(--border); background: transparent;
+.git-history-pages button { height: var(--h-control); padding: 0 var(--space-3); border-radius: var(--radius-control); border: 1px solid var(--hairline); background: transparent;
   font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .git-history-pages button:disabled { cursor: default; }
 
@@ -56,15 +56,18 @@ button.git-file:active { background: var(--bg-selected); transition-duration: va
 .git-diff-note { margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui);
   color: var(--text-1); background: var(--bg-card); }
 .git-diff-summary { margin-right: var(--space-2); font-size: var(--fs-meta); line-height: var(--lh-meta); white-space: nowrap; color: var(--text-3); }
-.git-hunk { margin: 0 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); overflow: hidden; background: var(--bg-card); }
+.git-hunk { margin: 0 0 var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-control); overflow: hidden; background: var(--bg-card); }
 .git-hunk-bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); color: var(--text-2); background: var(--bg-input);
-  font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); border-bottom: 1px solid var(--divider); }
-.git-hunk-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.git-hunk-bar b { font-weight: var(--fw-strong); }
-.git-hunk-action { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 1px solid var(--border);
+  font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); }
+.git-hunk-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.git-hunk-bar b { font-weight: var(--fw-regular); }
+.git-hunk-action { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 1px solid var(--hairline);
   border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; white-space: nowrap; }
 .git-hunk-action:hover:not(:disabled) { background: var(--bg-hover); }.git-hunk-action:disabled { opacity: .5; cursor: default; }
-:is(.git-hunk-action, .git-history-pages button) { transition: background-color .12s ease, color .12s ease, transform var(--press-ms) var(--ease-out); }
-:is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { transform: scale(.97); }
+:is(.git-hunk-action, .git-history-pages button) { transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, transform var(--press-ms) var(--ease-out); }
+:is(.git-hunk-action, .git-history-pages button):hover { transition-duration: 0s, 0s, var(--press-ms); }
+:is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { transform: scale(.97); transition-duration: 0s; }
+/* The button whose step is on its way keeps its full ink while the others wait. */
+:is(.git-hunk-action, .git-diff-view .preview-option)[aria-busy="true"]:disabled { opacity: 1; }
 .git-hunk-lines { overflow-x: auto; background: var(--bg-card); }
 .git-line { display: grid; grid-template-columns: 46px 46px 16px minmax(0, 1fr); min-width: max-content; }
 .git-line > span { padding: 0 var(--space-2) 0 0; text-align: right; color: var(--text-3); user-select: none; }.git-line > span:nth-child(3) { text-align: center; padding: 0; color: var(--text-3); }

@@ -60,7 +60,7 @@ try {
   assert.equal((await terminalState()).ownerShell, true);
   // Small cards show conversations only: the owner's terminal is read in the open project while it prints ANSI output.
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const paint = "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')";
   await write(`Clear-Host; ${paint}\r`);
   const sessionId = (await terminalState()).sessionId;
@@ -77,17 +77,17 @@ try {
   const draftVisible = async () => (await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId)).value.data.includes('PENDING_APPEARANCE_DRAFT');
   await waitFor(draftVisible, 'the PowerShell draft was echoed');
   await page.context().setOffline(true);
-  // The grey design has no wallpaper: the window is the one #181818 canvas, offline or not.
+  // The grey design has no wallpaper: the window is the one #101010 canvas, offline or not.
   const wallpaper = await page.evaluate(() => ({
     image: getComputedStyle(document.querySelector('.app-shell'), '::after').backgroundImage, ground: getComputedStyle(document.querySelector('.app-shell')).backgroundColor, online: navigator.onLine,
   }));
-  assert.equal(wallpaper.online, false); assert.equal(wallpaper.image, 'none'); assert.equal(wallpaper.ground, 'rgb(24, 24, 24)');
+  assert.equal(wallpaper.online, false); assert.equal(wallpaper.image, 'none'); assert.equal(wallpaper.ground, 'rgb(16, 16, 16)');
   wallpaperChecks.push(wallpaper);
   assert.equal((await terminalState()).sessionId, sessionId);
   assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalThemeTerminal));
   assert.deepEqual(await colors(), ansiColors);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
   assert.ok(signal.endsWith(' 0px 0px 48px 8px inset') && !signal.includes('rgb('), `a soft white glow, not a ring: ${signal}`);
@@ -96,7 +96,7 @@ try {
   await page.context().setOffline(false);
   assert.ok(await draftVisible());
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'docs', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
@@ -104,7 +104,7 @@ try {
   await editor.waitFor(); assert.equal(await editor.inputValue(), content);
   // The workbench panel floats one layout gap above the window bottom; the preview fills the panel to its border.
   const previewGeometry = await page.locator('.file-preview').evaluate(node => {
-    const box = node.getBoundingClientRect(), layout = getComputedStyle(document.querySelector('.focus-mode .workspace-layout'));
+    const box = node.getBoundingClientRect(), layout = getComputedStyle(document.querySelector('.app-shell.focus-mode .workspace-layout'));
     const panel = getComputedStyle(node.closest('.main-workspace'));
     return { gap: innerHeight - box.bottom, expected: parseFloat(layout.paddingBottom) + parseFloat(panel.borderBottomWidth) + parseFloat(getComputedStyle(node).marginBottom), width: innerWidth };
   });

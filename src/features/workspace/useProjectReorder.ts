@@ -84,7 +84,7 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
     }
     for (const { slot, dx, dy } of moves) animations.current.push(slot.animate([
       { transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' },
-    ], { duration: 250, easing: 'cubic-bezier(.2,.85,.25,1)' }));
+    ], { duration: 160, easing: 'cubic-bezier(.2,.85,.25,1)' }));
     before.current.clear();
   }, [order]);
 
@@ -204,7 +204,9 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
         if (!slot) { clear(); return; }
         const home = slot.getBoundingClientRect();
         const reduced = motionReduced();
-        landing = panel.animate([{ transform: getComputedStyle(panel).transform }, { transform: `translate3d(${home.left - origin.left}px, ${home.top - origin.top}px, 0) scale(1)` }], { duration: reduced ? 0 : 170, easing: 'cubic-bezier(.2,.85,.25,1)', fill: 'forwards' });
+        landing = panel.animate([{ transform: getComputedStyle(panel).transform },
+          { transform: `translate3d(${home.left - origin.left}px, ${home.top - origin.top}px, 0) scale(1)` }],
+          { duration: reduced ? 0 : 120, easing: 'cubic-bezier(.2,.85,.25,1)', fill: 'forwards' });
         animations.current.push(landing);
         Promise.all([landing.finished.catch(() => {}), persist ? commit.current(draft) : Promise.resolve()]).finally(() => { if (!ended) clear(); });
       });

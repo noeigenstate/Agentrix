@@ -78,7 +78,7 @@ try {
     await page.waitForTimeout(300);
     await page.evaluate(() => { window.gapFrames_ = []; let last = performance.now(); const tick = now => { if (now - last > 40) window.gapFrames_.push([Math.round(last - window.openAt_), Math.round(now - last)]); last = now; if (window.gapFrames_.length < 50) requestAnimationFrame(tick); }; requestAnimationFrame(tick); window.openAt_ = performance.now(); console.timeStamp('probe-open'); });
     await panels.nth(3).locator('.panel-header').click({ position: { x: 200, y: 16 } });
-    await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(400);
+    await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(400);
     await client.send('Tracing.end'); await done;
     const threads = new Map(events.filter(e => e.name === 'thread_name').map(e => [`${e.pid}:${e.tid}`, e.args.name]));
     const origin = events.find(e => e.name === 'TimeStamp' && e.args?.data?.message === 'probe-open')?.ts ?? Math.min(...events.filter(e => e.ts).map(e => e.ts));
@@ -110,10 +110,10 @@ try {
     for (let round = 0; round < 2; round++) {
       await page.evaluate(() => window.marks_.push({ name: 'open', at: performance.now() }));
       await panels.nth(1).locator('.panel-header').click({ position: { x: 200, y: 16 } });
-      await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(800);
+      await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(800);
       await page.evaluate(() => window.marks_.push({ name: 'close', at: performance.now() }));
       await page.keyboard.press('Control+Shift+g');
-      await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(800);
+      await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(800);
     }
   });
   // --profile: where the renderer's time goes while a project opens and closes, by function, own time only.
@@ -121,9 +121,9 @@ try {
     await client.send('Profiler.enable'); await client.send('Profiler.setSamplingInterval', { interval: 200 }); await client.send('Profiler.start');
     for (let round = 0; round < 2; round++) {
       await panels.nth(2).locator('.panel-header').click({ position: { x: 200, y: 16 } });
-      await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
+      await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
       await page.keyboard.press('Control+Shift+g');
-      await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
+      await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
     }
     const { profile } = await client.send('Profiler.stop');
     const self = new Map(), total = profile.timeDeltas.reduce((sum, value) => sum + value, 0), byId = new Map(profile.nodes.map(node => [node.id, node]));
@@ -140,9 +140,9 @@ try {
     await client.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,viz,cc,gpu,blink', transferMode: 'ReportEvents' });
     for (let round = 0; round < 2; round++) {
       await panels.nth(2).locator('.panel-header').click({ position: { x: 200, y: 16 } });
-      await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
+      await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
       await page.keyboard.press('Control+Shift+g');
-      await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
+      await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]')); await page.waitForTimeout(600);
     }
     await client.send('Tracing.end'); await done;
     const threads = new Map(events.filter(e => e.name === 'thread_name').map(e => [`${e.pid}:${e.tid}`, e.args.name]));

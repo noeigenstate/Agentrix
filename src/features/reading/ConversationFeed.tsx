@@ -33,6 +33,7 @@ import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { FileCards, previewable } from './FileCards';
 import { MemoryLines } from './MemoryLine';
 import { replyFiles } from './reply-files';
+import { copyTold } from './useStickToBottom.ts';
 import { blocks, conversationTurns } from './useVisibleTail';
 import { advance, emptyArrival, insertEnter, itemEnter, turnEnter, type ArrivalState, type ArrivalTurn } from './live-arrival.ts';
 import { InsertEnter, InsertLatest } from './insert-enter.ts';
@@ -648,11 +649,13 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-copy-code]');
     const toggle = (event.target as Element).closest<HTMLButtonElement>('[data-code-source]');
     if (toggle) { const source = toggle.closest('.reading-code')!.classList.toggle('is-source'); toggle.textContent = t(source ? '预览' : '源码'); return; }
-    if (button) { const code = button.closest('.reading-code')?.querySelector(':scope > pre')?.textContent || ''; void window.agentrix.copy(code).then(result => {
-      if (!result.ok) { onError(result.error); return; }
-      button.textContent = t('已复制'); button.dataset.copied = 'true';
-      setTimeout(() => { button.textContent = t('复制'); delete button.dataset.copied; }, 1400);
-    }); return; }
+    if (button) {
+      copyTold(button, button.closest('.reading-code')?.querySelector(':scope > pre')?.textContent || '', copied => {
+        button.textContent = t(copied ? '已复制' : '复制');
+        if (copied) button.dataset.copied = 'true'; else delete button.dataset.copied;
+      }, onError);
+      return;
+    }
     const link = (event.target as Element).closest<HTMLAnchorElement>('.reading-markdown a');
     if (link) { event.preventDefault(); const href = link.getAttribute('data-reading-path') || link.getAttribute('href') || ''; if (href) void openReplyLink(projectId, href, copies, onOpenLink, onError); }
   }}>

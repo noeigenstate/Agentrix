@@ -57,7 +57,9 @@ function useRemoteListing(projectId: string, path: string, revision: number) {
     } catch (err) { if (asked === request.current) setError(message(err)); }
     finally { if (asked === request.current) setLoading(false); }
   };
-  useEffect(() => { setListing(null); void load(0); return () => { request.current += 1; }; }, [projectId, path, revision]);
+  // Another folder starts empty; the same one read again keeps what is listed until the answer is in.
+  useEffect(() => { setListing(null); }, [projectId, path]);
+  useEffect(() => { void load(0); return () => { request.current += 1; }; }, [projectId, path, revision]);
   return { listing, loading, error, more: () => { if (listing?.nextOffset != null) void load(listing.nextOffset); } };
 }
 
@@ -311,7 +313,7 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
         <button className="icon-button" type="button" aria-label={t('上一级')} title={t('上一级')} disabled={!path}
           onClick={() => open(parentOf(path))}><ArrowUp size={16} /></button>
         <button className="icon-button" type="button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} disabled={loading}
-          onClick={() => setRevision(value => value + 1)}><ArrowClockwise size={16} /></button>
+          onClick={() => setRevision(value => value + 1)}><ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
         <Crumbs project={project} path={path} open={open} />
       </div>
       <Toolbar working={transfers.working} count={selected.length} pick={kind => void transfers.pick(path, kind)} copy={() => void transfers.copy(selected)}

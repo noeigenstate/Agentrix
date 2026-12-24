@@ -1,7 +1,7 @@
 // The home screen: the saved experiments as cards with a small chart each, or an empty state that explains the lab and starts the first one.
 // The one strong action is "新建实验"; deleting an experiment is a quiet action on its card that shows on hover or focus.
 import { useState } from 'react';
-import { Plus, Trash } from '@phosphor-icons/react';
+import { Plus, SpinnerGap, Trash } from '@phosphor-icons/react';
 import type { LabArm, LabExperiment } from '../../shared/lab-types';
 import { t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
@@ -33,8 +33,8 @@ function MiniChart({ experiment }: { experiment: LabExperiment }) {
 }
 
 function Card({ experiment, onOpen, onRemove }: { experiment: LabExperiment; onOpen: () => void; onRemove: () => Promise<string | null> }) {
-  const [confirm, setConfirm] = useState(false), [error, setError] = useState<string | null>(null);
-  const remove = async () => { setError(await onRemove()); setConfirm(false); };
+  const [confirm, setConfirm] = useState(false), [removing, setRemoving] = useState(false), [error, setError] = useState<string | null>(null);
+  const remove = async () => { setRemoving(true); setError(await onRemove()); setRemoving(false); setConfirm(false); };
   return <article className="exp-card">
     <div className="card-head">
       <h2><button type="button" className="card-open" onClick={onOpen}>{experiment.name}</button></h2>
@@ -46,8 +46,9 @@ function Card({ experiment, onOpen, onRemove }: { experiment: LabExperiment; onO
     {error && <p className="banner" role="alert">{t('删除失败：{message}', { message: friendlyError(error) })}</p>}
     {confirm && <div className="card-confirm" role="alert">
       <span>{t('删除“{name}”？这不能撤销。', { name: experiment.name })}</span>
-      <button type="button" className="button small" onClick={() => void remove()}>{t('确认删除')}</button>
-      <button type="button" className="button small" onClick={() => setConfirm(false)}>{t('取消')}</button>
+      <button type="button" className="button small" disabled={removing} aria-busy={removing} onClick={() => void remove()}>
+        {removing && <SpinnerGap size={14} className="loading-spinner" />}{t('确认删除')}</button>
+      <button type="button" className="button small" disabled={removing} onClick={() => setConfirm(false)}>{t('取消')}</button>
     </div>}
   </article>;
 }

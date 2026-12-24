@@ -318,3 +318,136 @@ test('media metadata does not read the whole file or impose a 32 MiB size gate',
     assert.equal(Object.hasOwn(result, 'content'), false);
   }
 });
+
+test('findFiles skips git rev-parse, avoids git in plain folders and preserves exact localeCompare order', async t => {
+  const { execFile } = require('node:child_process');
+  const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
+  const { project, directory } = await fixture(t);
+  const plain = { id: 'plain-fast', path: path.join(directory, 'plain-dir') };
+  await fs.mkdir(plain.path);
+  for (const name of ['.env', 'A.ts', 'a.ts', 'B.ts', 'b.ts', 'a-b.ts', 'a_b.ts', '中文.ts', '测试.ts']) {
+    await writeMentionFile(project, name);
+    await writeMentionFile(plain, name);
+  }
+  const exec = require('node:util').promisify(execFile);
+  const { gitEnvironment } = require('../electron/project-git.cjs');
+  await exec('git', ['init'], { cwd: project.path, windowsHide: true, env: gitEnvironment() });
+
+  const calls = [];
+  const subcommand = args => {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '-c' || args[i] === '-C') { i++; continue; }
+      if (!args[i].startsWith('-')) return args[i];
+    }
+    return '';
+  };
+  const { promisify } = require('node:util');
+  const wrapExec = () => {
+    const wrapped = (file, args, opts, cb) => { calls.push(subcommand(args)); return execFile(file, args, opts, cb); };
+    wrapped[promisify.custom] = (file, args, opts) => {
+      let child;
+      const promise = new Promise((resolve, reject) => {
+        child = wrapped(file, args, opts, (error, stdout, stderr) => {
+          if (error) { error.stdout = stdout; error.stderr = stderr; reject(error); }
+          else resolve({ stdout, stderr });
+        });
+      });
+      promise.child = child;
+      return promise;
+    };
+    return wrapped;
+  };
+  const projectGitPath = require.resolve('../electron/project-git.cjs');
+  const stubbedGit = loadWithStubs(projectGitPath, (name, load) => {
+    if (name !== 'node:child_process') return load(name);
+    return { ...load(name), execFile: wrapExec() };
+  });
+  const stubbedFiles = loadWithStubs(require.resolve('../electron/project-files.cjs'), (name, load) => {
+    if (name === './project-git.cjs') return stubbedGit;
+    if (name !== 'node:child_process') return load(name);
+    return { ...load(name), execFile: wrapExec() };
+  });
+
+  const gitEntries = await stubbedFiles.findFiles({ id: 'git-fast', path: project.path }, '');
+  assert.deepEqual(calls, ['ls-files']);
+  assert.deepEqual(gitEntries.map(e => e.path), gitEntries.map(e => e.path).sort((a, b) => a.localeCompare(b)));
+
+  calls.length = 0;
+  const plainEntries = await stubbedFiles.findFiles(plain, '');
+  assert.deepEqual(calls, [], 'plain folders should not spawn git');
+  assert.deepEqual(plainEntries.map(e => e.path), gitEntries.map(e => e.path));
+
+  const queried = await stubbedFiles.findFiles({ id: 'git-fast', path: project.path }, 'a');
+  const expectedQuery = gitEntries.filter(e => e.path.toLowerCase().includes('a')).sort((a, b) => {
+    const rank = p => { const n = p.toLowerCase(), base = n.slice(n.lastIndexOf('/') + 1); return base.startsWith('a') ? 0 : base.includes('a') ? 1 : 2; };
+    return rank(a.path) - rank(b.path) || a.path.length - b.path.length || a.path.localeCompare(b.path);
+  });
+  assert.deepEqual(queried, expectedQuery);
+});
+
+test('findFiles clears stale cached git command on ENOENT and retries PATH git without leaking ignored files', async t => {
+  const { execFile } = require('node:child_process');
+  const { promisify } = require('node:util');
+  const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
+  const { project, directory } = await fixture(t);
+  const exec = promisify(execFile);
+  const { gitEnvironment } = require('../electron/project-git.cjs');
+  await exec('git', ['init'], { cwd: project.path, windowsHide: true, env: gitEnvironment() });
+  await fs.writeFile(path.join(project.path, '.gitignore'), '.env\n');
+  await writeMentionFile(project, '.env');
+  await writeMentionFile(project, 'visible.txt');
+
+  // Portable test: stale resolved command triggers ENOENT, clears cache, and retries PATH 'git'.
+  const missingGit = path.join(directory, 'gone-git-binary');
+  let cachedCmd = missingGit, cleared = 0;
+  const seenFiles = [];
+  const wrapExec = () => {
+    const wrapped = (file, args, opts, cb) => { seenFiles.push(file); return execFile(file, args, opts, cb); };
+    wrapped[promisify.custom] = (file, args, opts) => new Promise((resolve, reject) => {
+      wrapped(file, args, opts, (error, stdout, stderr) => {
+        if (error) { error.stdout = stdout; error.stderr = stderr; reject(error); }
+        else resolve({ stdout, stderr });
+      });
+    });
+    return wrapped;
+  };
+  const realGit = require('../electron/project-git.cjs');
+  const stubbedFiles = loadWithStubs(require.resolve('../electron/project-files.cjs'), (name, load) => {
+    if (name === './project-git.cjs') {
+      return {
+        ...realGit,
+        resolveGitCommand: async () => cachedCmd || 'git',
+        clearGitCommandCache: cmd => { if (!cmd || cachedCmd === cmd) { cachedCmd = null; cleared++; } },
+      };
+    }
+    if (name !== 'node:child_process') return load(name);
+    return { ...load(name), execFile: wrapExec() };
+  });
+
+  const entries = await stubbedFiles.findFiles({ id: 'stale-git-test', path: project.path }, '');
+  assert.deepEqual(seenFiles, [missingGit, 'git']);
+  assert.equal(cleared, 1);
+  assert.ok(entries.some(e => e.path === 'visible.txt'));
+  assert.ok(!entries.some(e => e.path === '.env'), 'ignored .env must not be exposed on stale git cache');
+
+  if (process.platform === 'win32') {
+    const fakeBin = path.join(directory, 'fakebin');
+    const fakeGit = path.join(fakeBin, 'git.exe');
+    await fs.mkdir(fakeBin);
+    await fs.writeFile(fakeGit, '');
+    const savedPath = process.env.PATH;
+    t.after(() => { process.env.PATH = savedPath; });
+    process.env.PATH = `${fakeBin};${savedPath}`;
+    const freshGit = loadWithStubs(require.resolve('../electron/project-git.cjs'), (name, load) => load(name));
+    const freshFiles = loadWithStubs(require.resolve('../electron/project-files.cjs'), (name, load) => (
+      name === './project-git.cjs' ? freshGit : load(name)
+    ));
+    assert.equal(await freshGit.resolveGitCommand(freshGit.gitEnvironment()), fakeGit);
+    await fs.unlink(fakeGit);
+    const winEntries = await freshFiles.findFiles({ id: 'win-stale-git', path: project.path }, '');
+    assert.ok(winEntries.some(e => e.path === 'visible.txt'));
+    assert.ok(!winEntries.some(e => e.path === '.env'));
+    const reResolved = await freshGit.resolveGitCommand(freshGit.gitEnvironment());
+    assert.notEqual(reResolved, fakeGit);
+  }
+});

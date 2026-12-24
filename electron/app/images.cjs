@@ -29,7 +29,7 @@ async function readRemotePicture(previews, src, { path, size, readChunk }) {
 }
 
 async function localPopupPicture(file, nativeImage) {
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  const stat = await fs.promises.stat(file).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
   if (!stat) throw new Error('找不到这张图片。');
   if (!stat.isFile()) throw new Error('只能显示图片文件。');
   if (stat.size > PICTURE_LIMIT) throw new Error('图片太大，无法预览。');
@@ -130,11 +130,42 @@ function createImageTools({ nativeImage, BrowserWindow, previewResources }) {
   return { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview };
 }
 
+const ATTACHMENT_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const ATTACHMENT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+const ATTACHMENT_PRUNE_CONCURRENCY = 16;
+
+function createAttachmentPruner() {
+  const running = new Set(), lastSweepAt = new Map();
+  async function sweep(folder, keepName, now) {
+    const names = await fs.promises.readdir(folder).catch(() => []);
+    const old = now - ATTACHMENT_MAX_AGE_MS;
+    let index = 0;
+    const worker = async () => {
+      while (index < names.length) {
+        const name = names[index++];
+        if (name === keepName) continue;
+        const file = path.join(folder, name);
+        const info = await fs.promises.stat(file).catch(() => null);
+        if (info && info.mtimeMs < old) await fs.promises.rm(file, { force: true }).catch(() => {});
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(ATTACHMENT_PRUNE_CONCURRENCY, names.length) }, worker));
+  }
+  return function schedule(folder, keepName, now = Date.now()) {
+    const last = lastSweepAt.get(folder) ?? 0;
+    if (running.has(folder) || now - last < ATTACHMENT_PRUNE_INTERVAL_MS) return null;
+    running.add(folder);
+    lastSweepAt.set(folder, now);
+    return sweep(folder, keepName, now).catch(() => {}).finally(() => { running.delete(folder); });
+  };
+}
+
 function registerImageIpc({ handle, app, findProject, getSession, clipboard, nativeImage, isGeneratedImage, remoteImage }) {
+  const pruneAttachments = createAttachmentPruner();
   // A picture pasted where the agent cannot take it from the clipboard: before it runs (the decisions' "what next"), or
   // on another computer over SSH, whose CLI has no way to this one's clipboard. It is kept as a file where the agent
   // runs (this profile, or that computer's temporary folder) and its path goes with the message for the agent to open.
-  // A week later the next one clears it away.
+  // A week later the next one clears it away in the background without holding up the paste.
   async function saveAgentImage(terminalId, data, extension) {
     const project = findProject(terminalId), s = getSession(terminalId);
     if (!data.length || data.length > 25 * 1024 * 1024) throw new Error('图片太大（超过 25 MB），请压缩后再粘贴。');
@@ -150,13 +181,10 @@ function registerImageIpc({ handle, app, findProject, getSession, clipboard, nat
     }
     const folder = path.join(app.getPath('userData'), 'attachments');
     await fs.promises.mkdir(folder, { recursive: true });
-    const old = Date.now() - 7 * 24 * 3600 * 1000;
-    for (const name of await fs.promises.readdir(folder).catch(() => [])) {
-      const file = path.join(folder, name);
-      if ((await fs.promises.stat(file).catch(() => null))?.mtimeMs < old) await fs.promises.rm(file, { force: true }).catch(() => {});
-    }
-    const file = path.join(folder, `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.${extension}`);
+    const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.${extension}`;
+    const file = path.join(folder, name);
     await fs.promises.writeFile(file, data);
+    void pruneAttachments(folder, name);
     return file;
   }
   handle('agent:saveImage', async (terminalId, bytes, type) => {

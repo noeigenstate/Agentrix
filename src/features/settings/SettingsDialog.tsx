@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, Globe,
   MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
@@ -24,6 +24,30 @@ import { steps as ZOOM_STEPS } from '../../../electron/window-zoom.json';
 type Update = (patch: Partial<Settings>, failed?: (message: string) => string) => void;
 type PageProps = { settings: Settings; update: Update };
 
+const without = (pending: Partial<Settings>, gone: (key: keyof Settings) => boolean) =>
+  Object.fromEntries(Object.entries(pending).filter(([key]) => !gone(key as keyof Settings))) as Partial<Settings>;
+
+// A change shows in its control at once and is saved behind it. Once the saved settings say the same it is theirs again; a save that failed puts back
+// what is saved, and the window's message says why. A newer change of the same setting outlives the failure of an older one. The hotwords box shows its own
+// typed words, keeps them when a save fails and follows only what is saved (the store trims them), so they are left out.
+export function useSettingsShown(settings: Settings, save: Update) {
+  const [pending, setPending] = useState<Partial<Settings>>({}), latest = useRef(save);
+  latest.current = save;
+  useEffect(() => {
+    setPending(now => Object.keys(now).length ? without(now, key => JSON.stringify(now[key]) === JSON.stringify(settings[key])) : now);
+  }, [settings]);
+  const update = useCallback<Update>((patch, failed) => {
+    const { voiceHotwords: _typed, ...atOnce } = patch;
+    setPending(now => ({ ...now, ...atOnce }));
+    latest.current(patch, message => {
+      setPending(now => without(now, key => Object.hasOwn(patch, key) && now[key] === patch[key]));
+      return failed ? failed(message) : message;
+    });
+  }, []);
+  const shown = useMemo(() => ({ ...settings, ...pending }), [settings, pending]);
+  return { shown, update };
+}
+
 // The appearance page's rows; 管理… opens the project thumbnails in its place.
 function appearanceRows({ settings, update, uiZoom, openImages }: PageProps & { uiZoom?: Workspace['uiZoom']; openImages: () => void }) {
   return <>
@@ -41,7 +65,7 @@ function appearanceRows({ settings, update, uiZoom, openImages }: PageProps & { 
     <div className="setting-row" data-project-images-setting><span><ImageSquare size={19} /><span><b>{t('项目缩略图')}</b>
       <small>{t('自动选择、固定图片与原有编号')}</small></span></span>
       <button type="button" className="button secondary" data-project-images-open onClick={openImages}>{t('管理…')}</button></div>
-    <label className="setting-row"><span><Cpu size={19} /><span><b>{t('终端渲染')}</b>
+    <label className="setting-row starts-group"><span><Cpu size={19} /><span><b>{t('终端渲染')}</b>
       <small>{t('GPU 加速：用显卡绘制终端文字，助手工作时处理器占用低得多；如果终端显示异常，改用兼容模式')}</small></span></span>
       <Select label={t('终端渲染')} value={settings.terminalRenderer} onChange={value => update({ terminalRenderer: value as Settings['terminalRenderer'] })}
         options={[{ value: 'gpu', label: t('GPU 加速') }, { value: 'dom', label: t('兼容模式') }]} /></label>
@@ -72,7 +96,7 @@ function terminalRows({ settings, update, localShell }: PageProps & { localShell
       <input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
     <label className="setting-row"><span><Monitor size={19} /><span><b>{t('关闭到托盘')}</b><small>{t('关闭窗口后，终端和任务继续运行')}</small></span></span>
       <input type="checkbox" checked={settings.closeToTray} onChange={e => update({ closeToTray: e.target.checked })} /></label>
-    <label className="setting-row">
+    <label className="setting-row starts-group">
       <span><FloppyDisk size={19} /><span><b>{t('自动保存')}</b>
         <small>{t('停止输入约 1 秒后、切换文件或离开窗口时保存编辑中的文件；关闭后按 {key} 保存', { key: commandShortcut('S') })}</small>
       </span></span>
@@ -102,13 +126,15 @@ function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string) {
 }
 
 // notice: the window's message, drawn in the dialog because all outside it is covered and inert.
-export function SettingsDialog({ notice, settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
+export function SettingsDialog({ notice, settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate,
+  onInstallUpdate, onDownloadPage, onGuide, close, update: save, quit }: {
   notice?: ReactNode; localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
   projects?: Project[]; projectId?: string; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: Update; quit: () => void; onGuide: () => void;
   updates: AppUpdateState | null; onCheckUpdate: () => void; onInstallUpdate: () => void; onDownloadPage: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const { shown, update } = useSettingsShown(settings, save);
   const scrimPress = useRef(false);
   const [activeSection, setActiveSection] = useState(initialSection);
   const [projectImages, setProjectImages] = useState(false);
@@ -138,8 +164,8 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   // hidden ones. t() reads the language, so a page that takes no settings follows it; openImages only sets state and scrolls the pane.
   const language = settings.language, agentsShown = current.id === 'agents';
   const openImages = () => { setProjectImages(true); pane.current?.scrollTo({ top: 0 }); };
-  const appearance = useMemo(() => appearanceRows({ settings, update, uiZoom, openImages }), [settings, update, uiZoom]);
-  const terminal = useMemo(() => terminalRows({ settings, update, localShell }), [settings, update, localShell]);
+  const appearance = useMemo(() => appearanceRows({ settings: shown, update, uiZoom, openImages }), [shown, update, uiZoom]);
+  const terminal = useMemo(() => terminalRows({ settings: shown, update, localShell }), [shown, update, localShell]);
   const agentsPage = useMemo(() => <AgentsSettings agents={agents} onChange={onAgents} visible={agentsShown} />, [agents, onAgents, agentsShown, language]);
   const about = useMemo(() => <AboutSettings updates={updates} onCheck={onCheckUpdate} onInstall={onInstallUpdate} onDownloadPage={onDownloadPage} />,
     [updates, onCheckUpdate, onInstallUpdate, onDownloadPage, language]);
@@ -151,7 +177,7 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
     onMouseUp={event => { scrimPress.current &&= onScrim(event); }} onClick={event => { if (scrimPress.current && onScrim(event)) close(); }}>
     <div className="settings-shell">
       <aside className="settings-sidebar">
-        <div className="settings-brand"><span className="eyebrow">{t('设置')}</span><h2>{t('工作台设置')}</h2></div>
+        <div className="settings-brand"><h2>{t('工作台设置')}</h2></div>
         <nav className="settings-nav" aria-label={t('设置分类')} onKeyDown={navKeys}>{sections.map(section => <button type="button" key={section.id} data-settings-tab={section.id} aria-controls={section.id === 'appearance' && projectImages ? 'settings-project-images' : `settings-${section.id}`} aria-current={current.id === section.id ? 'page' : undefined} onClick={() => choose(section.id)}>{section.icon}<span>{section.title}</span></button>)}</nav>
         <div className="settings-sidebar-footer"><button className="text-button" onClick={onGuide}><BookOpen size={15} />{t('使用指南')}</button><button className="text-button danger-text" onClick={quit}><Power size={15} />{t('退出应用')}</button></div>
       </aside>
@@ -170,12 +196,12 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={!agentsShown}>{agentsPage}</section>
       {current.id === 'runtime' && <section className="settings-section" id="settings-runtime" aria-label={t('运行方式')}>
         <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
-          codexPermissions={settings.codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
-          agyPermissions={settings.agyPermissions} onAgyPermissions={agyPermissions => update({ agyPermissions })}
-          claudePermissions={settings.claudePermissions} onClaudePermissions={claudePermissions => update({ claudePermissions })}
-          claudeBackgroundTasks={settings.claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />
+          codexPermissions={shown.codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
+          agyPermissions={shown.agyPermissions} onAgyPermissions={agyPermissions => update({ agyPermissions })}
+          claudePermissions={shown.claudePermissions} onClaudePermissions={claudePermissions => update({ claudePermissions })}
+          claudeBackgroundTasks={shown.claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />
       </section>}
-      {current.id === 'shortcuts' && <ShortcutSettings settings={settings} update={update} />}
+      {current.id === 'shortcuts' && <ShortcutSettings settings={shown} update={update} />}
       <section className="settings-section" id="settings-about" aria-label={t('更新与关于')} hidden={current.id !== 'about'}>{about}</section>
         </div>
       </div>

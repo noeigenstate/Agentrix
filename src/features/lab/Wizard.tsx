@@ -1,7 +1,7 @@
 // The new-experiment form: sources → each source's scope and sample → approaches → size and estimate. It holds the draft; the bridge answers (sources, sample,
 // estimate) are always the newest ones, and a step can only be left when what it needs is there.
 import { useEffect, useState } from 'react';
-import { Check } from '@phosphor-icons/react';
+import { Check, SpinnerGap } from '@phosphor-icons/react';
 import type { LabBridge, LabExperimentInput, LabSourceInfo } from '../../shared/lab-types';
 import type { Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -84,7 +84,8 @@ export function Wizard({ projects, sources, api, begin, onAaKey, onClose, onStar
       <button type="button" className="button" disabled={step === 1} onClick={() => go((step - 1) as Step)}>{t('上一步')}</button>
       <span className="muted" role="status">{lack ? lackText(lack, several) : startError ? t('开始失败：{message}', { message: friendlyError(startError) }) : step < 4 ? t('第 {n} / 4 步', { n: step }) : estimated ? t('每次运行都在独立的工作树中进行') : failed ? t('估算没有成功，不能开始。') : t('正在估算…')}</span>
       {step < 4 ? <button type="button" className="button primary" disabled={!!lack || loading} onClick={() => go((step + 1) as Step)}>{t('下一步')}</button>
-        : <button type="button" className="button primary" disabled={!canStart(lack, estimated, starting)} onClick={() => void start()}>{t('开始')}</button>}
+        : <button type="button" className="button primary" disabled={!canStart(lack, estimated, starting)} aria-busy={starting} onClick={() => void start()}>
+          {starting && <SpinnerGap size={16} className="loading-spinner" />}{t('开始')}</button>}
     </footer>
   </div>;
 }

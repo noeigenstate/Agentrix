@@ -41,6 +41,6 @@ test('the conversation shows a focus ring when Tab reaches it; a row not in effe
     border: '2px solid var(--focus-ring)', 'border-radius': '10px', 'pointer-events': 'none' }, 'the ring sits on the area, above the fades, on all four edges');
   const pane = readCss('src/features/agents/activity-pane.css');
   assert.equal(pane.rule('.activity-routing-row.is-unavailable'), undefined, 'no opacity takes the row below its ink');
-  assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable .activity-routing-model'), { color: 'var(--flow-muted)', 'font-weight': '400' },
-    'the model’s name joins the row’s secondary ink and drops its weight, so the row still reads as off');
+  assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable .activity-routing-model'), { color: 'var(--flow-muted)' },
+    'the model’s name joins the row’s secondary ink (every name is regular), so the row still reads as off');
 });

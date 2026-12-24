@@ -3,24 +3,57 @@ const path = require('node:path');
 const { TextDecoder, promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
-const { gitEnvironment } = require('./project-git.cjs');
+const { gitEnvironment, inspectGitRepo, withGitSlot, resolveGitCommand, clearGitCommandCache } = require('./project-git.cjs');
 
 const exec = promisify(execFile);
 const fileLists = new Map();
 const FILE_CACHE_MS = 20_000;
 const WALK_LIMIT = 20_000;
+const FIND_LIMIT = 50;
 const skippedFolders = new Set(['.git', '.agentrix', 'node_modules', 'dist', 'build', 'out', '.next', 'target', '.venv', '__pycache__']);
 // Agentrix's own folder (routing, memory) is never offered to "@", even when Git lists it.
-const hiddenFolders = ['.git', '.agentrix'];
-const hidden = file => file.split('/').some(part => hiddenFolders.includes(part));
+const HIDDEN_PATH = /(?:^|\/)\.(?:git|agentrix)(?:\/|$)/;
+const hidden = file => HIDDEN_PATH.test(file);
+const pathCollator = new Intl.Collator();
+const comparePath = (a, b) => pathCollator.compare(a.path, b.path);
+const compareRanked = (a, b) => a.rank - b.rank || a.entry.path.length - b.entry.path.length || pathCollator.compare(a.entry.path, b.entry.path);
+
+function insertTop(top, limit, item, compare) {
+  if (top.length >= limit && compare(item, top[limit - 1]) >= 0) return;
+  let lo = 0, hi = top.length < limit ? top.length : limit - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (compare(item, top[mid]) < 0) hi = mid;
+    else lo = mid + 1;
+  }
+  top.splice(lo, 0, item);
+  if (top.length > limit) top.pop();
+}
+
+async function listGitFiles(root) {
+  const repo = await inspectGitRepo(root);
+  if (repo && !repo.repository) return [];
+  const env = gitEnvironment();
+  const args = ['--no-pager', '-c', 'core.fsmonitor=false', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'];
+  const options = { cwd: root, windowsHide: true, timeout: 5000, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, env };
+  return withGitSlot(async () => {
+    const command = await resolveGitCommand(env);
+    try {
+      const { stdout } = await exec(command, args, options);
+      return stdout.split('\0').filter(Boolean);
+    } catch (error) {
+      if (error.code !== 'ENOENT' || command === 'git') throw error;
+      clearGitCommandCache(command);
+      const { stdout } = await exec('git', args, options);
+      return stdout.split('\0').filter(Boolean);
+    }
+  });
+}
 
 async function projectFileList(root) {
-  const options = { cwd: root, windowsHide: true, timeout: 5000, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, env: gitEnvironment() };
   let files = [];
   try {
-    if ((await exec('git', ['rev-parse', '--is-inside-work-tree'], options)).stdout.trim() === 'true') {
-      files = (await exec('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], options)).stdout.split('\0').filter(Boolean);
-    }
+    files = await listGitFiles(root);
   } catch {
     // Git may be unavailable or fail for this folder; the directory walk can still find its files.
   }
@@ -29,7 +62,7 @@ async function projectFileList(root) {
     let visited = 0;
     const walk = async relative => {
       const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
-      entries.sort((a, b) => a.name.localeCompare(b.name));
+      entries.sort((a, b) => pathCollator.compare(a.name, b.name));
       for (const entry of entries) {
         if (visited >= WALK_LIMIT) return;
         visited++;
@@ -41,14 +74,16 @@ async function projectFileList(root) {
     await walk('');
   }
   const entries = new Map();
-  for (const file of files.filter(name => !hidden(name))) {
+  for (const file of files) {
+    if (hidden(file)) continue;
     entries.set(file, { path: file, kind: 'file' });
-    for (let index = file.indexOf('/'); index >= 0; index = file.indexOf('/', index + 1)) {
+    for (let index = file.lastIndexOf('/'); index > 0; index = file.lastIndexOf('/', index - 1)) {
       const directory = file.slice(0, index);
+      if (entries.get(directory)?.kind === 'dir') break;
       entries.set(directory, { path: directory, kind: 'dir' });
     }
   }
-  return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path));
+  return { entries: [...entries.values()], top: null };
 }
 
 async function findFiles(project, query = '') {
@@ -66,19 +101,26 @@ async function findFiles(project, query = '') {
       setTimeout(forget, FILE_CACHE_MS).unref();
     }, forget);
   }
-  const entries = await cached.list;
+  const data = await cached.list;
   const needle = query.toLowerCase();
-  if (!needle) return entries.slice(0, 50);
-  const ranked = [];
-  for (const entry of entries) {
+  if (!needle) {
+    if (!data.top) {
+      const top = [];
+      for (const entry of data.entries) insertTop(top, FIND_LIMIT, entry, comparePath);
+      data.top = top;
+    }
+    return data.top.slice();
+  }
+  const top = [];
+  for (const entry of data.entries) {
     const name = entry.path.toLowerCase(), basename = name.slice(name.lastIndexOf('/') + 1);
     let at = 0;
     for (let index = 0; index < name.length && at < needle.length; index++) { if (name[index] === needle[at]) at++; }
     if (at !== needle.length) continue;
     const rank = basename.startsWith(needle) ? 0 : basename.includes(needle) ? 1 : name.includes(needle) ? 2 : 3;
-    ranked.push({ entry, rank });
+    insertTop(top, FIND_LIMIT, { entry, rank }, compareRanked);
   }
-  return ranked.sort((a, b) => a.rank - b.rank || a.entry.path.length - b.entry.path.length || a.entry.path.localeCompare(b.entry.path)).slice(0, 50).map(item => item.entry);
+  return top.map(item => item.entry);
 }
 
 const PAGE_SIZE = 200;

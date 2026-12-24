@@ -84,7 +84,7 @@ async function mainStartup(t, engineFactory, extra = {}) {
   const context = { path, root: '/fixture/app', __dirname: '/fixture/app/electron', integrationDir: '/fixture/integration',
     app: { getPath: () => '/unused' }, process: { platform: 'darwin' }, minWidth: 820, minHeight: 560,
     store: { projects: [], settings: { theme: 'dark', language: 'zh', uiZoom: 100, shortcuts: {} } },
-    t: value => value, windowBackgroundColor: () => '#181818',
+    t: value => value, windowBackgroundColor: () => '#101010',
     BrowserWindow: class extends Window {
       constructor(options) { super(options); created.push(this); }
       async loadURL(url) { await super.loadURL(url); this.emit('ready-to-show'); }
@@ -151,7 +151,7 @@ test('lab window has one sandboxed instance, its own preload and synchronized ap
   own.webContents.messages = [];
   settings.theme = 'light'; settings.language = 'en'; zoom = 110; lab.sync(); lab.sync();
   assert.deepEqual(own.webContents.messages, [['lab:appearance-changed', { theme: 'light', language: 'en', uiZoom: 110 }]]);
-  assert.equal(own.background, '#f8f9fb'); assert.equal(own.focused, focus);
+  assert.equal(own.background, '#f3f5f7'); assert.equal(own.focused, focus);
   for (const name of ['will-navigate', 'will-frame-navigate', 'will-attach-webview']) {
     let prevented = false; own.webContents.emit(name, { preventDefault() { prevented = true; } }); assert.equal(prevented, true);
   }

@@ -65,14 +65,26 @@ function trendOf(tasks, start, now) {
   }
   // A day's point covers the seven days ending with it: a model has a task or two a day, and one task alone reads only 0% or 100%.
   const span = unit === 'day' ? ROLLING_DAYS : 1, points = [];
+  const bucketIndex = new Map(buckets.map((bucket, index) => [bucket, index]));
   for (const [model, group] of groupBy(tasks, task => task.model)) {
-    const at = group.map(task => buckets.indexOf(bucketOf(task.at, unit)));
-    buckets.forEach((bucket, index) => {
-      const window = group.filter((_, task) => at[task] <= index && at[task] > index - span);
-      if (!window.length) return;
-      const { tasks: count, passed, passRate } = tally(window);
-      points.push({ bucket, model, tasks: count, passed, passRate });
-    });
+    const totals = new Int32Array(buckets.length), passedCounts = new Int32Array(buckets.length);
+    for (const task of group) {
+      const idx = bucketIndex.get(bucketOf(task.at, unit));
+      if (idx === undefined) continue;
+      totals[idx]++;
+      if (task.outcome === 'passed') passedCounts[idx]++;
+    }
+    let windowTotal = 0, windowPassed = 0;
+    for (let index = 0; index < buckets.length; index++) {
+      windowTotal += totals[index];
+      windowPassed += passedCounts[index];
+      if (index >= span) {
+        windowTotal -= totals[index - span];
+        windowPassed -= passedCounts[index - span];
+      }
+      if (!windowTotal) continue;
+      points.push({ bucket: buckets[index], model, tasks: windowTotal, passed: windowPassed, passRate: ratio(windowPassed, windowTotal) });
+    }
   }
   points.sort((a, b) => a.bucket.localeCompare(b.bucket) || a.model.localeCompare(b.model));
   return { unit, buckets, points };

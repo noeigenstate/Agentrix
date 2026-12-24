@@ -93,7 +93,7 @@ try {
     terminalIds[index] = await startConversation(page, projects[index].id, waitFor);
     await split(index).locator('.reading-view').waitFor();
   }
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'visual grid checks start in overview');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'visual grid checks start in overview');
   // A round of the first card's conversation works until the test releases it.
   await working(0);
   await waitFor(async () => panel(0).getAttribute('data-status').then(status => status === 'working'), 'working lifecycle reaches UI');
@@ -159,14 +159,14 @@ try {
   });
   assert.ok([compactEdges.top, compactEdges.left, compactEdges.right - compactEdges.width].every(gap => Math.abs(gap) < 1), `compact bars meet viewport edges within DPI rounding: ${JSON.stringify(compactEdges)}`);
   await panel(3).locator('.panel-terminal-area').click({ position: { x: 40, y: 50 } });
-  await page.keyboard.type('DRAFT_STAYS_SMALL'); assert.equal(await page.locator('.focus-mode').count(), 0);
+  await page.keyboard.type('DRAFT_STAYS_SMALL'); assert.equal(await page.locator('.app-shell.focus-mode').count(), 0);
   await cdp.send('Emulation.clearDeviceMetricsOverride'); await cdp.detach();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
   await panel(0).getByRole('button', { name: `进入 ${names[0]}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.screenshot({ path: path.join(output, 'focused-explorer.png') });
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await release();
   await waitFor(async () => panel(0).evaluate(node => node.classList.contains('attention-active')), 'a new completion lights its card');
   // A finished round not yet seen breathes a white glow (its opacity only), a soft vignette from the edge inward with no hard line, until it is viewed.
@@ -188,7 +188,7 @@ try {
   assert.equal(await panel(0).locator('.panel-signal').evaluate(node => getComputedStyle(node).boxShadow), 'none', 'a round-complete card draws no edge');
   await page.screenshot({ path: path.join(output, 'automatic-completion.png') });
   await panel(0).locator('.panel-terminal-area').click({ position: { x: 40, y: 50 } });
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'a finished card does not expand on terminal clicks');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'a finished card does not expand on terminal clicks');
   await working(0);
   await waitFor(async () => panel(0).getAttribute('data-status').then(status => status === 'working'), 'a new submitted turn is working');
   assert.equal(await breathing(0), 0, 'working again stays steady');

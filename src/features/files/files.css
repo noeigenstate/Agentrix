@@ -1,10 +1,9 @@
 /* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is the left half of the workbench's one raised
-   panel (direction B): here it has the card colour, the panel radius, the soft lift and, in dark only, a hairline edge; workbench.css joins it to the project,
-   rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right, the activity pane's line.
-   Inside it the sidebar colour is the panel's, so every surface that paints it (the Agent tab's sticky foot, the status dots' rings) sits flush on the panel.
+   panel: it lies on the sidebar's layer, one step darker than the project beside it, with the panel radius, the soft lift and, in dark only, an edge; workbench.css
+   joins it to the project, rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
    colour. Selection is a fill; the active tab's bar is the secondary text colour. */
-.focus-sidebar { --bg-sidebar: var(--bg-card); position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0;
+.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0;
   border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
 @media (max-width: 1100px) { .focus-sidebar { width: 248px; flex-basis: 248px; } }
 .explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
@@ -22,14 +21,14 @@
    where the tree starts, 8px under the tabs; the actions' own 2px upper padding centres them there and, being theirs, leaves no gap under the bar for a pointer to fall out of (the tree's 4px padding, less the 2px a 32px action stands over a 28px row),
    and the tabs have a 2px upper margin, so both are level where they share a row.
    Agent / 文件 / Git: 32px controls in the regular UI size. The open one is in the main ink with a 2px bar inside its foot, under its words, drawn over the box
-   so nothing moves; the hover grey is the pointer's alone. The counts are plain meta-grey numbers. */
+   so nothing moves; the hover grey is the pointer's alone. The first word starts on the 16px line of the title above and the content below. The counts are plain meta-grey numbers. */
 .explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: 6px var(--space-2) 0; }
-.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; margin: 2px 0 var(--space-2); }
+.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; margin: 2px 0 var(--space-2); }
 .explorer-tabs button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
-  padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
+  padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
 .explorer-tabs button:hover { background: var(--bg-hover); }
-.explorer-tabs button[aria-pressed="true"]::after { content: ''; position: absolute; left: var(--space-3); right: var(--space-3); bottom: 3px; height: 2px; border-radius: 1px;
+.explorer-tabs button[aria-pressed="true"]::after { content: ''; position: absolute; left: var(--space-2); right: var(--space-2); bottom: 3px; height: 2px; border-radius: 1px;
   background: var(--select-bar); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them.
@@ -46,10 +45,11 @@
 @media (prefers-reduced-motion: reduce) {
   :root[data-motion="system"] .explorer-tools { transition: opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important; } }
 /* A pressed tab or row takes the selected fill and stays still (the open tab stays as it is); a pressed small button sinks. */
-.explorer-tabs button:active:not([aria-pressed="true"]) { background: var(--bg-selected); transition-duration: var(--press-ms); }
+.explorer-tabs button:active:not([aria-pressed="true"]) { background: var(--bg-selected); transition-duration: 0s; }
 :is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button) {
-  transition: background-color .12s ease, color .12s ease, transform var(--press-ms) var(--ease-out); }
-:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):active:not(:disabled) { transform: scale(.97); }
+  transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, transform var(--press-ms) var(--ease-out); }
+:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):hover { transition-duration: 0s, 0s, var(--press-ms); }
+:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):active:not(:disabled) { transform: scale(.97); transition-duration: 0s; }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
@@ -66,7 +66,7 @@
 .tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
   color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
-.tree-row:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
+.tree-row:active { background: var(--bg-selected); transition-duration: 0s; }
 .tree-row:focus-visible { outline-offset: -2px; }
 .tree-row.file-selected { background: var(--bg-selected); }
 /* A row a reply's link showed (tree-reveal.ts): the product's selected-row bar at its left and the selection fill laid
@@ -96,7 +96,7 @@
 .tree-loading { display: flex; align-items: center; gap: 6px; height: 28px; }
 .tree-loading .loading-spinner { color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: 11px; line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
-.tree-load-more { display: block; min-height: 28px; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-control);
+.tree-load-more { display: block; min-height: var(--h-control); margin-top: 4px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1);
   font-size: var(--fs-meta); }
 /* Indent guides: each open folder draws a hairline under its chevron, down through its children. Rows indent 8 + 14 x depth px. */
@@ -111,7 +111,7 @@
 .file-name-label { display: block; margin-top: 24px; font-size: 12px; }
 .explorer-file-status { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--divider); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
 .explorer-file-status span { min-width: 0; flex: 1; }
-.explorer-file-status .icon-button { flex-shrink: 0; width: 28px; height: 28px; }
+.explorer-file-status .icon-button { flex-shrink: 0; width: 32px; height: 32px; }
 /* An SSH project's remote files (RemoteFilesDialog.tsx): the place and its actions, a scrolling list, a status line. */
 .remote-files-dialog { width: min(760px, calc(100vw - 40px)); }
 .remote-files-dialog .dialog-content { display: flex; flex-direction: column; gap: 12px; height: min(560px, calc(100vh - 80px)); }
@@ -135,25 +135,25 @@
 button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-size, .remote-files-time { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .remote-files-size { text-align: right; }
-.remote-files-download { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control);
+.remote-files-download { height: 32px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1); font-size: 11px; white-space: nowrap; }
 .remote-files-download:hover:not(:disabled) { background: var(--bg-hover); }
 .remote-files-placeholder { padding: 8px; font-size: 11px; color: var(--text-3); }
 .remote-files-status { min-height: 20px; margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-2); }
-.remote-files-status.is-error { font-weight: 600; color: var(--danger); }
+.remote-files-status.is-error { color: var(--danger); }
 .remote-files-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .remote-files-toolbar-gap { flex: 1; }
-.remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control);
+.remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1); font-size: 12px; white-space: nowrap; }
 .remote-files-tool:hover:not(:disabled) { background: var(--bg-hover); }
 .remote-files-tool:disabled { opacity: .5; }
 .remote-files-tool:focus-visible, .remote-files-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.remote-files-list { transition: background .12s, border-color .12s; }
-.remote-files-list.is-drop-target { border: 1px dashed var(--focus-ring); background: var(--bg-hover); }
+.remote-files-list { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease; }
+.remote-files-list.is-drop-target { border: 1px dashed var(--focus-ring); background: var(--bg-hover); transition-duration: 0s; }
 .remote-files-row { user-select: none; cursor: default; }
 .remote-files-row.is-selected, .remote-files-row.is-selected:hover { background: var(--bg-selected); }
-.remote-files-download-folder { width: 26px; height: 26px; }
-.remote-files-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--border);
+.remote-files-download-folder { width: 32px; height: 32px; }
+.remote-files-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px;
   border-radius: var(--radius-control); background: var(--bg-input); font-size: 12px; }
 .remote-files-conflict p { display: flex; flex: 1 1 240px; flex-direction: column; gap: 2px; min-width: 0; margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .remote-files-conflict strong { color: var(--text-1); }
@@ -179,10 +179,10 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .selected-file-tab::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--text-2); }
 .selected-file-tab > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .selected-file-tab > svg { flex-shrink: 0; }
-.selected-file-tab .icon-button { width: 28px; height: 28px; margin-left: 8px; }
+.selected-file-tab .icon-button { width: 32px; height: 32px; margin-left: 8px; }
 .preview-readonly { align-self: center; margin-left: auto; padding: 0 16px; font-size: 11px; white-space: nowrap; color: var(--text-3); }
-.preview-readonly.is-dirty { color: var(--text-1); font-weight: 600; }
-.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 12px 4px 20px; border-bottom: 1px solid var(--divider); font-size: 11px; color: var(--text-3); }
+.preview-readonly.is-dirty { color: var(--text-1); }
+.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 12px 4px 20px; font-size: 11px; color: var(--text-3); }
 .file-preview-toolbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview-toolbar > div { display: flex; align-items: center; }
 .file-preview-toolbar .icon-button { width: 32px; height: 32px; }
@@ -196,7 +196,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .file-preview-message { display: flex; flex: 1; min-height: 0; padding: 32px; align-items: center; justify-content: center; flex-direction: column; gap: 12px; font-size: 12px; color: var(--text-1); }
 .file-preview-message p { margin: 0 0 4px; }
 .image-controls, .preview-mode { display: flex; align-items: center; gap: 4px; padding-right: 8px; margin-right: 8px; }
-.preview-option { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-control);
+.preview-option { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-control);
   background: transparent; color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .preview-option:hover { color: var(--text-1); background: var(--bg-hover); }
 .preview-option[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
@@ -214,7 +214,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .text-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 4px 12px; border-top: 1px solid var(--divider); font-size: 11px; color: var(--text-3); }
 .text-pagination > span { margin-right: auto; }
 .text-pagination label { white-space: nowrap; }
-.text-pagination input { width: 64px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-input); }
+.text-pagination input { width: 64px; height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-input); }
 .text-pagination button:disabled { cursor: default; }
 
 /* The editor: a textarea on the app colour with a gutter; code and diff text keep their own colours. */
@@ -257,7 +257,8 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .conflict-marker.current { background: #3fb9505c; }
 .conflict-marker.incoming { background: #3f8cff5c; }
 .conflict-actions > div { position: absolute; right: 14px; display: flex; align-items: center; gap: 8px; }
-.conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 11px; line-height: 1.6; color: var(--text-1); background: var(--bg-input); cursor: pointer; }
+.conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--hairline); border-radius: 8px; font-size: 11px; line-height: 1.6; color: var(--text-1);
+  background: var(--bg-input); cursor: pointer; }
 .conflict-actions button:hover:not(:disabled) { background: var(--bg-hover); }
 .conflict-actions button:disabled { color: var(--text-disabled); cursor: not-allowed; }
 /* Ctrl+F: the find bar in a row of its own above the editor, and every match marked behind the text, the current one brighter. */
@@ -266,14 +267,14 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .editor-find { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 12px; border-bottom: 1px solid var(--divider); }
 .editor-find input { flex: 0 1 230px; min-width: 0; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-control); outline: none;
   font: 13px var(--font-ui); color: var(--text-1); background: var(--bg-input); }
-.editor-find input:focus { box-shadow: inset 0 0 0 1px var(--focus-ring); }
+:is(.editor-find, .text-pagination) input:focus { outline: none; box-shadow: var(--focus-soft); }
 .editor-find-count { min-width: 60px; padding: 0 4px; font-size: 12px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .editor-find .icon-button { flex: none; width: 32px; height: 32px; }
 .editor-find-case { font: 600 12px var(--font-ui); }
 .editor-find .icon-button[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
 .editor-message { padding: 8px 18px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
-.editor-error { font-weight: 600; color: var(--danger); }
-.editor-error .text-button { margin-left: 10px; font-weight: 600; }
+.editor-error { color: var(--danger); }
+.editor-error .text-button { margin-left: 10px; }
 .file-code-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); }
 .file-code-page { position: relative; min-width: 100%; }
 .file-code-page .file-code { position: absolute; top: 0; left: 0; }

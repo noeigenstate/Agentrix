@@ -76,3 +76,9 @@ test('the completion glow is named without a colour in both languages, and a wai
   }
   assert.equal(en['等你确认'], 'Needs you');
 });
+
+test('a page of Settings is parted by its groups: no line under each row, and a row’s name in the regular weight', () => {
+  assert.equal(settings.rule('.setting-row')['border-bottom'], undefined);
+  assertRule(settings, '.setting-row b', { 'font-weight': 'var(--fw-regular)' });
+  assert.ok(settings.rule('.setting-row.starts-group'), 'a group starts under one hairline');
+});

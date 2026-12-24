@@ -1,6 +1,10 @@
 /* The one token set of the app, named by role. New UI uses these and nothing else; a grey is never picked from a scale.
+   Four layers, each a clear step (about 4 L* in dark) over the one it lies on: the canvas (app) < the sidebar < the body panel (card) < what is raised (input, menu).
    Surfaces: app (canvas), titlebar, sidebar, aside (the activity pane), card, input, menu (dropdowns, popovers, toasts), hover, selected. Lines: border (cards, controls), border-hover,
-   divider (between regions, hairlines). Text: 1 primary, 2 secondary, 3 tertiary, disabled. Buttons: the primary button, its text and the one ring for keyboard focus.
+   divider (between regions), hairline (see-through: the edge of a box, in place of a solid grey frame).
+   Raised: --raised (an input box's or a card's two shadows and its lit top edge, --edge-light) and --focus-soft (the ring of a focused input box, in place of a solid frame).
+   Both are drawn by the box and grey the sub-pixel edges of words right on it, as every shadow here does: words that need them get a ground of their own, or a ring drawn after.
+   Text: 1 primary, 2 secondary, 3 tertiary, disabled. Buttons: the primary button, its text and the one ring for keyboard focus.
    Colour is for meaning: running, success, needs approval, failed and usage on icons, status dots and the soft tags (.soft-tag: the colour over a 14% tint of itself), and the
    Claude Code and Codex marks.
    One blue accent (--accent-fill, --accent-text) marks mentions, links and the send button. Everything else is grey.
@@ -17,28 +21,32 @@
   --h-tag: 22px; --h-control: 32px; --h-input: 48px; --avatar: 32px; --avatar-gap: 16px;
   /* A soft tag's fill: its tone mixed into nothing at this share. */
   --tag-mix: 14%;
-  /* Motion, the restrained set: a press, a hover's fill (a colour, so on no --motion- token), a caret or a menu, an item coming in, a dialog; every move is transform or opacity. */
-  --press-ms: 90ms; --hover-ms: 120ms; --motion-press: var(--press-ms); --motion-fast: 150ms; --motion-enter: 200ms; --motion-dialog: 220ms;
+  /* Motion, the restrained set: a press let go, a hover's fill fading out (it comes at once; a colour, so on no --motion- token), a caret or a menu, an item coming in, a dialog.
+     Every move is transform or opacity, and nothing plays on closing. */
+  --press-ms: 90ms; --hover-ms: 120ms; --motion-press: var(--press-ms); --motion-fast: 120ms; --motion-enter: 160ms; --motion-dialog: 160ms;
   --ease-out: cubic-bezier(.2, .8, .2, 1); --ease-out-expo: cubic-bezier(.22, 1, .36, 1);
   color-scheme: dark;
-  --bg-app: #181818; --bg-titlebar: var(--bg-app); --bg-sidebar: #232323; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #262626; --bg-input: #2d2d2d;
-  --bg-control: var(--bg-input); --bg-menu: #303030;
-  --bg-hover: #343434; --bg-selected: #383838;
-  --border: #424242; --border-hover: #595959; --divider: #333333;
+  --bg-app: #101010; --bg-titlebar: var(--bg-app); --bg-sidebar: #181818; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #202020; --bg-input: #282828;
+  --bg-control: var(--bg-input); --bg-menu: #292929;
+  --bg-hover: #313131; --bg-selected: #393939;
+  /* --border-hover also bounds what only its edge shows (an unchecked box, a dashed slot): 3:1 on every surface up to the input. */
+  --border: #3e3e3e; --border-hover: #747474; --divider: #2b2b2b; --hairline: rgb(255 255 255 / .09);
+  --edge-light: inset 0 1px 0 rgb(255 255 255 / .05); --raised: var(--edge-light), 0 1px 2px rgb(0 0 0 / .32), 0 6px 16px rgb(0 0 0 / .2);
+  --focus-soft: 0 0 0 1px rgb(from var(--accent-text) r g b / .62), 0 0 0 4px rgb(from var(--accent-text) r g b / .14);
   --text-1: #f2f2f2; --text-2: #b5b5b5; --text-3: #999999; --text-disabled: #777777;
-  --button-primary: #e5e5e5; --button-primary-text: #181818; --focus-ring: #d0d0d0;
+  --button-primary: #e5e5e5; --button-primary-text: #101010; --focus-ring: #d0d0d0;
   --success: #70bfa4; --success-text: var(--success); --running: #78a8cc; --warning: #d8ae67; --danger: #de7878; --usage: #68b8ae;
-  /* Failure as words (a reply's red marks and callouts): #de7878 is 4.2:1 on the hover grey, #e88a8a is 4.5:1 or more on every surface and its callout tint. */
+  /* Failure as words (a reply's red marks and callouts): #de7878 is 4.4:1 on the hover grey, #e88a8a is 4.5:1 or more on every surface and its callout tint. */
   --danger-text: #e88a8a;
   --release-highlight-text: #baff45; --release-highlight-bg: transparent; --release-highlight-glow: 0 0 6px rgb(from var(--release-highlight-text) r g b / .35);
   /* The agents' own colours, on their marks and status dots only: Claude Code's orange, Codex's green and Antigravity's blue; and the app icon's coral, on the logo's fourth square only. */
   --agent-claude: #d97757; --agent-codex: #34d5a5; --agent-agy: #3186ff; --brand-coral: #ef7681;
   /* The short bar at the left of a selected list row. */
   --select-bar: #b5b5b5;
-  /* The one blue: a fill under white (the send button, 4.1:1 on the card) and its text tone (mentions, links, 展开). */
+  /* The one blue: a fill under white (the send button, 4.3:1 on the card) and its text tone (mentions, links, 展开). */
   --accent-fill: #5686c4; --accent-text: #8fb4dc;
   /* A raised panel's shadow and edge (in dark the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
-  --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #2a2a2a;
+  --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #242424;
   /* What floats: a menu's or a notice's shadow, a window's, and the dim behind a window. The shadow is drawn by the ring in styles.css. */
   --shadow-pop: 0 8px 24px rgb(0 0 0 / .45); --shadow-dialog: 0 16px 40px rgb(0 0 0 / .45); --scrim: color-mix(in srgb, var(--bg-app) 72%, transparent);
   /* A reply's diagrams (diagram-look.ts): eight muted hues for boxes and series, each 3:1 or more on every surface; a box is its hue's --diagram-tint
@@ -48,33 +56,35 @@
   --diagram-line: #8a9099; --diagram-tint: 16%; --diagram-solid: 38%;
 }
 
-/* The workbench (the project grid and a project in focus) is staged darker, on the layout that holds it so the title bar, the decision page, Settings and dialogs keep the set above:
-   the canvas and the centre are the quietest, the explorer and the activity pane lift a step (the pane a little less, with its own well for the model chip and the usage bars), then cards, inputs, hover and selection.
-   The decision page is a layer inside the same layout, so the layout is left out while that layer is shown. */
-.workspace-layout:not(:has(> .home-layer)) {
-  --bg-app: #191919; --bg-sidebar: #222222; --bg-aside: #202020; --bg-aside-well: #2b2b2b; --bg-card: #242424; --bg-input: #2a2a2a; --bg-control: var(--bg-input); --bg-hover: #303030; --bg-selected: #373737; --divider: #343434;
-}
-/* A menu is the popup colour (#303030), the same step as the workbench's hover, so inside the workbench a menu's items hover to the selected step.
+/* Inside the workbench (the project grid and a project in focus) the activity pane stands on the sidebar's layer with its own well (the model chip, the usage bars). The decision page
+   is a layer inside the same layout, so the layout is left out while that layer is shown. */
+.workspace-layout:not(:has(> .home-layer)) { --bg-aside: var(--bg-sidebar); --bg-aside-well: #242424; }
+/* Inside the workbench a menu's items hover to the selected step, one clear of the menu's own.
    Menus drawn on the page body (the explorer's, the terminal's, dropdowns) are outside the layout and keep the standard hover. */
 .workspace-layout:not(:has(> .home-layer)) :is(.dropdown, .editor-find, .reading-commands) { --bg-hover: var(--bg-selected); }
 
 /* 白底黑字: the light theme (id "light" in src/shared/themes.ts).
-   The owner's greys, a light canvas under white panels (L*): card and menu 100 (white panels carry the content), app 97.9 (the canvas behind the cards: #f8f9fb), titlebar 97.3, sidebar #f7f8fa, input #fafafb (a field is told by its border, not its fill), hover and the user's message #f3f5f7, selected 93 (#e9ebef).
-   Borders #e4e7eb, active border #a8b7c9, ink #24272d, secondary text #5a626e (5.2:1 or more on every surface, the selected row included). The tertiary text is #69717d, one step lighter than the secondary like the dark theme's (4.5:1 on white, the canvas, the sidebar, the input and hover; 4.1:1 on the selected row, where text-3 is the main text colour instead: the rule after this block).
-   Success is #438f73 on marks and outlines (3.9:1 on white); success as text is --success-text #37745e (4.6:1 on the selected row). Brand and file-type colours are on icons only; a fill on a message container or a sidebar is always grey.
+   The same four layers (L*): the canvas 96 (#f3f5f7) < the sidebar 98 (#f9fafb) < the body panel 99 (#fdfdfe) < inputs and menus 100 (white, told by --raised and a hairline).
+   Hover and the user's message are #f3f5f7, the darkest grey the tertiary text reads on; selected is 93 (#e9ebef). The title bar lies on the canvas and has a hover of its own.
+   Borders #e4e7eb, active border #8693a2 (3:1), ink #24272d, secondary text #5a626e (5.1:1 or more on every surface, the selected row included). The tertiary text is #69717d, one step
+   lighter than the secondary like the dark theme's (4.5:1 on every surface but the selected row, where text-3 is the main text colour instead: the rule after this block).
+   Success is #438f73 on marks and outlines (3.9:1 on white); success as text is --success-text #35725c (4.6:1 on the selected row). Brand and file-type colours are on icons only;
+   a fill on a message container or a sidebar is always grey.
    Every token keeps its role. Colour is still only on icons and indicators; the five semantic colours are the dark theme's hues, darkened to 4.5:1 or more on every surface. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-app: #f8f9fb; --bg-titlebar: var(--bg-app); --bg-sidebar: #f7f8fa; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-menu: #ffffff;
-  --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --border: #e4e7eb; --border-hover: #a8b7c9; --divider: #ecedf0;
+  --bg-app: #f3f5f7; --bg-titlebar: var(--bg-app); --bg-sidebar: #f9fafb; --bg-card: #fdfdfe; --bg-input: #ffffff; --bg-control: #ffffff; --bg-menu: #ffffff;
+  --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --border: #e4e7eb; --border-hover: #8693a2; --divider: #e9ebef; --hairline: rgb(20 30 50 / .1);
+  --edge-light: inset 0 0 0 transparent; --raised: var(--edge-light), 0 1px 2px rgb(20 30 50 / .06), 0 4px 14px rgb(20 30 50 / .05);
+  --focus-soft: 0 0 0 1px rgb(from var(--accent-fill) r g b / .92), 0 0 0 4px rgb(from var(--accent-fill) r g b / .16);
   --text-1: #24272d; --text-2: #5a626e; --text-3: #69717d; --text-disabled: #9aa1ab;
   --button-primary: #24272d; --button-primary-text: #ffffff; --focus-ring: #3c4043;
-  --success: #438f73; --success-text: #37745e; --running: #386687; --warning: #825b05; --danger: #a34346; --usage: #136e66; --danger-text: var(--danger);
+  --success: #438f73; --success-text: #35725c; --running: #386687; --warning: #825b05; --danger: #a34346; --usage: #136e66; --danger-text: var(--danger);
   --release-highlight-text: var(--text-1); --release-highlight-bg: #d5ff5c; --release-highlight-glow: none;
   /* Claude Code keeps its brand #d97757 (3.1:1 on white). Codex's green (4.1:1) and Antigravity's blue (4.7:1) are darkened on white; --select-bar is the dark ink of a selected row's bar. */
   --agent-codex: #0d8f6a; --agent-agy: #2570e0; --select-bar: #4a4f57; --brand-coral: #cc3f52;
-  /* The blue as text is #3f6aa3 (5.6:1 on white); the panel shadow is barely there (4%) and white panels need no edge on the canvas. */
-  --accent-text: #3f6aa3; --lift: 0 1px 2px rgb(20 30 50 / .04), 0 4px 12px rgb(20 30 50 / .04); --lift-edge: transparent; --soft: #f5f6f8;
+  /* The blue as text is #3f6aa3 (5.6:1 on white); the panel shadow is barely there (4%) and the panels need no edge on the canvas. */
+  --accent-text: #3f6aa3; --lift: 0 1px 2px rgb(20 30 50 / .04), 0 4px 12px rgb(20 30 50 / .04); --lift-edge: transparent; --soft: #f6f7f9;
   --shadow-pop: 0 8px 24px rgb(36 39 45 / .14); --shadow-dialog: 0 16px 40px rgb(36 39 45 / .18);
   /* --bg-aside and --bg-aside-well follow --bg-sidebar and --bg-input outside the workbench, as in the dark theme; --agent-claude stays #d97757 (the brand colour). */
   /* File and folder icon tones (file-icons.css): content colour, 3:1 or more on the sidebar and on a selected row. */
@@ -86,32 +96,31 @@
   --diagram-line: #7f8a9c; --diagram-tint: 8%; --diagram-solid: 26%;
 }
 
-/* On a selected row text-3 is the main text colour: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
+/* On a selected row text-3 is the secondary text colour in the dark theme (#999999 is 4.1:1 on the selected fill). */
+:root :is(.tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), .settings-nav button[aria-current="page"]) { --text-3: var(--text-2); }
+/* In the light theme it is the main one: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
    A disabled Select option has no fill and keeps text-3 (4.9:1 on the menu), so it still reads differently from the enabled selected one. */
 :root[data-theme="light"] :is(
   .tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]),
   .settings-nav button[aria-current="page"], .sticky tr[data-expanded="true"]
 ) { --text-3: var(--text-1); }
 
-/* The workbench. This block must restate every token the dark block sets on .workspace-layout (app, sidebar, aside, well, card, input, hover, selected, divider):
-   a rule on the layout beats the value inherited from :root, so a token left out here would keep its dark value inside the workbench. */
-:root[data-theme="light"] .workspace-layout:not(:has(> .home-layer)) {
-  --bg-app: #f8f9fb; --bg-sidebar: #f7f8fa; --bg-aside: #fafafb; --bg-aside-well: #f3f4f6; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --divider: #ecedf0;
-}
-
+/* The workbench's own well, as in the dark theme: a rule on the layout beats the value inherited from :root. */
+:root[data-theme="light"] .workspace-layout:not(:has(> .home-layer)) { --bg-aside-well: #f0f2f5; }
+/* The title bar lies on the canvas, so its buttons fill one and two steps from it, not from a panel (native-style.tsx reads the same values for macOS). */
+.titlebar { --bg-hover: #202020; --bg-selected: #2b2b2b; }
+:root[data-theme="light"] .titlebar { --bg-hover: #eaedf0; --bg-selected: #e2e5ea; }
 
 /* The grid card under the pointer lifts with the one soft shadow of the light theme. Not while dragged, during the focus motion, or in focus mode; the completion glow is an inset shadow on a child and sits inside it. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not([data-focus-flight], .drag-source) { box-shadow: 0 4px 12px rgb(0 0 0 / .05); }
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not([data-focus-flight], .drag-source) { box-shadow: 0 4px 12px rgb(20 30 50 / .07); }
 
-/* The main canvas is #f8f9fb and carries no grey slab: a card (grid project, decision detail) is white and set off by a 1px border, and the grey operation area on it is the
-   input (#fafafb, bordered by #e4e7eb). The input colour is a field's and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
+/* The canvas carries no grey slab: a card (grid project, decision detail) is set off by a hairline. The input colour is a field's
+   and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
    which is also the user's message and a tool group in every layout (--flow-card), with the selected grey for the chips inside them. A hovered well steps to the selected grey. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--border); }
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--hairline); }
 :root[data-theme="light"] :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
 :root[data-theme="light"] .reading-tools-head:hover { background: var(--bg-selected); }
-/* The current top tab: the selected grey, not a white card with a shadow on the light canvas. */
-:root[data-theme="light"] .home-nav button[aria-current="page"] { background: var(--bg-selected); box-shadow: none; }
-/* --bg-input is lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
+/* --bg-input is white, lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
 :root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active) { background: var(--bg-hover); }
 :root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background-color: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
@@ -129,7 +138,7 @@
 .home-layer { --compose-border: var(--border); --compose-shadow: none; --compose-accent: #5686c4; --compose-accent-hover: #4a77b4; --compose-accent-press: #3f6aa3; }
 :root[data-theme="light"] .home-layer { --compose-border: #cbd5e1; --compose-shadow: 0 4px 18px rgb(20 30 50 / .04); }
 /* The secondary text is 4.1:1 on the selected grey, so a helper line or a label on a selected row is primary text. */
-/* Success as text is --success-text (#37745e, 4.5:1 on every light surface); its dot and outline stay --success (#438f73). workspace.css's state tag takes it here. */
+/* Success as text is --success-text (#35725c, 4.5:1 on every light surface); its dot and outline stay --success (#438f73). workspace.css's state tag takes it here. */
 :root[data-theme="light"] :is(.status-badge.is-complete, .status-badge.is-review) { color: var(--success-text); }
 :root[data-theme="light"] :is(.status-badge.is-complete, .status-badge.is-review) .status-dot { color: var(--success); }
 

@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const React = require('react');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 
@@ -111,4 +112,16 @@ test('a build that cannot update shows one line and no select', t => {
   view.render();
   assert.equal(view.find(node => node.type === SelectStub), undefined);
   assert.equal(textOf(view.find(node => node.type === 'p')), '只有 Windows 安装版可以选择更新通道。');
+});
+
+test('the release notes show their first page at once and the rest a few in each frame; left early, none stays hidden', t => {
+  let frames = []; const tick = () => { const due = frames; frames = []; due.forEach(run => run()); };
+  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: () => { frames = []; } });
+  const notes = Array.from({ length: 40 }, () => ({ style: { removeProperty(name) { delete this[name]; } } })), list = { querySelectorAll: () => notes };
+  const about = hookHarness('src/features/settings/AboutSettings.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Select': {}, './i18n': { t: text => text },
+    './ReleaseNotes': { ReleaseNotes: () => null }, './BetaAgreementDialog': {}, './beta-agreement': {} }, { useRef: () => ({ current: list }) });
+  const shown = () => notes.filter(({ style }) => style.display !== 'none').length;
+  about.render('Changelog');
+  assert.equal(shown(), 8); tick(); tick(); assert.equal(shown(), 12);
+  about.dispose(); assert.equal(shown(), 40);
 });

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
@@ -26,16 +26,19 @@ import { GuideTour } from './features/guide/GuideTour';
 import { AppMenu } from './features/titlebar/AppMenu';
 import { NAV_ICON_SIZE, useNativeTitlebarStyle } from './features/titlebar/native-style';
 import { IconButton } from './shared/IconButton';
-import { showPopup, usePopup } from './features/files/file-popup';
+import { closePopup, showPopup, usePopup } from './features/files/file-popup';
 import { revealInTree } from './features/files/tree-reveal.ts';
 import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
+import { loadViewsAhead, readyView } from './shared/ready-view';
 import { SettingsDialog } from './features/settings/SettingsDialog';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
 import type { EditorGuard } from './features/files/FilePreview';
-const FilePreview = lazy(() => import('./features/files/FilePreview').then(module => ({ default: module.FilePreview })));
-const FilePopup = lazy(() => import('./features/files/FilePopup').then(module => ({ default: module.FilePopup })));
-const GitDiffView = lazy(() => import('./features/git/GitDiffView').then(module => ({ default: module.GitDiffView })));
+const FilePreview = readyView(() => import('./features/files/FilePreview'), module => module.FilePreview, { place: 'page', close: view => view.onClose() });
+const FilePopup = readyView(() => import('./features/files/FilePopup'), module => module.FilePopup, { place: 'overlay', close: () => closePopup() });
+const GitDiffView = readyView(() => import('./features/git/GitDiffView'), module => module.GitDiffView, { place: 'page', close: view => view.onClose() });
+// The views' code loads ahead in idle moments this long after the window shows its projects, which has its own work to do first.
+const VIEWS_DELAY = 1000;
 
 const api = window.agentrix;
 type NextFrame = (run: () => void) => void;
@@ -79,6 +82,12 @@ export function App() {
     dismiss: () => { acknowledgeRoleNotice(); setShownNotice({ key: noticeKey(roleNotice), notice: false }); },
   } : undefined, [roleNotice, freshNotice, acknowledgeRoleNotice]);
   useWorkspaceAppearance(workspace);
+  const shown = !!workspace;
+  useEffect(() => {
+    if (!shown) return;
+    const timer = setTimeout(loadViewsAhead, VIEWS_DELAY);
+    return () => clearTimeout(timer);
+  }, [shown]);
   const [agents, setAgents] = useState<AgentsState | null>(null);
   // Native full screen (F11, ⌃⌘F or an expanded project): the title bar auto-hides there.
   const [fullScreen, setFullScreen] = useState(false);
@@ -396,8 +405,12 @@ export function App() {
         <ProjectSwitchHud target={projectSwitch && switchProject && switchPosition > 0 ? { name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition, total: navigation.current.length, sequence: projectSwitch.sequence } : null} />
         {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={15} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={14} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={15} />{t(workspace.warning)}</div>}
-        {focusedId && previewFile?.projectId === focusedId && previewFile.diff && <Suspense fallback={null}><GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`} projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)} onOpenFile={() => setPreviewFile({ projectId: focusedId, path: previewFile.path })} onError={reportError} onChanged={() => setChangeRevision(value => value + 1)} /></Suspense>}
-        {focusedId && previewFile?.projectId === focusedId && !previewFile.diff && <Suspense fallback={null}><FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId} filePath={previewFile.path} onClose={() => void leave(() => setPreviewFile(null))} autoSave={settings.autoSave} onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} /></Suspense>}
+        {focusedId && previewFile?.projectId === focusedId && previewFile.diff && <GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`}
+          projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)}
+          onOpenFile={() => setPreviewFile({ projectId: focusedId, path: previewFile.path })} onError={reportError} onChanged={() => setChangeRevision(value => value + 1)} />}
+        {focusedId && previewFile?.projectId === focusedId && !previewFile.diff && <FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId}
+          filePath={previewFile.path} onClose={() => void leave(() => setPreviewFile(null))} autoSave={settings.autoSave}
+          onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} />}
         <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>
           {!projects.length ? <div className="empty-workspace">
             <span className="eyebrow">{t('你的多项目工作台')}</span><h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>
@@ -425,7 +438,7 @@ export function App() {
         </div>
       </main>
     </div>
-    {popup && <Suspense fallback={null}><FilePopup target={popup} onError={reportError} /></Suspense>}
+    {popup && <FilePopup target={popup} onError={reportError} />}
     <SeatsHost onError={reportError} />
     {/* No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded. */}
     {!focus && <OverviewMemberWindow projects={projects} />}

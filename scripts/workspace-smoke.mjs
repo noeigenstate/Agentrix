@@ -131,7 +131,7 @@ try {
   console.log('PASS: the usage guide opens on what is new after an update, pages through the steps and shortcuts, and reopens from settings');
   await openPlainTerminal(page, project.id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].shellReady, 'terminal ready');
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const panel = page.locator(`[data-project-id="${project.id}"]`), shell = panel.locator(`[data-terminal-id="${project.id}"]`);
   const projectState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0];
   const write = (id, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id, data });
@@ -162,11 +162,11 @@ try {
   await grid();
   assert.equal(await shell.isVisible(), false);
   await panel.getByRole('button', { name: '1 个终端运行中 · 点击展开', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await shell.isVisible(), true, 'the running count expands to show the shell');
   await grid();
   await openPlainTerminal(page, project.id);
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal((await projectState()).terminals[0].sessionId, shellSession, 'plain-launch reuses the existing shell and expands');
   assert.equal((await projectState()).terminals.length, 1);
   await grid();
@@ -180,7 +180,7 @@ try {
   assert.equal((await projectState()).terminals.length, 1, 'opening the card, a click and typing start no CLI');
   await start.locator('textarea').press('Enter');
   await waitFor(async () => (await projectState()).terminals.some(terminal => terminal.cliActive && terminal.nativeRuntimeSessionId), 'the lead starts its conversation in a new pane');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'starting from a small card never expands it');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'starting from a small card never expands it');
   const agentId = (await projectState()).terminals.find(terminal => terminal.cliActive).id;
   const agent = panel.locator(`[data-terminal-id="${agentId}"]`);
   assert.equal((await projectState()).terminals[0].sessionId, shellSession, 'starting the conversation never restarts the existing shell');
@@ -194,7 +194,7 @@ try {
   const composer = agent.locator('.reading-composer textarea');
   await composer.click(); await page.keyboard.type('x');
   await page.keyboard.press('Control+a'); await page.keyboard.press('Backspace');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'typing in the conversation leaves the project small');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'typing in the conversation leaves the project small');
   await page.keyboard.press('Control+Shift+ArrowRight');
   assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-terminal-id]')?.dataset.terminalId), agentId, 'grid navigation skips the hidden plain terminal');
   assert.equal(await shell.evaluate(node => node.classList.contains('is-active-terminal')), false);

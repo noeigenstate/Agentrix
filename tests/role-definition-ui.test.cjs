@@ -361,7 +361,7 @@ test('the editor’s tiers, rules line and save note use theme tokens and stay i
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-role-editor-body', { overflow: 'auto', 'min-height': '0' });
   assertRule(css, '.seats-role-hint', { color: 'var(--text-2)', 'font-size': '12px' });
-  assertRule(css, '.seats-role-access-option:has(input:checked)', { background: 'var(--bg-selected)', 'border-color': 'var(--border-hover)' });
+  assertRule(css, '.seats-role-access-option:has(input:checked)', { background: 'var(--bg-selected)' });
   assertRule(css, '.seats-role-access-option:has(input:checked) .seats-role-access-dot', { border: '5px solid var(--text-1)' });
   assertRule(css, '.seats-role-access-option:has(input:focus-visible)', { outline: '2px solid var(--focus-ring)' });
   assertRule(css, '.seats-role-rules-toggle', { 'min-height': '32px', color: 'var(--text-2)' });

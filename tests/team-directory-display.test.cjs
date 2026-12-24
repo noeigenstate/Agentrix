@@ -200,3 +200,15 @@ test('a card’s menu opens inside the window: above the point near the bottom e
   assert.deepEqual(menuSpot({ x: 100, y: 700 }, size, view), { x: 100, y: 580 }, 'no room below: it opens above the point');
   assert.deepEqual(menuSpot({ x: 1000, y: 60 }, size, { width: 1024, height: 100 }), { x: 834, y: 8 }, 'never past an edge, 8px in');
 });
+
+test('each button of the stuck dialog says at once that it is under way, 再等等 included', t => {
+  for (const [label, api] of [['再等等', 'waitStuckRole'], ['结束这次任务', 'stopAgent']]) {
+    stubWindow(t); window.agentrix[api] = () => new Promise(() => {}); slots = [];
+    const { StuckDialog } = source('features/agents/StuckDialog.tsx'), row = { terminalId: 't1', number: 1, call: call([]), item: item('d', 'designer', { stuck }) };
+    const buttons = () => { cursor = 0; const found = [], walk = node => { if (Array.isArray(node)) node.forEach(walk); else if (node?.props) { if (node.type === 'button') found.push(node); walk(node.props.children); } };
+      walk(StuckDialog({ projectId: 'p', member: { seat: 'designer', name: '设计师' }, stuck: { row, stuck }, now: NOW, onClose() {} })); return found; };
+    const at = buttons().findIndex(node => node.props.children === label);
+    buttons()[at].props.onClick();
+    assert.deepEqual([buttons()[at].props.children, buttons().every(node => node.props.disabled)], ['处理中…', true], label);
+  }
+});

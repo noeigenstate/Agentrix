@@ -101,3 +101,14 @@ test('typing in the file while the find bar is open stays at the caret and overw
   press('F3');
   assert.equal(node.selectionStart, 19);
 });
+
+test('the Git panel stays in place behind another tab, and its history is read again on the way back', t => {
+  const { explorerView } = require('./helpers/explorer-view.cjs');
+  const { render } = explorerView(t);
+  const panel = () => render().find(node => node.props.onRefresh)?.props, tab = label => render().find(node => node.type === 'button' && node.props['aria-label'] === label).props.onClick();
+  assert.equal(panel(), undefined, 'not read before it is asked for');
+  tab('Git 历史'); const first = panel();
+  assert.equal(first.hidden, false);
+  tab('Agent'); assert.deepEqual([panel().hidden, panel().revision], [true, first.revision]);
+  tab('Git 历史'); assert.deepEqual([panel().hidden, panel().revision], [false, first.revision + 1]);
+});

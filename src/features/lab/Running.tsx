@@ -1,7 +1,7 @@
 // The running screen: an overall ring, then a card per approach with the model working now and a tile per run that fills in as it finishes. With several
 // sources the cards and tiles are grouped by source, each with its own state and spend.
 import { useState } from 'react';
-import { Check, Minus, Stop, Warning, X } from '@phosphor-icons/react';
+import { Check, Minus, SpinnerGap, Stop, Warning, X } from '@phosphor-icons/react';
 import type { LabExperiment, LabRun } from '../../shared/lab-types';
 import { t } from '../../shared/i18n';
 import { useNow } from '../../shared/useNow';
@@ -69,7 +69,8 @@ export function Running({ experiment, onStop }: { experiment: LabExperiment; onS
         <p className="muted">{t('预算 {budget}：花到这个数就停止，不再开始新的运行，正在进行的运行也会在超出时停下。', { budget: money(experiment.budgetUsd) })}</p>
         {error && <p className="banner" role="alert">{t('停止失败：{message}', { message: friendlyError(error) })}</p>}
       </div>
-      <button type="button" className="button" disabled={stopping || experiment.state !== 'running'} onClick={() => void stop()}><Stop size={16} weight="fill" />{t('停止')}</button>
+      <button type="button" className="button" disabled={stopping || experiment.state !== 'running'} aria-busy={stopping} onClick={() => void stop()}>
+        {stopping ? <SpinnerGap size={16} className="loading-spinner" /> : <Stop size={16} weight="fill" />}{t('停止')}</button>
     </section>
     {experiment.lanes.length > 1 ? <Lanes experiment={experiment}>{slice => <Board experiment={slice} />}</Lanes>
       : <Board experiment={experiment} />}

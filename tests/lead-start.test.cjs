@@ -7,6 +7,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const starts = require('../src/features/terminal/lead-starts.ts');
 const first = require('../src/shared/first-message.ts');
+const { workspaceShown } = require('../src/shared/workspace-gone.ts');
 const capabilities = require('../electron/features/cli-adapters/capabilities.mjs');
 const fitting = require('../src/shared/useFittingHint.ts');
 
@@ -16,13 +17,19 @@ const elements = node => Array.isArray(node) ? node.flatMap(elements)
 const routingOf = (model, conductor = true) => ({ conductor, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: { model, effort: 'high' } } });
 const installed = (patch = {}) => ({ npm: true, installing: null, error: '', message: '', claude: { installed: true }, codex: { installed: true }, agy: { installed: true }, ...patch });
 
+// Closing the panes lets go of everything kept for them: words, starts on their way and how earlier ones ended.
+function closePanes() {
+  const here = [{ id: 'p', terminals: ['t1', 't2', 'new'].map(id => ({ id })) }];
+  workspaceShown(here); workspaceShown([]); workspaceShown(here);
+}
+
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {}, terminalError = null, startGate = null, sshWithheld = null, fit = 0,
+  hooks = {}, terminalError = null, startGate = null, stateGate = null, addGate = null, showGate = null, sshWithheld = null, fit = 0,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
-  if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); first.keepDraft(id, ''); }
+  if (!kept) closePanes();
   const success = value => ({ ok: true, value });
   const bridge = {
     usage: async () => success({ agents: { claude: { next }, codex: { next: { path: 'native', reason: null } }, agy: { next: { path: 'native', reason: null } } } }),
@@ -42,13 +49,14 @@ function leadStart(calls, {
     dispatchEvent: event => { calls.push(['event', event.type, event.detail]); return true; },
     agentrix: {
       routingSeats: async () => routing, onRouting: () => () => {},
-      getState: async () => { readAt = changes; return success({ projects: [{ id: 'p', terminals }] }); },
-      addTerminal: async (...args) => { calls.push(['add', ...args]); return success('new'); },
+      getState: async () => { readAt = changes; await stateGate?.(); return success({ projects: [{ id: 'p', terminals }] }); },
+      addTerminal: async (...args) => { calls.push(['add', ...args]); await addGate?.(); return success('new'); },
       // Main's own receipt for a started terminal carries no value.
       startTerminal: async id => { calls.push(['terminal', id]); return terminalError ? { ok: false, error: terminalError } : success(undefined); },
       nativeSession: native ? bridge : undefined,
     },
   } });
+  // showGate: whether the conversation main started shows in the pane (native-store.ts); it does at once unless the test says when.
   let wake;
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
@@ -57,7 +65,7 @@ function leadStart(calls, {
     ...(sshWithheld && { './capabilities.mjs': { ...capabilities, support: (manifest, name, ...rest) => name === 'ssh.native' && manifest.id === sshWithheld
       ? { ok: false, reason: capabilities.UNSUPPORTED['ssh.native'] } : capabilities.support(manifest, name, ...rest) } }),
     './native-bridge.ts': { nativeBridge: () => window.agentrix.nativeSession ?? null },
-    './native-store.ts': { refreshNativeSession: id => calls.push(['refresh', id]) },
+    './native-store.ts': { refreshNativeSession: async id => { calls.push(['refresh', id]); return showGate ? showGate() : true; } },
     // The conversation's own parts: the room's history above, and the owner's words as the reading view draws them.
     './RoomHistory': { RoomHistory: props => React.createElement('div', { className: 'room-stub', 'data-terminal': props.terminalId }) },
     './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
@@ -66,6 +74,8 @@ function leadStart(calls, {
     // `fit`: which hint the box has room for (the measuring is tests/forced-layout.test.cjs).
     './useFittingHint': { ...fitting, useFittingHint: (_box, hints) => hints[fit] ?? '' },
   }, hooks, () => { changes++; wake?.(); });
+  // The words and the starts live outside the box: their news draws it again as its own state does.
+  const off = [first.watchFirstMessage, starts.watchLeadStarts].map(watch => watch?.(() => { changes++; wake?.(); }));
   const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split, error,
     onNewTerminal: () => calls.push(['new terminal']),
     onAction: async promise => { const result = await promise; if (!result.ok) errors.push(result.error); return result.ok ? result.value : undefined; } };
@@ -89,7 +99,7 @@ function leadStart(calls, {
   const started = () => waitFor(() => calls.some(([kind]) => kind === 'refresh'));
   const settled = () => waitFor(() => readAt !== null && changes > readAt);
   return { render, run, started, settled, waitFor, button, box, type, press, errors, text: () => renderToStaticMarkup(render()), changes: () => changes,
-    done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
+    done() { harness.dispose(); off.forEach(stop => stop?.()); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
 
 test('a pane with no session starts the orchestrator seat’s CLI, continuing its latest conversation, with conductor mode on or off', async () => {
@@ -198,7 +208,7 @@ test('a pane main left without a session (a restart that failed) tells main’s 
 });
 
 test('words left waiting by a start whose CLI went away come back to the box', async () => {
-  starts.forgetLeadStarts('t1'); first.holdFirstMessage('t1', 'left over');
+  closePanes(); first.holdFirstMessage('t1', 'left over');
   const calls = [], view = leadStart(calls, { armed: false, kept: true });
   try {
     await view.run();
@@ -471,4 +481,303 @@ test('a small card’s box stays one box when its own start adds a split: the wo
     await view.waitFor(text => text.includes('远端未找到 Codex 程序。'));
     assert.deepEqual([view.box().props.value, first.heldFirstMessage('new'), calls.filter(([kind]) => kind === 'add').length], ['hello', null, 1]);
   } finally { view.done(); }
+});
+
+test('a start that ended before the card hands its box the new split keeps the words sent there, for the conversation about to open', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
+  try {
+    await view.run(); view.type('hello'); view.press(); await view.started(); view.render({ terminalId: 'new' });
+    assert.deepEqual([owners(view), view.box().props.value, first.heldFirstMessage('new')?.text, first.heldFirstMessage('t1')], ['hello', '', 'hello', null]);
+  } finally { view.done(); }
+});
+
+// Right after the app opens nobody knows yet which CLIs are installed (`agents` null), nor, a moment earlier, whose the seat is.
+const owners = view => (view.text().match(/<p class="owner-words">([^<]*)<\/p>/) ?? [])[1];
+test('a message sent before the installed CLIs are known shows as sent at once and goes by itself, once, when they are', async () => {
+  for (const armed of [false, true]) {
+    const calls = [], view = leadStart(calls, { armed, agents: null });
+    try {
+      await view.run();
+      view.type('hello'); view.press();
+      assert.deepEqual([view.box().props.value, owners(view), calls], ['', 'hello', []], 'Enter is answered in the same frame, and nothing starts yet');
+      assert.match(view.text(), /role="status">[\s\S]*正在检查 Claude Code…/, 'what it waits for is said in place');
+      view.render({ agents: installed() }); await view.started();
+      assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']], `one start, armed ${armed}`);
+      assert.deepEqual([first.heldFirstMessage('t1')?.text, owners(view)], ['hello', 'hello'], 'the conversation that takes the pane over sends it');
+    } finally { view.done(); }
+  }
+});
+
+test('a message that waited for a CLI that cannot start comes back to the box before the words written since, with the reason', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, agents: null });
+  try {
+    await view.run();
+    view.type('hello'); view.press(); view.type('second');
+    view.render({ agents: installed({ claude: { installed: false } }) });
+    assert.deepEqual([view.box().props.value, owners(view), first.heldFirstMessage('t1'), calls], ['hello\n\nsecond', undefined, null, []]);
+    assert.match(view.text(), /role="alert">总指挥用的 Claude Code 还没有安装，请在智能体设置里安装。/);
+  } finally { view.done(); }
+});
+
+test('a message sent before the seat is read waits the same way, and one waiting outlives its box: a card expanded meanwhile still sends it', async () => {
+  const early = [], view = leadStart(early, { armed: false });
+  try {
+    view.type('hello'); view.press();
+    assert.deepEqual([view.box().props.value, owners(view)], ['', 'hello']);
+    await view.started();
+    assert.equal(early.filter(([kind]) => kind === 'resume').length, 1);
+  } finally { view.done(); }
+  const card = leadStart([], { armed: false, split: true, agents: null });
+  try { await card.run(); card.type('do it'); card.press(); } finally { card.done(); }
+  const calls = [], pane = leadStart(calls, { armed: true, kept: true, agents: null });
+  try {
+    await pane.run();
+    assert.deepEqual([pane.box().props.value, owners(pane)], ['', 'do it'], 'still shown as sent');
+    pane.render({ agents: installed() }); await pane.started();
+    assert.deepEqual([calls.filter(([kind]) => kind === 'resume').length, first.heldFirstMessage('t1')?.text], [1, 'do it']);
+  } finally { pane.done(); }
+});
+
+test('installed CLIs that could not be read hold nothing up: main starts the seat’s and says itself what is wrong', async () => {
+  const view = leadStart([], { armed: false, agents: 'unreadable', startError: 'Claude Code 没有安装。' });
+  try {
+    await view.run(); view.type('hello'); view.press();
+    await view.waitFor(text => text.includes('Claude Code 没有安装。'));
+    assert.equal(view.box().props.value, 'hello');
+  } finally { view.done(); }
+});
+
+const resumes = calls => calls.filter(([kind]) => kind === 'resume').length;
+const waitingGate = () => { const gate = Promise.withResolvers(), reached = Promise.withResolvers(); return { ...gate, reached: reached.promise, enter: () => { reached.resolve(); return gate.promise; } }; };
+test('a card expanded or collapsed while its start is on its way draws that start: never a second one, the words stay sent, and a failure is told there with the words back', async () => {
+  for (const startError of [null, 'Codex 还没有登录。']) for (const at of ['stateGate', 'startGate']) {
+    const calls = [], gate = waitingGate(), options = { startError, routing: routingOf('gpt-6.2-sol') };
+    const card = leadStart(calls, { ...options, armed: false, split: true, [at]: gate.enter });
+    await card.run(); card.type('hello'); card.press(); await gate.reached; card.done();
+    const pane = leadStart(calls, { ...options, armed: true, kept: true, ...(at === 'stateGate' && { startGate: null }) });
+    try {
+      await pane.run();
+      assert.deepEqual([owners(pane), pane.box().props.value], ['hello', ''], at);
+      assert.match(pane.text(), /正在启动 Codex…/);
+      gate.resolve();
+      if (startError) { await pane.waitFor(text => text.includes(startError)); assert.deepEqual([pane.box().props.value, first.heldFirstMessage('t1')], ['hello', null]); }
+      else { await pane.waitFor(() => calls.some(([kind]) => kind === 'refresh')); assert.equal(first.heldFirstMessage('t1')?.text, 'hello'); }
+      assert.equal(resumes(calls), 1, `${at}: one start`);
+    } finally { pane.done(); }
+  }
+});
+
+test('a message sent while the pane’s own start is on its way stays sent in a box drawn anew', async () => {
+  const calls = [], gate = waitingGate(), pane = leadStart(calls, { startGate: gate.enter });
+  await pane.run(); await gate.reached; pane.type('hello'); pane.press(); pane.done();
+  const card = leadStart(calls, { armed: false, split: true, kept: true });
+  try {
+    await card.run();
+    assert.deepEqual([owners(card), card.box().props.value, first.heldFirstMessage('t1')?.text], ['hello', '', 'hello']);
+    gate.resolve(); await card.started(); assert.equal(resumes(calls), 1);
+  } finally { card.done(); }
+});
+
+test('a waiting message that a restored conversation took, or whose terminal closed, leaves the box free at once, and no box drawn later starts for it', async () => {
+  for (const leave of [() => first.takeFirstMessage('t1'), closePanes]) {
+    const calls = [], view = leadStart(calls, { armed: false, agents: null });
+    try {
+      await view.run(); view.type('hello'); view.press(); leave();
+      assert.doesNotMatch(view.text(), /正在检查|owner-words/);
+      view.type('next'); assert.equal(elements(view.render()).find(node => node.props['aria-label'] === '发送').props.disabled, false);
+      view.type('');
+    } finally { view.done(); }
+    first.holdFirstMessage('t1', 'of another start');
+    const again = leadStart(calls, { armed: false, kept: true });
+    try { await again.run(); assert.deepEqual([calls, again.box().props.value], [[], 'of another start']); } finally { again.done(); }
+  }
+});
+
+test('a start whose words a restored conversation took meanwhile starts nothing', async () => {
+  const calls = [], gate = waitingGate(), view = leadStart(calls, { armed: false, stateGate: gate.enter });
+  try {
+    await view.run(); view.type('hello'); view.press(); await gate.reached;
+    const before = view.changes(); assert.equal(first.takeFirstMessage('t1')?.text, 'hello', 'the words are under the pane from the moment they are sent');
+    gate.resolve(); await view.waitFor(() => view.changes() > before + 1);
+    assert.deepEqual(calls, []);
+  } finally { view.done(); }
+});
+
+// Everything a view waits for here is a promise already answered, so this many turns let each step that follows run.
+const drained = async () => { for (let turn = 0; turn < 50; turn++) await null; };
+test('Enter pressed twice in one frame starts once', async () => {
+  const calls = [], view = leadStart(calls, { armed: false });
+  try {
+    await view.run(); view.type('hello');
+    const { onKeyDown } = view.box().props, enter = { key: 'Enter', shiftKey: false, nativeEvent: {}, preventDefault() {} };
+    onKeyDown(enter); onKeyDown(enter); await view.started(); await drained();
+    assert.deepEqual([resumes(calls), first.heldFirstMessage('t1')?.text], [1, 'hello']);
+  } finally { view.done(); }
+});
+
+test('重试 that met a CLI not installed is over: installing it later starts nothing by itself', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, agents: null, error: '对话打不开。' });
+  try {
+    await view.run(); view.button('重试').props.onClick(); view.render();
+    view.render({ agents: installed({ claude: { installed: false } }) }); view.render({ agents: installed() }); view.render();
+    await drained();
+    assert.deepEqual(calls, []);
+    assert.doesNotMatch(view.text(), /正在启动/);
+  } finally { view.done(); }
+});
+
+test('main’s state that cannot be read ends the start with the reason and the words back', async () => {
+  const view = leadStart([], { armed: false, stateGate: () => Promise.reject(new Error('读取失败。')) });
+  try {
+    await view.run(); view.type('hello'); view.press(); await view.waitFor(text => text.includes('读取失败。'));
+    assert.deepEqual([view.box().props.value, first.heldFirstMessage('t1')], ['hello', null]);
+  } finally { view.done(); }
+});
+
+test('installed CLIs nobody tells of in five seconds, or that cannot be asked for, count as unreadable; a later answer still counts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = Promise.withResolvers();
+  for (const getAgents of [undefined, () => late.promise]) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window'), LeadStart = () => null, none = () => null;
+    Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: { getAgents, onAgents: () => () => {} } } });
+    const harness = hookHarness('src/features/terminal/ProjectTerminals.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => none }), './i18n': { t: fill },
+      './LeadStart': { LeadStart }, './TerminalPane': { TerminalPane: none }, './NativePathNote': { NativePathNote: none }, './NativeSessionView': { NativeSessionView: none },
+      './draft-handoff.ts': { useHandoff: () => ({}) }, './native-store.ts': { useNativeValue: () => '', nativeShown: () => false, ensureNativeSession() {} },
+      './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) } });
+    const agents = () => elements(harness.render('ProjectTerminals', { project: { id: 'p', name: 'P', kind: 'local', terminals: [{ id: 't1', title: 'T', sessionId: null, status: 'stopped' }] },
+      focused: false, activeId: null, setActiveId() {}, onExpand() {}, onAction: promise => promise, onError() {}, onOpenLink() {} }).result).find(node => node.type === LeadStart).props.agents;
+    try {
+      assert.equal(agents(), null); t.mock.timers.tick(4999); assert.equal(agents(), null);
+      t.mock.timers.tick(1); assert.equal(agents(), 'unreadable');
+      if (getAgents) { late.resolve({ ok: true, value: installed() }); await drained(); assert.equal(agents().claude.installed, true); }
+    } finally { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; }
+  }
+});
+
+// Main has answered the start, and its conversation is not drawn in the pane yet.
+test('a start is on its way until its conversation shows: a card expanded or collapsed before that keeps the words sent, starts nothing and counts no exit', async () => {
+  for (const armed of [true, false]) {
+    const calls = [], gate = waitingGate(), view = leadStart(calls, { armed: !armed, split: armed, showGate: gate.enter });
+    await view.run(); view.type('hello'); view.press(); await gate.reached; await drained(); view.done();
+    const next = leadStart(calls, { armed, split: !armed, kept: true });
+    try {
+      await next.run(); await drained();
+      assert.deepEqual([owners(next), next.box().props.value, first.heldFirstMessage('t1')?.text, resumes(calls)], ['hello', '', 'hello', 1]);
+      assert.match(next.text(), /正在启动 Claude Code…/);
+      gate.resolve(true); await drained();
+      assert.deepEqual([first.heldFirstMessage('t1')?.text, resumes(calls), starts.leadStartOf('t1', 0).notice], ['hello', 1, null]);
+      assert.ok(starts.leadStartOf('t1', 0).ended, 'and the start is over');
+    } finally { next.done(); }
+  }
+});
+
+test('a conversation that never shows ends the start with the words back; a CLI that does so twice is not started again by itself', async () => {
+  // The first start goes with a message, the second is the pane's own as it is drawn anew.
+  for (const words of ['hello', '']) {
+    const calls = [], view = leadStart(calls, { kept: !words, showGate: async () => false });
+    try {
+      if (words) { view.type(words); view.press(); }
+      await view.waitFor(text => text.includes('没有启动成功。'));
+      assert.deepEqual([view.box().props.value, first.heldFirstMessage('t1'), resumes(calls)], [words, null, 1]);
+      view.type('');
+    } finally { view.done(); }
+  }
+  const calls = [], halted = leadStart(calls, { kept: true });
+  try { await halted.waitFor(text => text.includes('连续两次一启动就退出了')); assert.deepEqual(calls, []); } finally { halted.done(); }
+});
+
+test('a pane whose conversation runs in main starts none and adds no split: it takes the words once it shows; one that ended is free', async () => {
+  for (const split of [true, false]) {
+    const pane = { id: 't1', sessionId: null, status: 'codex', nativeRuntimeSessionId: 'rs1' };
+    const calls = [], view = leadStart(calls, { armed: false, split, terminals: [pane] });
+    try {
+      await view.run(); view.type('hello'); view.press(); await view.started(); await drained();
+      assert.deepEqual([calls, first.heldFirstMessage('t1')?.text], [[['refresh', 't1']], 'hello']);
+    } finally { view.done(); }
+    const again = [], ended = leadStart(again, { armed: false, split, terminals: [{ ...pane, status: 'exited' }] });
+    try { await ended.run(); ended.type('hello'); ended.press(); await ended.started(); assert.equal(resumes(again), 1); } finally { ended.done(); }
+  }
+  const calls = [], starting = leadStart(calls, { terminals: [{ id: 't1', sessionId: null, status: 'stopped', agentStarting: true }] });
+  try { await starting.settled(); await drained(); assert.deepEqual(calls, []); } finally { starting.done(); }
+});
+
+test('words sent to a pane whose CLI main is starting wait for its conversation, and come back with main’s reason when that start fails', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, terminals: [{ id: 't1', sessionId: null, status: 'stopped', agentStarting: true }] });
+  try {
+    await view.run(); view.type('hello'); view.press(); await view.settled(); await drained();
+    assert.deepEqual([calls, owners(view), view.box().props.value], [[], 'hello', '']);
+    view.type('world'); view.render({ error: 'spawn_failed' }); view.render();
+    assert.deepEqual([first.heldFirstMessage('t1'), view.box().props.value, owners(view)], [null, 'hello\n\nworld', undefined]);
+    assert.match(view.text(), /重试/);
+  } finally { view.done(); }
+});
+
+const shell = [{ id: 't1', sessionId: 's1', status: 'shell' }];
+test('closing the split a start added ends it: the pane it was asked in is free at once, and its next message starts there', async () => {
+  const calls = [], gate = waitingGate(), view = leadStart(calls, { armed: false, split: true, startGate: gate.enter, terminals: shell });
+  try {
+    await view.run(); view.type('hello'); view.press(); await gate.reached;
+    workspaceShown([{ id: 'p', terminals: [{ id: 't1' }] }]);
+    assert.doesNotMatch(view.text(), /正在启动|owner-words/);
+    view.type('second'); view.press(); await drained();
+    assert.deepEqual([first.heldFirstMessage('new')?.text, resumes(calls)], ['second', 2], 'the closed split took its own words');
+    gate.resolve(); await drained();
+    assert.equal(first.heldFirstMessage('new')?.text, 'second');
+  } finally { view.done(); }
+});
+
+test('a pane closed while main starts its CLI is asked nothing more', async () => {
+  const calls = [], gate = waitingGate(), view = leadStart(calls, { startGate: gate.enter });
+  try {
+    await view.run(); view.render(); await gate.reached; closePanes(); gate.resolve(); await drained();
+    assert.deepEqual(calls.map(([kind]) => kind), ['resume']);
+  } finally { view.done(); }
+});
+
+test('a start that fails gives the words back to the box that shows it, whichever pane that stands for, and to the start’s own pane when none does', async () => {
+  const free = [{ id: 't1', sessionId: null, status: 'stopped' }, { id: 't2', sessionId: null, status: 'stopped' }];
+  for (const [panes, moved, back] of [[shell, null, 't1'], [shell, 'new', 'new'], [free, 't2', 't2'], [shell, 'closed', 'new']]) {
+    const calls = [], gate = waitingGate(), terminals = [...panes];
+    const view = leadStart(calls, { armed: false, split: true, startGate: gate.enter, startError: '启动失败。', terminals });
+    try {
+      await view.run(); view.type('hello'); view.press(); await gate.reached;
+      if (moved === 'closed') view.done(); else if (moved) view.render({ terminalId: moved });
+      if (panes === shell) terminals.push({ id: 'new', sessionId: null, status: 'stopped' });
+      gate.resolve(); await drained();
+      assert.deepEqual(['t1', 't2', 'new'].filter(id => first.draftOf(id) || first.heldFirstMessage(id)), [back], `${moved}: in one place`);
+      assert.equal(first.draftOf(back), 'hello');
+      if (moved === 'closed') continue;
+      assert.match(view.text(), /启动失败。/);
+      assert.equal(view.box().props.value, 'hello');
+      view.press(); await drained();
+      assert.deepEqual([view.box().props.value, resumes(calls)], ['hello', 2], 'sent again from there it starts again');
+    } finally { if (moved !== 'closed') view.done(); }
+  }
+});
+
+test('words a restored conversation took while the split was being added start nothing in it', async () => {
+  const calls = [], gate = waitingGate(), view = leadStart(calls, { armed: false, split: true, addGate: gate.enter, terminals: shell });
+  try {
+    await view.run(); view.type('hello'); view.press(); await gate.reached;
+    first.takeFirstMessage('t1'); gate.resolve(); await drained();
+    assert.deepEqual(calls, [['add', 'p', false]]);
+  } finally { view.done(); }
+});
+
+test('words that go with a start stay so when a waiting message joins them; one that joins none, or another that waits, still waits', () => {
+  closePanes();
+  for (const [there, text, waits] of [[false, 'there\n\nmoved', false], [true, 'there\n\nmoved', true], [null, 'moved', true]]) {
+    if (there !== null) first.holdFirstMessage('t2', 'there', there);
+    first.holdFirstMessage('t1', 'moved', true);
+    first.moveWords('t1', 't2');
+    assert.equal(first.heldFirstMessage('t1'), null);
+    const held = first.takeFirstMessage('t2');
+    assert.deepEqual([held.text, held.waits], [text, waits]);
+  }
+});
+
+test('words given back to another pane’s box stand before those written there, and are nowhere else', () => {
+  closePanes(); first.holdFirstMessage('t1', 'sent'); first.keepDraft('t2', 'since');
+  first.returnFirstMessage('t1', 't2');
+  assert.deepEqual([first.heldFirstMessage('t1'), first.draftOf('t1'), first.draftOf('t2')], [null, '', 'sent\n\nsince']);
 });

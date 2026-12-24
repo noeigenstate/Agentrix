@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCounterClockwise, ArrowsOutSimple, CaretDown, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
+import { ArrowCounterClockwise, ArrowsOutSimple, CaretDown, Check, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
   XCircle } from '@phosphor-icons/react';
 import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -15,6 +15,7 @@ import { resultActions, type LatestResult, type ResultAction, type RoundCheck, t
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
 import { onReaderScroll } from './message-menu.ts';
+import { copyTold } from './useStickToBottom.ts';
 import { isTypedCommand } from './pending-prompts.ts';
 import { revealDecision } from '../../shared/owner-mention.ts';
 
@@ -24,7 +25,20 @@ const commandOf = (text: string) => isTypedCommand(text.trim()) && text.trim().s
 
 // The ··· menu: what can be copied out of this round, and the terminal for one that failed. Never a way to mark the
 // round done: completion comes from the agent's own end of round.
-function ResultMenu({ items }: { items: { icon: ReactNode; label: string; run: () => void }[] }) {
+type Copy = (text: string) => void;
+function useCopied(onError: (message: string) => void): [boolean, Copy] {
+  const [copied, setCopied] = useState(false), place = useRef(null);
+  return [copied, text => copyTold(place, text, setCopied, onError)];
+}
+
+function CopyAnswer({ text, onError }: { text: string; onError: (message: string) => void }) {
+  const [copied, copy] = useCopied(onError), idle = t(ACTIONS.copy.label), label = copied ? t('已复制') : idle;
+  return <button type="button" className="result-button" title={label} aria-label={label} onClick={() => copy(text)}>{copied ? <Check size={16} /> : ACTIONS.copy.icon}
+    <span data-idle={copied ? idle : undefined}>{label}</span></button>;
+}
+
+function ResultMenu({ itemsOf, onError }: { itemsOf: (copy: Copy) => { icon: ReactNode; label: string; run: () => void }[]; onError: (message: string) => void }) {
+  const [copied, copy] = useCopied(onError), items = itemsOf(copy), label = copied ? t('已复制') : t('更多');
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
   const close = () => { setPlace(null); trigger.current?.focus(); };
@@ -51,7 +65,8 @@ function ResultMenu({ items }: { items: { icon: ReactNode; label: string; run: (
   };
   if (!items.length) return null;
   return <>
-    <button type="button" ref={trigger} className="result-more" title={t('更多')} aria-label={t('更多')} aria-haspopup="menu" aria-expanded={place !== null} onClick={toggle}><DotsThree size={20} weight="bold" /></button>
+    <button type="button" ref={trigger} className="result-more" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={place !== null} onClick={toggle}>
+      {copied ? <Check size={16} /> : <DotsThree size={20} weight="bold" />}</button>
     {place && createPortal(<div ref={menu} className="dropdown result-menu" role="menu" tabIndex={-1} style={place} onKeyDown={onKeyDown}>
       {items.map(item => <button key={item.label} type="button" role="menuitem" onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}
     </div>, document.body)}
@@ -151,20 +166,20 @@ function menuItems(result: LatestResult, copied: (text: string) => void, onShowT
 export function ResultActions({ result, projectId, canSend, onContinue, onRetry, onShowTerminal, onError }: {
   result: LatestResult; projectId: string; canSend: boolean; onContinue: (prefill?: string) => void; onRetry: () => void; onShowTerminal?: () => void; onError: (message: string) => void;
 }) {
-  const copied = (text: string) => void window.agentrix.copy(text).then(done => { if (!done.ok) onError(done.error); });
-  const run: Record<ResultAction, () => void> = {
+  const run: Record<Exclude<ResultAction, 'copy'>, () => void> = {
     enlarge: () => showPopup({ kind: 'image', projectId, path: result.picture!.path }),
     save: () => void window.agentrix.saveImageAs(result.picture!.path, projectId).then(saved => { if (!saved.ok) onError(saved.error); }),
     open: () => void openLinkInPopup(projectId, result.written[0], onError),
     continue: () => onContinue(result.kind === 'picture' ? t('在这张图的基础上：') : undefined),
-    ask: () => onContinue(), copy: () => copied(result.reply), retry: onRetry,
+    ask: () => onContinue(), retry: onRetry,
   };
   const why = (id: ResultAction) => id === 'retry' ? t('等当前回复结束后才能重试') : '';
   const actions = resultActions(result, { canSend });
   return <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
+    if (id === 'copy') return <CopyAnswer key={id} text={result.reply} onError={onError} />;
     const label = t(ACTIONS[id].label);
     return <button key={id} type="button" className="result-button" disabled={disabled} title={disabled ? why(id) || label : label} aria-label={label} onClick={run[id]}>{ACTIONS[id].icon}<span>{label}</span></button>;
-  })}<ResultMenu items={menuItems(result, copied, onShowTerminal)} /></div>;
+  })}<ResultMenu itemsOf={copy => menuItems(result, copy, onShowTerminal)} onError={onError} /></div>;
 }
 
 type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;

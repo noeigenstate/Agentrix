@@ -452,12 +452,12 @@ async function nativeNoticeView({ app, page, shot }) {
 async function otherWindows({ page, shot }) {
   const fits = async (name, locator) => { const out = await sideways(locator); return check(name + '没有内容横向超出', !out.length, [...new Set(out)].join('、')); };
   await page.locator('.home-nav button[aria-label="返回总览"]').click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const card = page.locator('.project-panel').first(), talk = card.locator('.reading-scroll');
   const talking = await talk.count() > 0;
   if (talking) await talk.click({ position: { x: 24, y: 24 } });
   await shot('overview', card, [label('项目名', '.panel-name')], [await fits('总览小卡片', card),
-    check('在小卡片对话里点击不展开项目', talking && await page.locator('.focus-mode').count() === 0, talking ? '' : '小卡片里没有对话')]);
+    check('在小卡片对话里点击不展开项目', talking && await page.locator('.app-shell.focus-mode').count() === 0, talking ? '' : '小卡片里没有对话')]);
   await page.locator('.titlebar-brand').click();
   await page.getByRole('menuitem', { name: /^设置/ }).click();
   const settings = page.locator('.settings-dialog.settings-paned');
@@ -465,7 +465,7 @@ async function otherWindows({ page, shot }) {
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden' });
   await page.locator('.home-nav button', { hasText: '工作台' }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs button[aria-label="资源管理器"]').click();
   await page.locator('.tree-row', { hasText: report.page }).click();
   const preview = page.locator('.file-preview');
@@ -525,10 +525,10 @@ async function readingWidth({ app, page, shot }) {
   await page.locator('[data-room-entry="run:report"]').waitFor();
   const before = await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; return { bounds: win.getBounds(), maximized: win.isMaximized() }; });
   const small = await page.evaluate(() => innerWidth === 1024), toggle = page.locator('.activity-toggle');
-  const shown = () => page.locator('.focus-mode .project-panel.has-activity').count().then(Boolean);
+  const shown = () => page.locator('.app-shell.focus-mode .project-panel.has-activity').count().then(Boolean);
   const setPane = async open => {
     if (await shown() !== open) await toggle.click();
-    await page.waitForFunction(open => !!document.querySelector('.focus-mode .project-panel.has-activity') === open, open);
+    await page.waitForFunction(open => !!document.querySelector('.app-shell.focus-mode .project-panel.has-activity') === open, open);
   };
   try {
     for (const width of small ? [1024] : [1600, 2560]) {

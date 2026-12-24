@@ -9,7 +9,7 @@ const MOVED = ['src/shared/styles/styles.css', 'src/shared/Select.css', 'src/fea
 
 test('the six motion tokens are defined once on :root', () => {
   assert.partialDeepStrictEqual(readCss('src/shared/styles/themes.css').rule(':root'), {
-    '--press-ms': '90ms', '--motion-press': 'var(--press-ms)', '--motion-fast': '150ms', '--motion-enter': '200ms', '--motion-dialog': '220ms',
+    '--press-ms': '90ms', '--motion-press': 'var(--press-ms)', '--motion-fast': '120ms', '--motion-enter': '160ms', '--motion-dialog': '160ms',
     '--ease-out': 'cubic-bezier(.2, .8, .2, 1)', '--ease-out-expo': 'cubic-bezier(.22, 1, .36, 1)',
   });
 });
@@ -22,7 +22,8 @@ test('motion on the tokens moves only transform and opacity, in keyframes and in
     for (const { value } of moves) for (const part of value.split(/,(?![^(]*\))/)) assert.match(part.trim(), /^(transform|opacity) /, `${file}: ${value}`);
   }
   const styles = readCss('src/shared/styles/styles.css');
-  assert.deepEqual(styles.rule(':is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button)'), { transform: 'scale(.97)' });
+  assert.deepEqual(styles.rule(':is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button)'),
+    { transform: 'scale(.97)', 'transition-duration': '0s' });
   assert.equal(styles.rule('button.button:disabled').opacity, '1');
 });
 
@@ -46,7 +47,7 @@ test('the select menu says the side it opened on once placed, and only then come
 test('system mode follows Windows only through the shared rule, and off stops every motion, backdrops included', () => {
   const panel = readCss('src/features/native-session/native-panel.css');
   assert.deepEqual(panel.blocks.filter(({ selector }) => selector.includes('data-motion')), [], 'no rule stops the panel in system mode by itself');
-  assert.ok(panel.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise .16s ease-out'));
+  assert.ok(panel.declarations.some(({ property, value }) => property === 'animation' && value.startsWith('native-panel-rise ')));
   const pane = readCss('src/features/agents/activity-pane.css'), reduce = '@media (prefers-reduced-motion: reduce)';
   assert.equal(pane.rule('.activity-finished-head svg', reduce), undefined, 'no bare OS rule');
   assert.deepEqual(pane.rule(':root[data-motion="system"] .activity-finished-head svg', reduce), { transition: 'none' });

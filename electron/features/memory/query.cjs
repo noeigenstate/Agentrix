@@ -77,13 +77,21 @@ function listActiveRules(db, allowGlobs) {
 // A revoked version says the reason the owner gave: revokeRule keeps it as the body of the owner's timeline decision
 // named after the proof of that revocation, which the version stores as its confirmation.
 function listRules(db) {
-  const reason = db.prepare("SELECT body FROM timeline WHERE id='rule-revoked:'||? AND speaker_kind='owner'");
-  return db.prepare('SELECT r.*,(SELECT max(n.version) FROM rules n WHERE n.rule_key=r.rule_key) AS latest FROM rules r'
-    + ' ORDER BY r.created_at DESC,r.version DESC,r.id').all().map(row => ({
+  return db.prepare(
+    "SELECT r.*, MAX(r.version) OVER (PARTITION BY r.rule_key) AS latest,"
+    + " CASE WHEN r.status='revoked' THEN t.body ELSE NULL END AS revoked_reason"
+    + " FROM rules r LEFT JOIN timeline t ON r.status='revoked' AND t.id='rule-revoked:'||r.confirm_evidence AND t.speaker_kind='owner'"
+    + ' ORDER BY r.created_at DESC,r.version DESC,r.id',
+  ).all().map(row => ({
     id: row.id, key: row.rule_key, version: row.version, status: row.version < row.latest && row.status !== 'proposed' ? 'superseded' : row.status,
     scope: row.scope, scopePaths: json(row.scope_paths_json), title: row.title, body: row.body, createdAt: row.created_at, confirmedAt: row.confirmed_at,
-    reason: row.status === 'revoked' ? reason.get(row.confirm_evidence)?.body ?? null : null,
+    reason: row.status === 'revoked' ? row.revoked_reason ?? null : null,
   }));
+}
+
+function listUsedSeats(db) {
+  return db.prepare("SELECT DISTINCT CASE WHEN seat GLOB '*#[2-9]' THEN substr(seat,1,length(seat)-2) ELSE seat END AS seat "
+    + 'FROM runs WHERE seat IS NOT NULL AND started_at IS NOT NULL ORDER BY seat').all().map(row => row.seat);
 }
 
 // A memory entry's status is its state and its model its author's. A file an older release wrote has no such table until a writable open.
@@ -883,5 +891,5 @@ function createMemoryReader(db) {
 
 module.exports = {
   createMemoryReader, codeFingerprint, excludedBoardTasks, formatBriefFailure, handoffFailedChecks, handoffOpenBugs,
-  listRunFacts, listWorkerSessions, runView,
+  listRunFacts, listUsedSeats, listWorkerSessions, runView,
 };

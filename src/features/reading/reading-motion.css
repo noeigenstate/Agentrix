@@ -11,33 +11,33 @@
 
 /* The owner's message: its bubble rises from its lower right corner, its avatar and name line fade in. */
 [data-enter="user"] .reading-user { transform-origin: 100% 100%;
-  animation: reading-enter-bubble var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+  animation: reading-enter-bubble var(--motion-enter) var(--ease-out) backwards; }
 [data-enter="user"] > .reading-node, [data-enter="user"] .reading-step-head {
-  animation: reading-enter-fade var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+  animation: reading-enter-fade var(--motion-enter) var(--ease-out) backwards; }
 /* An agent's or a role's answer, a block that came into a turn shown already, and a request waiting on the owner. */
-[data-enter="reply"] { animation: reading-enter-rise-6 var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
-[data-enter="item"] { animation: reading-enter-rise-4 var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
-[data-enter="card"] { animation: reading-enter-rise-8 var(--motion-dialog, 220ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+[data-enter="reply"] { animation: reading-enter-rise-6 var(--motion-enter) var(--ease-out) backwards; }
+[data-enter="item"] { animation: reading-enter-rise-4 var(--motion-enter) var(--ease-out) backwards; }
+[data-enter="card"] { animation: reading-enter-rise-8 var(--motion-dialog) var(--ease-out-expo) backwards; }
 
 /* A sent bubble settles from "sending" to sent. */
-.reading-pending { transition: opacity var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
+.reading-pending { transition: opacity var(--motion-fast) var(--ease-out); }
 /* A conversation on its way says so only when it takes a moment: a quick one opens without a flash. */
 .reading-status.is-opening { align-items: center;
-  animation: reading-enter-fade var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) 400ms backwards; }
+  animation: reading-enter-fade var(--motion-enter) var(--ease-out) 400ms backwards; }
 /* A group of steps opened. */
-.reading-tools-tree { animation: reading-enter-fade var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+.reading-tools-tree { animation: reading-enter-fade var(--motion-fast) var(--ease-out) backwards; }
 /* The way back to the newest message pops up from its corner. */
 .reading-latest, .reading-unseen { transform-origin: 100% 100%;
-  animation: reading-enter-pop var(--motion-enter, 200ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+  animation: reading-enter-pop var(--motion-enter) var(--ease-out-expo) backwards; }
 /* The "/" list rises from the box; what waits to go with the next message comes in lightly. */
 .reading-commands.dropdown, .reading-commands.is-inline {
-  animation: reading-enter-rise-6 var(--motion-fast, 150ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+  animation: reading-enter-rise-6 var(--motion-fast) var(--ease-out-expo) backwards; }
 .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target {
-  animation: reading-enter-rise-4 var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+  animation: reading-enter-rise-4 var(--motion-fast) var(--ease-out) backwards; }
 /* A code block's 复制 answers the click (ConversationFeed marks it while it says 已复制). */
-.reading-code-bar button[data-copied="true"] { animation: reading-copied var(--motion-dialog, 220ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
+.reading-code-bar button[data-copied="true"] { animation: reading-copied var(--motion-dialog) var(--ease-out-expo); }
 /* Send sinks a little deeper than other buttons. */
-.reading-composer .icon-button.reading-send { transition: transform var(--motion-press, 90ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
+.reading-composer .icon-button.reading-send { transition: transform var(--motion-press) var(--ease-out); }
 .reading-composer .icon-button.reading-send:active:not(:disabled) { transform: scale(.92); }
 
 :root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,

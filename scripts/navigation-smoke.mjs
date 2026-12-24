@@ -39,7 +39,7 @@ const pathKey = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 
 env[pathKey] = [providers.bin, env[pathKey]].filter(Boolean).join(path.delimiter);
 const packaged = process.argv.includes('--packaged'); let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
-const settled = focused => page.waitForFunction(focused => !!document.querySelector('.focus-mode') === focused && !document.querySelector('[data-focus-motion]'), focused);
+const settled = focused => page.waitForFunction(focused => !!document.querySelector('.app-shell.focus-mode') === focused && !document.querySelector('[data-focus-motion]'), focused);
 const errors = [];
 try {
   app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
@@ -131,7 +131,7 @@ try {
     assert.equal(await label.locator('b').textContent(), project.name);
     assert.equal(await label.locator('small').textContent(), `${position} / ${order.length}`);
     assert.equal(await page.locator('.panel-nav-hud').count(), 1, 'only the target card carries the label');
-    if (overview) assert.equal(await page.locator('.focus-mode').count(), 0, 'shortcut focus never expands a small card');
+    if (overview) assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'shortcut focus never expands a small card');
     else assert.equal(await panel.isVisible(), true);
   };
   // Every card, with a conversation or not, takes a shortcut's focus in its message box.
@@ -217,7 +217,7 @@ try {
     // With its page open, a folder link expands the folder in the file list; no popup covers the page.
     await waitFor(async () => (await nested.getAttribute('aria-expanded')) === 'true', 'the linked folder opens in the file list');
     assert.equal(await page.locator('.file-popup').count(), 0, 'with its page open, a folder link opens no popup');
-    assert.equal(await page.locator('.focus-mode').count(), 1);
+    assert.equal(await page.locator('.app-shell.focus-mode').count(), 1);
     await page.screenshot({ path: path.join(output, target.endsWith('docs-alias') ? 'ssh-link-alias.png' : 'ssh-link-directory.png') });
   }
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();

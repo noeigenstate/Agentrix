@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { mentionToken, insertMention, mentionHighlights } = require('../src/features/reading/mention-tokens.ts');
 
 test('mention tokens follow whitespace and stop at the caret, including empty queries', () => {
@@ -64,4 +66,114 @@ test('highlights prefer a basename match and otherwise mark path matches or subs
   assert.deepEqual(mentionHighlights('src/ReadingView.tsx', ''), []);
   assert.deepEqual(mentionHighlights('src/ReadingView.tsx', 'zzz'), []);
   assert.deepEqual(mentionHighlights('🌸/notes.ts', '🌸nt'), [0, 1, 3, 5]);
+});
+
+// ---- the list and the marks while main is slow: the real hook over a main whose answers the test gives ----
+const member = (seat, name) => ({ seat, name, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' });
+const TEAM = [member('lead', '总指挥'), member('backend', '后端')], file = path => ({ path, kind: 'file' });
+const flush = async () => { for (let turn = 0; turn < 12; turn++) await null; };
+function slowBox(t, { team = true } = {}) {
+  const views = []; t.after(() => views.forEach(view => view.dispose()));
+  const reads = [], searches = [], idle = [], node = { selectionStart: 0, selectionEnd: 0, focused: 0, focus() { node.focused++; }, setSelectionRange() {} };
+  const ask = list => (...args) => { const answer = Promise.withResolvers(); list.push({ args, answer: async value => { answer.resolve(value); await flush(); } }); return answer.promise; };
+  stubGlobals(t, { requestIdleCallback: run => idle.push(run), cancelIdleCallback() {},
+    window: Object.assign(new EventTarget(), { agentrix: { findFiles: ask(searches), ...(team && { room: { members: ask(reads), send() {} } }) } }) });
+  const state = { draft: '', targets: [], errors: [] }, open = () => {
+    const harness = hookHarness('src/features/reading/useMentions.ts', { './i18n': { t: text => text }, './workspace-gone.ts': gone, './mention-tokens': require('../src/features/reading/mention-tokens.ts') });
+    const render = () => harness.render('useMentions', { projectId: 'p1', terminalId: 't1', draft: state.draft, input: { current: node }, disabled: false, edit: value => { state.draft = value; },
+      onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; },
+      holdTargets: () => ({ draft: 'box', mark: change => { state.targets = [...change(state.targets)]; }, held: () => true }) }).result;
+    views.push(harness);
+    return { render, type(value) { state.draft = value; node.selectionStart = node.selectionEnd = value.length; render(); return render(); },
+      enter: () => render().keys({ key: 'Enter', nativeEvent: {}, preventDefault() {} }) };
+  };
+  const gone = { onWorkspaceGone() {}, terminalGone: () => false };
+  const mark = async (action, seat) => { window.dispatchEvent(new CustomEvent('agentrix:room-mention', { detail: { projectId: 'p1', action, seat } })); await flush(); };
+  return { ...open(), open, reads, searches, idle, node, state, mark, seats: () => state.targets.map(target => target.seat) };
+}
+const paths = mentions => mentions.files.map(({ path }) => path);
+
+test('the file list is searched at the first key, one search at a time, and keeps what it shows until the next answer: narrowed, or whole and not to be picked', async t => {
+  const box = slowBox(t, { team: false });
+  assert.equal(box.type('@').loading, true);
+  assert.deepEqual(box.searches.map(({ args }) => args), [['p1', '']], 'no key waits for a timer');
+  await box.searches[0].answer({ ok: true, value: [file('src/a.ts'), file('src/file-01.ts')] });
+  const narrowed = box.type('@fi'); box.type('@fil');
+  assert.deepEqual([paths(narrowed), narrowed.loading], [['src/file-01.ts'], true], 'the rows that still match stay');
+  const kept = box.type('@zz');
+  assert.deepEqual([paths(kept), kept.loading], [['src/a.ts', 'src/file-01.ts'], true], 'nothing matches yet: the old rows stay, never an empty list');
+  box.enter(); assert.equal(box.state.draft, '@zz', 'Enter picks no row the words do not ask for');
+  assert.equal(box.searches.length, 2, 'what was typed meanwhile waits for the search in hand');
+  await box.searches[1].answer({ ok: true, value: [file('src/file-01.ts')] }); box.render();
+  assert.deepEqual(box.searches.map(({ args }) => args[1]), ['', 'fi', 'zz'], 'then the latest words alone are searched');
+  await box.searches[2].answer({ ok: true, value: [] });
+  const none = box.render(); assert.deepEqual([paths(none), none.loading], [[], false]);
+});
+
+test('an answer that comes under the row in hand keeps that row, wherever it now stands', async t => {
+  const box = slowBox(t, { team: false }); box.type('@');
+  await box.searches[0].answer({ ok: true, value: [file('a.ts'), file('ab.ts'), file('b.ts')] }); box.type('@a');
+  box.render().keys({ key: 'ArrowDown', nativeEvent: {}, preventDefault() {} });
+  await box.searches[1].answer({ ok: true, value: [file('x-a.ts'), file('a.ts'), file('ab.ts')] });
+  assert.equal(box.render().selection, 2); box.enter(); assert.equal(box.state.draft, '@ab.ts ');
+});
+
+test('the team is read ahead in an idle moment, and the list opens with it at once and reads it again', async t => {
+  const box = slowBox(t); box.render();
+  assert.equal(box.reads.length, 0); box.idle.shift()(); await flush();
+  await box.reads[0].answer({ ok: true, value: TEAM });
+  assert.deepEqual(box.type('@').items.map(({ member }) => member.name), ['总指挥', '后端']);
+  assert.equal(box.reads.length, 2, 'and is asked for again');
+  await box.reads[1].answer({ ok: true, value: TEAM.slice(0, 1) });
+  assert.deepEqual(box.render().items.map(({ member }) => member.name), ['总指挥']);
+});
+
+test('the member list’s @ marks at once by the team as last told; a mark main does not bear out is taken back with the reason, and one taken away needs no answer', async t => {
+  const box = slowBox(t); box.render(); box.idle.shift()(); await flush(); await box.reads[0].answer({ ok: true, value: TEAM });
+  await box.mark('toggle', 'backend');
+  assert.deepEqual([box.seats(), box.node.focused, box.reads.length], [['backend'], 1, 2], 'marked and the box focused before main answers');
+  await box.reads[1].answer({ ok: true, value: TEAM }); assert.deepEqual([box.seats(), box.node.focused, box.state.errors], [['backend'], 1, []]);
+  await box.mark('toggle', 'backend'); assert.deepEqual([box.seats(), box.reads.length], [[], 2]);
+  await box.mark('add', 'backend'); await box.reads[2].answer({ ok: true, value: TEAM.slice(0, 1) });
+  assert.deepEqual([box.seats(), box.state.errors], [[], ['会话或路由已变化，请查看当前模型路由。']]);
+  await box.mark('add', 'lead'); await box.reads[3].answer({ ok: false, error: 'offline' });
+  assert.deepEqual([box.seats(), box.state.errors.at(-1)], [[], 'offline']);
+});
+
+test('the Orchestrator’s card (clear) puts the focus in the message box, also when there is nothing to clear', async t => {
+  const box = slowBox(t); box.render(); await box.mark('clear'); await box.mark('clear');
+  assert.equal(box.node.focused, 2);
+});
+
+const { anotherConversation } = require('../src/shared/room-types.ts');
+const GONE = '会话或路由已变化，请查看当前模型路由。', names = mentions => mentions.items.map(({ member }) => member.name);
+
+test('only the newest read of the team is kept, whichever answers last, a refusal too; another conversation begins with none and takes no answer of the one before', async t => {
+  const box = slowBox(t); box.render(); box.idle.shift()(); box.type('@');
+  await box.reads[1].answer({ ok: true, value: TEAM }); assert.deepEqual(names(box.render()), ['总指挥', '后端']);
+  await box.reads[0].answer({ ok: false, error: 'late' });
+  assert.deepEqual([names(box.render()), box.state.errors], [['总指挥', '后端'], []]);
+  box.type(''); box.type('@'); anotherConversation('t1');
+  assert.deepEqual(names(box.render()), [], 'the team of the conversation left is not offered');
+  await box.reads[2].answer({ ok: true, value: TEAM }); assert.deepEqual(names(box.render()), []);
+  await box.reads[3].answer({ ok: true, value: TEAM.slice(0, 1) }); assert.deepEqual(names(box.render()), ['总指挥']);
+});
+
+test('a mark main bears out is made anew from its answer: the name, the lead, the model and the CLI; one overtaken by a newer read goes by that one', async t => {
+  const box = slowBox(t); box.render(); box.idle.shift()(); await box.reads[0].answer({ ok: true, value: TEAM });
+  const now = { ...TEAM[1], name: '服务端', model: 'gpt-6.2-sol', agent: 'codex' };
+  await box.mark('add', 'backend'); await box.reads[1].answer({ ok: true, value: [now, TEAM[0]] });
+  assert.deepEqual(box.state.targets, [{ ...now, lead: true }]);
+  box.state.targets = []; await box.mark('add', 'backend'); await box.mark('add', 'lead');
+  await box.reads[2].answer({ ok: true, value: TEAM.slice(0, 1) }); assert.deepEqual(box.seats(), ['backend', 'lead'], 'the older answer decides nothing');
+  await box.reads[3].answer({ ok: true, value: TEAM }); assert.deepEqual([box.state.targets, box.state.errors], [[TEAM[1], { ...TEAM[0], lead: true }], []]);
+});
+
+test('a member picked from the list as last told is checked by the read of that list: gone, it is taken back with the reason; until then the mark is unproven', async t => {
+  const box = slowBox(t); box.render(); box.idle.shift()(); await box.reads[0].answer({ ok: true, value: TEAM });
+  const proof = () => box.render().proving('box', box.state.targets);
+  box.type('@后'); box.enter(); assert.deepEqual([box.seats(), box.reads.length], [['backend'], 2], 'marked at once, by no read of its own');
+  const waiting = proof(); assert.ok(waiting);
+  await box.reads[1].answer({ ok: true, value: TEAM.slice(0, 1) });
+  assert.deepEqual([box.seats(), box.state.errors, await waiting, proof()], [[], [GONE], false, null]);
 });

@@ -507,16 +507,20 @@ function createRoomStartWaits(checkTarget) {
   };
 }
 
+const runNeedsReceipt = run => Boolean(run.cwd && (['starting', 'running', 'waiting'].includes(run.state) || !run.session));
+
 function inspectRoomRoster(integrationDir, runs) {
-  const { detachedRuns, readDetachedRun } = require(path.join(integrationDir, 'dispatch.cjs'));
+  if (!runs.some(runNeedsReceipt)) return runs;
+  let dispatch;
+  const loadDispatch = () => dispatch ??= require(path.join(integrationDir, 'dispatch.cjs'));
   const stores = new Map();
   return reconcileRoster(runs, {
     async readRun(run) {
       try {
         if (!stores.has(run.cwd)) stores.set(run.cwd, locateTeam(run.cwd, { details: true }).then(location =>
-          ['found', 'outside_git'].includes(location.status) ? detachedRuns(run.cwd, false, location.team) : null));
+          ['found', 'outside_git'].includes(location.status) ? loadDispatch().detachedRuns(run.cwd, false, location.team) : null));
         const store = await stores.get(run.cwd);
-        return store && await readDetachedRun(store, run.id);
+        return store && await loadDispatch().readDetachedRun(store, run.id);
       } catch { return null; }
     },
   });

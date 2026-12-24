@@ -290,7 +290,7 @@ test('a flagged entry comes first, opens by itself and says what its flag means'
   assert.deepEqual(['reverted', 'plain'].map(id => card(view, id).one('data-toggle').props['aria-expanded']), [true, false]);
 });
 
-test('each entry action calls its bridge method with the contract’s input, shows progress, then the list main sent back; nothing changes before main answers', async t => {
+test('each entry action calls its bridge method with the contract’s input and shows its result at once, named as under way, then the list main sent back', async t => {
   const bridge = fakeBridge({ entries: [entry('d1'), live('v1'), live('l1', { state: 'locked' })] });
   const h = mount(t, {}, bridge.api);
   let view = await h.shown();
@@ -303,14 +303,13 @@ test('each entry action calls its bridge method with the contract’s input, sho
     ['v1', 'lock', 'lock', '正在钉住…', 'locked', '已钉住，自动流程不会替换或丢弃它。'], ['l1', 'unlock', 'unlock', '正在取消钉住…', 'verified', '已取消钉住。']];
   for (const [id, action, method, busy, state, notice] of steps) {
     bridge.hold = true;
-    const before = card(h.render(), id).one('data-entry', id).props['data-state'];
     press(card(h.render(), id), 'data-action', action);
     view = h.render();
     assert.deepEqual(writes(bridge).at(-1), [method, 'p1', { entryId: id }]);
-    const pressed = card(view, id).one('data-action', action);
-    assert.deepEqual([textOf(pressed), pressed.props.disabled, pressed.props['aria-busy']], [busy, true, true]);
+    assert.match(textOf(card(view, id).one('data-state-mark')), new RegExp(busy + '$'), 'the card says that main has not answered yet');
+    assert.equal(textOf(view.one('data-memory-notice')), '', 'and nothing says it is done');
     assert.ok(view.all('data-action').every(node => node.props.disabled), 'one action at a time');
-    assert.equal(view.one('data-entry', id).props['data-state'], before, 'the entry keeps its state until main answers');
+    assert.equal(view.one('data-entry', id).props['data-state'], state, 'the result shows before main answers');
     bridge.hold = false; bridge.release();
     await settle();
     view = h.render();
@@ -340,7 +339,7 @@ test('invalidating asks for the reason and the confirmation in one step; a refus
   press(card(h.render(), 'd1'), 'data-action', 'invalidate');
   within(form()).nodes.find(node => node.type === 'textarea').props.onChange(typed(' Superseded by the new schema. '));
   form().props.onSubmit({ preventDefault() {} });
-  assert.equal(textOf(card(h.render(), 'd1').one('data-submit')), '正在作废…');
+  assert.equal(h.render().one('data-entry', 'd1'), undefined, 'it leaves the waiting group at once');
   await settle();
   view = h.render();
   assert.deepEqual(writes(bridge), [['invalidate', 'p1', { entryId: 'd1', reason: 'Superseded by the new schema.' }]]);
@@ -572,7 +571,7 @@ test('another project starts clean: no form, message, filter or entry of the las
     press(card(view, 'd1'), 'data-action', 'confirm');
     h.props.projectId = 'p2';
     h.render();
-    assert.equal(h.render().one('data-entry'), undefined, 'nothing of the last project can be acted on while the new one is read');
+    assert.equal(['d1', 'v1', 'c1'].some(id => h.render().one('data-entry', id)), false, 'nothing of the last project can be acted on while the new one is read');
     await settle();
     release();
     await settle();
@@ -585,8 +584,68 @@ test('another project starts clean: no form, message, filter or entry of the las
   }
 });
 
+test('a project shown before opens with its own lists as last read, in the first render already, while they are read again', async t => {
+  const bridge = fakeBridge({ entries: [entry('d1')] }), entries = bridge.api.entries;
+  bridge.api.entries = projectId => projectId === 'p1' ? entries(projectId) : Promise.resolve({ available: true, entries: [entry('other')] });
+  const h = mount(t, {}, bridge.api), ids = () => h.render().all('data-entry').map(node => node.props['data-entry']);
+  await h.shown(); h.props.projectId = 'p2';
+  assert.ok(h.render().one('data-loading'), 'a project never read says that it is read, and shows nothing of the other');
+  await settle(); assert.deepEqual(ids(), ['other']);
+  bridge.state.entries = [...bridge.state.entries, entry('d2')]; h.props.projectId = 'p1';
+  assert.deepEqual(ids(), ['d1']); await settle(); assert.deepEqual(ids(), ['d1', 'd2']);
+});
+
+test('a refused rule leaves the list again and its form comes back with the words; a new, an edited and a revoked rule show at once', async t => {
+  const bridge = fakeBridge({ rules: [rule('r1')], refuse: { saveRule: 'disk full' } }), h = mount(t, {}, bridge.api), rules = () => within(h.render().one('data-group', 'rules'));
+  const fields = () => within(rules().one('data-form', 'rule')).nodes.filter(node => node.type === 'input' || node.type === 'textarea');
+  const submit = kind => rules().one('data-form', kind).props.onSubmit({ preventDefault() {} }), mark = id => textOf(within(rules().one('data-rule', id)).one('data-state-mark'));
+  press(await h.shown(), 'data-new-rule'); fields()[0].props.onChange(typed('Title')); fields()[1].props.onChange(typed('Body'));
+  bridge.hold = true; submit('rule');
+  assert.deepEqual([rules().one('data-form'), mark('new-rule')], [undefined, '生效中 · 正在保存…']);
+  bridge.release(); await settle();
+  assert.deepEqual([fields()[0].props.value, fields()[1].props.value, textOf(rules().one('data-failure'))], ['Title', 'Body', '没有完成：disk full']);
+  assert.equal(textOf(h.render().one('data-jump', 'tm-rules')), '主人规则1');
+  press(rules(), 'data-cancel'); press(within(rules().one('data-rule', 'r1')), 'data-action', 'edit'); fields()[0].props.onChange(typed('New title')); submit('rule');
+  assert.match(textOf(rules().one('data-rule', 'r1')), /^New title生效中 · 正在保存…/);
+  bridge.release(); await settle(); press(rules(), 'data-cancel');
+  press(within(rules().one('data-rule', 'r1')), 'data-action', 'revoke'); within(rules().one('data-rule', 'r1')).nodes.find(node => node.type === 'textarea').props.onChange(typed('Old'));
+  submit('revoke'); assert.equal(textOf(h.render().one('data-jump', 'tm-rules')), '主人规则0');
+  bridge.release(); await settle(); assert.equal(textOf(h.render().one('data-memory-notice')), '规则已撤销，角色不再读到它。');
+});
+
 test('the routing dialog mounts the panel anew for each project', () => {
   const [tab] = sourceNodes('src/features/agents/SeatsDialog.tsx', node => ts.isJsxSelfClosingElement(node) && node.tagName.getText() === 'TeamMemoryTab');
   const key = tab.attributes.properties.find(attribute => attribute.name?.getText() === 'key');
   assert.equal(key?.initializer.expression.getText(), 'props.projectId');
+});
+
+test('two presses in one frame write once, and what main took is in the project’s kept lists though the panel is gone; an older read never takes its place', async t => {
+  const bridge = fakeBridge({ entries: [entry('d1')] }), h = mount(t, {}, bridge.api), old = Promise.withResolvers(), { entries } = bridge.api;
+  const state = async () => { await settle(); return h.render().one('data-entry', 'd1').props['data-state']; };
+  const view = await h.shown(); bridge.hold = true;
+  press(card(view, 'd1'), 'data-action', 'confirm'); press(card(view, 'd1'), 'data-action', 'confirm');
+  assert.equal(writes(bridge).length, 1);
+  // The owner leaves, comes back (a read main answers late, with what it held before) and leaves again before main took the write.
+  const go = projectId => { h.props.projectId = projectId; h.render(); };
+  go('p2'); bridge.api.entries = projectId => projectId === 'p1' ? old.promise : entries(projectId);
+  go('p1'); go('p2'); bridge.api.entries = projectId => projectId === 'p1' ? new Promise(() => {}) : entries(projectId);
+  bridge.release(); await settle(); old.resolve({ available: true, entries: [entry('d1')] }); await settle();
+  h.props.projectId = 'p1'; assert.equal(await state(), 'verified');
+});
+
+test('the newest read of a project is the one kept, also over one a panel that is gone began', async t => {
+  const reads = [], bridge = fakeBridge(), h = mount(t, {}, bridge.api), ids = () => h.render().all('data-entry').map(node => node.props['data-entry']);
+  bridge.api.entries = projectId => projectId !== 'p1' ? Promise.resolve({ available: true, entries: [] }) : new Promise(resolve => reads.push(id => resolve({ available: true, entries: [entry(id)] })));
+  const go = async projectId => { h.props.projectId = projectId; h.render(); await settle(); };
+  h.render(); await settle(); await go('p2'); await go('p1'); assert.equal(reads.length, 2);
+  await go('p2'); reads[1]('new'); await settle(); reads[0]('old'); await settle();
+  h.props.projectId = 'p1'; assert.deepEqual(ids(), ['new']);
+});
+
+test('an action that succeeds on one entry leaves the form open on another, its words included', async t => {
+  const bridge = fakeBridge({ entries: [entry('d1'), entry('d2')] }), h = mount(t, {}, bridge.api);
+  const reason = () => within(card(h.render(), 'd1').one('data-form', 'invalidate')).nodes.find(node => node.type === 'textarea').props;
+  press(card(await h.shown(), 'd1'), 'data-action', 'invalidate'); reason().onChange(typed('Out of date'));
+  press(card(h.render(), 'd2'), 'data-action', 'confirm'); await settle();
+  assert.deepEqual([textOf(h.render().one('data-memory-notice')), reason().value], ['已确认，这条现在在「已核实」里。', 'Out of date']);
 });

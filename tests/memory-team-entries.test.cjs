@@ -464,3 +464,47 @@ test('both backup generations round-trip team memory, a backup an older release 
     assert.equal(open.prepare('SELECT count(*) AS n FROM team_entry_events').get().n, 1);
   } finally { open.close(); }
 });
+
+test('batched revertedCommits matches per-entry anchorsReverted on long revert chains and revert cycles', t => {
+  const { anchorsReverted, revertedCommits } = require('../electron/features/memory/team-evidence.cjs');
+  const { teamEntries } = require('../electron/features/memory/team-projection.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-revert-depth-'));
+  const db = openMemoryDb(path.join(dir, 'memory.db'));
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const addCommit = (id, sha, at) => db.prepare(
+    "INSERT INTO changes(id,change_kind,commit_sha,attribution_confidence,recorded_at) VALUES (?,'commit',?,'proven',?)",
+  ).run(id, sha, at);
+  const addRevert = (revertId, targetId) => db.prepare(
+    "INSERT INTO change_links(commit_change_id,target_change_id,link_kind,confidence,evidence,created_at) VALUES (?,?,'reverts','proven','git',100)",
+  ).run(revertId, targetId);
+  const addEntry = (id, sha, createdAt) => {
+    db.prepare(`INSERT INTO team_entries(id,entry_key,version,kind,layer,state,title,fields_json,scope_paths_json,author_kind,created_at)
+      VALUES (?,?,1,'decision','team','verified',?,'{"statement":"s","reason":"r"}','[]','owner',?)`).run(id, id, id, createdAt);
+    db.prepare("INSERT INTO team_entry_anchors(entry_id,seq,anchor_type,ref,detail,proven,origin) VALUES (?,0,'commit',?,'c',1,'program')").run(id, sha);
+  };
+
+  // 11-node chain: evaluating c0 first reaches c8 at depth 8 (truncated), but c8 at depth 0 is not reverted.
+  const chain = Array.from({ length: 11 }, (_, i) => i.toString(16).padStart(40, '0'));
+  for (let i = 0; i < chain.length; i++) addCommit(`ch${i}`, chain[i], 1000 + i);
+  for (let i = 0; i < chain.length - 1; i++) addRevert(`ch${i + 1}`, `ch${i}`);
+  addEntry('chain-c0', chain[0], 5000);
+  addEntry('chain-c8', chain[8], 4000);
+
+  // 3-node revert cycle + 1-node self-loop: every node at depth 0 evaluates symmetrically.
+  const [A, B, C, S] = ['a', 'b', 'c', 'd'].map(ch => ch.repeat(40));
+  addCommit('ca', A, 1); addCommit('cb', B, 2); addCommit('cc', C, 3); addCommit('cs', S, 4);
+  addRevert('cb', 'ca'); addRevert('cc', 'cb'); addRevert('ca', 'cc'); addRevert('cs', 'cs');
+  addEntry('cycle-a', A, 3000); addEntry('cycle-b', B, 2000); addEntry('cycle-c', C, 1000); addEntry('self-s', S, 500);
+
+  const ids = ['chain-c0', 'chain-c8', 'cycle-a', 'cycle-b', 'cycle-c', 'self-s'];
+  const expected = Object.fromEntries(ids.map(id => [id, anchorsReverted(db, id)]));
+  const batched = revertedCommits(db, [chain[0], chain[8], A, B, C, S]);
+  assert.deepEqual(
+    Object.fromEntries([['chain-c0', chain[0]], ['chain-c8', chain[8]], ['cycle-a', A], ['cycle-b', B], ['cycle-c', C], ['self-s', S]].map(([id, sha]) => [id, batched.has(sha)])),
+    expected,
+  );
+  const projected = Object.fromEntries(teamEntries(db, { lead: true, all: true }).entries.map(e => [e.id, e.flags.includes('anchor_reverted')]));
+  assert.deepEqual(projected, expected);
+  assert.deepEqual([expected['chain-c0'], expected['chain-c8'], expected['cycle-a'], expected['cycle-b'], expected['cycle-c']], [true, false, true, true, true]);
+});

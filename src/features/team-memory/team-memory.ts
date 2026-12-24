@@ -1,7 +1,7 @@
 // What the team memory panel shows, worked out from what main sent: the groups and their order, each kind's fields as rows,
 // the words for a state and how an entry reached it, and the evidence split into what the program verified and what was only claimed.
 import { currentLanguage, t } from '../../shared/i18n';
-import type { MemoryAnchor, MemoryEntry, MemoryFields, OwnerRule } from '../../shared/team-memory-types';
+import type { MemoryAnchor, MemoryEntry, MemoryFields, MemoryState, OwnerRule } from '../../shared/team-memory-types';
 
 // The order a team reads its memory in (team-projection.cjs): what binds the code first, what was learned after.
 export const KINDS = ['contract', 'constraint', 'decision', 'pitfall', 'dead_end'];
@@ -127,6 +127,23 @@ export function groupRules(rules: OwnerRule[]) {
   const listed = (line: RuleLine) => line.current.status === 'active' || line.current.status === 'proposed';
   return { live: lines.filter(listed), ended: lines.filter(line => !listed(line)) };
 }
+// What an action under way is called, on the card that already shows its result.
+export type Action = 'confirm' | 'lock' | 'unlock' | 'invalidate' | 'save-rule' | 'revoke';
+const UNDER_WAY: Record<Action, string> = { confirm: '正在确认…', lock: '正在钉住…', unlock: '正在取消钉住…', invalidate: '正在作废…', 'save-rule': '正在保存…', revoke: '正在撤销…' };
+export const underWay = (action: Action) => t(UNDER_WAY[action]);
+
+// The lists as they read once main has done what the owner asked. A rule's next version keeps the id it is asked for by, until main's own comes.
+export type Lists = { entries: MemoryEntry[]; rules: OwnerRule[] };
+export type Change = (lists: Lists) => Lists;
+export const moveEntry = (id: string, to: MemoryState, evidence: string, at: number, note?: string): Change => ({ entries, rules }) => ({ rules, entries: entries.map(entry =>
+  entry.id !== id || entry.state === to ? entry : { ...entry, state: to, state_evidence: evidence, events: [...entry.events ?? [],
+    { from_state: entry.state, to_state: to, actor_kind: 'owner', evidence_kind: evidence, occurred_at: at, note }] }) });
+export const nextRule = (id: string, patch: Partial<OwnerRule>, at: number): Change => ({ entries, rules }) => {
+  const base = rules.find(rule => rule.id === id), next = { scopePaths: [], title: '', body: '', ...base, status: 'active' as const, ...patch, id, key: base?.key ?? id,
+    version: (base?.version ?? 0) + 1, createdAt: at, confirmedAt: at };
+  return { entries, rules: [next, ...rules.map(rule => rule === base ? { ...rule, id: id + ':before', status: 'superseded' as const } : rule)] };
+};
+
 const RULE_STATES: Record<string, string> = { proposed: '提议中，尚未生效', active: '生效中', superseded: '已被新版本取代', revoked: '已撤销' };
 export const ruleState = (rule: OwnerRule) => RULE_STATES[rule.status] ? t(RULE_STATES[rule.status]) : rule.status;
 // The paths a rule applies to, one per line as the owner typed them.

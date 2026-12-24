@@ -498,7 +498,7 @@ test('an offline member fades and wears a clock where its dot was, says why on i
   assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'), 'a stuck member sorts with the working ones');
   const css = readCss('src/features/agents/team-directory.css');
   assertRule(css, '.team-member.is-offline .team-member-avatar > svg:not(.team-member-clock)', { opacity: '.45' }, 'the avatar fades');
-  assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--bg-sidebar)' }, 'a grey clock on the bar’s colour');
+  assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--row)' }, 'a grey clock on its row’s own colour');
   assertRule(css, '.team-member:is(.is-stuck, .is-offline) .team-member-preview', { 'white-space': 'normal' }, 'a stuck or offline reason wraps instead of being cut');
 });
 

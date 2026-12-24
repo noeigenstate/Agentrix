@@ -1,18 +1,56 @@
-// The owner's first message in a pane whose agent has not started: the pane's message box (the terminal module's LeadStart) holds it here,
-// under the split the orchestrator's CLI starts in, and the conversation view that takes the pane over (the reading view, or a session without a
-// terminal) takes it once and sends it its own way. A start that fails takes it back for the box; nothing here ever sends.
-// The box's words not sent yet are the pane's too: a box drawn anew for it (a small card expanded or collapsed) starts from them, and sending
-// them leaves none.
-type Held = { text: string; at: number };
-const held = new Map<string, Held>(), drafts = new Map<string, string>();
+// The owner's words in a pane whose agent has not started, the one copy of them: in the message box (a draft), or sent and held for the conversation
+// view that takes the pane over (the reading view, or a session without a terminal), which takes them once and sends them its own way. They are the
+// pane's, not the box's: a box drawn anew (a small card expanded or collapsed) shows them where they are, and words sent, given back or taken are
+// nowhere else. Nothing here ever sends, and a terminal that closes takes its words along.
+import { onWorkspaceGone } from './workspace-gone.ts';
+
+// waits: sent before it is known whether the CLI can start; the box starts it once that is known. Without it the words go with a start.
+export type Held = { readonly text: string; readonly at: number; readonly waits: boolean };
+const held = new Map<string, Held>(), drafts = new Map<string, string>(), listeners = new Set<() => void>();
+const tell = () => listeners.forEach(listener => listener());
+const joined = (before: string, after: string) => before && after ? `${before}\n\n${after}` : before || after;
+
+onWorkspaceGone(({ terminalIds }) => { for (const id of terminalIds) { held.delete(id); drafts.delete(id); } tell(); });
+export const watchFirstMessage = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 export const draftOf = (terminalId: string) => drafts.get(terminalId) ?? '';
-export const keepDraft = (terminalId: string, text: string) => { if (text) drafts.set(terminalId, text); else drafts.delete(terminalId); };
+export function keepDraft(terminalId: string, text: string) {
+  if (text === draftOf(terminalId)) return;
+  if (text) drafts.set(terminalId, text); else drafts.delete(terminalId);
+  tell();
+}
 
-export const holdFirstMessage = (terminalId: string, text: string, at = Date.now()) => { held.set(terminalId, { text, at }); };
 export const heldFirstMessage = (terminalId: string): Held | null => held.get(terminalId) ?? null;
+export function holdFirstMessage(terminalId: string, text: string, waits = false) { held.set(terminalId, { text, at: Date.now(), waits }); tell(); }
 export function takeFirstMessage(terminalId: string): Held | null {
-  const found = held.get(terminalId) ?? null;
-  held.delete(terminalId);
+  const found = heldFirstMessage(terminalId);
+  if (found) { held.delete(terminalId); tell(); }
   return found;
+}
+
+// The box's words are sent: they wait under `pane` (the split the start on its way goes to, else the box's own). False: nothing to send, or one waits already.
+export function sendDraft(terminalId: string, pane: string, waits: boolean) {
+  const text = draftOf(terminalId).trim();
+  if (!text || held.has(pane)) return false;
+  keepDraft(terminalId, ''); holdFirstMessage(pane, text, waits);
+  return true;
+}
+// Words that will not be sent go back to the box, the pane's own or the one that shows them for it (`box`), before those the owner wrote there since.
+export function returnFirstMessage(terminalId: string, box = terminalId) {
+  const back = takeFirstMessage(terminalId);
+  if (back) keepDraft(box, joined(back.text, draftOf(box)));
+}
+// The words go with a start, which goes to this pane or to a split of its own.
+export function startFirstMessage(terminalId: string, pane = terminalId) {
+  const words = takeFirstMessage(terminalId);
+  if (words) { held.set(pane, { ...words, text: joined(heldFirstMessage(pane)?.text ?? '', words.text), waits: false }); tell(); }
+}
+// The box is handed another pane: its draft goes along, after the words that pane kept, and so does a message that still waits: not
+// any more when it joins words that go with a start there, or they would start that pane again.
+export function moveWords(from: string, to: string) {
+  const draft = draftOf(from), words = heldFirstMessage(from);
+  keepDraft(from, ''); keepDraft(to, joined(draftOf(to), draft));
+  if (!words?.waits) return;
+  const there = heldFirstMessage(to);
+  takeFirstMessage(from); held.set(to, { ...words, text: joined(there?.text ?? '', words.text), waits: there?.waits ?? true }); tell();
 }

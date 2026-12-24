@@ -28,10 +28,13 @@ test('file cards and quote thumbnails constrain width and wrap, and nested conta
 
   const quote = readCss('src/features/reading/reading-quote.css');
   assertRule(quote, '.reply-quote-thumbs', { 'flex-wrap': 'wrap', 'max-width': '100%' });
-  assertRule(quote, '.reply-quote-items', { 'container-type': 'inline-size', 'container-name': 'reply-quote' });
+  // The well hugs its words, so it is no container (that would leave it no width of its own); its narrow layout asks the conversation's width.
+  assertRule(quote, '.reply-quote', { width: 'fit-content' });
+  assert.equal(quote.declarations.some(({ property }) => property.startsWith('container')), false);
+  assertRule(readCss('src/features/reading/reading-flow.css'), '.reading-scroll', { 'container-type': 'inline-size', 'container-name': 'reading-scroll' });
   assert.equal(quote.rule('.reply-quote-item.is-multi', '@container (max-width: 280px)'), undefined);
-  assert.deepEqual(quote.rule('.reply-quote-item.is-multi', '@container reply-quote (max-width: 280px)'), { 'flex-direction': 'column', gap: '0' });
-  assert.deepEqual(quote.rule('.reply-quote-row.is-many', '@container reply-quote (max-width: 280px)'), { 'flex-direction': 'column', 'align-items': 'stretch', gap: '8px' });
+  assert.deepEqual(quote.rule('.reply-quote-item.is-multi', '@container reading-scroll (max-width: 320px)'), { 'flex-direction': 'column', gap: '0' });
+  assert.deepEqual(quote.rule('.reply-quote-row.is-many', '@container reading-scroll (max-width: 320px)'), { 'flex-direction': 'column', 'align-items': 'stretch', gap: '8px' });
 });
 
 test('native-panel-shimmer and reading-mark-claude animate only transform/opacity and obey motion settings', () => {

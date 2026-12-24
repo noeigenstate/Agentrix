@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type SetStateAction } from 'react';
+import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type SetStateAction } from 'react';
 import {
   ArrowsInLineVertical, ArrowClockwise,
   CaretDown, CaretRight, FolderOpen,
@@ -13,6 +13,7 @@ import { foregroundPoll, listingKey } from './explorer-poll.ts';
 import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
 import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
+import { readyView } from '../../shared/ready-view';
 import { t } from '../../shared/i18n';
 
 // Git titles come from git-status.ts in Chinese, joined with " · " (status · staged · rename); each part is translated.
@@ -65,8 +66,8 @@ export function keepTools(tools: HTMLElement | null, { clientX: x, clientY: y, m
 
 const indent = (depth: number) => 8 + depth * 14;
 
-// Only SSH projects open it, so it loads on first use.
-const RemoteFilesDialog = lazy(() => import('./RemoteFilesDialog').then(module => ({ default: module.RemoteFilesDialog })));
+// Only SSH projects open it, so its code is a chunk of its own.
+const RemoteFilesDialog = readyView(() => import('./RemoteFilesDialog'), module => module.RemoteFilesDialog, { place: 'overlay', close: dialog => dialog.onClose() });
 
 // A file or folder being shown in the tree (tree-reveal.ts): found once its row is drawn and scrolled to. The folder
 // holding it judges only a listing read since the request (revision), and loads more pages until it is listed, at
@@ -242,7 +243,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
 }) {
   const [revision, setRevision] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState<Tab>('agent'), [gitRevision, setGitRevision] = useState(0);
+  const [tab, setTab] = useState<Tab>('agent'), [gitOpened, setGitOpened] = useState(false), [gitRevision, setGitRevision] = useState(0);
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [tabStop, setTabStop] = useState<string | null>(null), [filled, setFilled] = useState(false);
   const git = useGitStatus(project.id, true, revision);
@@ -316,7 +317,12 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     onRevealed: () => setReveal(value => value && { ...value, found: true }),
   }), []);
 
-  const openTab = (next: Tab) => { window.agentrix.fileTreeFocus(project.id, false); setTab(next); };
+  // Back on Git the history is read again behind the one already shown.
+  const openTab = (next: Tab) => {
+    window.agentrix.fileTreeFocus(project.id, false); setTab(next);
+    if (next !== 'git' || tab === 'git') return;
+    if (gitOpened) setGitRevision(value => value + 1); else setGitOpened(true);
+  };
   const filesOpen = tab === 'files', gitOpen = tab === 'git';
   const changes = git.status?.total || 0;
   // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
@@ -358,11 +364,13 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           selected={files.selected} decorations={decorations} tabStop={tabStop} setTabStop={setTabStop} setFilled={setFilled} reveal={reveal} onListingChanged={active} {...rowActions} />
       </div>
       {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
-      {gitOpen && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}
+      {gitOpened && <GitPanel projectId={project.id} hidden={!gitOpen} status={git.status} error={git.error} loading={git.loading} revision={gitRevision}
+        onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }}
+        onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}
       {filesOpen && files.status}
     </div>
     {files.overlays}
-    {remoteOpen && <Suspense fallback={null}><RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)}
-      onChanged={() => setRevision(value => value + 1)} /></Suspense>}
+    {remoteOpen && <RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)}
+      onChanged={() => setRevision(value => value + 1)} />}
   </aside>;
 }

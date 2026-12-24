@@ -103,7 +103,12 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
     }
   }
   if (type === 'turn.completed') {
-    for (const entry of pending.values()) if (entry?.started && !entry.retrying && entry.turnId === turnId) entry.settle('consumed');
+    for (const entry of pending.values()) {
+      if (!entry?.started || entry.retrying || entry.turnId !== turnId) continue;
+      // An interrupted or failed turn can still emit a rejection receipt for an unread notice; settle on idle if none arrives.
+      if (payload?.status === 'completed') entry.settle('consumed');
+      else entry.uncertain = true;
+    }
   }
   if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
     for (const entry of pending.values()) if (entry && !entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');

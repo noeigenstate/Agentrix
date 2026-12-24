@@ -12,7 +12,7 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
   function sync(force = false) {
     if (!window || window.isDestroyed()) return;
     const value = appearance(), signature = JSON.stringify(value), contents = window.webContents;
-    window.setBackgroundColor(backgroundColor ? backgroundColor() : value.theme === 'light' ? '#f8f9fb' : '#181818');
+    window.setBackgroundColor(backgroundColor ? backgroundColor() : value.theme === 'light' ? '#f3f5f7' : '#101010');
     if (Math.abs(contents.getZoomFactor() - value.uiZoom / 100) > 0.001 || force) contents.setZoomFactor(value.uiZoom / 100);
     if (signature !== lastAppearance || force) {
       lastAppearance = signature; window.setTitle?.(t('虚拟实验室')); contents.send('lab:appearance-changed', value);
@@ -22,7 +22,7 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
     if (!window || window.isDestroyed()) {
       const settings = getSettings();
       const created = new BrowserWindow({ width: 1180, height: 820, minWidth: 820, minHeight: 600,
-        title: t('虚拟实验室'), backgroundColor: backgroundColor ? backgroundColor() : settings.theme === 'light' ? '#f8f9fb' : '#181818',
+        title: t('虚拟实验室'), backgroundColor: backgroundColor ? backgroundColor() : settings.theme === 'light' ? '#f3f5f7' : '#101010',
         ...(platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 12 } } : { frame: false }),
         show: false, icon: path.join(root, 'assets/icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'),
           nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, spellcheck: false, backgroundThrottling: false } });

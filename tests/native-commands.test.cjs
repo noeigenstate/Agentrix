@@ -11,6 +11,8 @@ const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.c
 const { listAgentCommands } = require('../electron/agent-commands.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -96,4 +98,36 @@ test('a command reply resolved after its project closes is rejected before reach
   const pending = router.commands('terminal', started.runtimeSessionId); await tick();
   alive = false; release([{ name: '/old', description: 'Late result', source: 'project', view: 'reading' }]);
   await assert.rejects(pending, /项目已关闭/); await router.close();
+});
+
+test('the "/" list is read ahead in an idle moment once the session is ready and is there at the first key; a new session never shows it as its own', async t => {
+  const asked = [], idle = [], rows = name => [{ name, description: '', source: 'project', view: 'reading' }];
+  let answer = () => Promise.resolve({ ok: true, value: rows('/doc') });
+  stubGlobals(t, { requestIdleCallback: run => idle.push(run), cancelIdleCallback() {},
+    window: { agentrix: { nativeSession: { commands: (...args) => { asked.push(args); return answer(); } } } } });
+  const harness = hookHarness('src/features/native-session/useNativeCommands.ts'); t.after(() => harness.dispose());
+  const list = (session, wanted, state = 'idle') => harness.render('useNativeCommands', 't1', session, wanted, state).result.map(({ name }) => name);
+  list('s1', false, 'starting'); assert.equal(idle.length, 0, 'not while the session starts');
+  list('s1', false); idle.shift()(); await tick();
+  assert.deepEqual(asked, [['t1', 's1']]);
+  answer = () => new Promise(() => {});
+  assert.deepEqual(list('s1', true), ['/doc'], 'there before main answers'); await tick(); assert.equal(asked.length, 2, 'and read again');
+  assert.deepEqual(list('s2', false), [], 'another session has told nothing yet');
+  answer = () => Promise.resolve({ ok: false, error: 'busy' });
+  list('s1', true); await tick(); assert.deepEqual(list('s1', true), ['/doc'], 'a read that fails leaves what was known');
+});
+
+test('the "/" list keeps only the newest answer of the session the terminal is in: an older one, or one of the session before, changes nothing', async t => {
+  let harness; const asked = [], idle = [], flush = async () => { for (let turn = 0; turn < 12; turn++) await null; };
+  const answer = async (at, name) => { asked[at].resolve({ ok: true, value: [{ name, description: '', source: 'project', view: 'reading' }] }); await flush(); };
+  stubGlobals(t, { requestIdleCallback: run => idle.push(run), cancelIdleCallback() {},
+    window: { agentrix: { nativeSession: { commands: () => { const read = Promise.withResolvers(); asked.push(read); return read.promise; } } } } }, () => harness.dispose());
+  harness = hookHarness('src/features/native-session/useNativeCommands.ts');
+  const list = (session, wanted, state = 'idle') => harness.render('useNativeCommands', 't1', session, wanted, state).result.map(({ name }) => name);
+  list('s1', true); list('s1', true, 'running'); await flush(); assert.equal(asked.length, 2);
+  await answer(1, '/new'); await answer(0, '/old'); assert.deepEqual(list('s1', true, 'running'), ['/new']);
+  list('s1', true); await flush(); assert.deepEqual(list('s2', false), [], 'nothing of the session before is shown under the next');
+  await answer(2, '/late'); assert.deepEqual([list('s2', false), list('s1', false)], [[], ['/new']]);
+  list('s2', true); idle.at(-1)(); await flush(); await answer(3, '/early'); await answer(4, '/ahead');
+  assert.deepEqual(list('s2', true), ['/ahead'], 'a read overtaken by the one ahead draws that one’s answer');
 });

@@ -41,7 +41,7 @@ let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 async function openGit(name) {
   await page.getByRole('button', { name: `进入 ${name}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.getByRole('button', { name: 'Git 历史', exact: true }).click();
   await page.getByRole('region', { name: '未提交更改', exact: true }).waitFor();
 }
@@ -60,7 +60,7 @@ try {
   const card = page.locator(`[data-project-id="${project.id}"]`);
   await openPlainTerminal(page, project.id);
   await waitFor(async () => (await state()).projects[0].shellReady, 'terminal ready');
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'GIT_DRAFT_STAYS'"), project.id);
   const session = (await state()).projects[0].sessionId;
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
@@ -150,7 +150,7 @@ try {
   assert.equal((await state()).projects[0].sessionId, session);
   assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), project.id)).value.data.includes('GIT_DRAFT_STAYS'));
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const count = await app.evaluate(() => globalThis.gitReads.status);
   await new Promise(resolve => setTimeout(resolve, 3400));
   assert.equal(await app.evaluate(() => globalThis.gitReads.status), count, 'the overview, with no sidebar, stops Git polling');

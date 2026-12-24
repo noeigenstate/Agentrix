@@ -1,14 +1,19 @@
 import { commandShortcut } from '../../shared/platform';
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowClockwise, CaretLeft, CaretRight, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus, PencilSimple, SpinnerGap, ChatsCircle, X } from '@phosphor-icons/react';
+import {
+  ArrowClockwise, CaretLeft, CaretRight, Check, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus,
+  PencilSimple, SpinnerGap, ChatsCircle, X,
+} from '@phosphor-icons/react';
 import type { FilePageRequest, FilePreview as Preview, GitDiff, Result } from '../../shared/types';
 import { CodeEditor, findConflicts, resolveConflict, type Conflict } from './CodeEditor';
 import { runEditorKey } from './editor-commands';
 import { checkInFront, followFile, releasePreview } from './file-follow.ts';
 import { rowOf, textLines } from './find-lines.ts';
 import { t } from '../../shared/i18n';
-const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({ default: module.MarkdownPreview })));
+import { readyView } from '../../shared/ready-view';
+import { useSlow } from '../../shared/useSlow';
+const MarkdownPreview = readyView(() => import('./MarkdownPreview'), module => module.MarkdownPreview, { waiting: '正在渲染 Markdown…' });
 
 export function TextContent({ content }: { content: string }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -116,7 +121,9 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const [loaded, setLoaded] = useState<{ key: string; result: Result<Preview> } | null>(null);
   const key = `${projectId}:${filePath}`;
   const [request, setRequest] = useState<{ key: string; page: FilePageRequest }>({ key, page: 0 });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(true), slow = useSlow(loading);
+  // Counts the pages gone to. The one before stays, read-only, until the next is in; that opens at its top instead of where the one before was left.
+  const [sheet, setSheet] = useState(0), turning = useRef(false);
   const [mode, setMode] = useState<'preview' | 'source'>(/\.html?$/i.test(filePath) ? 'preview' : 'source');
   const modeRef = useRef(mode); modeRef.current = mode;
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
@@ -311,7 +318,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     do { if (!await guard.current() || !currentSession()) return; } while (session.held || session.task || unsaved(session));
     setSaveMessage(''); action();
   };
-  const copyLabel = paged ? t('复制当前页内容') : t('复制文件内容');
+  // The copy's answer is shown on its button for a moment.
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer); }, [copied]);
+  const copyLabel = copied ? t('已复制') : paged ? t('复制当前页内容') : t('复制文件内容');
   const reload = () => setRequest(value => ({ ...value }));
   const goTo = (target: 'previous' | 'next' | 'last' | 'refresh' | number) => void navigate(() => {
     // The guard may have saved a different range while navigation was pending.
@@ -320,8 +330,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     const { byteStart, byteEnd, count } = current.page;
     // From here on this text takes no input, before React has drawn that.
     session.preview = null; if (editor.current) editor.current.readOnly = true;
-    // A refresh keeps the editor in place, read-only until the new text is in; another page opens anew.
-    if (target === 'refresh') setLoading(true); else { setEditing(false); setLoaded(null); }
+    setLoading(true); turning.current = target !== 'refresh';
     if (target === 'previous') return setRequest({ key, page: { byteEnd: byteStart } });
     if (target === 'next') return setRequest({ key, page: { byteStart: byteEnd } });
     if (target === 'refresh') return setRequest({ key, page: { byteStart } });
@@ -363,10 +372,12 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     setLoaded({ key, result }); setSaveMessage(''); setOnDisk('same');
     if (result.ok && 'content' in result.value) {
       replaceDraft(editorText(result.value) ?? '', followed);
+      if (turning.current) { place.current = null; setSheet(value => value + 1); }
       const editable = result.value.kind !== 'html' || modeRef.current === 'source';
       setEditing(editable);
       if (editable && result.value.kind !== 'markdown') setMode('source');
     } else setEditing(false);
+    turning.current = false;
   };
   useEffect(() => {
     let active = true;
@@ -396,7 +407,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     node.focus(); node.setSelectionRange(from, to);
     if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) edit(node.value.slice(0, from) + replacement + node.value.slice(to));
   };
-  const editorField = <CodeEditor editor={editor} text={draft} diff={diff} conflicts={conflicts} locked={loading} onResolve={resolve}>
+  const editorField = <CodeEditor key={sheet} editor={editor} text={draft} diff={diff} conflicts={conflicts} locked={loading} onResolve={resolve}>
     <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving} readOnly={loading} aria-busy={loading}
     onChange={event => edit(event.target.value)} onCompositionStart={beginComposing} onCompositionEnd={event => endComposing(event.currentTarget.value)}
     onPointerDown={unlock} onFocus={() => { unlock(); window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
@@ -404,10 +415,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); }
       else if (!locked()) runEditorKey(event.nativeEvent, event.currentTarget, filePath);
     }} /></CodeEditor>;
-  const markdownBody = markdown && previewUrl ? <Suspense fallback={<div className="file-preview-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={editing ? draft : text || ''} baseUrl={previewUrl} onOpenLink={onOpenLink} /></Suspense> : null;
+  const markdownBody = markdown && previewUrl ? <MarkdownPreview key={sheet} content={editing ? draft : text || ''} baseUrl={previewUrl} onOpenLink={onOpenLink} /> : null;
   let body;
   if (editing && text !== null) body = markdown ? <div className="markdown-editor-surface"><div className="markdown-source-pane" hidden={mode === 'preview'}>{editorField}</div>{mode === 'preview' && markdownBody}</div> : editorField;
-  else if (loading && !preview) body = <div className="file-preview-message"><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</div>;
+  else if (loading && !preview) body = <div className="file-preview-message">{slow && <><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
   else if (error) body = <div className="file-preview-message" role="status"><FileText size={28} /><p>{error}</p>
       <button className="button secondary small" onClick={reload}>{t('重试')}</button></div>;
   else if (preview?.kind === 'image') body = imageError
@@ -462,9 +473,11 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       </div>}
       {text !== null && !editing && !markdown && preview?.kind !== 'html' && <button className="preview-option editor-action" disabled={loading} onClick={beginEditing}>
         <PencilSimple size={15} />{paged ? t('编辑当前段') : t('编辑')}</button>}
-      <button className="icon-button" disabled={saving} title={t('刷新文件')} aria-label={t('刷新文件')} onClick={refresh}><ArrowClockwise size={16} /></button>
+      <button className="icon-button" disabled={saving} title={t('刷新文件')} aria-label={t('刷新文件')} onClick={refresh}>
+        <ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
       {text !== null && <button className="icon-button" title={copyLabel} aria-label={copyLabel}
-        onClick={async () => { const result = await window.agentrix.copy(editing ? draft : text); if (!result.ok) onError(result.error); }}><Copy size={16} /></button>}
+        onClick={async () => { const result = await window.agentrix.copy(editing ? draft : text); if (result.ok) setCopied(true); else onError(result.error); }}>
+        {copied ? <Check size={16} /> : <Copy size={16} />}</button>}
     </div></div>
     {body}
     {onDisk === 'missing' ? <div className="editor-message editor-error" role="status">{t(MISSING)}</div>

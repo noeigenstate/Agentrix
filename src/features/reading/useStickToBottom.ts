@@ -60,9 +60,9 @@ export function seeEntries(seen: Set<string>, entries: readonly { id: string }[]
 // What folds or unfolds words where it stands (展开全文, a card's head, a block's source, the rest of the files); a button that opens a popup is none.
 const FOLDS = '[aria-expanded]:not([aria-haspopup]), [data-code-source], .file-cards-more';
 
-// Explicit 'instant' also overrides a stylesheet's scroll-behavior: smooth.
-export function scrollToLatest(node: HTMLElement, behavior: ScrollBehavior = 'instant') {
-  node.scrollTo({ top: node.scrollHeight, behavior });
+// At once, also for the reader's own 跳到最新消息: a glide over a long conversation takes half a second. 'instant' overrides a stylesheet's scroll-behavior.
+export function scrollToLatest(node: HTMLElement) {
+  node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
 }
 
 export function useStickToBottom(container: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, entries: readonly { id: string }[], conversation: unknown) {
@@ -71,25 +71,23 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   const owner = useRef(conversation);
   // The ids already seen, and the list they were read from (seeEntries).
   const current = useRef(state), seen = useRef(new Set<string>()), shown = useRef<readonly { id: string }[]>([]);
-  const motion = useRef({ frame: 0, smooth: false, userUntil: 0, dragging: false, moved: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
+  const motion = useRef({ frame: 0, userUntil: 0, dragging: false, moved: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
   const update = useCallback((next: FollowState) => {
     if (next.stuck === current.current.stuck && next.unseen === current.current.unseen) return;
     current.current = next; setState(next);
   }, []);
-  const pin = useCallback((behavior: ScrollBehavior = 'instant') => {
+  const pin = useCallback(() => {
     const node = container.current;
     if (!node || !current.current.stuck) return;
     const scroll = motion.current, now = metrics(node);
-    if (bottomDistance(now) <= 1) { scroll.smooth = false; scroll.previous = now; return; }
+    if (bottomDistance(now) <= 1) { scroll.previous = now; return; }
     if (scroll.frame) cancelAnimationFrame(scroll.frame);
     scroll.frame = requestAnimationFrame(() => { scroll.frame = 0; });
-    // Keep smooth jumps protected for their whole animation, including intermediate scroll events.
-    scroll.smooth = behavior === 'smooth';
-    scrollToLatest(node, behavior);
+    scrollToLatest(node);
     // Where the jump ends, known from the reading before it: the layout is not read back after the write. The browser may stop a fraction short of it.
     scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight - 1 };
   }, [container]);
-  const toBottom = useCallback((behavior: ScrollBehavior = 'instant') => { update({ stuck: true, unseen: 0 }); pin(behavior); }, [pin, update]);
+  const toBottom = useCallback(() => { update({ stuck: true, unseen: 0 }); pin(); }, [pin, update]);
   // The reader folds or unfolds something: the view stays on it, where following the end would take what was just opened away. Read in the frame that
   // draws it, before its new size is reported (pin). Folded, its button stays under the pointer; the end is followed only while it is in view.
   const heldByFold = useCallback((event: Event) => {
@@ -105,14 +103,14 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       update({ stuck: atEnd, unseen: atEnd ? 0 : unseen });
     });
   }, [container, content, update]);
+  // Whether the end is followed right now, also before the view is drawn again.
+  const following = useCallback(() => current.current.stuck, []);
   const holdPosition = useCallback(() => {
-    const scroll = motion.current, node = container.current;
-    if (scroll.smooth && node) node.scrollTo({ top: node.scrollTop, behavior: 'instant' });
-    scroll.smooth = false;
+    const scroll = motion.current;
     if (scroll.frame) cancelAnimationFrame(scroll.frame);
     scroll.frame = requestAnimationFrame(() => { scroll.frame = 0; });
     update({ stuck: false, unseen: current.current.unseen });
-  }, [container, update]);
+  }, [update]);
 
   useLayoutEffect(() => {
     const node = container.current, body = content.current;
@@ -129,23 +127,15 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       scroll.userUntil = performance.now() + 1000;
       if (!interrupt) return;
       if (scroll.frame) { cancelAnimationFrame(scroll.frame); scroll.frame = 0; }
-      if (scroll.smooth) {
-        scroll.smooth = false;
-        // A reader can interrupt a smooth jump with an upward gesture or a scrollbar drag.
-        const here = metrics(node);
-        node.scrollTo({ top: here.scrollTop, behavior: 'instant' });
-        scroll.previous = here;
-      }
     };
     const onScroll = () => {
       const user = scroll.dragging || scroll.touchY !== null || performance.now() < scroll.userUntil;
       // The jump of our own pin, whose end is known: reading it here laid the page out once more in every frame of a reply being written.
-      if (!user && scroll.frame && !scroll.smooth && current.current.stuck) return;
+      if (!user && scroll.frame && current.current.stuck) return;
       scroll.moved = true;
       const next = metrics(node), previous = scroll.previous || next;
-      const stuck = shouldStickToBottom(current.current.stuck, next, previous, !!scroll.frame || scroll.smooth, user);
+      const stuck = shouldStickToBottom(current.current.stuck, next, previous, !!scroll.frame, user);
       if (stuck !== current.current.stuck) update({ stuck, unseen: stuck ? 0 : current.current.unseen });
-      if (scroll.smooth && bottomDistance(next) <= 1) scroll.smooth = false;
       if (user) scroll.userUntil = performance.now() + 1000; // Touchpad/touch inertia is still user scrolling.
       scroll.previous = next;
     };
@@ -164,7 +154,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     // Our own pin ends in this event too, in every frame of a reply being written: it is at the end already, and reading that lays the page out.
     const onScrollEnd = () => {
       const { moved } = scroll;
-      scroll.smooth = false; scroll.moved = false;
+      scroll.moved = false;
       if (moved && current.current.stuck) pin();
     };
     node.addEventListener('scroll', onScroll, { passive: true });
@@ -183,7 +173,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     return () => {
       observer.disconnect();
       if (scroll.frame) cancelAnimationFrame(scroll.frame);
-      scroll.frame = 0; scroll.smooth = false; scroll.userUntil = 0; scroll.dragging = false; scroll.touchY = null;
+      scroll.frame = 0; scroll.userUntil = 0; scroll.dragging = false; scroll.touchY = null;
       node.removeEventListener('scroll', onScroll);
       node.removeEventListener('scrollend', onScrollEnd);
       node.removeEventListener('wheel', onWheel);
@@ -211,5 +201,16 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     else setReadyFor(null);
   }, [entries, conversation, pin, update]);
 
-  return { ...(owner.current === conversation ? state : { stuck: true, unseen: 0 }), ready: readyFor === conversation, toBottom, holdPosition };
+  return { ...(owner.current === conversation ? state : { stuck: true, unseen: 0 }), ready: readyFor === conversation, toBottom, holdPosition, following };
+}
+
+// Copies the words and has the place they were asked at (a button, a card) say so at once, for a moment (say); a copy that failed takes it back and says why.
+// Only the newest copy at a place counts: its moment starts anew, and what comes of an older one changes nothing.
+const copies = new WeakMap<object, ReturnType<typeof setTimeout>>();
+export function copyTold(place: object, text: string, say: (copied: boolean) => void, onError: (message: string) => void, ms = 1400) {
+  clearTimeout(copies.get(place));
+  const timer = setTimeout(() => say(false), ms);
+  copies.set(place, timer); say(true);
+  const refused = (error: string) => { if (copies.get(place) === timer) { clearTimeout(timer); say(false); onError(error); } };
+  void (async () => window.agentrix.copy(text))().then(done => { if (!done.ok) refused(done.error); }, error => refused(error instanceof Error ? error.message : String(error)));
 }

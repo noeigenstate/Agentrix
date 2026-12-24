@@ -162,14 +162,14 @@ function readBytes(handle, size) {
 }
 
 // `cache` is given by readRouting only: a write's own conflict checks always read the file.
-function readAtRoot(root, [entry, catalog, defaults], cache = null) {
+function readDecodedAtRoot(root, cache = null) {
   let handle;
   try {
     const target = locate(root);
     if (target.error) return target.error;
     if (!target.info) { cache?.delete(root); return { digest: null }; }
     const signature = signatureOf(target.info, target.dir), cached = cache?.get(root);
-    if (cached?.signature === signature) return checkRouting(cached.decoded, entry, catalog, defaults);
+    if (cached?.signature === signature) return cached.decoded;
     handle = fs.openSync(target.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const opened = fs.fstatSync(handle, { bigint: true }), current = locate(root), readAt = BigInt(Date.now()) * 1_000_000n;
     if (!opened.isFile() || current.error || !sameNode(opened, current.info) || !sameNode(target.dir, current.dir)) {
@@ -180,12 +180,17 @@ function readAtRoot(root, [entry, catalog, defaults], cache = null) {
       ? invalid('too-large', hash('big\0', after.size + ':' + after.mtimeMs + ':', bytes)) : decodeRouting(bytes);
     // A file that changed while it was read, or so recently that it can still change unseen, is read again next time.
     if (cache && signatureOf(after, target.dir) === signature && settled(after, readAt)) cacheRead(cache, root, signature, decoded);
-    return checkRouting(decoded, entry, catalog, defaults);
+    return decoded;
   } catch (error) {
     return error.code === 'ELOOP' ? nodeError('link') : nodeError('not-file');
   } finally {
     if (handle !== undefined) fs.closeSync(handle);
   }
+}
+
+function readAtRoot(root, context, cache = null) {
+  const decoded = readDecodedAtRoot(root, cache);
+  return decoded.digest === null ? decoded : checkRouting(decoded, ...context);
 }
 
 function serializeRouting(config) {
@@ -203,7 +208,7 @@ function removeStaleTemps(target) {
 }
 
 function writeRouting(root, config, base, context, beforeRename) {
-  const read = () => readAtRoot(root, context);
+  const read = () => readDecodedAtRoot(root);
   const text = serializeRouting(config), bytes = Buffer.from(text);
   if (bytes.length > MAX_BYTES) return refusal('too-large');
   const { digest, error, config: cleaned } = parseRouting(bytes, ...context, { rejectIgnored: true });
@@ -228,6 +233,7 @@ function writeRouting(root, config, base, context, beforeRename) {
     const current = locate(root);
     if (current.error || !sameNode(target.dir, current.dir)) throw new Error('Routing directory changed.');
     fs.renameSync(temporary, target.file);
+    readCache.delete(root);
     return { ok: true };
   } catch {
     rollback?.();

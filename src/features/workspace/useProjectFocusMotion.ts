@@ -81,7 +81,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     // An attribute React does not own: the card's className is rewritten when, say, opening it marks its round as seen.
     panel.dataset.focusFlight = '';
 
-    const duration = opening ? 720 : 560;
+    const duration = opening ? 240 : 200;
     const started = performance.now(), deadline = started + duration;
     let animation: Animation | null = null;
     let target = first.target;
@@ -128,14 +128,14 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       if (!leg) { clear(); return; }
       // A slower native fullscreen resize must not consume nearly all of the
       // visible zoom and turn the remaining motion into an abrupt snap.
-      fly(leg, Math.max(opening ? 380 : 280, deadline - performance.now()));
+      fly(leg, Math.max(opening ? 160 : 140, deadline - performance.now()));
     };
     const stopEntering = spread(siblings, sibling => {
       sibling.removeAttribute('data-slot-waits');
-      supporting.push(sibling.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, delay: Math.max(0, 60 + started - performance.now()), fill: 'both' }));
+      supporting.push(sibling.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, delay: Math.max(0, 60 + started - performance.now()), fill: 'both' }));
     });
     // The side panes of an opening project have a fixed width, so the card lands without what they hold: that is laid out once the card is on its way, not in
-    // the flight's first frame (workspace.css, [data-panes-in]). The sidebar is still unseen then: its entrance starts after 120 ms.
+    // the flight's first frame (workspace.css, [data-panes-in]). The sidebar is still unseen then: its entrance starts after 60 ms.
     const stopPanes = spread(opening ? [shell] : [], () => { shell.dataset.panesIn = ''; });
     // The slot's new size comes with the note: one the flight already lands at reads nothing. Its first note, as it is observed, is such a one,
     // and a read there followed what other observers of the same frame (each terminal's) had written, a second layout in the flight's first frame.
@@ -151,7 +151,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     window.addEventListener('resize', retarget);
     if (sidebar) supporting.push(sidebar.animate([
       { opacity: 0, transform: 'translateX(-14px)' }, { opacity: 1, transform: 'translateX(0)' },
-    ], { duration: 360, delay: 120, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' }));
+    ], { duration: 160, delay: 60, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' }));
     return clear;
   }, [focusedId, mode]);
 

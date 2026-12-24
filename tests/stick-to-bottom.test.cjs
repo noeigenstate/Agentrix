@@ -58,7 +58,7 @@ test('our write in the same frame cannot release the bottom', () => {
   assert.equal(shouldStickToBottom(true, metrics(500), metrics(800), true, true), true);
 });
 
-test('smooth jump intermediate frames stay stuck outside the threshold', () => {
+test('the scroll events of our own write keep the end followed wherever they are read', () => {
   for (const top of [100, 200, 400, 600, 750, 800]) {
     assert.equal(shouldStickToBottom(true, metrics(top), metrics(100), true, false), true);
   }
@@ -106,10 +106,10 @@ test('the app going to an earlier message is no pull back to the end: not as the
   assert.equal(h.render().stuck, false, 'and the way back to the end is offered');
 });
 
-test('pinning and stopping a smooth jump read the layout before writing it, never right after; a click in the content reads none', t => {
+test('a jump to the end reads the layout before writing it, never right after; a click in the content reads none', t => {
   const h = follow(t), view = h.render(); h.frame(); h.reads.back = 0;
   h.box.height = 1400; h.resize(); h.frame();
-  h.box.top = 200; view.toBottom('smooth'); h.frame();
+  h.box.top = 200; view.toBottom(); h.frame();
   h.handlers.wheel({ deltaY: -10 });
   h.handlers.pointerdown({ target: {}, clientX: 190 });
   assert.deepEqual(h.reads, { back: 0, bounds: 0 });
@@ -147,12 +147,6 @@ test('opening, resizing and following new entries use an explicit instant jump',
   scrollToLatest(node);
   node.scrollHeight = 1800; scrollToLatest(node);
   assert.deepEqual(writes, [{ top: 1400, behavior: 'instant' }, { top: 1800, behavior: 'instant' }]);
-});
-
-test('only an explicitly requested jump animates; the next automatic jump is instant', () => {
-  const writes = [], node = { scrollHeight: 1400, scrollTo: options => writes.push(options) };
-  scrollToLatest(node, 'smooth'); scrollToLatest(node);
-  assert.deepEqual(writes.map(write => write.behavior), ['smooth', 'instant']);
 });
 
 test('only the last entry’s words changing keeps the seen ids without a lookup; a page, an entry added or gone and one replaced are read whole', () => {

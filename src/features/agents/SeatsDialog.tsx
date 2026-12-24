@@ -227,10 +227,13 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   const label = (model: string) => modelLabel(catalog, model);
 
   const refresh = async (opening = false) => {
-    if (reading.current) { if (!opening) queued.current = true; return; }
+    // The owner's click says at once that the lists are read, also while it waits for the opening read; the lists stay as they are until the answer.
+    const asked = () => { if (!opening) { setRefreshing('manual'); setNotice({ kind: 'info', text: t('正在读取…') }); } };
+    if (reading.current) { if (!opening) { queued.current = true; asked(); } return; }
     if (!window.agentrix?.refreshRouting) return;
+    asked();
     reading.current = opening ? 'dialog' : 'manual';
-    setRefreshing(reading.current);
+    if (opening) setRefreshing('dialog');
     const version = ++readVersion.current;
     try {
       const remoteRead = remote ? readRemoteCatalog(projectId, terminalId).then(rows => {
@@ -1090,7 +1093,8 @@ const SCOPE_WORDS: Record<Scope, string> = { project: '本项目', template: '�
 function RoutingStatus({ state }: DialogPart) {
   const { info } = state.source, { scope, dirty, count, saving, slow } = state.draft;
   const reviewStatus = state.review.visible && (info.routing.state === 'pending' ? '等你确认' : info.routing.state === 'invalid' ? '文件未应用' : null);
-  return <span className="seats-effective" data-routing-status role="status">
+  const settled = !saving && !reviewStatus && !dirty;
+  return <span className={`seats-effective${settled ? ' is-saved' : ''}`} data-routing-status role="status">
     {saving ? t(slow ? '保存还没有结果' : '正在保存…') : reviewStatus ? t(reviewStatus) : dirty ? <>
       <span aria-hidden="true">●</span>{t(SCOPE_WORDS[scope])} · {count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
     </> : <>
@@ -1170,9 +1174,9 @@ function DialogToolbar({ state }: DialogPart) {
       <span className="seats-age" data-catalog-at title={catalogs.map(({ shortLabel, at }) => `${shortLabel} ${ageText(at)}`).join(' · ')}>
         {t('模型列表 {age}', { age: ageText(latest) })}
       </span>
-      <button type="button" className="seats-btn is-icon" data-refresh disabled={refreshing === 'manual'}
+      <button type="button" className="seats-btn is-icon" data-refresh disabled={refreshing === 'manual'} aria-busy={refreshing === 'manual'}
         title={t('刷新模型列表')} aria-label={t('刷新模型列表')} onClick={() => { void refresh(); }}>
-        <ArrowsClockwise size={16} aria-hidden="true" />
+        <ArrowsClockwise size={16} className={refreshing === 'manual' ? 'loading-spinner' : undefined} aria-hidden="true" />
       </button>
     </>}
     {!state.review.visible && tab === 'team' && <button type="button" ref={paletteButton} className="seats-btn"

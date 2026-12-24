@@ -30,10 +30,10 @@ async function settings(patch) {
   await waitFor(async () => { const saved = (await state()).settings; return Object.entries(patch).every(([key, value]) => saved[key] === value); }, 'settings stored'); await page.waitForTimeout(120);
 }
 async function capture(name) {
-  const solidCard = name.endsWith('-solid.png'), expanded = solidCard && await page.locator('.focus-mode').count() > 0;
+  const solidCard = name.endsWith('-solid.png'), expanded = solidCard && await page.locator('.app-shell.focus-mode').count() > 0;
   if (expanded) {
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+    await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   }
   await app.evaluate(() => { appearanceWindow.show(); appearanceWindow.focus(); });
   await page.waitForTimeout(300);
@@ -51,7 +51,7 @@ async function capture(name) {
   }
   if (expanded) {
     await page.locator('.project-panel .panel-name').click();
-    await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+    await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await terminalsSettled(page);
   }
 }
@@ -91,7 +91,7 @@ try {
   const marker = path.join(output, 'after-font-change.done').replaceAll("'", "''");
   await page.evaluate(command => window.agentrix.writeTerminal('appearance', command), "[System.IO.File]::WriteAllText('" + marker + "','ok')\r");
   await waitFor(() => fs.access(path.join(output, 'after-font-change.done')).then(() => true, () => false), 'typing works after font and grid reflow');
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click(); await page.locator('.file-preview').waitFor();
   assert.equal(await page.locator('.file-preview').evaluate(node => getComputedStyle(node).opacity), '1'); await page.getByRole('button', { name: '返回总览', exact: true }).click();

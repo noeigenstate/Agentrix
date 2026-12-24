@@ -204,3 +204,9 @@ test('one Tab reads every small card before it takes anything out of the order, 
   assert.deepEqual(log.slice(4), ['restore a', 'restore b']);
   stops[0](); assert.equal(listeners.size, 1); stops[1](); assert.equal(listeners.size, 0);
 });
+
+test('an overview card is raised by a layer over it, which a project in focus has not', () => {
+  const sheet = readCss('src/features/workspace/workspace.css');
+  assertRule(sheet, '.app-shell:not(.focus-mode) .project-panel::after', { 'box-shadow': 'var(--raised)', 'pointer-events': 'none' });
+  assert.equal(sheet.rule('.project-panel')['box-shadow'], undefined);
+});

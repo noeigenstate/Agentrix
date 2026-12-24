@@ -10,7 +10,7 @@ const { standaloneReceiptDirectory } = require('../../session-files.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads on a shared read-only connection beside the writer's (`createReadConnections`).
-const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'lead-role-result']);
+const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'lead-role-result', 'used-seats']);
 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
@@ -46,7 +46,8 @@ const replayWarning = (pending, quarantine) => `有些待写的项目记录未�
 const isMemoryConflict = code => code === 'memory.conflicting_record' || code === 'memory.run_already_finalized';
 const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
-const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] } : { available: false, reason: 'memory_unavailable' };
+const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] }
+  : { available: false, reason: 'memory_unavailable', ...(op === 'used-seats' && { seats: [] }) };
 const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(op === 'run-view' && { view: null }) });
 
 function writeWarning({ code, reason, errcode, syscall } = {}) {
@@ -144,7 +145,7 @@ function memoryScope(project, cwd = project.path, folder) {
 }
 
 function resolveMemoryLocation(storage, userData, scope, create = true) {
-  return storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined, create });
+  return storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined, create, fromFiles: true });
 }
 
 const trimRemoteSlash = value => value.replace(/\/+$/, '');
@@ -1261,6 +1262,10 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       if (db.available) resolver.remember(scope, location);
       if (op === 'lead-role-result') return db.available && !scope.remote ? createMemoryReader(db).leadRoleResult(data) : null;
       if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
+      if (op === 'used-seats') {
+        if (!db.available) return { available: db.reason === 'memory_db_missing', seats: [] };
+        return { available: true, seats: require('./query.cjs').listUsedSeats(db) };
+      }
       if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
       if (!db.available) return unavailable(op);
       if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);

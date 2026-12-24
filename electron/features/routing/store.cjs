@@ -218,8 +218,8 @@ function watchRoutingRoot(root, onChange) {
 
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
-    getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
-    Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, now });
+    getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [], getUsedSeatsAsync = null }) {
+    Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
     const options = loadOptions(this.optionsFile, report);
@@ -252,13 +252,22 @@ class RoutingStore {
   publish(savedProjectId) {
     this.launches.clear();
     this.publishing = null;
-    const moves = new Set(), leads = new Map(), snapshots = new Map();
-    for (const project of this.getProjects()) {
-      const seats = this.seatsInfo(project.id), previous = this.localLeads.get(project.id);
+    const projects = this.getProjects();
+    const targetProjects = savedProjectId ? projects.filter(project => project.id === savedProjectId) : projects;
+    const moves = new Set(), snapshots = new Map();
+    const leads = savedProjectId ? new Map(this.localLeads) : new Map();
+    const sharedLocal = targetProjects.some(project => project.kind !== 'ssh') ? this.routingContext(null) : null;
+    for (const project of targetProjects) {
+      const context = project.kind === 'ssh' ? this.routingContext(project) : sharedLocal;
+      const seats = this.seatsInfoWithContext(project, null, false, context);
+      const previous = this.localLeads.get(project.id);
       snapshots.set(project.id, seats);
-      if (!seats?.leadAgent) continue;
-      leads.set(project.id, seats.leadAgent);
-      if (previous !== seats.leadAgent) moves.add(project.id);
+      if (seats?.leadAgent) {
+        leads.set(project.id, seats.leadAgent);
+        if (previous !== seats.leadAgent) moves.add(project.id);
+      } else {
+        leads.delete(project.id);
+      }
     }
     this.localLeads = leads;
     // The lead, role cards and mode note of this publication all read the same project file. Never cache across saves.
@@ -371,6 +380,7 @@ class RoutingStore {
       if (packed) routing.v2 = packed; else delete routing.v2;
     }
     for (const id of this.projectPaths.keys()) if (!projects.has(id)) this.projectPaths.delete(id);
+    for (const id of this.localLeads.keys()) if (!projects.has(id)) this.localLeads.delete(id);
     this.forgetSessions(projectId => !projects.has(projectId));
     return modified;
   }
@@ -454,7 +464,12 @@ class RoutingStore {
     const id = projectId ?? (terminalId && this.seatSession(terminalId)?.projectId);
     const project = this.getProjects().find(p => p.id === id);
     const remote = this.remoteCatalog(project);
-    await Promise.all([this.modelCatalog.refresh(reason, { waitForBackground: false }), remote?.refresh(reason), this.checkServer(project)]);
+    await Promise.all([
+      this.modelCatalog.refresh(reason, { waitForBackground: false }),
+      remote?.refresh(reason),
+      this.checkServer(project),
+      project && this.getUsedSeatsAsync ? this.getUsedSeatsAsync(project).catch(() => []) : null,
+    ]);
     const info = this.seatsInfo(projectId, terminalId, true);
     if (!info || remote) return info;
     const options = this.options, prior = isRecord(options.seatDefaultModels) ? options.seatDefaultModels : {};
@@ -575,11 +590,7 @@ class RoutingStore {
     return structuredClone(review);
   }
 
-  seatsInfo(projectId = null, terminalId = null, review = false) {
-    if (!terminalId && !review && this.publishing?.has(projectId)) return this.publishing.get(projectId);
-    const binding = terminalId ? this.seatSession(terminalId) : null;
-    const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
-    const context = this.routingContext(project);
+  seatsInfoWithContext(project, binding, review, context) {
     if (!context) return null;
     const { entry, installed, catalog, defaults, template } = context, lead = entry.seats[0];
     const { config, source } = this.routingSelection(context, project, review);
@@ -598,6 +609,13 @@ class RoutingStore {
       effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
       catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, remoteRefusals: context.remoteRefusals };
+  }
+
+  seatsInfo(projectId = null, terminalId = null, review = false) {
+    if (!terminalId && !review && this.publishing?.has(projectId)) return this.publishing.get(projectId);
+    const binding = terminalId ? this.seatSession(terminalId) : null;
+    const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
+    return this.seatsInfoWithContext(project, binding, review, this.routingContext(project));
   }
 
   sessionRoles(projectId, sessionId) {
@@ -710,7 +728,7 @@ class RoutingStore {
     const { entry, catalog, defaults, stored } = context;
     const current = scope === 'project' ? this.routingSelection(context, project) : null;
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
-    let config, team;
+    let config;
     try {
       ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh' }));
       // The dialog omits library roles set to their shipped default (disabled).
@@ -718,7 +736,7 @@ class RoutingStore {
         const role = config.roles[id];
         if (role?.enabled === undefined) config.roles[id] = { ...role, enabled: false };
       }
-      team = resolveTeam(entry, config, defaults);
+      const team = resolveTeam(entry, config, defaults);
       const invalid = validateTeam(team, entry);
       if (invalid) return invalid;
       config = compactConfig(entry, config, defaults);
@@ -916,6 +934,7 @@ class RoutingStore {
       watcher.stop(); this.routingWatchers.delete(root);
     }
     for (const [root, project] of roots) if (!this.routingWatchers.has(root)) {
+      if (this.getUsedSeatsAsync) void this.getUsedSeatsAsync(project).catch?.(() => {});
       this.seedProjectRouting(project);
       // Publishing a seed can synchronously re-enter this scan and install the watcher.
       if (this.routingWatchers.has(root)) continue;

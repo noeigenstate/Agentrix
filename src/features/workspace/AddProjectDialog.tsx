@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ClockCounterClockwise, FolderSimple, Globe, X } from '@phosphor-icons/react';
+import { ClockCounterClockwise, FolderSimple, Globe, SpinnerGap, X } from '@phosphor-icons/react';
 import type { RecentProject, RecentSSH, Result, SSHInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
@@ -17,27 +17,31 @@ function openedAt(timestamp: number) {
 type RecentRow = { key: string; name: string; detail: string; at: number; title: string; missing?: boolean };
 function RecentList<T>({ label, icon, load, forget, clear, view, busy, onOpen, onError }: {
   label: string; icon: ReactNode; load: () => Promise<Result<T[]>>; forget: (item: T) => Promise<Result<T[]>>; clear: () => Promise<Result<T[]>>;
-  view: (item: T) => RecentRow; busy: boolean; onOpen: (item: T) => void; onError: (message: string) => void;
+  view: (item: T) => RecentRow; busy: boolean; onOpen: (item: T) => Promise<void>; onError: (message: string) => void;
 }) {
-  const [items, setItems] = useState<T[]>([]);
-  const live = useRef(true);
-  const update = async (request: () => Promise<Result<T[]>>) => {
-    try {
-      const result = await request();
-      if (!live.current) return;
-      if (result.ok) setItems(result.value); else onError(result.error);
-    } catch (error) { if (live.current) onError(String(error)); }
+  const [items, setItems] = useState<T[]>([]), [opening, setOpening] = useState('');
+  const live = useRef(true), latest = useRef(0);
+  // left: the list as it will be, shown at once. Only the newest request's answer is taken; one that fails says why, and the list is read again as it is.
+  const update = async (request: () => Promise<Result<T[]>>, left?: T[]) => {
+    const asked = ++latest.current;
+    if (left) setItems(left);
+    const result = await request().catch((error: unknown): Result<T[]> => ({ ok: false, error: String(error) }));
+    if (!live.current) return;
+    if (!result.ok) { onError(result.error); if (left) void update(load); }
+    else if (asked === latest.current) setItems(result.value);
   };
   useEffect(() => { live.current = true; void update(load); return () => { live.current = false; }; }, []);
   if (!items.length) return null;
   return <section className="recent-projects" aria-label={label}>
-    <div className="recent-heading"><span><ClockCounterClockwise size={14} />{label}</span><button type="button" className="text-button" disabled={busy} onClick={() => void update(clear)}>{t('清空')}</button></div>
-    <ul>{items.map(item => { const row = view(item); return <li key={row.key} className={row.missing ? 'is-missing' : ''}>
-      <button type="button" className="recent-open" disabled={busy || row.missing} title={row.title} onClick={() => onOpen(item)}>
-        {icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
+    <div className="recent-heading"><span><ClockCounterClockwise size={14} />{label}</span>
+      <button type="button" className="text-button" disabled={busy} onClick={() => void update(clear, [])}>{t('清空')}</button></div>
+    <ul>{items.map(item => { const row = view(item), adding = opening === row.key; return <li key={row.key} className={row.missing ? 'is-missing' : ''}>
+      <button type="button" className="recent-open" disabled={busy || row.missing} aria-busy={adding} title={row.title}
+        onClick={() => { setOpening(row.key); void onOpen(item).finally(() => setOpening('')); }}>
+        {adding ? <SpinnerGap size={17} className="loading-spinner" /> : icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
       </button>
       <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')}
-        aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item))}><X size={12} /></button>
+        aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item), items.filter(other => other !== item))}><X size={12} /></button>
     </li>; })}</ul>
   </section>;
 }
@@ -81,7 +85,8 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
         <button type="button" aria-pressed={kind === 'ssh'} onClick={() => { setKind('ssh'); setError(''); }}><Globe size={22} /><span><b>{t('SSH 远程项目')}</b><small>{t('Linux 服务器上的项目')}</small></span></button>
       </div>
       {kind === 'local' ? <><p className="project-add-note">{t('选择一个或多个文件夹，每个文件夹是一个项目，打开就进入它的群聊。')}</p>
-        <RecentList<RecentProject> key="local" label={t('最近的项目')} icon={<FolderSimple size={17} />} busy={busy} onOpen={item => void add(() => window.agentrix.addRecentProject(item.path))} onError={setError}
+        <RecentList<RecentProject> key="local" label={t('最近的项目')} icon={<FolderSimple size={17} />} busy={busy}
+          onOpen={item => add(() => window.agentrix.addRecentProject(item.path))} onError={setError}
           load={() => window.agentrix.getRecentProjects()} forget={item => window.agentrix.forgetRecentProject(item.path)} clear={() => window.agentrix.clearRecentProjects()}
           view={item => ({ key: item.path, name: item.name, detail: item.exists ? item.path : t('文件夹不存在 · {path}', { path: item.path }), at: item.lastOpenedAt, missing: !item.exists, title: item.exists ? t('添加 {path}', { path: item.path }) : t('文件夹已不存在') })} /></> : <><div className="remote-project-fields">
         <label>{t('SSH 主机')}<input autoComplete="off" list="ssh-hosts" aria-label={t('SSH 主机')} placeholder={t('主机别名或 user@hostname')} value={host} onChange={event => setHost(event.target.value)} required /></label>
@@ -94,7 +99,8 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
           : t('沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；{agents} 都在远端运行，都可做 Agentrix 版面的总指挥。', { agents: cliNames('and', true) })}</p>
         {info?.configExists && <p className="ssh-config-path" title={info.configFile}>{t('SSH 配置：{file}', { file: info.configFile })}</p>}
       </div>
-        <RecentList<RecentSSH> key="ssh" label={t('最近的连接')} icon={<Globe size={17} />} busy={busy} onOpen={item => void add(() => window.agentrix.addSSHProject({ host: item.host, path: item.path, name: item.name }))} onError={setError}
+        <RecentList<RecentSSH> key="ssh" label={t('最近的连接')} icon={<Globe size={17} />} busy={busy}
+          onOpen={item => add(() => window.agentrix.addSSHProject({ host: item.host, path: item.path, name: item.name }))} onError={setError}
           load={() => window.agentrix.getRecentSSH()} forget={item => window.agentrix.forgetRecentSSH(item.host, item.path)} clear={() => window.agentrix.clearRecentSSH()}
           view={item => ({ key: `${item.host}\n${item.path}`, name: item.name, detail: `${item.host}:${item.path}`, at: item.lastOpenedAt, title: t('连接 {target}', { target: `${item.host}:${item.path}` }) })} /></>}
       {error && <p className="form-error" role="alert">{error}</p>}

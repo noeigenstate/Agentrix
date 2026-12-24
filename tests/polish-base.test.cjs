@@ -44,13 +44,42 @@ test('every window has the one scrim, and the team window and its menus open as 
 test('a pressed button sinks and a pressed row only fills, except the row already chosen', () => {
   const button = styles.blocks.find(({ properties }) => properties.transform === 'scale(.97)' && !properties.opacity);
   for (const name of ['.button', '.icon-button', '.seats-btn:not([role="tab"])']) assert.ok(button.selector.includes(name), name);
-  const rows = styles.blocks.filter(({ selector, properties }) => selector.includes(':active') && properties.background === 'var(--bg-selected)');
+  const rows = styles.blocks.filter(({ selector, properties }) => selector.includes(':active') && properties.background === 'var(--bg-selected)' && selector.startsWith(':root '));
   assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0].properties, { background: 'var(--bg-selected)', 'transition-duration': 'var(--press-ms)' });
+  assert.deepEqual(rows[0].properties, { background: 'var(--bg-selected)', 'transition-duration': '0s' });
   const pressed = ['.dropdown button', '.select-menu li', '.seats-menu-item', '.settings-nav button', '.home-nav button', '.seats-btn[role="tab"]'];
   for (const name of pressed) assert.ok(rows[0].selector.includes(name), name);
   for (const chosen of ['[aria-current]', '[aria-selected="true"]', '[aria-checked="true"]', ':disabled']) assert.ok(rows[0].selector.split(':active')[1].includes(chosen), chosen);
   assert.ok(themes.rule(':root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active)'), 'the light hover gives way to the press');
+});
+
+test('four layers step up in both themes: canvas, sidebar, body panel, then inputs and menus', () => {
+  const light = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
+    .reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
+  for (const theme of [':root', ':root[data-theme="light"]']) {
+    const set = themes.rule(theme), layers = ['--bg-app', '--bg-sidebar', '--bg-card', '--bg-input'].map(name => light(set[name]));
+    assert.ok(layers.every((value, at) => at === 0 || value > layers[at - 1]), `${theme}: ${layers}`);
+    assert.ok(light(set['--bg-menu']) >= layers[3], `${theme}: a menu is raised too`);
+    for (const name of ['--hairline', '--edge-light', '--raised', '--focus-soft']) assert.ok(set[name], `${theme} ${name}`);
+    assert.ok(set['--raised'].startsWith('var(--edge-light), '));
+  }
+});
+
+test('a hover shows at once and fades out, every control answers a press, and the current tab casts no shadow', () => {
+  assertRule(styles, ':where(button)', { transition: 'background-color var(--hover-ms) ease, border-color var(--hover-ms) ease, color var(--hover-ms) ease' });
+  assertRule(styles, ':where(button:hover)', { 'transition-duration': '0s, 0s, 0s, var(--press-ms)' });
+  const dim = styles.blocks.find(({ selector, properties }) => selector.includes(':active') && properties.opacity);
+  for (const name of ['button', 'summary', '[role="tab"]', '[role="menuitem"]', '[role="option"]']) assert.ok(dim.selector.includes(name), name);
+  const current = styles.rule('.home-nav button[aria-current="page"]');
+  assert.deepEqual([current.background, current['box-shadow']], ['var(--bg-selected)', undefined]);
+});
+
+test('a scrollbar rests faint and is clear while its scroller is in use, told through a property of the scroller so Chromium repaints it', () => {
+  assertRule(styles, '@property --scroll-use', { inherits: 'false', 'initial-value': '0' });
+  assertRule(styles, ':is(:hover, :focus-visible)', { '--scroll-use': '1' });
+  const thumb = styles.rule('::-webkit-scrollbar-thumb');
+  assert.equal(thumb['--scroll-use'], 'inherit');
+  assert.match(thumb.background, /var\(--scroll-use\)/);
 });
 
 test('a button is 13px regular and 32 high, the main one semibold, in the team window too', () => {

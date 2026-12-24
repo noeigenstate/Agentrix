@@ -45,12 +45,12 @@
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
 .reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-latest { position: absolute; right: 18px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
-/* Back to the newest message: a round raised button on the panel (the card colour, the panels' one soft shadow and edge). */
-.reading-jump.icon-button { width: 36px; height: 36px; border: 1px solid var(--lift-edge); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-card);
-  box-shadow: var(--lift); }
+/* Back to the newest message: a round button that floats over the panel, and the count of what is new beside it. */
+.reading-jump.icon-button { width: 36px; height: 36px; border: 1px solid var(--hairline); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-menu);
+  box-shadow: var(--raised); }
 .reading-jump.icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .reading-unseen { padding: 4px 9px; border-radius: var(--radius-pill); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1);
-  background: var(--bg-input); }
+  background: var(--bg-menu); box-shadow: var(--raised); }
 
 /* The answer, as Markdown. */
 /* Chinese next to Latin letters or digits written without a space ("调用API返回200") gets an eighth of an em between them, drawn only: copied text is unchanged. */
@@ -188,12 +188,12 @@
 }
 @keyframes reading-mark-pulse { 50% { opacity: .3; } }
 /* The message box at the foot. */
-/* The message box at the foot: 48px high, round as a panel, the card colour on a hairline with the panels' soft shadow; the blue send button.
+/* The message box at the foot: 48px high, round as a panel, raised a step above the conversation (the input colour, a hairline and --raised); the send button.
    It is at most what the view leaves under two rows of the @ list (37px: the list's edges and gaps, 17, and the box's foot, 20) and at least one line
    (50px); what it holds keeps to its height, so in a low card the words scroll inside it. */
 .reading-composer { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); margin: 0 12px 12px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
   min-height: var(--h-input); max-height: max(50px, 100% - 2 * var(--h-control) - 37px);
-  border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--divider); box-shadow: var(--lift); outline: none; }
+  border-radius: var(--radius-panel); background: var(--bg-input); border: 1px solid var(--hairline); box-shadow: var(--raised); outline: none; }
 /* The @ list lies over the conversation and whatever stands there: its notes and the result window are 6 (native-panel.css). It is placed in the room
    between the view's top and the message box (its anchor, styles.css), which 100% measures: in a low card it scrolls inside that room. */
 .reading-commands.dropdown { position: absolute; position-anchor: --chat-input; position-area: top center; inset: 4px 1px 3px; align-self: end; justify-self: stretch; width: auto; z-index: 7;
@@ -202,7 +202,7 @@
 .reading-composer:has(> .reading-commands) { position: static; z-index: 7; }
 /* Slash commands listed in the page, between the conversation and the message box. */
 .reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
-  border: 1px solid var(--border); }
+  border: 1px solid var(--hairline); }
 .reading-command { position: relative; display: flex; align-items: center; gap: 8px; height: var(--h-control); padding: 0 8px; border-radius: var(--radius-control);
   color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text));
   cursor: pointer; }
@@ -216,8 +216,8 @@
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-1); }
 .reading-command > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .reading-command small { flex: none; padding: 2px 4px; border-radius: var(--radius-pill); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); }
-/* Typing in the box: its edge in the one blue (4.1:1 on the card), as the decision page's box. */
-.reading-composer:focus-within { border-color: var(--accent-fill); }
+/* Typing in the box: a soft ring in the one blue takes the hairline's place. */
+.reading-composer:focus-within { border-color: transparent; box-shadow: var(--focus-soft), var(--raised); }
 .reading-composer textarea { flex: 1; min-width: 0; height: 100%; max-height: 140px; align-content: safe end; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0;
   min-height: 32px; background: inherit; background-attachment: local;
   color: var(--text-1); font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
@@ -227,12 +227,14 @@
 .reading-composer > .reading-mention-targets { max-width: calc(50% + 2px); max-height: calc(100% - 4px); margin-right: -2px; padding-right: 2px; overflow-y: auto;
   background: inherit; background-attachment: local; }
 /* With no room left for the conversation its padding still reaches below its area: what waits on the box lies over that, so its buttons take the click. */
-.reading-attachments, .reading-quote { position: relative; background: var(--reading-surface); }
+.reading-attachments, .reading-quote { position: relative; }
+.reading-attachments { background: var(--reading-surface); }
 .reading-attachments { display: flex; align-items: center; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
   color: var(--text-2); }
 .reading-composer .icon-button { flex: none; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
 .reading-composer .reading-send, .reading-composer .reading-send:hover:not(:disabled) { color: #ffffff; background: var(--accent-fill); }
-.reading-composer .reading-send:disabled { opacity: .5; }
+/* With nothing to send it is a quiet grey, and blue the moment there is. */
+.reading-composer .reading-send:disabled { opacity: 1; color: var(--text-3); background: var(--bg-selected); }
 .has-splits .reading-view { --reading-left: calc(20px + var(--reading-em)); --reading-right: calc(20px + var(--reading-em)); }
 .focus-mode .reading-view { --reading-em: calc(var(--fs-body) * var(--reading-text)); --reading-line: 24px; }
 .has-splits .reading-scroll { padding-top: 10px; padding-bottom: 6px; }
@@ -242,8 +244,8 @@
 .reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
-.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-card) local; border: 1px solid var(--border);
-  box-shadow: inset 2px 0 0 var(--choice-accent);
+.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-input) local; border: 1px solid var(--hairline);
+  box-shadow: inset 2px 0 0 var(--choice-accent), var(--raised);
   max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
 .reading-choice:focus-visible { outline: 1px solid var(--choice-accent); outline-offset: -1px; }
 .reading-choice-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -276,7 +278,7 @@
 .reading-choice.is-question { padding: 12px 16px; }
 .reading-question-head { display: flex; align-items: center; gap: 8px; min-height: var(--h-control); margin-bottom: 8px; }
 .reading-question-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.reading-question-tab { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--bg-input); color: var(--text-2);
+.reading-question-tab { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--bg-hover); color: var(--text-2);
   font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 16px; white-space: nowrap; }
 .reading-question-tab.is-answered { color: var(--text-1); background: var(--bg-selected); }
 .reading-question-spacer { flex: 1; }
@@ -285,7 +287,7 @@
 .reading-question-title { display: block; margin: 2px 0 12px; font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); line-height: 1.45; color: var(--text-1);
   overflow-wrap: anywhere; }
 .reading-question-review { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
-.reading-question-review > div { padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-input); }
+.reading-question-review > div { padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-hover); }
 .reading-question-review dt { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
 .reading-question-review dd { margin: 2px 0 0; color: var(--text-1); }
 .reading-question-warning { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; line-height: 1.45; color: var(--text-1); overflow-wrap: anywhere; }
@@ -301,8 +303,8 @@
 .reading-question-input { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: var(--radius-control); }
 .reading-question-input[data-highlighted="true"] { background: var(--bg-hover); }
 .reading-question-input input { flex: 1; min-width: 0; height: var(--h-control); padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control); outline: 0;
-  background: var(--bg-input); color: var(--text-1); font: inherit; }
-.reading-question-input input:focus { border-color: var(--focus-ring); }
+  background: var(--bg-card); color: var(--text-1); font: inherit; }
+.reading-question-input input:focus { border-color: transparent; box-shadow: var(--focus-soft); }
 .reading-question-input input::placeholder { color: var(--text-2); }
 .reading-question-input .icon-button { flex: none; width: 32px; height: var(--h-control); border-radius: var(--radius-control); }
 .reading-question-input.is-notes { margin-top: 8px; }
@@ -321,7 +323,7 @@
   font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
 .reading-generated figcaption.is-expanded { display: block; overflow: visible; white-space: pre-wrap; }
 .reading-generated-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 0; border: 0; border-radius: 4px; background: none;
-  font: var(--fw-strong) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-3); cursor: pointer; }
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-3); cursor: pointer; }
 .reading-generated-toggle:hover { color: var(--text-1); }
 /* Under a generated picture: where its copy in the project is (a path a click shows in the file tree), or a line on that copy. */
 .reading-generated-copy { display: block; margin-top: 4px; font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
@@ -368,7 +370,8 @@
 .reading-commands.is-inline { margin: 4px var(--reading-edge-right) 4px var(--reading-edge-left); }
 /* What waits above the message box (unsent messages, words left in the CLI's input) stands in the composer's column: the same edges at every width. Title in the weakest text, the words in the main text on one line (the full text on hover), the buttons on a row of their own, wrapping as a group. */
 .reading-outbox { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px;
-  border: 1px solid var(--divider); border-radius: var(--radius-panel); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; color: var(--text-3); }
+  --reading-surface: var(--soft); background: var(--reading-surface); border-radius: var(--radius-panel); font-size: calc(var(--fs-meta) * var(--reading-text));
+  line-height: 20px; color: var(--text-3); }
 /* The list scrolls when it is long; its 4px padding keeps the buttons' focus rings (2px + 2px offset) inside the scrolled box, and the same negative margin keeps the notice's own spacing. */
 .reading-outbox > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none;
   background: var(--reading-surface) local; }

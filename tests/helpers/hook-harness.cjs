@@ -14,7 +14,7 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
     mod.filename = full; mod.paths = Module._nodeModulePaths(path.dirname(full));
     const original = mod.require.bind(mod);
     const key = name => name.startsWith('.') ? './' + path.basename(name) : name;
-    mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)] : shared?.test(name) ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
+    mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)] : (shared?.test(name) || /\/(ready-view|useSlow)$/.test(name)) ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
     const compilerOptions = { module: ts.ModuleKind.CommonJS, esModuleInterop, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
     const { outputText } = ts.transpileModule(fs.readFileSync(full, 'utf8'), { compilerOptions });
     mod._compile(outputText, full);

@@ -2131,3 +2131,51 @@ test('S5: serializeSshRuns prioritizes running records over smaller ended record
   assert.ok(loaded2.some(r => r.id === 'run-2'), 'newest running record must be retained');
 });
 
+test('room:members loads dispatch.cjs only when a run actually needs receipt inspection on a live team board', async t => {
+  const f = hostFixture(t);
+  const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-lazy-dispatch-'));
+  const fakeDispatch = path.join(fakeDir, 'dispatch.cjs');
+  fs.writeFileSync(fakeDispatch, [
+    'module.exports = {',
+    '  detachedRuns() { return { ok: true }; },',
+    '  async readDetachedRun(_store, id) { return { started: { session: "reconciled-" + id } }; },',
+    '};',
+  ].join('\n'));
+  t.after(() => {
+    delete require.cache[fakeDispatch];
+    fs.rmSync(fakeDir, { recursive: true, force: true });
+  });
+
+  const host = createRoomHost({
+    history: { context: () => ({ project: f.project, cwd: f.cwd, terminalId: f.terminalId, segmentId: 'segment', segmentIds: ['segment'], session: f.session, lead }) },
+    memory: f.memory,
+    routing: () => ({ seatsInfo: () => f.seats }),
+    integrationDir: fakeDir,
+    send() {},
+    report: assert.fail,
+  });
+  t.after(() => host.dispose());
+
+  // 1. Empty roster: dispatch.cjs must not be loaded.
+  await host.members(f.project.id, f.terminalId);
+  assert.equal(Boolean(require.cache[fakeDispatch]), false, 'empty roster should not require dispatch.cjs');
+
+  // 2. Ended run with known sessionId: dispatch.cjs must not be loaded.
+  f.session.calls.calls.set('done-run', { dispatch: true, key: 'done-run', seat: 'backend', sourceAgent: 'claude',
+    cwd: f.cwd, title: 'done', startedAt: 1, finishedAt: 2, done: true, sessionId: 'sess-1' });
+  await host.members(f.project.id, f.terminalId);
+  assert.equal(Boolean(require.cache[fakeDispatch]), false, 'ended run with session should not require dispatch.cjs');
+
+  // 3. Active run without a team board (.git/agentrix/board absent -> no_team): dispatch.cjs still not loaded.
+  f.session.calls.calls.set('live-run', { dispatch: true, key: 'live-run', seat: 'backend', sourceAgent: 'claude',
+    cwd: f.cwd, title: 'live', startedAt: 3, done: false });
+  await host.members(f.project.id, f.terminalId);
+  assert.equal(Boolean(require.cache[fakeDispatch]), false, 'active run with no_team should not require dispatch.cjs');
+
+  // 4. Once the team board exists, dispatch.cjs is loaded on demand and reconciles the run.
+  fs.mkdirSync(path.join(f.cwd, '.git', 'agentrix', 'board'), { recursive: true });
+  const members = await host.members(f.project.id, f.terminalId);
+  assert.equal(Boolean(require.cache[fakeDispatch]), true, 'active run with live team board loads dispatch.cjs');
+  assert.equal(members.find(m => m.seat === 'backend').running[0].runId, 'live-run');
+});
+

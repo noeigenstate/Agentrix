@@ -106,7 +106,7 @@ try {
   }
   const first = page.locator(`[data-project-id="${projects[0].id}"]`);
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await checkEdges('focused');
   const focusedLayout = await checkGaps('focused');
   await first.getByRole('button', { name: `${projects[0].name} 的更多操作`, exact: true }).click();

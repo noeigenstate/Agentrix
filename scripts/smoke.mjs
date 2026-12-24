@@ -123,7 +123,7 @@ try {
   await waitFor(async () => (await focusedCard()) === belowCard, 'Ctrl+Shift+Down moves to the card below');
   await page.keyboard.press('Control+Shift+ArrowUp');
   await waitFor(async () => (await focusedCard()) === secondCard, 'Ctrl+Shift+Up moves to the card above');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'moving between cards never expands one');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'moving between cards never expands one');
   await page.keyboard.press('Control+Shift+ArrowLeft');
   await waitFor(async () => (await focusedCard()) === firstCard, 'Ctrl+Shift+Left moves back');
   const projectCard = id => page.locator(`[data-project-id="${id}"]`);
@@ -138,7 +138,7 @@ try {
   }, 'expanding the empty card starts the orchestrator in the offline Claude CLI');
   await projectCard(firstCard).locator('.reading-view textarea').waitFor();
   await page.keyboard.press('Control+Shift+Enter');
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const closedLead = await page.evaluate(id => window.agentrix.closeTerminal(id), firstCard);
   assert.ok(closedLead.ok && closedLead.value, 'close the fixture orchestrator terminal');
   console.log('PASS: expanding an empty project starts the offline orchestrator and its conversation');
@@ -150,7 +150,7 @@ try {
   for (const project of projects) {
     const card = projectCard(project.id);
     await openPlainTerminal(page, project.id);
-    await page.waitForSelector('.focus-mode');
+    await page.waitForSelector('.app-shell.focus-mode');
     await card.locator('.terminal-host').waitFor();
     await waitFor(async () => {
       const started = await readProject(project.id);
@@ -308,23 +308,23 @@ try {
   const afterDrag = (await page.evaluate(() => window.agentrix.getState())).value.projects;
   assert.deepEqual(Object.fromEntries(afterDrag.map(project => [project.id, project.sessionId])), sessionIds);
   assert.equal(afterDrag.find(project => project.id === projects[0].id).unread, 1, 'drag does not acknowledge the red card');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'drop does not trigger fullscreen');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'drop does not trigger fullscreen');
   await beginProjectDrag(projects[0].id, projects[2].id);
   await page.keyboard.press('Escape'); await page.mouse.up();
   await waitFor(async () => await page.locator('.is-reordering').count() === 0, 'canceled drag returns to its original slot');
   assert.deepEqual(await projectOrder(), swappedOrder, 'Escape cancels a pending swap');
-  assert.equal(await page.locator('.focus-mode').count(), 0);
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0);
   await beginProjectDrag(projects[0].id, projects[1].id); await page.mouse.up();
   await waitFor(async () => JSON.stringify(await projectOrder()) === JSON.stringify(originalOrder), 'a second drop restores the original order');
   await page.locator(`[data-project-id="${projects[1].id}"] .panel-name`).click();
-  await page.waitForSelector('.focus-mode');
+  await page.waitForSelector('.app-shell.focus-mode');
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   console.log('PASS: whole-card insertion reordering preserves PTYs, persists positions, cancels with Escape and keeps ordinary clicks');
 
   const panel = page.locator(`[data-project-id="${projects[0].id}"]`);
   const sessionBefore = (await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId;
   await panel.getByRole('button', { name: `查看 ${projects[0].name} 的完成结果` }).click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen()), false, 'opening a red tile expands the project inside the window');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread, 0);
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
@@ -555,7 +555,7 @@ try {
   console.log('PASS: focused explorer, nested folders, safe file preview, refresh and a sidebar without collapse preserve the terminal session');
   await page.screenshot({ path: path.join(output, 'fullscreen.png') });
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await waitFor(async () => !await page.locator('.focus-mode').count(), 'back to grid');
+  await waitFor(async () => !await page.locator('.app-shell.focus-mode').count(), 'back to grid');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'SECOND_USER_INSTRUCTION'\r"), projects[0].id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].shellReady, 'new submitted instruction completes');
@@ -566,7 +566,7 @@ try {
   await panel.getByRole('button', { name: `查看 ${projects[0].name} 的完成结果` }).click();
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread === 0, 'viewing acknowledges the automatic completion');
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await waitFor(async () => !await page.locator('.focus-mode').count(), 'viewed result returns to grid');
+  await waitFor(async () => !await page.locator('.app-shell.focus-mode').count(), 'viewed result returns to grid');
   assert.equal(await panel.evaluate(el => getComputedStyle(el).animationName), 'none');
   console.log('PASS: viewing an automatic completion clears attention without a manual project-finish action');
 

@@ -10,6 +10,7 @@ const scopeOf = (project, terminalId) => JSON.stringify(project ? [project.kind,
 function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096 }) {
   const recent = [];
   const usedSeats = new WeakMap();
+  const pendingUsedSeats = new WeakMap();
   async function bounded(request) {
     let timer;
     const late = new Promise(resolve => { timer = setTimeout(resolve, wait, null); timer.unref?.(); });
@@ -73,7 +74,26 @@ function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096
       } finally { db.close(); }
     } catch { return []; }
   }
-  return { record, recordControl, read, workerSessions, readUsedSeats };
+  async function readUsedSeatsAsync(project) {
+    if (!project) return [];
+    if (usedSeats.has(project)) return usedSeats.get(project);
+    if (!memory?.openProjectMemory) return readUsedSeats(project);
+    let request = pendingUsedSeats.get(project);
+    if (!request) {
+      request = bounded(() => memory.openProjectMemory(project, 'used-seats', {}, project.path)).then(result => {
+        if (result?.available && Array.isArray(result.seats)) {
+          usedSeats.set(project, result.seats);
+          return result.seats;
+        }
+        return [];
+      }).finally(() => {
+        if (pendingUsedSeats.get(project) === request) pendingUsedSeats.delete(project);
+      });
+      pendingUsedSeats.set(project, request);
+    }
+    return request;
+  }
+  return { record, recordControl, read, workerSessions, readUsedSeats, readUsedSeatsAsync };
 }
 
 module.exports = { createRunFacts };

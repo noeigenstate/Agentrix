@@ -1,55 +1,60 @@
-/* Shared routing surfaces and controls. */
+/* Shared routing surfaces and controls. The bars, the chart and the tray lie on one canvas; a card is the only framed thing on it, and what is inside a card is told by its fill. */
 /* The dialog clears the 40px title bar (its window buttons and macOS's lights), and keeps 16px from the other edges. */
 .seats-overlay { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 40px 16px 16px;
   background: var(--scrim); animation: settings-fade-in var(--motion-dialog) var(--ease-out); -webkit-app-region: no-drag; }
 body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog { position: relative; display: flex; flex-direction: column; width: min(1560px, 100%); height: min(100%, 1000px);
   min-width: 0; min-height: 0;
-  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-menu); color: var(--text-1);
+  border: 1px solid var(--hairline); border-radius: 16px; background: var(--bg-app); color: var(--text-1);
   outline: none; font-size: 14px; line-height: 20px; animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .seats-dialog :is(h2, h3, p) { margin: 0; }
 .seats-dialog h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
 .seats-dialog small, .seats-dialog h4 { font-size: 14px; }
 .seats-dialog :is(input[type="checkbox"], select, button) { min-width: 32px; }
 .seats-dialog :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.seats-head, .seats-toolbar { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--divider); }
+.seats-head, .seats-toolbar { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 20px;
+  --btn-fill: transparent; --btn-over: color-mix(in srgb, var(--bg-selected) 60%, transparent); }
 /* The status and the buttons go to a second row together when the words of a language or a narrow window leave them no room; close keeps the corner. */
 .seats-head { position: relative; flex-wrap: wrap; gap: 8px 12px; min-height: 56px; padding: 11px 64px 12px 20px; }
 .seats-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; margin-left: auto; }
 .seats-head-actions .seats-btn { flex: none; }
 .seats-head > .is-icon { position: absolute; top: 11px; right: 20px; }
-.seats-toolbar { position: relative; z-index: 10; min-height: 48px; }
+.seats-toolbar { position: relative; z-index: 10; min-height: 48px; border-bottom: 1px solid var(--hairline); }
 .seats-head h2 { font-size: 20px; line-height: 28px; font-weight: 600; white-space: nowrap; }
 .seats-age { color: var(--text-2); white-space: nowrap; }
 .seats-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 
-.seats-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--border);
-  border-radius: var(--radius-control); background: transparent; color: var(--text-2);
+/* A button is told by a fill of its own, without a frame; in the bars and other quiet places (--btn-fill: transparent) by its words and its hover. */
+.seats-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid transparent;
+  border-radius: var(--radius-control); background: var(--btn-fill, var(--bg-hover)); color: var(--text-2);
   font: inherit; font-size: var(--fs-ui); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; }
-.seats-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-hover); }
+.seats-btn:hover:not(:disabled) { background: var(--btn-over, var(--bg-selected)); color: var(--text-1); }
 /* A disabled button keeps words that read (4.5:1 or more on every ground of the dialog); the regular weight and the pointer say it cannot be pressed.
    The shared fade of a disabled button (styles.css) is off here: it takes any text colour under 4.5:1. */
 .seats-btn:disabled { opacity: 1; color: var(--text-2); font-weight: var(--fw-regular); cursor: not-allowed; }
-.seats-btn[aria-pressed="true"], [data-palette-toggle][aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
+.seats-btn:is([aria-pressed="true"], [aria-expanded="true"]), .seats-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--bg-selected); color: var(--text-1); }
 .seats-btn.is-icon { width: 32px; padding: 0; }
 .seats-btn.is-small { padding: 0 8px; }
 .seats-btn.is-primary { font-weight: var(--fw-strong); background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); }
 .seats-btn.is-primary:hover:not(:disabled) { background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); opacity: .88; }
 .seats-btn.is-primary:disabled { background: transparent; border-color: var(--border); color: var(--text-2); }
-.seats-dialog select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1);
+.seats-dialog select { height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1);
   font: inherit; font-size: 14px; }
 .seats-tag, .seats-chg { display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 14px; line-height: 20px; white-space: nowrap; }
 .seats-tag { background: var(--bg-selected); color: var(--text-2); }
-.seats-chg { border: 1px solid var(--border-hover); color: var(--text-1); }
+.seats-chg { color: var(--text-1); }
 
 /* Notices and validation below the two header bars (a scroller in a short window).
    Every scroller of words in the dialog paints its surface's colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale, where
    Chromium composites every scroller; the dialog and the menus clip them to their corners. */
-.seats-strip { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 8px 20px; background: var(--bg-app); }
+.seats-strip { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 8px 20px; background: var(--bg-app); --btn-fill: var(--bg-card); }
 .seats-strip:not(:has(p:not(:empty), .seats-banner, button)) { display: none; }
 .seats-grow { flex: 1; }
-.seats-effective { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; justify-content: flex-end; text-align: right; font-weight: 600; }
-.seats-banner { display: flex; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text-1); font-size: 14px; line-height: 20px; }
+.seats-effective { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; justify-content: flex-end; text-align: right; }
+.seats-effective.is-saved { color: var(--text-2); }
+.seats-banner { display: flex; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--bg-card); color: var(--text-1);
+  font-size: 14px; line-height: 20px;
+  --btn-fill: var(--bg-hover); }
 .seats-banner > svg { flex: none; color: var(--text-2); }
 .seats-banner > span:not(.seats-grow) { flex: 1 1 0; min-width: 0; }
 .seats-banner > button { flex: none; }
@@ -59,14 +64,15 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-banner.is-warn > svg { color: var(--warning); }
 .seats-banner b { font-weight: 600; }
 .seats-nows { display: flex; flex-wrap: wrap; gap: 4px 8px; }
-.seats-now { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--divider); border-radius: 8px; background: var(--bg-card); font-size: 14px; color: var(--text-2); white-space: nowrap; }
+.seats-now { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 8px; background: var(--bg-hover); font-size: 14px; color: var(--text-2);
+  white-space: nowrap; }
 .seats-now b { font-weight: 600; color: var(--text-1); }
 .seats-now[data-lead-pending] { flex-wrap: wrap; height: auto; min-height: 24px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .seats-notice { display: flex; align-items: center; gap: 8px; min-height: 16px; font-size: 14px; line-height: 16px; color: var(--text-2); }
 .seats-notice:empty { display: none; }
 .seats-notice[data-kind="error"] { color: var(--danger); }
 
-.seats-state { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-weight: 600; color: var(--text-1); }
+.seats-state { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-1); }
 .seats-state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seats-state.is-bad { color: var(--danger); }
 .seats-state > svg { flex: none; color: var(--warning); }
@@ -82,14 +88,14 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-chart { --seat-gap: 16px; --seat-width: 280px; --seats-inset: color-mix(in srgb, var(--bg-app) 55%, var(--bg-card)); flex: 1; min-width: 0; overflow: auto;
   padding: 20px 24px 24px; background: var(--bg-app); }
 .seats-owner { display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; min-height: 40px; margin-inline: auto; padding: 0 20px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); }
+  border: 1px solid var(--hairline); border-radius: 999px; background: var(--bg-card); }
 .seats-owner h3 { white-space: nowrap; }
-.seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border-hover); }
+.seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border); }
 .seats-owner p { color: var(--text-2); }
 .seats-chart-link { position: relative; height: 16px; pointer-events: none; }
-.seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
+.seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border); }
 .seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
-.seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); }
 /* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
 .seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
 .seats-mode-note, .seats-team-empty { margin: 0; color: var(--text-2); text-align: center; }
@@ -97,9 +103,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 /* The mode switch lies over the model button as wide as it, its knob above that button's family dot. */
-.seats-btn.seats-conductor { flex: none; justify-content: flex-start; width: 100%; padding: 0 10px; }
+.seats-btn.seats-conductor { --btn-fill: var(--seats-inset); flex: none; justify-content: flex-start; width: 100%; min-height: 36px; padding: 0 10px; }
 .seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
-.seats-btn.seats-conductor.is-on { border-color: var(--border-hover); color: var(--text-1); background: var(--bg-selected); }
+.seats-btn.seats-conductor.is-on { color: var(--text-1); background: var(--bg-selected); }
 .seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--running); }
 /* As many cards in a row as fit, three at most, centred under the lead: the lead's card stands over the middle column. The grid takes the whole
    row under the caption, and its side padding leaves room for three columns only. A row is as high as its tallest card. */
@@ -113,11 +119,13 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-team-card.drag-source, .seats-team-card.drag-source * { pointer-events: none !important; }
 .seats-team-slot.drag-placeholder { min-height: var(--slot-height); }
 .seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); border-radius: 12px; pointer-events: none; }
-/* A card holds its head (the icon, the name with its tags, the small line), the duty and the controls. In a row of unequal cards the words take
+/* The card's shadow is a ring drawn after its words, which keep their sub-pixel edges on the card's own colour.
+   A card holds its head (the icon, the name with its tags, the small line), the duty and the controls. In a row of unequal cards the words take
    the room left over, so the controls line up at the bottom. */
 .seats-team-card { position: relative; display: flex; flex-direction: column; gap: 8px; width: min(100%, var(--seat-width));
-  min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); transition: border-color var(--hover-ms) ease; }
-.seats-team-card:hover { border-color: var(--border-hover); }
+  min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-card); transition: border-color var(--hover-ms) ease; }
+.seats-team-card::after, .seats-library-card::after { content: ''; position: absolute; inset: 0; border-radius: 11px; box-shadow: var(--raised); pointer-events: none; }
+.seats-team-card:hover { border-color: var(--border); transition-duration: 0s; }
 /* The lead's card is centred under the owner, so the three levels read as a tree. */
 .seats-team-card.is-lead { margin-inline: auto; }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
@@ -149,22 +157,22 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-team-title [data-retire-role] { height: 24px; font-size: var(--fs-meta); }
 .seats-team-name h3, .seats-owner h3 { color: var(--text-1); font-size: 16px; font-weight: 600; }
 .seats-role-icon { display: grid; place-items: center; flex: none; color: var(--text-2); pointer-events: none; }
-.seats-team-card .seats-role-icon { width: 36px; height: 36px; border-radius: 8px; background: var(--bg-selected); color: var(--text-1); }
-.seats-team-card .seats-role-more { position: absolute; top: 8px; inset-inline-end: 8px; }
-.seats-team-card .seats-role-more:not(:hover) { border-color: transparent; }
+.seats-team-card .seats-role-icon { width: 36px; height: 36px; border-radius: 8px; background: var(--bg-hover); color: var(--text-1); }
+.seats-team-card .seats-role-more { --btn-fill: transparent; position: absolute; top: 8px; inset-inline-end: 8px; }
 .seats-tag.seats-lead-lock { padding-inline: 4px; }
-.seats-team-card .seats-chg { padding: 0; border: 0; }
+.seats-team-card .seats-chg { padding: 0; }
 /* The model button is one line: the family dot, the model, the settings at the right end. Settings that do not fit beside the whole name go under it. */
 .seats-gem { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 7px 10px;
-  border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
+  border: 1px solid transparent; border-radius: var(--radius-control); background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
   cursor: pointer; touch-action: none; }
-.seats-gem:hover, .seats-gem[aria-expanded="true"] { border-color: var(--border-hover); background: var(--bg-hover); }
+.seats-gem:hover { background: var(--bg-hover); }
+.seats-gem[aria-expanded="true"] { background: var(--bg-selected); }
 .seats-gem > * { pointer-events: none; }
 .seats-gem > .seats-mk { align-self: flex-start; margin-top: 6px; }
 .seats-gem > svg { flex: none; color: var(--text-2); }
 .seats-gem-words { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
 .seats-gem-name, .seats-gem-summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.seats-gem-name { flex: 1 0 auto; max-width: 100%; font-weight: 600; }
+.seats-gem-name { flex: 1 0 auto; max-width: 100%; }
 .seats-gem-summary { color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .seats-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* The lifted model follows the pointer by its transform alone (SeatsDialog's useModelDrag writes it once a frame). */
@@ -174,7 +182,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 
 /* The 更换 menu: model, effort, fast. */
 .seats-menu { position: fixed; z-index: 460; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; padding: 8px;
-  border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--bg-menu); font-size: var(--fs-ui);
+  border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); font-size: var(--fs-ui);
   animation: dropdown-in var(--motion-fast) var(--ease-out); }
 .seats-menu-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg-menu); }
@@ -184,11 +192,12 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu .seats-menu-fold { color: var(--text-2); }
 .seats-menu-head, .seats-menu-settings { flex: none; }
 .seats-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:is(.seats-menu-head, .seats-palette-head, .seats-library-filters) { --btn-fill: transparent; }
 .seats-menu h3 { padding: 4px 8px; font-size: var(--fs-ui); line-height: 16px; font-weight: 400; color: var(--text-3); }
 .seats-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; flex: none; border: 0; border-radius: var(--radius-control);
   background: transparent; color: var(--text-1); font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer; }
 .seats-menu-item:hover:not(:disabled, [aria-disabled="true"]) { background: var(--bg-hover); }
-.seats-menu-item[aria-checked="true"] { background: var(--bg-selected); font-weight: 600; }
+.seats-menu-item[aria-checked="true"] { background: var(--bg-selected); }
 .seats-menu-item:is(:disabled, [aria-disabled="true"]) { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .seats-menu-item small { margin-left: auto; font-size: var(--fs-ui); color: var(--text-3); white-space: nowrap; }
 /* On the current row's fill the third text colour is 4.1:1. */
@@ -197,12 +206,12 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-model { min-width: 0; overflow-wrap: anywhere; }
 .seats-menu-details { display: grid; margin-inline-start: auto; max-width: 48%; text-align: end; }
 .seats-menu-details small { white-space: normal; overflow-wrap: anywhere; }
-.seats-menu-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--border); }
+.seats-menu-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--hairline); --btn-fill: transparent; }
 .seats-picker-efforts { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
 .seats-picker-efforts > span { margin-inline-end: 4px; }
 .seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0; padding-inline-end: 8px; border: 0; background: transparent; color: var(--text-2);
   font: inherit; font-size: var(--fs-ui); cursor: pointer; }
-.seats-switch i { position: relative; width: 38px; height: 22px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); }
+.seats-switch i { position: relative; width: 38px; height: 22px; border: 1px solid var(--border-hover); border-radius: 999px; background: var(--bg-input); }
 .seats-switch i::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--text-3);
   transition: transform var(--motion-fast) var(--ease-out); }
 .seats-switch[aria-checked="true"] i { background: var(--bg-selected); border-color: var(--border-hover); }
@@ -210,9 +219,11 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 
 /* 其他模型…, the fast switch's reason, and a model that left the provider's list. */
 .seats-menu-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 0; }
-.seats-menu-custom input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-input);
+.seats-menu-custom input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-input);
   color: var(--text-1); font: inherit; font-size: var(--fs-ui); }
-.seats-menu-custom input:focus-visible { outline: 2px solid var(--border-hover); outline-offset: 1px; }
+/* A focused text box is ringed by the soft light, which follows its corners. */
+:is(.seats-menu-custom input, .seats-role-fields :is(input:not([type="checkbox"]), textarea)):focus-visible, .seats-search:focus-within {
+  outline: none; border-color: transparent; box-shadow: var(--focus-soft); }
 .seats-menu-error { flex-basis: 100%; font-size: var(--fs-ui); line-height: 20px; color: var(--danger); }
 .seats-menu-note { flex-basis: 100%; font-size: var(--fs-ui); line-height: 20px; color: var(--text-3); }
 .seats-switch:disabled { opacity: 1; color: var(--text-3); cursor: not-allowed; }
@@ -220,41 +231,40 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 
 /* The model tray becomes a drawer at the same breakpoint as the toolbar control. */
 .seats-palette { flex: none; flex-direction: column; gap: 12px; min-height: 0;
-  padding: 16px; border-left: 1px solid var(--divider); background: var(--bg-app); }
+  padding: 16px; border-left: 1px solid var(--hairline); background: var(--bg-app); }
 .seats-palette-head { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
 .seats-palette h3 { color: var(--text-1); font-size: 16px; line-height: 24px; white-space: nowrap; }
 .seats-search { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; flex: none;
-  border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-2); }
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-2); }
 .seats-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-1); font: inherit; }
-.seats-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-search input:focus-visible { outline: none; }
 /* The tray is the app colour beside the chart and the menu colour when it opens over it: its groups take whichever it has. */
 .seats-groups { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; background: inherit; }
 .seats-group { display: flex; flex-direction: column; gap: 10px; }
-.seats-group + .seats-group { padding-top: 16px; border-top: 1px solid var(--divider); }
-.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
+.seats-group + .seats-group { padding-top: 8px; }
+.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); color: var(--text-2); }
 .seats-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .seats-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 32px; padding: 0 12px 0 8px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); color: var(--text-1); white-space: nowrap;
-  cursor: grab; user-select: none; touch-action: none; }
-.seats-chip:hover { border-color: var(--border-hover); }
+  border: 1px solid transparent; border-radius: 999px; background: var(--bg-card); color: var(--text-1); white-space: nowrap;
+  cursor: grab; user-select: none; touch-action: none; transition: background-color var(--hover-ms) ease; }
+.seats-chip:hover:not(.is-off) { background: var(--bg-selected); transition-duration: 0s; }
+.seats-chip:active:not(.is-off) { opacity: .72; }
 .seats-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .seats-chip.is-old { color: var(--text-2); }
-.seats-chip.is-off { border-style: dashed; background: transparent; color: var(--text-disabled); cursor: not-allowed; }
+.seats-chip.is-off { border: 1px dashed var(--border); background: transparent; color: var(--text-disabled); cursor: not-allowed; }
 .seats-chip.is-off .seats-mk { filter: grayscale(1); }
 .seats-chip small { font-size: 14px; color: var(--text-2); }
-.seats-fold { height: 32px; padding: 0 8px; border: 1px dashed var(--border-hover); border-radius: 999px;
+.seats-fold { height: 32px; padding: 0 8px; border: 0; border-radius: 999px;
   background: transparent; color: var(--text-2); font: inherit; cursor: pointer; }
-.seats-fold:hover { background: var(--bg-hover); color: var(--text-1); }
+.seats-fold:hover { background: var(--bg-card); color: var(--text-1); }
 .seats-fold[aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
 .seats-none { color: var(--text-2); }
 
 .seats-nowbox { position: absolute; right: 20px; top: 100%; z-index: 30; display: flex; flex-direction: column; gap: 8px; max-width: calc(100% - 40px);
-  margin-top: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--bg-menu); }
+  margin-top: 4px; padding: 12px 16px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); }
 
 .seats-tabs { display: flex; flex: none; gap: 4px; }
-.seats-tabs .seats-btn { border-color: transparent; }
-.seats-tabs [aria-selected="true"] { background: var(--bg-selected); color: var(--text-1); }
+.seats-tabs [aria-selected="true"], .seats-tabs [aria-selected="true"]:hover { background: var(--bg-selected); color: var(--text-1); }
 .seats-tab-count { color: var(--text-2); font-weight: 400; }
 @media (max-height: 840px) {
   .seats-chart { padding-block: 12px; }
@@ -297,7 +307,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-library-tools { margin-bottom: 16px; }
 .seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; }
 .seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(284px, 1fr)); gap: 16px; }
-.seats-library-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.seats-library-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-card); }
 .seats-library-card .seats-role-actions { margin-top: auto; gap: 4px; }
 /* A card's buttons share its width: the narrowest card holds the three on one line in either language, and buttons that do wrap fill their line, never one left alone. */
 .seats-library-card .seats-role-actions > .seats-btn { flex: 1 0 auto; padding-inline: 8px; }
@@ -312,39 +322,39 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-scrim { position: absolute; inset: 0; display: flex; justify-content: flex-end; z-index: 20; background: var(--scrim); }
 .seats-role-editor {
   display: flex; flex-direction: column; width: min(440px, 100%); min-height: 0;
-  background: var(--bg-menu); border-inline-start: 1px solid var(--border); border-radius: 16px 0 0 16px; box-shadow: var(--shadow-dialog);
+  background: var(--bg-menu); border-inline-start: 1px solid var(--hairline); border-radius: 16px 0 0 16px; box-shadow: var(--shadow-dialog);
 }
 .seats-role-editor header, .seats-role-editor footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 20px; }
-.seats-role-editor header { border-bottom: 1px solid var(--divider); }
-.seats-role-editor footer { border-top: 1px solid var(--divider); }
+.seats-role-editor header { border-bottom: 1px solid var(--hairline); --btn-fill: transparent; }
+.seats-role-editor footer { border-top: 1px solid var(--hairline); }
 .seats-editor-actions { display: flex; width: 100%; justify-content: space-between; gap: 8px; }
 .seats-editor-discard { flex-wrap: wrap; width: 100%; }
 .seats-editor-discard > span { flex-basis: calc(100% - 38px); }
 /* The role editor: name, one description, the access tier, the shared rules line, then run settings. */
 .seats-role-fields { display: grid; align-content: start; gap: 20px; padding: 16px 20px; }
 .seats-role-editor header h3 { font-size: 18px; line-height: 24px; }
-.seats-role-section { display: grid; gap: 12px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--divider); }
+.seats-role-section { display: grid; gap: 12px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--hairline); }
 .seats-role-section-head { display: grid; gap: 4px; }
-.seats-role-section h4 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
+.seats-role-section h4 { margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); color: var(--text-2); }
 .seats-role-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 8px; min-width: 0; }
-.seats-role-field > label { min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-role-field > label { min-width: 0; font-size: 14px; line-height: 20px; }
 .seats-role-field > :is(input, textarea, .select-trigger, .seats-role-hint, .seats-role-error) { grid-column: 1 / -1; }
 .seats-role-field > :is(input, textarea, .select-trigger) { width: 100%; }
 .seats-role-hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
 .seats-role-editor input[type="checkbox"] { margin: 0; }
 /* The access tiers: a radio list drawn as rows; the picked row is filled and its dot solid, so it reads without colour. */
 .seats-role-access { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.seats-role-access legend { margin-bottom: 4px; padding: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
+.seats-role-access legend { margin-bottom: 4px; padding: 0; font-size: 14px; line-height: 20px; color: var(--text-1); }
 .seats-role-access-option {
   position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 4px 12px; padding: 12px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); cursor: pointer; transition: background var(--hover-ms) ease, border-color var(--hover-ms) ease;
+  border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-control); cursor: pointer; transition: background var(--hover-ms) ease;
 }
 .seats-role-access-option > input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
 .seats-role-access-dot { width: 16px; height: 16px; margin-top: 2px; border: 1px solid var(--text-2); border-radius: 999px; }
-.seats-role-access-name { color: var(--text-1); font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-role-access-name { color: var(--text-1); font-size: 14px; line-height: 20px; }
 .seats-role-access-option > .seats-role-hint { grid-column: 2; }
-.seats-role-access-option:hover:not(:has(input:disabled)) { background: var(--bg-hover); border-color: var(--border-hover); }
-.seats-role-access-option:has(input:checked) { background: var(--bg-selected); border-color: var(--border-hover); }
+.seats-role-access-option:hover:not(:has(input:disabled)) { background: var(--bg-hover); transition-duration: 0s; }
+.seats-role-access-option:has(input:checked) { background: var(--bg-selected); }
 .seats-role-access-option:has(input:checked) .seats-role-access-dot { border: 5px solid var(--text-1); }
 .seats-role-access-option:has(input:checked) > .seats-role-hint { color: var(--text-1); }
 .seats-role-access-option:has(input:disabled) { cursor: default; }
@@ -354,7 +364,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-rules { display: grid; gap: 8px; min-width: 0; }
 .seats-role-rules-toggle {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
-  background: transparent; color: var(--text-2); font: inherit; font-size: 12px; text-align: start; cursor: pointer; transition: background var(--hover-ms) ease;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 12px; text-align: start; cursor: pointer;
 }
 .seats-role-rules-toggle:hover { background: var(--bg-hover); color: var(--text-1); }
 .seats-role-rules-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -366,7 +376,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-advanced { display: grid; justify-items: start; gap: 8px; }
 .seats-role-advanced > div { justify-self: stretch; }
 .seats-role-fields :is(input:not([type="checkbox"]), textarea) {
-  border: 1px solid var(--border); border-radius: var(--radius-control); padding: 4px 8px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); padding: 4px 8px;
   background: var(--bg-input); color: var(--text-1); font: inherit; min-height: 32px;
 }
 .seats-role-fields textarea { resize: vertical; }
@@ -383,7 +393,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 }
 .seats-review-main, .seats-review-control { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .seats-review-control { align-self: start; max-height: 100%; overflow: auto; }
-.seats-review-control, .seats-review-scroll { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.seats-review-control, .seats-review-scroll { border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-card); }
 .seats-review-control { padding: 12px; }
 .seats-review-scroll { overflow: auto; min-height: 0; }
 .seats-review-scroll:empty { display: none; }
@@ -408,7 +418,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-routing-review :is(h4, ul, dl, dd) { margin: 0; }
 .seats-routing-review :is(td, th, pre, dd, li) { overflow-wrap: anywhere; }
 .seats-routing-review table { border-collapse: collapse; background: var(--bg-card); }
-.seats-routing-review :is(td, th) { padding: 8px 12px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--divider); }
+.seats-routing-review :is(td, th) { padding: 8px 12px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--hairline); }
 .seats-routing-review pre { white-space: pre-wrap; margin: 0; padding: 12px; background: var(--bg-card); }
 .seats-routing-review table { width: 100%; table-layout: fixed; }
 .seats-routing-review :is(td, th) > span { display: block; }
@@ -419,9 +429,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-review-control { grid-row: 1; }
 }
 
-.seats-add-role { display: flex; width: fit-content; height: 36px; margin: 16px auto 0; padding: 0 16px; border: 1px dashed var(--border-hover); border-radius: 999px; }
+.seats-add-role { display: flex; width: fit-content; height: 36px; margin: 16px auto 0; padding: 0 16px; border-radius: 999px; --btn-fill: transparent; --btn-over: var(--bg-card); }
 .seats-add-role span { font-weight: 400; color: var(--text-3); }
-.seats-library-card[data-enabled="true"] { background: var(--bg-selected); }
 .seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg-menu); }
 
 /* A round clip, or a box that draws a shadow with its colour, is no ground Chromium can vouch for, and words without one lose their sub-pixel edges.
@@ -429,13 +438,13 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
    clip, and the parts round the corners they reach (15px: the dialog's 16px inside its 1px edge). A box that clips nothing never gets smaller than its
    content by itself, so the dialog says min-height: 0 above; without it a long team pushed it out of the window. */
 .seats-dialog { overflow: visible; isolation: isolate; }
-.seats-dialog::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: var(--bg-menu); }
+.seats-dialog::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: var(--bg-app); }
 .seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list { position: relative; isolation: isolate; }
 :is(.seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list)::before { content: ''; position: absolute; inset: 0; z-index: -1;
   background: inherit; }
 /* A lifted card leaves the chart: the chart rises with it over the toolbar and the tray. */
 .seats-chart:has(.seats-team-grid.is-reordering) { z-index: 100; }
-.seats-head, .seats-toolbar { background: var(--bg-menu); }
+.seats-head, .seats-toolbar { background: var(--bg-app); }
 .seats-head { border-radius: 15px 15px 0 0; overflow: clip; }
 .seats-chart, .seats-library, .seats-routing-review { border-radius: 0 0 15px 15px; }
 .seats-palette { border-bottom-right-radius: 15px; overflow: clip; }

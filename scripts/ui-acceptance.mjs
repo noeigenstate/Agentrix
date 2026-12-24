@@ -65,10 +65,11 @@ async function writeReport(output, report) {
   await fs.writeFile(path.join(output, 'index.html'), html);
 }
 
+// The shell's own mark: after a start the page also draws an unseen .focus-mode frame for a moment (frame-warmup.ts), which is no open project.
 async function focusProject(page, id) {
   const panel = page.locator('[data-project-id="' + id + '"]');
-  if (!(await page.locator('.focus-mode').count())) await panel.locator('.panel-name').click();
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  if (!(await page.locator('.app-shell.focus-mode').count())) await panel.locator('.panel-name').click();
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
 }
 
 async function inspect(page, app, projectId, output, report, cell, view) {

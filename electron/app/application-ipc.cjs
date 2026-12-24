@@ -48,7 +48,7 @@ function registerApplicationIpc(host) {
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
   registerGitIpc({ handle, findProject, projectGit,
     setBranch: (id, branch) => { setBranch(id, branch); if (branch) host.syncProjectCommits?.(store.findTerminal(id)?.project); },
-    affectsEditor, allowEditorClose, getWindow: () => host.window, dialog, t });
+    affectsEditor, getEditorFile: host.getEditorFile, allowEditorClose, getWindow: () => host.window, dialog, t });
   host.voiceSegments = registerVoiceIpc({ handle, voiceManager, findProject, getSettings: () => store.settings, send })?.segments;
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
@@ -136,7 +136,10 @@ function registerImageSave(host, handle, remoteProjectImage) {
   // dismissed. A picture an SSH project's agent drew is read back over its connection first, as for showing it.
   handle('agent:saveImageAs', async (file, projectId) => {
     const remote = typeof projectId === 'string' && findProject(projectId).kind === 'ssh';
-    if (!isGeneratedImage(file) || !remote && !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('只能保存 Codex 生成的图片。');
+    const localFile = !remote && (typeof fs.promises?.stat === 'function'
+      ? (await fs.promises.stat(file).catch(() => null))?.isFile()
+      : fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+    if (!isGeneratedImage(file) || !remote && !localFile) throw new Error('只能保存 Codex 生成的图片。');
     const bytes = remote ? await remoteProjectImage(projectId, file) : null;
     const picked = await dialog.showSaveDialog(host.window, saveDialogOptions(file, app.getPath('pictures'), t('图片')));
     if (picked.canceled || !picked.filePath) return null;

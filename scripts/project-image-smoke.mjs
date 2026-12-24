@@ -37,7 +37,7 @@ const capture = async filename => { await page.mouse.move(10, 10); await page.sc
 const headerIdentities = async () => {
   const expected = (await state()).projects.map((project, index) => ({ id: project.id, image: !!project.image, number: String(index + 1).padStart(2, '0') }));
   const rows = await page.evaluate(projects => {
-    const sidebarHidden = !!document.querySelector('.focus-mode .focus-sidebar:not(.is-collapsed)');
+    const sidebarHidden = !!document.querySelector('.app-shell.focus-mode .focus-sidebar:not(.is-collapsed)');
     return projects.flatMap(project => {
       const header = document.querySelector('[data-project-id="' + project.id + '"] .panel-header');
       if (!header) return [];
@@ -105,7 +105,7 @@ try {
   await open(0); await upload(path.join(root, 'assets/icon.png'));
   await dialog().getByRole('button', { name: '取消', exact: true }).click();
   assert.ok(!(await projectState(0)).image); await unchanged();
-  assert.equal(await page.locator('.focus-mode').count(), 0);
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0);
   report.checks.push('opening, selecting and canceling leave persisted state, small card and terminal draft untouched');
   for (const i of [0, 1, 2]) {
     await open(i);
@@ -176,26 +176,26 @@ try {
   await capture('switch-image.png'); await unchanged();
   report.checks.push('keyboard project navigation preserves the terminal; visible switch HUD shows a 48px image');
   await panel(1).locator('.panel-header .project-image').click();
-  await page.locator('.focus-mode').waitFor();
+  await page.locator('.app-shell.focus-mode').waitFor();
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode'));
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode'));
   await panel(0).locator('.xterm-helper-textarea').click();
   await page.keyboard.type(' ');
-  assert.equal(await page.locator('.focus-mode').count(), 0); await unchanged();
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0); await unchanged();
   const text = panel(0).locator('.xterm-rows > div').filter({ hasText: /^PROJECT_IMAGE_KEEP_SESSION$/ });
   const textBox = await text.boundingBox();
   assert.ok(textBox);
   await page.mouse.move(textBox.x + 2, textBox.y + textBox.height / 2);
   await page.mouse.down(); await page.mouse.move(textBox.x + 180, textBox.y + textBox.height / 2, { steps: 12 }); await page.mouse.up();
   assert.ok(await panel(0).locator('.xterm-selection div').count());
-  assert.equal(await page.locator('.focus-mode').count(), 0); await unchanged();
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0); await unchanged();
   report.checks.push('image/header click still expands; terminal typing and text selection stay in the small card');
   const dragFrom = await panel(0).locator('.panel-header .project-image').boundingBox(), dragTo = await panel(1).locator('.panel-header').boundingBox();
   await page.mouse.move(dragFrom.x + dragFrom.width / 2, dragFrom.y + dragFrom.height / 2);
   await page.mouse.down(); await page.mouse.move(dragFrom.x + 15, dragFrom.y + 12, { steps: 4 });
   await page.mouse.move(dragTo.x + dragTo.width / 2, dragTo.y + dragTo.height / 2, { steps: 20 }); await page.mouse.up();
   await waitFor(async () => (await state()).projects[0].id === projects[1].id, 'dragging an image reorders its project');
-  assert.equal(await page.locator('.focus-mode').count(), 0); await unchanged();
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0); await unchanged();
   report.checks.push('dragging the non-draggable image handle reorders the card without expanding it or recreating its terminal');
   await open(0); await dialog().getByRole('button', { name: '恢复原样', exact: true }).click();
   assert.ok((await projectState(0)).image, 'restoring is staged until Save, just like replacing a picture');

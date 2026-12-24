@@ -43,22 +43,22 @@ function fixture(t, settings, { platform = 'win32', root, open = false, extra = 
 }
 
 test('window construction uses the saved theme and live updates use sanitized settings', t => {
-  for (const [theme, background] of [['mono', '#181818'], ['light', '#f8f9fb']]) {
+  for (const [theme, background] of [['mono', '#101010'], ['light', '#f3f5f7']]) {
     const context = fixture(t, theme);
     assert.equal(context.window.options.backgroundColor, background);
     assert.equal(context.window.options.minWidth, 820);
     assert.equal(context.window.options.minHeight, 560);
     context.updateStoreSettings({ theme: 'light' });
-    assert.deepEqual(context.window.backgrounds, theme === 'light' ? [] : ['#f8f9fb']);
+    assert.deepEqual(context.window.backgrounds, theme === 'light' ? [] : ['#f3f5f7']);
     context.updateStoreSettings({ fontSize: 14 });
     context.updateStoreSettings({ theme: 'mono' });
-    assert.equal(context.window.backgrounds.at(-1), '#181818');
+    assert.equal(context.window.backgrounds.at(-1), '#101010');
     context.updateStoreSettings({ theme: 'retired' });
     assert.equal(context.store.settings.theme, 'mono');
     assert.equal(context.window.backgrounds.length, theme === 'light' ? 1 : 2);
     context.window.destroyed = true;
     context.updateStoreSettings({ theme: 'light' });
-    assert.equal(context.window.backgrounds.at(-1), '#181818');
+    assert.equal(context.window.backgrounds.at(-1), '#101010');
   }
 });
 
@@ -70,7 +70,7 @@ test('saved legacy desktop-glass settings produce the exact same solid window op
       desktopGlassOptions: () => assert.fail('desktop glass options must not be used'),
       applyDesktopGlass: () => assert.fail('desktop glass backdrop must not be applied'),
     };
-    for (const [theme, background, nextTheme, nextBackground] of [['mono', '#181818', 'light', '#f8f9fb'], ['light', '#f8f9fb', 'mono', '#181818']]) {
+    for (const [theme, background, nextTheme, nextBackground] of [['mono', '#101010', 'light', '#f3f5f7'], ['light', '#f3f5f7', 'mono', '#101010']]) {
       const legacy = fixture(t, { theme, surface: 'glass', glassBackground: 'desktop', glassTransparency: 60 }, { platform, root, open: true, extra });
       const plain = fixture(t, { theme }, { platform, root, open: true });
       assert.equal(legacy.openResult, undefined);

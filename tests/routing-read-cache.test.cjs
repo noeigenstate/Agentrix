@@ -88,3 +88,145 @@ test('removing a project drops its frozen sessions and keeps the other projectsâ
   store.syncWatchers();
   assert.deepEqual([store.sessionSnapshot(first.id, 's1'), !!store.sessionSnapshot(second.id, 's2')], [undefined, true]);
 });
+
+test('routing exposes only the synchronous write path and scopes publish without re-reading unrelated projects', async t => {
+  const { registerRoutingIpc } = require('../electron/features/routing/ipc.cjs');
+  const projectRouting = require('../electron/features/routing/project-routing.cjs');
+  const { store, projects: [first, second] } = fixture(t);
+  for (const name of ['setRoutingAsync', 'resolveRoutingAsync', 'publishAsync', 'persistOptionsAsync']) {
+    assert.equal(store[name], undefined, `RoutingStore should not expose ${name}`);
+  }
+  for (const name of ['writeRoutingAsync', 'readRoutingAsync', 'routingWatchAsync']) {
+    assert.equal(projectRouting[name], undefined, `project-routing should not expose ${name}`);
+  }
+  const handlers = new Map(), ipcCalls = [];
+  registerRoutingIpc({
+    handle: (name, fn) => handlers.set(name, fn),
+    routing: {
+      setRouting: (...args) => { ipcCalls.push(['set', args]); return { ok: true }; },
+      resolveRouting: (...args) => { ipcCalls.push(['resolve', args]); return { ok: true }; },
+      setRoutingAsync: () => assert.fail('IPC must not call setRoutingAsync'),
+      resolveRoutingAsync: () => assert.fail('IPC must not call resolveRoutingAsync'),
+    },
+  });
+  await handlers.get('routing:save')('project', first.id, {}, null);
+  await handlers.get('routing:resolve')(first.id, 'apply', 'abc');
+  assert.deepEqual(ipcCalls.map(([kind]) => kind), ['set', 'resolve']);
+
+  const published = [], warmed = [];
+  let usedReads = 0;
+  store.getUsedSeats = () => { usedReads++; return []; };
+  store.getUsedSeatsAsync = async project => { warmed.push(project.id); return []; };
+  store.changed = (_moves, savedId) => published.push(savedId);
+
+  store.syncWatchers();
+  assert.deepEqual(warmed.sort(), [first.id, second.id], 'syncWatchers warms getUsedSeatsAsync in the background');
+
+  const initial = store.seatsInfo(first.id);
+  const cfgA = { conductor: true, roles: { orchestrator: { enabled: true }, backend: { enabled: true } } };
+  const cfgB = { conductor: true, roles: { orchestrator: { enabled: true }, backend: { enabled: true }, qa: { enabled: true } } };
+  assert.deepEqual(store.setRouting('project', first.id, cfgA, 'stale-digest'), { ok: false, code: 'file-changed', message: 'file-changed' });
+
+  usedReads = 0;
+  const saved = store.setRouting('project', first.id, cfgA, initial.routing.digest);
+  assert.equal(saved.ok, true);
+  assert.ok(saved.digest);
+  assert.equal(published.at(-1), first.id, 'a project save names the project it is of');
+  assert.ok(usedReads <= 2, `unrelated project was not re-read on scoped save (usedReads=${usedReads})`);
+
+  assert.equal(store.setRouting('project', first.id, cfgB, saved.digest).ok, true);
+  assert.equal(store.setRouting('project', first.id, cfgA, saved.digest).code, 'file-changed');
+
+  const external = JSON.stringify({ format: 'agentrix-routing', version: 2, conductor: true, roles: { orchestrator: { enabled: true }, designer: { enabled: true } } }, null, 2) + '\n';
+  fs.writeFileSync(path.join(first.path, '.agentrix', 'routing.json'), external);
+  const pending = store.seatsInfo(first.id, null, true);
+  assert.equal(pending.routing.state, 'pending');
+  assert.equal(store.resolveRouting(first.id, 'apply', 'wrong').code, 'file-changed');
+  assert.equal(store.resolveRouting(first.id, 'apply', pending.routing.digest).ok, true);
+  assert.equal(store.seatsInfo(first.id).routing.state, 'trusted');
+  assert.equal(store.seatsInfo(second.id).routing.state, 'absent');
+});
+
+test('routing directory watcher follows .agentrix synchronously without regressing to the parent root', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-watch-sync-'));
+  const projDir = path.join(root, 'proj'), dataDir = path.join(root, 'profile');
+  fs.mkdirSync(projDir, { recursive: true });
+  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+
+  const realAsyncNative = fs.realpath.native;
+  const watched = [], closed = [];
+  let pendingAsync = null;
+  const hitAsync = Promise.withResolvers();
+  t.mock.method(fs.realpath, 'native', (target, cb) => {
+    if (String(target) === projDir && !pendingAsync) {
+      pendingAsync = () => realAsyncNative.call(fs.realpath, target, cb);
+      hitAsync.resolve();
+      return;
+    }
+    return realAsyncNative.call(fs.realpath, target, cb);
+  });
+  t.mock.method(fs, 'watch', target => {
+    watched.push(target);
+    return { on() {}, close() { closed.push(target); } };
+  });
+
+  const storePath = require.resolve('../electron/features/routing/store.cjs');
+  delete require.cache[storePath];
+  const { RoutingStore: FreshStore } = require(storePath);
+  const store = new FreshStore({
+    dataDir, guideFile: path.join(__dirname, '../resources/routing/model-routing.md'),
+    getProjects: () => [{ id: 'p1', kind: 'local', path: projDir }], getAgents: () => ({}), getModels: () => [],
+  });
+  t.after(() => { store.close(); delete require.cache[storePath]; });
+
+  store.syncWatchers();
+  await store.routingWatchers.get(projDir).poll();
+  fs.mkdirSync(path.join(projDir, '.agentrix'), { recursive: true });
+  await store.routingWatchers.get(projDir).poll();
+  if (pendingAsync) {
+    await hitAsync.promise;
+    pendingAsync();
+    await Promise.resolve();
+  }
+  const dotAgentrix = fs.realpathSync.native(path.join(projDir, '.agentrix'));
+  assert.equal(watched.at(-1), dotAgentrix, 'watcher stays on .agentrix and does not regress to project root');
+  assert.equal(closed.includes(dotAgentrix), false, '.agentrix watcher is not closed by a late parent follow');
+});
+
+test('a rendered card changed or removed by another program is whole again the next time it is asked for', t => {
+  const { store } = fixture(t);
+  const file = store.writeRendered('card-test', '# Role Card\n'), { atime, mtime } = fs.statSync(file);
+  fs.chmodSync(file, 0o600); fs.writeFileSync(file, '# Bole Card\n'); fs.utimesSync(file, atime, mtime);
+  assert.equal(store.writeRendered('card-test', '# Role Card\n'), file);
+  assert.equal(fs.readFileSync(file, 'utf8'), '# Role Card\n', 'of the same size and time');
+  fs.chmodSync(file, 0o600); fs.rmSync(file);
+  assert.equal(store.writeRendered('card-test', '# Role Card\n'), file);
+  assert.equal(fs.readFileSync(file, 'utf8'), '# Role Card\n', 'deleted file is rewritten');
+});
+
+test('dashboard routingNote caches across unchanged file stats and invalidates on updates', t => {
+  const { routingNote } = require('../electron/features/dashboard/decisions.cjs');
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-note-cache-'));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const dashDir = path.join(userData, 'dashboard');
+  fs.mkdirSync(dashDir, { recursive: true });
+  const file = path.join(dashDir, 'decisions.jsonl');
+  const row = (id, to) => JSON.stringify({ v: 1, at: 1000, id, state: 'adopted', weight: { model: 'claude-sonnet-4-6', kind: 'core', from: 1, to } }) + '\n';
+  fs.writeFileSync(file, row('d1', 1.2));
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 10_000);
+  const opens = t.mock.method(fs, 'openSync');
+  const first = routingNote(userData), second = routingNote(userData);
+  assert.equal(first, second);
+  assert.match(first, /1\.2/);
+  const countAfterTwo = opens.mock.calls.filter(c => String(c.arguments[0]) === file).length;
+  assert.equal(countAfterTwo, 1, 'second call with identical settled stats hits cache');
+  fs.writeFileSync(file, row('d1', 1.4));
+  const third = routingNote(userData);
+  assert.match(third, /1\.4/, 'updated file invalidates cached routing note');
+  // Same-size rewrite inside the racy window and deletion are both visible immediately.
+  fs.writeFileSync(file, row('d1', 1.5));
+  assert.match(routingNote(userData), /1\.5/);
+  fs.rmSync(file);
+  assert.equal(routingNote(userData), '');
+});

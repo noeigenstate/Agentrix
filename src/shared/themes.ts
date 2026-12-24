@@ -2,8 +2,8 @@
 // overrides them under :root[data-theme="<id>"]. The swatch is the theme's own app, card, border and text colours for its Settings preview,
 // so it stays right whichever theme is active. electron/state.cjs lists the same ids when it sanitizes settings.
 export const THEMES = [
-  { id: 'mono', name: '黑底白字', description: '黑色底，白色文字，灰阶为主，颜色只表示状态', swatch: { page: '#181818', pane: '#262626', line: '#404040', ink: '#f2f2f2' } },
-  { id: 'light', name: '白底黑字', description: '白色底，黑色文字，灰阶为主，颜色只表示状态', swatch: { page: '#f8f9fb', pane: '#f7f7f8', line: '#e4e7eb', ink: '#24272d' } },
+  { id: 'mono', name: '黑底白字', description: '黑色底，白色文字，灰阶为主，颜色只表示状态', swatch: { page: '#101010', pane: '#202020', line: '#3e3e3e', ink: '#f2f2f2' } },
+  { id: 'light', name: '白底黑字', description: '白色底，黑色文字，灰阶为主，颜色只表示状态', swatch: { page: '#f3f5f7', pane: '#fdfdfe', line: '#e4e7eb', ink: '#24272d' } },
 ] as const;
 
 export type ThemeId = typeof THEMES[number]['id'];

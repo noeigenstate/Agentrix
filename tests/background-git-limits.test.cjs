@@ -207,3 +207,53 @@ test('terminal heldPastes clears after pastes end or terminal exits/closes witho
   assert.equal(active.heldPastes.size, 0);
   active.gate.dispose();
 });
+
+test('project-git bounds concurrent git child processes and releases slots after failures', async t => {
+  const repo = makeTempDir(t, 'agx-git-concurrency-');
+  execFileSync('git', ['init', '-b', 'main', '--quiet', '--template='], { cwd: repo, env: gitEnvironment(), windowsHide: true });
+  let inFlight = 0, maxInFlight = 0, notify = null;
+  const queued = [];
+  const { promisify } = require('node:util');
+  const stubExec = (_file, args, _options, callback) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    const fail = args.includes('fail.txt');
+    queued.push(() => {
+      inFlight--;
+      if (fail) callback(Object.assign(new Error('synthetic git error'), { stderr: 'synthetic git error' }), '', 'synthetic git error');
+      else callback(null, '', '');
+    });
+    if (notify) { const fn = notify; notify = null; fn(); }
+    return { stdin: { on() {}, end() {} } };
+  };
+  stubExec[promisify.custom] = (file, args, options) => {
+    let child;
+    const promise = new Promise((resolve, reject) => {
+      child = stubExec(file, args, options, (error, stdout, stderr) => {
+        if (error) { error.stdout = stdout; error.stderr = stderr; reject(error); }
+        else resolve({ stdout, stderr });
+      });
+    });
+    promise.child = child;
+    return promise;
+  };
+  const stubbed = loadWithStubs(require.resolve('../electron/project-git.cjs'), (name, load) => (
+    name === 'node:child_process' ? { ...load(name), execFile: stubExec } : load(name)
+  ));
+
+  const tasks = Array.from({ length: 10 }, (_, i) => stubbed.readGitRaw(repo, 'diff', { path: i === 0 ? 'fail.txt' : `file-${i}.txt` }));
+  const done = Promise.allSettled(tasks);
+  let settled = false;
+  void done.then(() => { settled = true; if (notify) { const fn = notify; notify = null; fn(); } });
+  const wait = () => new Promise(resolve => { notify = resolve; });
+  while (!settled && queued.length < 4) await wait();
+  assert.equal(inFlight, 4, 'first wave fills all 4 git slots while remaining calls wait');
+  while (!settled) {
+    if (queued.length) queued.shift()();
+    else await wait();
+  }
+  const results = await done;
+  assert.equal(maxInFlight, 4, `expected bounded concurrency of 4, got ${maxInFlight}`);
+  assert.equal(results[0].status, 'rejected');
+  assert.ok(results.slice(1).every(item => item.status === 'fulfilled'));
+});

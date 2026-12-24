@@ -9,7 +9,7 @@ button { color: inherit; cursor: pointer; -webkit-app-region: no-drag; }
 button:disabled { opacity: .45; cursor: default; }
 /* A disabled .button shows muted text on the control fill instead of fading: opacity pulled its text under 4.5:1. A primary one gives up its fill.
    Written as button.button so it outranks the variants that set their own colour (.button.primary, .dash .button). */
-button.button:disabled { opacity: 1; border-color: var(--border); color: var(--text-3); background: var(--bg-control); }
+button.button:disabled { opacity: 1; border-color: var(--hairline); color: var(--text-3); background: var(--bg-control); }
 /* A disabled text button or menu item takes the same muted text, still readable; its icon fades and nothing answers the pointer. */
 :is(.text-button, .dropdown button):disabled { opacity: 1; color: var(--text-3); }
 :is(.text-button, .dropdown button):disabled > svg { opacity: .45; }
@@ -18,8 +18,12 @@ button, input, select { -webkit-tap-highlight-color: transparent; }
 input { color: var(--text-1); }
 ::selection { background: var(--bg-selected); }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
+/* A scrollbar is barely there at rest, clear while the pointer or the keyboard is in what it scrolls (so also while it scrolls), and clearest under the pointer itself.
+   Chromium repaints a scrollbar only when its scroller's own style changes, so the scroller carries the state in a registered property (not inherited: nothing inside is restyled). */
+@property --scroll-use { syntax: '<number>'; inherits: false; initial-value: 0; }
+:is(:hover, :focus-visible) { --scroll-use: 1; }
+::-webkit-scrollbar-thumb { --scroll-use: inherit; background: color-mix(in srgb, var(--text-3) calc(18% + 37% * var(--scroll-use)), transparent); border-radius: 99px; }
+::-webkit-scrollbar-thumb:is(:hover, :active) { background: var(--text-3); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .app-shell { display: flex; flex-direction: column; height: 100%; background: var(--bg-app); }
@@ -28,17 +32,20 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .main-workspace[inert] { visibility: hidden; }
 
 /* The title bar (40px) is one full-width bar on the canvas itself (--bg-titlebar is the canvas), the same in the decision page and the workbench, with no line under it:
-   the panels below are what stand out. Only the current tab is a raised white chip (the panel's lift); the group has no fill. */
+   the panels below are what stand out. The current tab is a flat fill, without a shadow; the group has none. */
 .titlebar { height: 40px; flex: 0 0 40px; display: flex; align-items: center; justify-content: space-between; overflow: hidden; background: var(--bg-titlebar); user-select: none; -webkit-app-region: drag; }
 /* The logo and title are the app menu's button, filled on hover and while the menu is open. Its 8px margin and padding keep the logo where the bar's
    16px padding put it (86px beside macOS's window buttons), and the nav's margin is 8px less, so neither moves. */
-.titlebar-brand { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); height: 28px; margin-left: 8px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
+.titlebar-brand { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); height: var(--h-control); margin-left: 8px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
   font-size: var(--fs-ui); font-weight: var(--fw-strong); color: var(--text-1); background: none; }
 .titlebar-brand:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); }
 .brand-mark { display: grid; grid-template-columns: repeat(2, 6px); gap: 2px; }
 /* The app icon's four squares: three in the nav's grey, the fourth its coral (deepened in light to 4.45:1 on the title bar). */
 .brand-mark i { width: 6px; height: 6px; border-radius: 1px; background: var(--text-2); }
 .brand-mark i:last-child { background: var(--brand-coral); }
+/* One of the app's other windows is on its way (AppMenu.tsx): the mark dims at once and breathes until the window shows. */
+.titlebar-brand[aria-busy="true"] .brand-mark { opacity: .45; animation: brand-waits .9s ease-in-out infinite alternate; }
+@keyframes brand-waits { to { opacity: 1; } }
 .titlebar-space { flex: 1; min-width: 24px; }
 .titlebar-tools { display: flex; align-items: center; gap: 6px; margin-right: 8px; -webkit-app-region: no-drag; }
 .titlebar-tools input { -webkit-app-region: no-drag; }
@@ -47,11 +54,12 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .window-actions .icon-button { width: 42px; height: 100%; border-radius: 0; color: var(--text-1); }
 .window-actions .icon-button:hover { background: var(--bg-hover); }
 .window-actions .window-close:hover { background: #bd3d49; color: var(--text-1); }
+.window-actions .window-close:active { background: #a2323d; }
 .home-nav { display: flex; align-items: center; gap: var(--space-1); margin-left: 8px; padding: 0; -webkit-app-region: no-drag; }
 .home-nav button { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
   font: var(--fw-regular) var(--fs-ui) var(--font-ui); color: var(--text-2); background: none; }
 .home-nav button:hover { color: var(--text-1); background: var(--bg-hover); }
-.home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-card); box-shadow: var(--lift); }
+.home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
 .home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: 11px; font-weight: var(--fw-strong); line-height: 17px; text-align: center;
   color: var(--button-primary-text); background: var(--button-primary); }
 .home-nav :is(button):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -72,7 +80,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); }
 .icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .icon-button.is-active { color: var(--text-1); background: var(--bg-selected); }
-.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--h-control); padding: 0 16px; border: 1px solid var(--border);
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--h-control); padding: 0 16px; border: 1px solid var(--hairline);
   border-radius: var(--radius-control); font-size: var(--fs-ui); line-height: 20px; font-weight: var(--fw-regular); white-space: nowrap; color: var(--text-1); background: var(--bg-control); }
 .button:hover:not(:disabled) { background: var(--bg-hover); }
 .button.primary { border-color: var(--button-primary); font-weight: var(--fw-strong); color: var(--button-primary-text); background: var(--button-primary); }
@@ -81,20 +89,25 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* One button font size (13) and two heights: 32 standard, 28 inline (a small button, the titlebar's tools). */
 .button.small { height: 28px; padding: 0 12px; }
 .titlebar-tools .button { height: 28px; padding: 0 12px; gap: 6px; }
-/* A press sinks the button a little (transform only, so nothing moves around it), and a hover's fill and ink come and go softly on every button. Neither
-   has weight, so a view's own transition wins; the window's buttons fill the bar's edge and stay still. */
+/* The pointer's fill and ink come at once and fade out softly when it leaves; a press shows whole in the next frame and only its release eases. None of this has weight,
+   so a view's own transition wins. */
 :where(button) { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease, color var(--hover-ms) ease; }
 :where(.button, .icon-button, .seats-btn) { transition-property: background-color, border-color, color, transform;
   transition-duration: var(--hover-ms), var(--hover-ms), var(--hover-ms), var(--press-ms); transition-timing-function: ease, ease, ease, var(--ease-out); }
-:is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); }
+:where(button:hover) { transition-duration: 0s, 0s, 0s, var(--press-ms); }
+/* Whatever answers a click dims while pressed, unless its own rules below or in its view say more. A press inside an open menu's or a row's button is that button's alone. */
+:where(button, summary, [role="tab"], [role="menuitem"], [role="option"]):where(:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)) { opacity: .72; }
+/* A button sinks a little (transform only, so nothing moves around it); the window's buttons fill the bar's edge and stay still. */
+:is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); transition-duration: 0s; }
+.window-actions .icon-button:active { background: var(--bg-selected); }
 /* A whole row (a menu's item, a category, a tab) only fills when pressed, and the chosen one stays as it is. :root lifts it over each row's own hover. */
-:root :is(.dropdown button, .select-menu li, .settings-nav button, .home-nav button, .seats-menu-item, .seats-gem, .seats-btn[role="tab"], .file-popup-folder button,
+:root :is(.dropdown button, .select-menu li, .settings-nav button, .home-nav button, .titlebar-brand, .seats-menu-item, .seats-gem, .seats-btn[role="tab"], .file-popup-folder button,
   .about-row, .about-link):active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]) {
-  background: var(--bg-selected); transition-duration: var(--press-ms); }
+  background: var(--bg-selected); transition-duration: 0s; }
 .text-button { display: inline-flex; gap: 5px; align-items: center; padding: 4px 0; border: 0; background: transparent; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .text-button:hover:not(:disabled) { color: var(--text-1); }
 .danger-text:not(:disabled) { color: var(--danger-text) !important; }
-.search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--border);
+.search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--hairline);
   border-radius: var(--radius-control); color: var(--text-2); background: var(--bg-input); }
 .search-input:focus-within { border-color: var(--focus-ring); }
 /* The field's focus is one 2px ring on the rounded box: its border and this outline. The shared :focus-visible ring would draw a square one inside. */
@@ -110,7 +123,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
   font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); white-space: nowrap; color: var(--tone-text, var(--tone));
   background: color-mix(in srgb, var(--tone) var(--tag-mix), transparent); }
-kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; font: 600 11px var(--font-ui); color: var(--text-3); white-space: nowrap; }
+kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; font: var(--fw-regular) 11px var(--font-ui); color: var(--text-3); white-space: nowrap; }
 .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
 
 /* What floats draws its shadow as a ring of its own over its edge. Drawn by the box it is one picture with the colour, which Chromium then does not take for a
@@ -124,8 +137,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 :is(.settings-dialog, .file-popup, .seats-dialog, .member-window)::after { box-shadow: var(--shadow-dialog); animation-delay: var(--motion-dialog); }
 @keyframes raised-shadow-in { from { opacity: 0; } }
 
-/* Menus and pop-ups: the popup colour with a border, radius 16; hover is a fill. */
-.dropdown { position: absolute; top: 36px; right: 0; z-index: 50; width: 182px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-panel);
+/* Menus and pop-ups: the popup colour with a hairline, radius 16; hover is a fill. */
+.dropdown { position: absolute; top: 36px; right: 0; z-index: 50; width: 182px; padding: var(--space-2); border: 1px solid var(--hairline); border-radius: var(--radius-panel);
   background: var(--bg-menu); }
 .dropdown { transform-origin: top right; animation: dropdown-in var(--motion-fast) var(--ease-out); }
 @keyframes dropdown-in { from { opacity: 0; transform: translate3d(0, -4px, 0) scale(.97); } }
@@ -159,7 +172,7 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 .notice-toast {
   position: fixed; z-index: 100; display: flex; align-items: center; gap: 12px;
   right: max(12px, anchor(--chat-input right, 22px)); bottom: clamp(16px, calc(anchor(--conversation-end bottom, 0px) + 56px), calc(100vh - 120px));
-  max-width: min(520px, anchor-size(--chat-input width, 520px), calc(100vw - 24px)); padding: 12px 12px 12px 16px; border: 1px solid var(--border); border-radius: 16px;
+  max-width: min(520px, anchor-size(--chat-input width, 520px), calc(100vw - 24px)); padding: 12px 12px 12px 16px; border: 1px solid var(--hairline); border-radius: 16px;
   font-size: 12px; color: var(--text-1); background: var(--bg-menu); animation: notice-toast-in var(--motion-enter) var(--ease-out);
 }
 @keyframes notice-toast-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } }

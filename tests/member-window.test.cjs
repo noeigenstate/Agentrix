@@ -875,3 +875,21 @@ test('drawn: at any width 经过 stays one line with the step in progress whole,
   }
   assert.ok(cutOf(drawn.out[0].widths).every(value => !value) && cutOf(drawn.out.at(-1).widths)[3], 'the widths cover everything shown and most steps left out');
 });
+
+test('the member window whose code came in while idle is mounted itself, not through the lazy stand-in React holds back', async t => {
+  const ui = renderer(), env = environment(t), idle = Object.getOwnPropertyDescriptor(globalThis, 'requestIdleCallback'), stop = globalThis.cancelIdleCallback;
+  globalThis.requestIdleCallback = run => { run(); return 1; }; globalThis.cancelIdleCallback = () => {};
+  env.disposers.push(() => { ui.dispose(); globalThis.cancelIdleCallback = stop;
+    if (idle) Object.defineProperty(globalThis, 'requestIdleCallback', idle); else delete globalThis.requestIdleCallback; });
+  ui.hooks.lazy = () => () => { throw new Error('the lazy stand-in was mounted'); };
+  env.window.agentrix = { routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {}, onRunSteps: () => () => {},
+    runView: (_projectId, id) => Promise.resolve(view(id, [step('read', 'learn')])), room: { onEntries: () => () => {}, entries: () => Promise.resolve({ ok: true, value: [] }) } };
+  const source = memberSource(ui.hooks);
+  source('shared/i18n.ts').applyLanguage('zh');
+  const { OverviewMemberWindow } = source('features/agents/AgentSidebar.tsx'), { openMemberWindow } = source('features/agents/member-window.ts');
+  ui.mount(() => React.createElement(OverviewMemberWindow, { projects: [project([task('a', 'frontend')])] }));
+  await ui.settle();
+  openMemberWindow({ projectId: 'p', seat: 'frontend', trigger: { focus() {}, isConnected: true } });
+  ui.draw();
+  assert.ok(ui.find(node => node.props.role === 'dialog'), 'open in the same draw');
+});

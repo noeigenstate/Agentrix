@@ -32,7 +32,7 @@ const actualExecutable = executableIndex >= 0 ? path.resolve(process.argv[execut
 let application, page;
 const errors = [];
 async function settled(focused) {
-  await page.waitForFunction(expected => !document.querySelector('[data-focus-flight]') && !!document.querySelector('.focus-mode') === expected, focused);
+  await page.waitForFunction(expected => !document.querySelector('[data-focus-flight]') && !!document.querySelector('.app-shell.focus-mode') === expected, focused);
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
   await terminalsSettled(page);
 }
@@ -87,7 +87,7 @@ try {
   await page.keyboard.press('Shift+Enter');
   await page.keyboard.type('Second line');
   assert.equal(await composer.inputValue(), 'First line\nSecond line', 'Shift+Enter inserts a line without sending');
-  assert.equal(await page.locator('.focus-mode').count(), 0);
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0);
   await page.keyboard.press('Enter');
   await split.locator('.reading-assistant').getByText('PACKAGED_CLAUDE_OK', { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), '', 'Enter sends both lines');
@@ -95,11 +95,11 @@ try {
   const sessionId = (await terminalState()).nativeRuntimeSessionId;
   await composer.click();
   await page.keyboard.type('PENDING_INPUT');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the message box and typing stays in the small card');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'clicking the message box and typing stays in the small card');
   assert.equal(await composer.evaluate(element => element === document.activeElement), true);
   const area = panel.locator('.panel-terminal-area'), areaBox = await area.boundingBox();
   await area.click({ position: { x: areaBox.width - 20, y: areaBox.height - 12 } });
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the bottom of the card body does not expand it');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'clicking the bottom of the card body does not expand it');
   await host.evaluate(node => { globalThis.motionTerminal = node; });
   // Select text by dragging across the reply. Run from source, Agentrix refuses this project's record (it lies inside the
   // repository) and says so in a notice that can cover the card; the notice is closed first.
@@ -109,7 +109,7 @@ try {
   const rowBox = await reply.boundingBox();
   await page.mouse.move(rowBox.x + 2, rowBox.y + rowBox.height / 2); await page.mouse.down();
   await page.mouse.move(rowBox.x + rowBox.width - 2, rowBox.y + rowBox.height / 2, { steps: 6 }); await page.mouse.up();
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'dragging text in an ordinary card keeps it in the overview');
+  assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'dragging text in an ordinary card keeps it in the overview');
   assert.equal(await host.evaluate(node => { const selected = getSelection(); return !!selected.toString() && node.contains(selected.anchorNode); }), true, 'the dragged text is selected');
   const original = await panel.boundingBox();
   const overviewViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));

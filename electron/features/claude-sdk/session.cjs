@@ -537,18 +537,60 @@ function createClaudeSession(spec, emit, dependencies) {
   // until it begins, so each input is told as taken inside the turn that took it, never the one before.
   const untold = [];
   const pendingInput = id => ['queued', 'delivered'].includes(sent.get(id));
+  const messageInputIds = message => [...message.user_message_uuids || [], ...message.user_message_uuid ? [message.user_message_uuid] : []];
   function consumed(run, message) {
     if (message.parent_tool_use_id || message.isSidechain) return;
-    const ids = [...message.user_message_uuids || [], ...message.user_message_uuid ? [message.user_message_uuid] : []];
-    for (const id of ids) {
+    for (const id of messageInputIds(message)) {
       if (run.interruptedInputs && !run.interruptedInputs.has(id)) continue;
       if (turnId) receipt(id, 'consumed');
       else untold.push(id);
     }
   }
   function tellConsumed() { for (const id of untold.splice(0)) receipt(id, 'consumed'); }
+  function hasStreamStartOutput(message) {
+    if (message.type !== 'stream_event' || message.event?.type !== 'content_block_start') return false;
+    const text = message.event.content_block?.text ?? message.event.content_block?.thinking;
+    return typeof text === 'string' && text.trim().length > 0;
+  }
+  function replyOwner(run, keys, foreign, currentOwner) {
+    const prior = keys.find(key => run.replyOwners.has(key) && run.replyOwners.get(key) !== turnId);
+    const owner = foreign ? null : prior !== undefined ? run.replyOwners.get(prior) : currentOwner;
+    for (const key of keys) {
+      if (!key || run.replyOwners.has(key)) continue;
+      run.replyOwners.set(key, owner);
+      if (run.replyOwners.size > 2000) run.replyOwners.delete(run.replyOwners.keys().next().value);
+    }
+    return owner;
+  }
+  const besidesReply = message => message.error || message.isMeta || message.is_meta || message.isCompactSummary || message.local_command_run;
+  // An internal notice that started this turn is read once this turn emits model output or a tool call,
+  // even without user_message_uuid; late output from earlier turns, other inputs, or pre-delivery never counts.
+  function observeTurnReply(run, message) {
+    if (message.parent_tool_use_id || message.isSidechain) return;
+    if (message.type !== 'assistant' && message.type !== 'stream_event') return;
+    const ids = messageInputIds(message);
+    const foreign = ids.length > 0 && (!turnInputId || !ids.includes(turnInputId));
+    const currentOwner = !foreign && turnId && (!turnInputId || !internalIds.has(turnInputId) || sent.get(turnInputId) === 'delivered') ? turnId : null;
+    const canConsume = () => !!turnId && !!turnInputId && internalIds.has(turnInputId)
+      && sent.get(turnInputId) === 'delivered' && (!run.interruptedInputs || run.interruptedInputs.has(turnInputId));
+    if (message.type === 'stream_event') {
+      const event = message.event;
+      if (event?.type === 'message_start') {
+        const owner = replyOwner(run, [event.message?.id, message.uuid].filter(Boolean), foreign, currentOwner);
+        run.stream = { owner, synthetic: event.message?.model === '<synthetic>' || !!message.error };
+        return;
+      }
+      if (event?.type === 'message_stop') { run.stream = null; return; }
+      if (!run.stream || run.stream.synthetic || foreign || besidesReply(message) || run.stream.owner !== turnId || !canConsume()) return;
+      if (hasModelReply(message) || hasStreamStartOutput(message)) receipt(turnInputId, 'consumed');
+      return;
+    }
+    const owner = replyOwner(run, [message.message?.id, message.uuid].filter(Boolean), foreign, currentOwner);
+    if (owner !== turnId || !canConsume()) return;
+    if (!besidesReply(message) && hasModelReply(message)) receipt(turnInputId, 'consumed');
+  }
   function unreadAfter(message, scope = null) {
-    const ids = [...message.user_message_uuids || [], ...message.user_message_uuid ? [message.user_message_uuid] : []];
+    const ids = messageInputIds(message);
     if (!ids.length) return [];
     const ack = new Set(ids), keys = [...sent.keys()];
     let last = -1;
@@ -628,12 +670,14 @@ function createClaudeSession(spec, emit, dependencies) {
       run.stopResultTimedOut = null;
     } else if (expand) for (const id of sent.keys()) run.interruptedInputs.add(id);
   }
-  const hasPendingOtherInput = run => !!run.interruptedInputs && [...run.interruptedInputs].some(id => id !== turnInputId && pendingInput(id));
+  // Wait for the stopped turn's result while another input, or an unread internal notice that started this turn, is still pending.
+  const hasPendingStopInput = run => !!run.interruptedInputs
+    && [...run.interruptedInputs].some(id => pendingInput(id) && (id !== turnInputId || internalIds.has(id)));
   // Bound waiting for an interrupted turn's result so unresponsive turns fall through to shutdown once,
-  // without stalling for a full route timeout or repeating the same grace inside close().
-  async function waitStopResult(run, result) {
+  // without hanging forever or repeating the same grace inside close().
+  async function waitStopResult(run, result, timeoutMs = STOP_RESULT_TIMEOUT_MS) {
     if (run.stoppedResult !== result || run.stopResultTimedOut === result) return;
-    const remaining = run.interruptedAt == null ? STOP_RESULT_TIMEOUT_MS : STOP_RESULT_TIMEOUT_MS - (now() - run.interruptedAt);
+    const remaining = run.interruptedAt == null ? timeoutMs : timeoutMs - (now() - run.interruptedAt);
     if (remaining <= 0) {
       if (run.stoppedResult === result) run.stopResultTimedOut = result;
       return;
@@ -663,10 +707,7 @@ function createClaudeSession(spec, emit, dependencies) {
       catch (error) { if (end && run.stoppedResult === end) run.stopResultTimedOut = end; throw error; }
     }
     await shellsStopped;
-    if (end) {
-      if (hasPendingOtherInput(run)) await end.promise;
-      else await waitStopResult(run, end);
-    }
+    if (end) await waitStopResult(run, end, hasPendingStopInput(run) ? (spec.rpcTimeoutMs > 0 ? spec.rpcTimeoutMs : 8000) : STOP_RESULT_TIMEOUT_MS);
   }
   // The SDK acknowledges interrupt before it emits the final result. Keep the accounting reader alive until then.
   async function stopForRouting(run) {
@@ -871,6 +912,7 @@ function createClaudeSession(spec, emit, dependencies) {
           }
           beginReply(run, message);
         }
+        observeTurnReply(run, message);
         const rateAt = now();
         if (rates.nativeClaude(message, rateAt)) scheduleRateUsage(message, rateAt);
         const context = normalize(message, { live: true });
@@ -919,7 +961,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         endTurn(outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
-        run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = null;
+        run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = null; run.stream = null;
         run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         if (run.rerouted) run.routingGeneration = null;
@@ -1072,7 +1114,8 @@ function createClaudeSession(spec, emit, dependencies) {
     const key = dependencies.takesKey?.() === false ? null : credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(), routingGeneration,
-      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector(), turn: turnState() };
+      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector(), turn: turnState(),
+      replyOwners: new Map(), stream: null };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {

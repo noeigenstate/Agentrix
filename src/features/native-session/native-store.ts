@@ -70,12 +70,20 @@ function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
 const put = (terminalId: string, entry: NativeEntry) => { entries = new Map(entries).set(terminalId, followMain(terminalId, entry)); };
 // Terminals whose entry changed and whose views are told with the next frame.
 const untold = new Set<string>();
+// Who asked for a refresh and waits to hear whether the terminal's session shows: told after its views, or once no read is left that could bring it.
+const showingWaits = new Map<string, ((shown: boolean) => void)[]>();
+function answerWaits(terminalId: string, shown: boolean) {
+  const waits = showingWaits.get(terminalId);
+  showingWaits.delete(terminalId);
+  waits?.forEach(answer => answer(shown));
+}
 // Each terminal's own readers, and the readers of every entry once however many terminals changed.
 function announce(terminalIds: readonly string[]) {
   if (!terminalIds.length) return;
   for (const id of terminalIds) untold.delete(id);
   for (const id of terminalIds) tell(terminalReaders.get(id));
   tell(readers);
+  for (const id of terminalIds) if (nativeShown(entries.get(id))) answerWaits(id, true);
 }
 function publish(terminalId: string, entry: NativeEntry) { put(terminalId, entry); announce([terminalId]); }
 
@@ -127,7 +135,8 @@ function takeBatch(terminalId: string) {
 
 async function load(terminalId: string) {
   const bridge = nativeBridge();
-  if (!bridge || loading.has(terminalId)) return;
+  if (!bridge) { answerWaits(terminalId, false); return; }
+  if (loading.has(terminalId)) return;
   loading.add(terminalId);
   // What waited for the frame is newer than the model: it folds on top of the snapshot with what arrives meanwhile.
   const early = takeBatch(terminalId);
@@ -148,7 +157,7 @@ async function load(terminalId: string) {
   else if (again) {
     if (asked.some(leadBindingChanged)) void load(terminalId);
     else resync(terminalId);
-  }
+  } else answerWaits(terminalId, false);
 }
 
 function onEvent(event: AgentEvent) {
@@ -257,12 +266,15 @@ export function ensureNativeSession(terminalId: string, held?: string | null) {
 }
 
 // Asks again, for a session just started (its first events may have come before anyone listened). A snapshot already on its way may have been taken
-// before that start, so another is asked for once it is in.
-export function refreshNativeSession(terminalId: string) {
+// before that start, so another is asked for once it is in. Answers whether the session shows, once it does or no read is left that could bring it
+// (main has none, it is over already, every retry failed, the terminal closed).
+export function refreshNativeSession(terminalId: string): Promise<boolean> {
   listen();
   snapshotFailures.delete(terminalId);
+  const shown = new Promise<boolean>(answer => { showingWaits.set(terminalId, [...showingWaits.get(terminalId) ?? [], answer]); });
   if (loading.has(terminalId)) pendingRefresh.add(terminalId);
   else void load(terminalId);
+  return shown;
 }
 
 const keep = (terminalId: string, change: (entry: NativeEntry) => NativeEntry) => {
@@ -345,7 +357,7 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
 function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
-    takeBatch(id); stopResync(id);
+    takeBatch(id); stopResync(id); answerWaits(id, false);
     for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold]) held.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
@@ -362,6 +374,7 @@ export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null; stopForgetting?.(); stopForgetting = null;
   for (const timer of resyncing.values()) clearTimeout(timer);
   stopFrame();
+  for (const id of [...showingWaits.keys()]) answerWaits(id, false);
   batches.clear(); untold.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
   pendingRefresh.clear(); snapshotFailures.clear();

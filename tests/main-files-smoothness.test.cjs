@@ -14,6 +14,10 @@ const { PreviewResources } = require('../electron/preview-resources.cjs');
 const { endProcesses } = require('../electron/features/updates/program-holders.cjs');
 const { createCliUpdates } = require('../electron/features/updates/cli-updates.cjs');
 const { listProjectImageCandidates } = require('../electron/features/workspace/project-images.cjs');
+const { createStateBroadcaster, themedProjectImage } = require('../electron/app/public-state.cjs');
+const { registerImageIpc } = require('../electron/app/images.cjs');
+const { sanitizeProjectSvg } = require('../electron/project-svg.cjs');
+const { summarize } = require('../electron/features/dashboard/summary.cjs');
 
 test('enrichRemoteDirectory bounds stalled 200-entry SSH listings to one wave and skips closed links', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -354,6 +358,7 @@ test('listProjectImageCandidates deduplicates mixed-case Windows directories and
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-proj-img-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'Public'));
+  if (!fs.existsSync(path.join(root, 'PUBLIC'))) return t.skip('names on this disk differ by case, as they never do on Windows');
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>';
   fs.writeFileSync(path.join(root, 'Public', 'logo.svg'), svg);
   // Reference both Public/logo.svg and public/logo.svg from package.json, manifest, and README.
@@ -375,4 +380,101 @@ test('listProjectImageCandidates deduplicates mixed-case Windows directories and
   const { candidates } = await listProjectImageCandidates(root, async () => null, undefined, { platform: 'win32' });
   assert.equal(candidates.length, 1);
   assert.equal(opendirCount, 1, 'mixed-case directory is walked only once on win32');
+});
+
+test('createStateBroadcaster coalesces bursts, deduplicates unchanged state and gates syncWatchers on project changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const sent = [];
+  let watcherSyncs = 0, version = 1, projectIds = 'p1';
+  const broadcaster = createStateBroadcaster({
+    send: (_ch, payload) => sent.push(payload.version),
+    publicState: () => ({ version, projects: [projectIds] }),
+    syncWatchers: () => watcherSyncs++,
+    projectKey: () => projectIds,
+    now: Date.now,
+    coalesceMs: 16,
+  });
+  for (let i = 0; i < 10; i++) broadcaster.broadcast();
+  await Promise.resolve();
+  assert.deepEqual([sent, watcherSyncs], [[1], 1], '10 sync broadcasts collapse into 1 send and 1 watcher sync');
+
+  // Identical state after coalesce window suppresses duplicate workspace:changed emission and syncWatchers.
+  t.mock.timers.tick(20);
+  broadcaster.broadcast();
+  await Promise.resolve();
+  assert.deepEqual([sent, watcherSyncs], [[1], 1]);
+
+  // Changing state inside coalesceMs collapses rapid updates into one trailing frame flush.
+  version = 2; broadcaster.broadcast();
+  await Promise.resolve();
+  assert.deepEqual(sent, [1, 2]);
+  version = 3; broadcaster.broadcast();
+  version = 4; projectIds = 'p1,p2'; broadcaster.broadcast();
+  assert.deepEqual(sent, [1, 2]);
+  t.mock.timers.tick(16);
+  assert.deepEqual([sent, watcherSyncs], [[1, 2, 4], 2]);
+  broadcaster.dispose();
+});
+
+test('themedProjectImage caches themed SVG output per theme without mixing dark and light inks', () => {
+  const svg = sanitizeProjectSvg(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16" stroke="currentColor"/></svg>'));
+  const dark1 = themedProjectImage(svg, 'mono'), dark2 = themedProjectImage(svg, 'mono');
+  const light1 = themedProjectImage(svg, 'light'), light2 = themedProjectImage(svg, 'light');
+  assert.equal(dark1, dark2);
+  assert.equal(light1, light2);
+  assert.notEqual(dark1, light1);
+});
+
+test('agent:saveImage returns newly written file immediately and prunes expired attachments in background', async t => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-img-prune-'));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const folder = path.join(userData, 'attachments');
+  fs.mkdirSync(folder, { recursive: true });
+  const expired = path.join(folder, 'expired.png'), fresh = path.join(folder, 'fresh.png');
+  fs.writeFileSync(expired, 'old');
+  fs.writeFileSync(fresh, 'new');
+  const oldTime = new Date(Date.now() - 10 * 24 * 3600 * 1000);
+  fs.utimesSync(expired, oldTime, oldTime);
+
+  const handlers = new Map();
+  registerImageIpc({
+    handle: (ch, fn) => handlers.set(ch, fn),
+    app: { getPath: () => userData },
+    findProject: () => ({ id: 'p1', kind: 'local', path: userData }),
+    getSession: () => null,
+    clipboard: {},
+    nativeImage: {},
+    isGeneratedImage: () => false,
+    remoteImage: async () => Buffer.alloc(0),
+  });
+  const saved = await handlers.get('agent:saveImage')('p1', Uint8Array.from([137, 80, 78, 71]), 'image/png');
+  assert.ok(fs.existsSync(saved), 'saved file exists immediately on return');
+  assert.ok(fs.existsSync(fresh), 'fresh attachment is preserved');
+  // Wait for background prune micro-tasks/I/O to settle.
+  for (let i = 0; i < 40 && fs.existsSync(expired); i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(fs.existsSync(expired), false, 'expired attachment is pruned asynchronously');
+  assert.ok(fs.existsSync(saved), 'newly saved file is not deleted by cleanup');
+});
+
+test('dashboard summarize sliding-window trendOf matches 7-day rolling daily and weekly pass rates', () => {
+  const DAY = 86_400_000;
+  const now = new Date('2026-04-15T12:00:00').getTime();
+  const runs = [
+    { id: '1', projectId: 'p1', project: 'P1', agent: 'claude', model: 'claude-sonnet-4-6', kind: 'backend', at: now - 8 * DAY, exitCode: 0, reason: 'exit', checks: { passed: 1, failed: 0 } },
+    { id: '2', projectId: 'p1', project: 'P1', agent: 'claude', model: 'claude-sonnet-4-6', kind: 'backend', at: now - 3 * DAY, exitCode: 0, reason: 'exit', checks: { passed: 0, failed: 1 } },
+    { id: '3', projectId: 'p1', project: 'P1', agent: 'claude', model: 'claude-sonnet-4-6', kind: 'backend', at: now - 1 * DAY, exitCode: 0, reason: 'exit', checks: { passed: 1, failed: 0 } },
+  ];
+  const daily = summarize({ runs, projects: [{ id: 'p1', name: 'P1' }], query: { projectId: null, range: '30d' }, now });
+  const lastDay = daily.trend.points.at(-1);
+  assert.equal(daily.trend.unit, 'day');
+  assert.deepEqual({ tasks: lastDay.tasks, passed: lastDay.passed, passRate: lastDay.passRate }, { tasks: 2, passed: 1, passRate: 0.5 });
+
+  const longRuns = [
+    { id: 'a', projectId: 'p1', project: 'P1', agent: 'claude', model: 'claude-sonnet-4-6', kind: 'backend', at: now - 90 * DAY, exitCode: 0, reason: 'exit', checks: { passed: 1, failed: 0 } },
+    { id: 'b', projectId: 'p1', project: 'P1', agent: 'claude', model: 'claude-sonnet-4-6', kind: 'backend', at: now - 1 * DAY, exitCode: 0, reason: 'exit', checks: { passed: 0, failed: 1 } },
+  ];
+  const weekly = summarize({ runs: longRuns, projects: [{ id: 'p1', name: 'P1' }], query: { projectId: null, range: 'all' }, now });
+  assert.equal(weekly.trend.unit, 'week');
+  assert.equal(weekly.trend.points.length, 2);
+  assert.deepEqual(weekly.trend.points.map(p => p.passRate), [1, 0]);
 });

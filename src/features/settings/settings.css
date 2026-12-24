@@ -3,7 +3,7 @@
 dialog { color: var(--text-1); }
 /* A dialog, the settings pane and the agreement's text scroll: each paints its colour, plain (files.css's tree says why), so their words keep sub-pixel edges
    from 150% scale, where Chromium composites every scroller. */
-.settings-dialog { width: 510px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); padding: 0; overflow: auto; border: 1px solid var(--border); border-radius: 16px;
+.settings-dialog { width: 510px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); padding: 0; overflow: auto; border: 1px solid var(--hairline); border-radius: 16px;
   color: var(--text-1); background: var(--bg-card); }
 /* The corner a box of text is resized by. Chromium's own grip is drawn by a shader nothing else uses: compiled with the first one shown, it held the frame
    that opened 终端与编辑 for some 90 ms after each start. */
@@ -22,21 +22,22 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
 .dialog-heading h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
-.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--divider); }
+/* Rows stand apart by space alone; a hairline starts a new group of them. Their names are regular: the page's title is the one strong line. */
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
+.setting-row.starts-group { position: relative; margin-top: 32px; }
+.setting-row.starts-group::before { content: ''; position: absolute; inset: -16px 0 auto; height: 1px; background: var(--hairline); }
 .setting-row > span { display: flex; align-items: center; gap: 12px; }
 .setting-row svg { flex: none; color: var(--text-2); }
-.setting-row b { display: block; font-size: 14px; font-weight: 600; }
+.setting-row b { display: block; font-size: 14px; font-weight: var(--fw-regular); }
 /* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters, and only after punctuation or a space (keep-all): Chinese may otherwise
    break between any two characters, in the middle of 项目 or 运行. A stretch longer than the line still breaks. */
 .setting-row small, .theme-option-text small, .settings-note, .settings-section .agents-intro, .about-channel-note { word-break: keep-all; overflow-wrap: anywhere; }
 .setting-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
-.setting-group { border-bottom: 1px solid var(--divider); }
-.setting-group > .setting-row { border-bottom: 0; }
-.setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-control); }
+.setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-control); }
 .setting-row .select-trigger { flex: none; width: 200px; }
 .setting-row input[type="checkbox"] {
   appearance: none; flex: 0 0 38px; position: relative; width: 38px; height: 22px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); cursor: pointer;
+  border: 1px solid var(--border-hover); border-radius: 999px; background: var(--bg-input); cursor: pointer;
 }
 .setting-row input[type="checkbox"]::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-2);
   transition: transform var(--motion-fast) var(--ease-out); }
@@ -48,26 +49,27 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-note svg { flex-shrink: 0; margin-top: 3px; }
 .settings-note p { margin: 0; font-size: 12px; line-height: 20px; }
 .settings-section { scroll-margin-top: var(--settings-nav-offset, 100px); }
-.settings-section h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
-.agent-setting .setting-row { align-items: flex-start; padding: 12px 0 8px; border-bottom: 0; }
+.settings-section h3 { margin: 20px 0 8px; font-size: 14px; font-weight: var(--fw-regular); color: var(--text-2); }
+.agent-setting + .agent-setting { margin-top: 8px; border-top: 1px solid var(--hairline); }
+.agent-setting .setting-row { align-items: flex-start; padding: 16px 0 8px; }
 .agent-setting .agent-info { display: block; flex: 1; min-width: 0; }
-.setting-row b.agent-setting-label { display: flex; align-items: center; gap: 8px; }
+.setting-row b.agent-setting-label { display: flex; align-items: center; gap: 8px; font-weight: var(--fw-strong); }
 .agent-setting .agent-info small { overflow-wrap: anywhere; }
 .agent-setting .agent-status { color: var(--text-1); }
 .agent-setting .agent-path + .agent-path { margin-top: 0; }
 .agent-setting .setting-row > .button { flex: none; }
-.agent-command { display: block; padding-bottom: 12px; border-bottom: 1px solid var(--divider); font: 11px/1.7 var(--font-mono); overflow-wrap: anywhere; color: var(--text-2); }
+.agent-command { display: block; padding-bottom: 12px; font: 11px/1.7 var(--font-mono); overflow-wrap: anywhere; color: var(--text-2); }
 .agents-node { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 12px; }
 .agents-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agents-warning > span { flex: 1; min-width: 0; }
 .agents-warning > svg, .agents-warning > .button { flex-shrink: 0; }
 
 /* Keyboard shortcuts: one row per action, the key shown as a key cap you click to record a new one. */
-.shortcut-settings { padding: 16px 0; border-bottom: 1px solid var(--divider); }
+.shortcut-settings { padding: 16px 0; }
 .settings-section .shortcut-settings { padding-top: var(--space-2); }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin-top: 12px; }
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 12px; }
-.shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control);
+.shortcut-key { flex: none; white-space: nowrap; min-width: 92px; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   font: 400 12px var(--font-mono); text-align: center; color: var(--text-1); background: var(--bg-control); }
 .shortcut-key:hover { border-color: var(--border-hover); }
 .shortcut-key.is-recording { border-color: var(--text-1); color: var(--text-1); font-family: inherit; }
@@ -87,7 +89,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .voice-model-setting .select-trigger { width: auto; min-width: 200px; max-width: 100%; }
 .voice-model-status { font-size: 12px; white-space: nowrap; color: var(--text-2); }
 .voice-model-status.is-ready { color: var(--success-text); }
-.summary-test { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 0 16px 32px; border-bottom: 1px solid var(--divider); }
+.summary-test { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 0 16px 32px; }
 .summary-status { min-width: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
 .summary-status.is-ok { color: var(--success-text); }
 .summary-status.is-error { color: var(--danger); }
@@ -95,8 +97,10 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .summary-settings > .setting-row { align-items: flex-start; }
 .summary-settings > .setting-row .select-trigger { flex: none; width: 250px; max-width: 46%; }
 /* Its box keeps its width beside a long hint, as a dropdown does (flex: none), so the controls' edges line up down the page. */
-.setting-row.terminal-font-row input { flex: none; width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control);
+.setting-row.terminal-font-row input { flex: none; width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   font: inherit; color: var(--text-1); background: var(--bg-control); }
+/* A focused text box is ringed by the soft light, which follows its corners. */
+.setting-row :is(input:not([type="checkbox"], [type="range"]), textarea):focus-visible { outline: none; border-color: transparent; box-shadow: var(--focus-soft); }
 .setting-row.terminal-font-row input::placeholder { color: var(--text-2); opacity: 1; }
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
@@ -108,22 +112,22 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-paned::before, .settings-pane::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--bg-card); }
 .settings-paned::before { inset: 5px; }
 .settings-shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100%; }
-.settings-sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 12px 16px; border-right: 1px solid var(--divider);
+.settings-sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 12px 16px; border-right: 1px solid var(--hairline);
   border-radius: 15px 0 0 15px; overflow: clip; background: var(--bg-sidebar); }
 .settings-brand { padding: 0 12px 16px; }
-.settings-brand h2 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
+.settings-brand h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; }
 .settings-nav button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-control); font-size: 13px;
   text-align: left; color: var(--text-2); background: transparent; }
 .settings-nav button svg { flex: none; }
-/* Hover takes a lighter fill than the current page, which is also semibold, so the two stay apart on the dark sidebar. */
+/* Hover takes a lighter fill than the current page, which is in the main text colour. */
 .settings-nav button:hover:not([aria-current]) { color: var(--text-1); background: var(--bg-input); }
-.settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); font-weight: 600; }
-.settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--divider); }
+.settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
+.settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--hairline); }
 .settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 8px; padding: 8px 8px; font-size: 12px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 100px;
-  padding: 0 80px 0 40px; border-bottom: 1px solid var(--divider); border-top-right-radius: 15px; overflow: clip; background: var(--bg-card); }
+  padding: 0 80px 0 40px; border-bottom: 1px solid var(--hairline); border-top-right-radius: 15px; overflow: clip; background: var(--bg-card); }
 .settings-main-head h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 32px; }
 .settings-main-head p { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .settings-close { position: absolute; top: 16px; right: 24px; }
@@ -146,13 +150,17 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
   .settings-nav { flex-direction: row; flex-wrap: wrap; }
   .settings-nav button { width: auto; }
 }
-/* A short window (from 150% on a 1080p screen the dialog loses its 760px): the head keeps its title and hint in 68px, the rows stand 12px off their
-   dividers, and the terminal fonts, the one group of text boxes among dropdowns, stand 20px apart from the rows above. */
+/* A short window (from 150% on a 1080p screen the dialog loses its 760px): the head keeps its title and hint in 68px, the rows stand 10px
+   apart, and the terminal fonts, the one group of text boxes among dropdowns, stand 20px apart from the rows above. */
 @media (max-height: 800px) {
   .settings-main-head { height: 68px; }
   .settings-main-head h3 { font-size: 20px; line-height: 28px; }
-  .setting-row { padding: 12px 0; }
+  .setting-row { padding: 10px 0; }
   .setting-row:not(.terminal-font-row) + .terminal-font-row { margin-top: 20px; }
+}
+/* The two titles stand on one line there as well. */
+@media (max-height: 800px) and (min-width: 641px) {
+  .settings-sidebar { padding-top: 10px; }
 }
 
 /* The usage guide: a centred card with the app mark, the page's text, a hairline and two wide buttons; and the tour that points at the window. */
@@ -160,20 +168,21 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .tour-shade { position: fixed; pointer-events: auto; background: color-mix(in srgb, var(--bg-app) 70%, transparent); }
 .tour-ring { position: fixed; pointer-events: none; border-radius: 8px; box-shadow: 0 0 0 2px var(--text-1); }
 .tour-ring.tour-blocked { pointer-events: auto; }
-.tour-bubble { position: fixed; pointer-events: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--border); border-radius: 16px; color: var(--text-1); background: var(--bg-menu);
+.tour-bubble { position: fixed; pointer-events: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--hairline); border-radius: 16px; color: var(--text-1); background: var(--bg-menu);
   animation: tour-bubble-in var(--motion-enter) var(--ease-out); }
 @keyframes tour-bubble-in { from { opacity: 0; transform: translate3d(0, 4px, 0); } }
 .tour-bubble h3 { margin: 4px 0 8px; font-size: 16px; font-weight: 600; }
 .tour-bubble p { margin: 0 0 8px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .tour-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
-.tour-bubble::before { content: ''; position: absolute; left: var(--tour-arrow); width: 12px; height: 12px; margin-left: -6px; background: var(--bg-menu); border: 1px solid var(--border); border-right: 0; border-bottom: 0; display: none; }
+.tour-bubble::before { content: ''; position: absolute; left: var(--tour-arrow); width: 12px; height: 12px; margin-left: -6px; background: var(--bg-menu);
+  border: 1px solid var(--hairline); border-right: 0; border-bottom: 0; display: none; }
 .tour-arrow-up::before { display: block; top: -7px; transform: rotate(45deg); }
 .tour-arrow-down::before { display: block; bottom: -7px; transform: rotate(225deg); }
 
 /* The theme picker: one tile per theme (radius 8, like a row); the chosen tile takes the selected fill and a ring in the primary text colour, the radio itself is hidden.
    The tiles share the row's whole width, so the last one ends on the right edge of the dropdowns below. */
-.theme-setting { display: flex; flex-wrap: wrap; gap: 12px; min-width: 0; margin: 0; padding: 16px 0; border: 0; border-bottom: 1px solid var(--divider); }
-.theme-setting legend { float: left; width: 100%; padding: 0; font-size: 14px; font-weight: 600; }
+.theme-setting { display: flex; flex-wrap: wrap; gap: 12px; min-width: 0; margin: 0; padding: 16px 0; border: 0; }
+.theme-setting legend { float: left; width: 100%; padding: 0; font-size: 14px; }
 .theme-option { display: flex; flex: 1 1 200px; align-items: center; gap: 12px; min-width: 0; padding: 8px; border-radius: 8px; background: var(--bg-input); cursor: pointer; }
 .theme-option:hover { background: var(--bg-hover); }
 .theme-option:has(input:checked) { background: var(--bg-selected); box-shadow: inset 0 0 0 1px var(--text-1); }
@@ -184,7 +193,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .theme-preview i:first-child { height: 4px; background: var(--swatch-line); }
 .theme-preview i:last-child { flex: 1; border-left: 8px solid var(--swatch-ink); }
 .theme-option-text { min-width: 0; }
-.theme-option-text b { display: block; font-size: 14px; font-weight: 600; }
+.theme-option-text b { display: block; font-size: 14px; font-weight: var(--fw-regular); }
 .theme-option-text small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 
 /* 更新与关于: one product module (the app's tile, name, version and distribution, then the update block), then two list rows with chevrons. Cards are radius 12 on the input colour with the border. */
@@ -192,24 +201,25 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .about-page > .text-button { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; }
 /* The change log reads as lines of about 45 characters, not the pane's whole width. */
 .about-page .release-groups, .about-page .release-notes { max-width: 640px; }
-.about-product, .about-rows { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); }
+.about-product, .about-rows { border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-input); }
 .about-product { display: flex; flex-direction: column; gap: 16px; padding: 20px; }
 .about-product-head { display: flex; align-items: center; gap: 16px; }
-.about-tile { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.about-tile { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border-radius: 12px; background: var(--bg-card); }
 .about-tile .brand-mark { grid-template-columns: repeat(2, 10px); gap: 4px; }
 .about-tile .brand-mark i { width: 10px; height: 10px; border-radius: 2px; }
 .about-product-name { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .about-product-name b { font-size: 16px; font-weight: 600; }
 .about-product-name small { font-size: 13px; color: var(--text-2); }
-.about-chip { flex: none; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--text-2); background: var(--bg-card); }
-.update-module { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.about-chip { flex: none; padding: 4px 12px; border-radius: 999px; font-size: 12px; color: var(--text-2); background: var(--bg-card); }
+.update-module { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px; border-radius: 12px; background: var(--bg-card); }
 .update-module-title { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.update-module-title b { font-weight: var(--fw-regular); }
 .update-module-title svg { color: var(--text-2); }
 .update-module p { margin: 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .update-module .button svg { flex: none; }
 /* The update channel sits under the update card; its row is a settings row without the divider, and the notes and the agreement button stack below it. */
 .about-channel { display: flex; flex-direction: column; gap: 12px; }
-.about-channel > .setting-row { padding: 0; border-bottom: 0; }
+.about-channel > .setting-row { padding: 0; }
 /* Title and hint stack the way an .about-row's do (2px apart), and the text column takes the room the select leaves, so the hint does not wrap early. */
 .about-channel > .setting-row > span:first-child { flex: 1; min-width: 0; }
 .about-channel > .setting-row small { margin-top: 2px; }
@@ -220,31 +230,33 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .beta-agreement-dialog[open] { display: flex; flex-direction: column; }
 .beta-agreement-dialog form { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; }
 .beta-agreement-version { margin: 0; font-size: 12px; line-height: 20px; color: var(--text-2); }
-.beta-agreement-text { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
+.beta-agreement-text { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; border-radius: 8px; background: var(--bg-input); }
 .beta-agreement-text ol { margin: 0; padding-left: 20px; font-size: 13px; line-height: 20px; }
 .beta-agreement-text li + li { margin-top: 8px; }
 .beta-agreement-check { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; cursor: pointer; }
 .beta-agreement-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--text-1); }
 .beta-agreement-actions { display: flex; justify-content: flex-end; gap: 12px; }
 .about-rows { display: flex; flex-direction: column; }
-.about-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px 20px; border: 0; border-bottom: 1px solid var(--divider); border-radius: 0; text-align: left; color: var(--text-1); background: transparent; }
+.about-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px 20px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; text-align: left;
+  color: var(--text-1); background: transparent; }
 .about-row:last-child { border-bottom: 0; }
 .about-row:first-child { border-radius: 12px 12px 0 0; }
 .about-row:last-child { border-radius: 0 0 12px 12px; }
 .about-row:hover { background: var(--bg-hover); }
 .about-row > svg { flex: none; color: var(--text-2); }
 .about-row > span { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
-.about-row b { font-size: 14px; font-weight: 600; }
+.about-row b { font-size: 14px; font-weight: var(--fw-regular); }
 .about-row small { font-size: 13px; color: var(--text-2); }
 .about-heading { display: flex; align-items: baseline; gap: 12px; margin: 0; font-size: 18px; font-weight: 600; }
 .about-heading span { font-size: 13px; font-weight: 400; color: var(--text-2); }
-.about-facts { margin: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); }
-.about-facts > div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--divider); font-size: 13px; }
+.about-facts { margin: 0; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-input); }
+.about-facts > div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
 .about-facts > div:last-child { border-bottom: 0; }
 .about-facts dt { color: var(--text-2); }
 .about-facts dd { margin: 0; }
-.about-links { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); }
-.about-link { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; padding: 0 20px; border: 0; border-bottom: 1px solid var(--divider); font-size: 13px; text-align: left; color: var(--text-1); background: transparent; }
+.about-links { display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-input); }
+.about-link { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; padding: 0 20px; border: 0; border-bottom: 1px solid var(--hairline);
+  font-size: 13px; text-align: left; color: var(--text-1); background: transparent; }
 .about-link:last-child { border-bottom: 0; }
 .about-link:hover { background: var(--bg-hover); }
 .about-link svg { color: var(--text-2); }

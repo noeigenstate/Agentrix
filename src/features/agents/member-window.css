@@ -6,7 +6,7 @@
    the border make 320), which gives way in a window too short for it; past 600px the log scrolls. */
 .member-window { position: relative; isolation: isolate; display: grid; grid-template-columns: 248px minmax(0, 1fr);
   grid-template-rows: 64px minmax(min(254px, 100vh - 114px), 1fr); width: min(880px, 100%); max-height: min(600px, 100%); min-width: 0; min-height: 0;
-  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 20px;
+  border: 1px solid var(--hairline); border-radius: 16px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 20px;
   animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .member-window.is-single { grid-template-columns: minmax(0, 1fr); }
 /* The dim around the window is see-through, and from 150% scale words on a see-through layer keep their sub-pixel edges only where Chromium knows a plain
@@ -22,9 +22,9 @@
 .member-window-log { border-bottom-right-radius: 15px; }
 
 /* Head: avatar with its state dot, name over CLI and model, the state in words, @ and close. */
-.member-window-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 12px 0 16px; border-bottom: 1px solid var(--divider); }
-.member-window-avatar { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--divider);
-  border-radius: 50%; background: var(--bg-input); color: var(--text-2); }
+.member-window-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 12px 0 16px; border-bottom: 1px solid var(--hairline); }
+.member-window-avatar { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px;
+  border-radius: 50%; background: var(--bg-hover); color: var(--text-2); }
 /* The head's one status mark, as the member list draws it: a round dot (red when stuck), or a grey clock over a faded avatar while offline. */
 .member-window-avatar .member-window-dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border: 2px solid var(--bg-card); }
 .member-window-avatar .member-window-dot.is-stuck { border-radius: 50%; background: var(--danger); }
@@ -48,13 +48,13 @@
 .member-window-dot:is(.is-starting, .is-plain) { border: 1.5px solid var(--text-3); background: transparent; }
 
 /* The task column: only when the member does several things at once. */
-.member-window-tasks { min-height: 0; overflow-y: auto; padding: 12px 8px; border-right: 1px solid var(--divider); background: var(--bg-card); }
-.member-window-tasks h3 { margin: 0 8px 4px; color: var(--text-3); font-size: 12px; font-weight: 600; }
+.member-window-tasks { min-height: 0; overflow-y: auto; padding: 12px 8px; border-right: 1px solid var(--hairline); background: var(--bg-card); }
+.member-window-tasks h3 { margin: 0 8px 4px; color: var(--text-3); font-size: 12px; font-weight: var(--fw-regular); }
 .member-window-tasks ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .member-window-task { position: relative; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; grid-template-rows: 20px 20px; column-gap: 8px; align-items: center;
-  width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; transition: background-color var(--hover-ms) ease; }
+  width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; }
 .member-window-task:hover { background: var(--bg-hover); }
-.member-window-task:active:not([aria-selected="true"]) { background: var(--bg-selected); transition-duration: var(--press-ms); }
+.member-window-task:active:not([aria-selected="true"]) { background: var(--bg-selected); opacity: 1; }
 .member-window-task[aria-selected="true"] { background: var(--bg-selected); }
 .member-window-task[aria-selected="true"]::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 4px; border-radius: 2px; background: var(--select-bar); }
 .member-window-task-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
@@ -68,7 +68,7 @@
 
 /* The shown task: title and state, stages, 经过 and counts on top; the log below. */
 .member-window-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.member-window-top { flex: none; padding: 16px 24px 12px; border-bottom: 1px solid var(--divider); }
+.member-window-top { flex: none; padding: 16px 24px 12px; border-bottom: 1px solid var(--hairline); }
 .member-window-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .member-window-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 18px; line-height: 24px; font-weight: 600; }
 .member-window-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--bg-selected);
@@ -120,7 +120,7 @@
 /* The report's words are a reply of the conversation (reading.css), on this card's colour and at the size a project in focus reads in: the rules here take
    the card's own lines only, never what is inside the words. */
 .member-window-report { --reading-surface: var(--bg-input); margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: var(--bg-input); }
-.member-window-report > h3, .member-window-stage { margin: 0 0 4px; color: var(--text-3); font-size: 12px; font-weight: 600; line-height: 20px; }
+.member-window-report > h3, .member-window-stage { margin: 0 0 4px; color: var(--text-3); font-size: 12px; font-weight: var(--fw-regular); line-height: 20px; }
 .member-window-report > .member-window-report-text { margin: 0 0 var(--space-3); font-size: calc(var(--fs-body) * var(--reading-text)); }
 .member-window-report > .member-window-reason { margin: 0 0 8px; color: var(--danger); font-size: 14px; line-height: 22px; }
 .member-window-report > .member-window-facts { margin: 0; color: var(--text-2); font-size: 12px; line-height: 20px; }
@@ -129,9 +129,9 @@
 /* A row's words start and its time ends on the column's edges, under the title and its tag; its hover fill reaches 8px past them. */
 .member-window-steps { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
 .member-window-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px auto; align-items: center; column-gap: 8px; width: 100%; min-height: 32px;
-  padding: 4px 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; transition: background-color var(--hover-ms) ease; }
+  padding: 4px 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; }
 button.member-window-step:hover { background: var(--bg-hover); }
-button.member-window-step:active { background: var(--bg-selected); transition-duration: var(--press-ms); }
+button.member-window-step:active { background: var(--bg-selected); opacity: 1; }
 /* Said words carry no mark: their text starts at the row's edge instead of after an empty icon column. */
 .member-window-step.is-say { grid-template-columns: minmax(0, 1fr) 16px auto; color: var(--text-2); }
 .member-window-step.is-say .member-window-mark { display: none; }

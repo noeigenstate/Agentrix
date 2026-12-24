@@ -12,7 +12,7 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
   function sync(force = false) {
     if (!window || window.isDestroyed()) return;
     const value = appearance(), signature = JSON.stringify(value);
-    window.setBackgroundColor(backgroundColor ? backgroundColor() : value.theme === 'light' ? '#f8f9fb' : '#181818');
+    window.setBackgroundColor(backgroundColor ? backgroundColor() : value.theme === 'light' ? '#f3f5f7' : '#101010');
     const contents = window.webContents;
     if (Math.abs(contents.getZoomFactor() - value.uiZoom / 100) > 0.001 || force) contents.setZoomFactor(value.uiZoom / 100);
     if (signature !== lastAppearance || force) { lastAppearance = signature; contents.send('dashboard:appearance-changed', value); }
@@ -22,7 +22,7 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
       const settings = getSettings();
       const width = 1180, height = 820, minWidth = 820, minHeight = 600;
       const created = new BrowserWindow({ width, height, minWidth, minHeight, useContentSize: true,
-        title: t('数据看板'), backgroundColor: backgroundColor ? backgroundColor() : settings.theme === 'light' ? '#f8f9fb' : '#181818',
+        title: t('数据看板'), backgroundColor: backgroundColor ? backgroundColor() : settings.theme === 'light' ? '#f3f5f7' : '#101010',
         ...(platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 12 } } : { frame: false }),
         show: false, icon: path.join(root, 'assets/icon.png'),
         webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, nodeIntegrationInSubFrames: false,

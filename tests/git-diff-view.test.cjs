@@ -28,10 +28,10 @@ function drawn(node, found = { buttons: [], text: '' }) {
 }
 
 // repo: what the main process answers now. The returned functions read the view as it is drawn at that moment.
-async function view(t, mode, repo) {
-  const calls = { diff: [], apply: [], errors: [] };
+async function view(t, mode, repo, read = true) {
+  const calls = { status: 0, diff: [], apply: [], errors: [] };
   stubGlobals(t, { window: { agentrix: {
-    gitStatus: async () => repo.error ? { ok: false, error: repo.error } : { ok: true, value: repo.status || { files: repo.files || [], truncated: false } },
+    gitStatus: async () => ++calls.status && repo.error ? { ok: false, error: repo.error } : { ok: true, value: repo.status || { files: repo.files || [], truncated: false } },
     gitDiff: async (_id, _path, options) => {
       calls.diff.push(options); await repo.hold;
       if (repo.unreadable) return { ok: false, error: repo.unreadable };
@@ -60,7 +60,7 @@ async function view(t, mode, repo) {
     await settle();
   };
   const reload = () => { refresh(draw()).onClick(); return settle(); };
-  await settle();
+  if (read) await settle();
   return { calls, draw, until, reading, settle, named, click, reload, count: kind => draw().buttons.filter(button => button.className.includes(kind)).length };
 }
 
@@ -188,4 +188,40 @@ test('after only the deletion of a type change is kept, the file on disk is offe
   assert.deepEqual(v.calls.apply, [{ patch: removal, path: 'src/a.ts', cached: true }]);
   assert.match(v.draw().text, /新文件/);
   assert.equal(v.count('git-revert'), 1);
+});
+
+test('the file’s name and tools show at once, and a reading notice only once the read has taken 100 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers(), v = await view(t, 'worktree', { output: () => raw.edited, hold: held.promise }, false);
+  const first = v.draw();
+  assert.match(first.text, /a\.ts/);
+  assert.equal(v.reading(first), true, 'the refresh button turns from the start');
+  assert.doesNotMatch(first.text, /正在读取更改|没有待处理的更改/);
+  t.mock.timers.tick(100);
+  assert.match(v.draw().text, /正在读取更改/);
+  held.resolve(); await v.settle();
+  assert.doesNotMatch(v.draw().text, /正在读取更改/);
+  assert.equal(v.count('git-keep'), 2);
+});
+
+test('a retry keeps the reason on screen until the read has taken 100 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers(), repo = { unreadable: 'Git 读取超时' }, v = await view(t, 'worktree', repo);
+  repo.hold = held.promise;
+  v.draw().buttons.find(button => button.children === '重试').onClick();
+  assert.match(v.draw().text, /Git 读取超时/);
+  t.mock.timers.tick(100);
+  assert.doesNotMatch(v.draw().text, /Git 读取超时/);
+  held.resolve(); await v.settle();
+  assert.match(v.draw().text, /Git 读取超时/);
+});
+
+test('a new file opens with one read; the status is asked only when git no longer reads it as new, and after a step', async t => {
+  const repo = { files: [entry('?', '?')], output: options => options.untracked ? raw.added : '' }, v = await view(t, 'untracked', repo);
+  assert.deepEqual([v.calls.diff, v.calls.status], [[{ staged: false, untracked: true }], 0]);
+  assert.equal(v.count('git-revert'), 1);
+  await v.reload();
+  assert.equal(v.calls.status, 1);
+  const staged = await view(t, 'untracked', { files: [entry('A', '.')], output: options => options.staged ? raw.added : '' });
+  assert.deepEqual([staged.calls.status, staged.count('git-keep'), staged.count('git-revert')], [1, 1, 0]);
 });

@@ -4,6 +4,6 @@
 .agents-updates > .button { flex: none; }
 .agent-setting .agent-update-error { white-space: pre-wrap; color: var(--text-1); }
 /* A command to run by hand and its copy button share the row's closing line. */
-.agent-command-row { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
-.agent-command-row > .agent-command { flex: 1; min-width: 0; padding-bottom: 0; border-bottom: 0; }
+.agent-command-row { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 12px; }
+.agent-command-row > .agent-command { flex: 1; min-width: 0; padding-bottom: 0; }
 .agent-command-row > .button { flex: none; }

@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -106,6 +107,32 @@ test('a key is sent once, its field empties at once, it never shows again, and c
     view.button('清除').props.onClick(); await settle();
     assert.deepEqual(bridge.calls.at(-1), ['clear']); assert.equal(view.status(), '未保存');
   } finally { view.done(); }
+});
+
+test('what is known of the key stays while it is read again: after a save; what acts on the key waits for the answer', async () => {
+  const bridge = fake(), view = page(bridge);
+  try {
+    view.render(); await settle();
+    const reads = []; bridge.keyStatus = () => new Promise(resolve => reads.push(resolve));
+    view.secret().props.onChange({ target: { value: SECRET } }); view.button('保存').props.onClick(); await settle();
+    assert.deepEqual([view.status(), view.button('测试连接').props.disabled, view.button('清除').props.disabled], ['已保存', true, true]);
+    reads[0]({ ok: true, value: { saved: true } }); await settle(); assert.deepEqual(['测试连接', '清除'].map(name => view.button(name).props.disabled), [false, false]);
+  } finally { view.done(); }
+});
+
+test('the page opened again begins with what is known of the key, never at 正在读取…', async t => {
+  let page = [], at = 0; const reads = [], answered = saved => reads.shift()({ ok: true, value: { saved } });
+  const slot = make => page[at++] ??= make(), hooks = { useRef: current => slot(() => ({ current })), useEffect: run => slot(() => ({ undo: run() })),
+    useState: initial => { const held = slot(() => ({ value: initial })); return [held.value, next => { held.value = typeof next === 'function' ? next(held.value) : next; }]; } };
+  stubGlobals(t, { window: { agentrix: { nativeSession: fake({ keyStatus: () => new Promise(resolve => reads.push(resolve)) }) } } });
+  const harness = hookHarness('src/features/settings/AgentRuntimeSettings.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+    './native-words': wordsStub, './native-store.ts': { usageChanged() {}, useUsageRevision: () => 0 }, './Select': { Select: () => null } }, hooks);
+  const draw = () => { at = 0; return elements(harness.render('AgentRuntimeSettings', {}).result); };
+  const status = () => draw().find(node => node.type === 'small' && node.props.role === 'status').props.children;
+  const test = () => draw().find(node => node.type === 'button' && node.props.children === '测试连接').props.disabled;
+  assert.equal(status(), '正在读取…'); await settle(); answered(true); await settle(); assert.deepEqual([status(), test()], ['已保存', false]);
+  page = []; assert.deepEqual([status(), test()], ['已保存', true], 'what acts on the key still waits for the answer');
+  await settle(); answered(false); await settle(); assert.equal(status(), '未保存');
 });
 
 test('a refused key shows the reason and the page keeps its state; Enter in the field sends too', async () => {
@@ -280,7 +307,8 @@ test('Codex’s automatic reset is a switch that is off by default, saves alone 
     assert.deepEqual(bridge.calls, [['set', { codexAutoReset: true }]], 'only this field is sent');
     assert.equal(reset().props.checked, true); assert.deepEqual(view.usage, [], 'it is not a path change: the usage card is not asked to read again');
     bridge.setSettings = async () => ({ ok: false, error: 'disk full' });
-    reset().props.onChange({ target: { checked: false } }); await settle();
+    reset().props.onChange({ target: { checked: false } });
+    assert.equal(reset().props.checked, false, 'the switch moves at once, before main answers'); await settle();
     assert.equal(reset().props.checked, true); assert.equal(view.alert(), 'disk full');
   } finally { view.done(); }
   const stored = fake(); stored.state.settings.codexAutoReset = true;

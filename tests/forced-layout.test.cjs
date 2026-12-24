@@ -167,8 +167,8 @@ test('expanding a card reads every size it starts from in one go, before the fli
     { transform: 'translate3d(20px, 60px, 0) scale(0.3125, 0.2857142857142857)' },
     { transform: 'translate3d(240px, 40px, 0) scale(1, 1)' },
   ], 'the flight starts where the card was and lands in its slot, as before');
-  assert.equal(flight.options.duration, 720);
-  assert.ok(page.animations.some(animation => animation.options.delay === 120), 'the sidebar still slides in');
+  assert.equal(flight.options.duration, 240);
+  assert.ok(page.animations.some(animation => animation.options.delay === 60), 'the sidebar still slides in');
 });
 
 class DomRenderer {

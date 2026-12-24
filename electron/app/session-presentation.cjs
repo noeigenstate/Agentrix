@@ -151,7 +151,7 @@ function createSessionPresentation(host) {
   function refreshRoutingNotes(leadMoves = new Set(), savedProjectId, reconnected) {
     const { sessions, store, nativeSessions, routing, report,
       updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead } = host;
-    const remoteWrites = [], reconcile = new Map();
+    const remoteWrites = [], reconcile = new Map(), seatsByProject = new Map();
     if (savedProjectId && !reconnected) updateStoppedPreferences(savedProjectId);
     const panes = new Map(sessions);
     for (const spec of nativeSessions?.pendingStarts?.() ?? []) {
@@ -162,6 +162,10 @@ function createSessionPresentation(host) {
     for (const s of panes.values()) {
       if (!s.nativeStructured || reconnected && s.terminalId !== reconnected) continue;
       const saved = savedProjectId === s.projectId || leadMoves.has(s.projectId);
+      const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
+      const changing = changingLead(state);
+      // A save of one project says nothing new to the leads of the others; every other publication is told to all.
+      if (savedProjectId && !reconnected && !saved && !changing) continue;
       const refresh = saved ? () => refreshRoutingNotes(leadMoves, savedProjectId, s.terminalId) : null;
       const reconnecting = nativeSessions?.deferReconnectRouting?.(s.terminalId, refresh, checkRouting);
       if (reconnecting ? !saved : s.status === 'exited') continue;
@@ -178,8 +182,6 @@ function createSessionPresentation(host) {
       // another CLI than the seat's. A pane merely restored on its own CLI stays there until then: nothing moves at startup.
       const elsewhere = !!nativeSessions?.reconcileLead && (s.cliActive || reconnecting) && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
       const moving = elsewhere && (savedProjectId === project.id || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
-      const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
-      const changing = changingLead(state);
       const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
         && state.toAgent === info?.leadAgent;
       if (changing || moving || retry) {
@@ -200,7 +202,12 @@ function createSessionPresentation(host) {
       }
       if (s.bootstrapFile) {
         try {
-          updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
+          let seats = seatsByProject.get(project.id);
+          if (seats === undefined) {
+            seats = routing.dispatchSeats(project.id) ?? {};
+            seatsByProject.set(project.id, seats);
+          }
+          updateDispatchSeats(s.bootstrapFile, seats);
           if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) {
             const leaving = !!(moving || changing);
             deliverMode(s, leaving, () => tellMode(s, project, leaving));

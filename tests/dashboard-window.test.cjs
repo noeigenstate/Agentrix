@@ -74,7 +74,7 @@ test('dashboard window is a single sandboxed instance with its own preload and m
   assert.equal(created.length, 1);
   const selected = created[0], options = selected.options;
   assert.equal(options.frame, false);
-  assert.equal(options.show, false); assert.equal(options.backgroundColor, '#181818');
+  assert.equal(options.show, false); assert.equal(options.backgroundColor, '#101010');
   assert.deepEqual({ ...options.webPreferences, preload: path.relative(path.resolve(__dirname, '..'), options.webPreferences.preload).split(path.sep).join('/') }, {
     preload: 'electron/features/dashboard/preload.cjs', nodeIntegration: false, nodeIntegrationInSubFrames: false,
     contextIsolation: true, sandbox: true, spellcheck: false, backgroundThrottling: false,
@@ -174,7 +174,7 @@ test('appearance changes push only current theme, language and effective zoom wi
   settings.theme = 'light'; settings.language = 'en'; zoom = 90;
   window.sync(); window.sync();
   assert.deepEqual(selected.webContents.messages, [['dashboard:appearance-changed', { theme: 'light', language: 'en', uiZoom: 90 }]]);
-  assert.equal(selected.background, '#f8f9fb'); assert.equal(selected.webContents.zoom, 0.9); assert.equal(selected.focused, focus);
+  assert.equal(selected.background, '#f3f5f7'); assert.equal(selected.webContents.zoom, 0.9); assert.equal(selected.focused, focus);
   selected.webContents.zoom = 1.5; selected.webContents.emit('zoom-changed'); assert.equal(selected.webContents.zoom, 0.9);
 });
 

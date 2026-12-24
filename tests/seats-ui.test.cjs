@@ -953,8 +953,8 @@ test('every effort shown for Claude, Codex and Antigravity saves through the dia
       assert.equal(save.props.disabled, false);
       save.props.onClick();
       assert.ok(saved, 'the dialog sent the draft to main');
-      const file = readDisk(), info = read();
-      assert.deepEqual(await saved, { ok: true, digest: info.routing.digest }, 'main answers with the file it wrote');
+      const answer = await saved, file = readDisk(), info = read();
+      assert.deepEqual(answer, { ok: true, digest: info.routing.digest }, 'main answers with the file it wrote');
       assert.equal(file.roles[slot].effort, effort);
       assert.deepEqual(file.order, order);
       assert.equal(info.routing.state, 'trusted');
@@ -1046,6 +1046,19 @@ test('the refresh button asks main for the seats, shows the new catalog and when
   assert.deepEqual([ageOf(null, now), ageOf(now - 30000, now), ageOf(now - 90 * 60000, now), ageOf(now - 3 * 86400000, now)].map(age => `${age.unit}:${age.count}`), ['never:0', 'now:0', 'hour:1', 'day:3']);
 });
 
+test('刷新 says at once that it reads and keeps the old lists meanwhile, also while the opening read still runs', async t => {
+  const answers = [], h = dialogHarness(t, seatsInfo());
+  window.agentrix.refreshRouting = (...args) => new Promise(resolve => answers.push({ mode: args[2], resolve }));
+  byAttr(h.render(), 'data-refresh').props.onClick();
+  const shown = () => { const tree = h.render(), button = byAttr(tree, 'data-refresh'); return [button.props['aria-busy'], button.props.disabled, textOf(byAttr(tree, 'className', 'seats-notice'))]; };
+  assert.deepEqual([answers.map(({ mode }) => mode), shown()], [['dialog'], [true, true, 'Reading…']], 'the click waits its turn, and says so');
+  assert.ok(byAttr(h.render(), 'data-chip', 'opus'), 'the lists stay');
+  answers[0].resolve(seatsInfo()); await settle();
+  assert.deepEqual([answers.map(({ mode }) => mode), shown()], [['dialog', 'manual'], [true, true, 'Reading…']]);
+  answers[1].resolve(seatsInfo()); await settle();
+  assert.deepEqual(shown(), [false, false, 'Model lists refreshed']);
+});
+
 test('issues show on their seat until it is edited, a moved default is said, and a row that left the list is marked', t => {
   const rows = catalog({ sonnet: { listed: false } });
   const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: false },
@@ -1106,7 +1119,7 @@ test('the moved-defaults note is a neutral banner and the discard question a war
   const tree = h.render();
   assert.equal(byAttr(tree, 'data-moved').props.className, 'seats-banner', 'no is-bad on the note');
   const css = readCss('src/features/agents/seats-dialog.css');
-  assertRule(css, '.seats-banner', { border: '1px solid var(--border)' }, 'the base banner border is neutral');
+  assertRule(css, '.seats-banner', { border: '1px solid transparent', background: 'var(--bg-card)' }, 'the note is a card without a frame');
   assertRule(css, '.seats-banner.is-bad', { 'border-color': 'var(--danger)' });
   assertRule(css, '.seats-mk', { background: 'var(--agent-claude)' }, 'the family dots use the existing agent tokens');
   assertRule(css, '.seats-mk[data-family="codex"]', { background: 'var(--agent-codex)' });
@@ -1171,7 +1184,7 @@ test('the card, banner, palette and menu name a Claude model by its release, and
 test('the model menu’s 当前 reads on its filled row, its settings stand under a line one can see, and every setting’s name starts on one edge', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-menu-item[aria-checked="true"] small', { color: 'var(--text-2)' });
-  assertRule(css, '.seats-menu-settings', { 'border-top': '1px solid var(--border)' });
+  assertRule(css, '.seats-menu-settings', { 'border-top': '1px solid var(--hairline)' });
   assertRule(css, '.seats-switch', { padding: '0' }, 'no padding before the name of a switch, as before 强度 and 速度');
 });
 
@@ -1617,10 +1630,11 @@ test('another window’s change between a save and its read back is a conflict: 
   const seat = model => ({ enabled: true, model, effort: 'high' }), team = { architect: seat('claude-sonnet-5-5'), designer: seat('claude-sonnet-5-5'), qa: seat('claude-sonnet-5-5') };
   store.setRouting('project', project.id, { conductor: true, roles: team }, null);
   const answered = Promise.withResolvers();
+  let written;
   const h = dialogHarness(t, read(), { language: 'zh', api: { routingSeats: async () => read(),
-    saveRouting: async (...args) => { const result = await handlers.get('routing:save')(...args); await answered.promise; return result; } } });
+    saveRouting: async (...args) => { const result = await (written = handlers.get('routing:save')(...args)); await answered.promise; return result; } } });
   const pick = slot => { byAttr(openMenu(h, slot), 'data-assign', 'claude-haiku-5-5').props.onClick(); h.render(); };
-  const save = async () => { byAttr(h.render(), 'data-save').props.onClick(); await settle(); h.render(); };
+  const save = async () => { byAttr(h.render(), 'data-save').props.onClick(); await written; await settle(); h.render(); };
   const model = slot => readDisk().roles[slot].model;
   pick('architect'); await save();
   pick('designer');

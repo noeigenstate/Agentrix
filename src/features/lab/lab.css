@@ -5,7 +5,7 @@
    each approach is also told apart by its own shape, so colour is never the only cue. */
 .lab { --lab-arm-orchestrated: #009e73; --lab-arm-opus: #e69f00; --lab-arm-sol: #56b4e9; --lab-arm-sonnet: #cc79a7; --panel-line: var(--bg-card); --ink: var(--text-1);
   display: flex; flex-direction: column; height: 100%; background: var(--bg-app); font: 400 13px/20px var(--font-ui); }
-:root[data-theme="light"] .lab { --lab-arm-orchestrated: #008a64; --lab-arm-opus: #b97800; --lab-arm-sol: #1f86c4; --lab-arm-sonnet: #b45c8c; --panel-line: var(--border); }
+:root[data-theme="light"] .lab { --lab-arm-orchestrated: #008a64; --lab-arm-opus: #b97800; --lab-arm-sol: #1f86c4; --lab-arm-sonnet: #b45c8c; --panel-line: var(--hairline); }
 .lab :is(h2, h3, p, ol, ul, dl, dd, figure) { margin: 0; }
 .lab :is(ol, ul) { padding: 0; list-style: none; }
 .lab b, .lab strong { font-weight: 600; }
@@ -33,6 +33,10 @@
 .lab .scroll:focus-visible { outline-offset: -2px; }
 
 .panel, .exp-card, .arm-card, .conclusion { min-width: 0; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); }
+/* The raised edge of a card: a layer over it, not its own shadow, which would grey the sub-pixel edges of the words lying right on the card. */
+:is(.panel, .exp-card, .arm-card, .conclusion, .choice, .empty-state, .lab-main > .empty) { position: relative; }
+:is(.panel, .exp-card, .arm-card, .conclusion, .choice, .empty-state, .lab-main > .empty)::after { content: ""; position: absolute; inset: -1px; border-radius: 12px;
+  box-shadow: var(--raised); pointer-events: none; }
 .panel { padding: 16px; }
 .panel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .panel h2 .hint { color: var(--text-3); font-size: 12px; font-weight: 400; }
@@ -58,6 +62,7 @@
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
 .exp-card { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
 .exp-card:hover { border-color: var(--border-hover); }
+.exp-card:has(.card-open:active) { background: var(--bg-selected); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .card-head h2 { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 .card-open { padding: 0; border: 0; background: none; color: var(--text-1); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
@@ -130,11 +135,12 @@
 .field p { font-size: 12px; }
 .control { display: flex; flex: none; justify-content: flex-end; width: 200px; }
 .fields { display: flex; flex-direction: column; }
-.stepper { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); }
+.stepper { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-control); }
 .stepper output { min-width: 32px; font-size: 16px; line-height: 24px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .stepper .icon-button:disabled { color: var(--text-disabled); }
-.input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; }
+.input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; }
 .input:hover { border-color: var(--border-hover); }
+.lab input.input:focus-visible { outline: none; box-shadow: var(--focus-soft); }
 .check { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--text-2); }
 /* The estimate: three large figures and one ring, filling the width of the card. */
@@ -233,7 +239,8 @@ table.matrix td { min-width: 128px; }
 .verdict { display: inline-flex; color: var(--text-1); }
 .verdict.fail { color: var(--text-2); }
 details.data { margin-top: 8px; }
-details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); color: var(--text-2); font: 600 14px/20px var(--font-ui); cursor: pointer; list-style: none; }
+details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px;
+  background: var(--bg-control); color: var(--text-2); font: 400 14px/20px var(--font-ui); cursor: pointer; list-style: none; }
 details.data summary::-webkit-details-marker { display: none; }
 details.data summary:hover { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }
 details.data[open] summary { border-color: var(--border-hover); background: var(--bg-selected); color: var(--text-1); }

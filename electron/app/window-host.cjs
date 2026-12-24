@@ -8,7 +8,7 @@ function createWindowHost(host) {
   const platform = () => host.process?.platform ?? process.platform;
   const decisions = ownerDecisionsOf(host.sessions);
 
-  function windowBackgroundColor() { return host.store.settings.theme === 'light' ? '#f8f9fb' : '#181818'; }
+  function windowBackgroundColor() { return host.store.settings.theme === 'light' ? '#f3f5f7' : '#101010'; }
   // A first launch (no workspace file) follows this; read before applyNativeTheme, which overrides it on macOS.
   function systemTheme() { try { return host.nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; } catch { return 'light'; } }
   // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given the theme's.

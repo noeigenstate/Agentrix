@@ -230,8 +230,8 @@ const pane = `<div class="project-panel has-activity" style="position:relative;h
 
 test('drawn: the activity pane shows a working role’s model whole from its narrowest, in a wider font too, its columns stay in line and its rows one distance apart', browserTest, async t => {
   const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
-  // macOS draws the routing row's letters about 1px wider than Windows; the spacing stands in for that font on every platform.
-  for (const spacing of ['normal', '1px']) for (const width of [1100, 800, 760]) {
+  // macOS draws the routing row's letters about 1px wider than Windows, and Linux has a wide font too: on Windows the spacing stands in for them, elsewhere the font is their own.
+  for (const spacing of process.platform === 'win32' ? ['normal', '1px'] : ['normal']) for (const width of [1100, 800, 760]) {
     const drawn = await page.evaluate(([size, spacing]) => {
       const panel = document.querySelector('.project-panel'); panel.style.width = `${size}px`;
       document.querySelector('.activity-routing-row').style.letterSpacing = spacing;

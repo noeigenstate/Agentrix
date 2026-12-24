@@ -262,7 +262,7 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   for (const selector of ['.native-panel-cmd', '.native-panel-chip', '.native-toast', '.native-panel-meter']) assertRule(css, selector, { 'border-radius': '999px' });
   assertRule(css, '.native-panel-alert', { 'border-radius': '8px' }); assertRule(css, '.native-panel-suggest button', { 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
-  assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise .16s ease-out'));
+  assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise var(--motion-dialog) var(--ease-out)'));
   assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has, in both themes');
   assertRule(css, '.native-panel-quota.is-out .native-panel-meter > i', { background: 'var(--danger)' });
   assertRule(css, '.native-panel-meter > i', { background: 'var(--usage)' });
@@ -1105,7 +1105,7 @@ function sessionView(events, bridge, base = {}) {
   };
 }
 const idle = ev => [ev('session.state', { state: 'idle', reason: null })];
-const stopButton = view => view.find(node => node.type === 'button' && node.props.title === '中断（Esc）');
+const stopButton = view => view.find(node => node.type === 'button' && node.props['aria-label'] === '中断（Esc）');
 
 // The window has no clock that redraws views: the provider's limit notice ends at the recovery time it gave, by the view's own timer.
 test('a limit notice goes when the provider said the limit recovers, woken once by the view itself, and no timer without a recovery time', t => {
@@ -1465,14 +1465,69 @@ test('the owner’s stop clears the queue and a queued card’s 立刻发 keeps 
   } finally { view.done(); }
 });
 
-test('a message sent brings the conversation to its end, even when the owner had scrolled up; a refused one moves nothing', async () => {
-  let ok = true;
-  const view = sessionView(idle, { send: async () => ok ? { ok: true, value: {} } : { ok: false, error: 'refused' } });
+test('a message sent brings the conversation to its end, even when the owner had scrolled up, before main answers; a refused one leaves them where they were reading', async () => {
+  let answer, stuck = false;
+  const view = sessionView(idle, { send: () => new Promise(resolve => { answer = resolve; }) }), moves = [];
+  view.parts.useStickToBottom = () => ({ stuck, unseen: 0, ready: true, toBottom: () => { stuck = true; moves.push('end'); }, following: () => stuck, holdPosition: () => { stuck = false; moves.push('hold'); } });
   try {
+    view.find(node => node.props?.className === 'reading-scroll').props.ref.current = { scrollTop: 300, scrollTo: ({ top }) => moves.push(top), querySelector: () => null };
+    view.type('hello'); view.press();
+    assert.deepEqual(moves, ['end'], 'at once');
+    answer({ ok: true, value: {} }); await settle(); assert.deepEqual(moves, ['end'], 'and it stays there');
+    stuck = false; moves.length = 0; view.type('again'); view.press(); view.tree();
+    answer({ ok: false, error: 'refused' }); await settle();
+    assert.deepEqual(moves, ['end', 'hold', 300]);
+  } finally { view.done(); }
+});
+
+test('a message refused before the jump to the end was drawn still goes back to where the owner was reading; the follow state is read as it is, not as last drawn', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const view = sessionView(idle, { send: async () => ({ ok: false, error: 'refused' }) }), moves = [];
+  // The hook's own rule: what it drew last (stuck) changes only with the next render, the state it keeps at once.
+  let now = false;
+  view.parts.useStickToBottom = () => ({ stuck: false, unseen: 0, ready: true, toBottom: () => { now = true; moves.push('end'); }, following: () => now, holdPosition: () => { now = false; moves.push('hold'); } });
+  try {
+    view.find(node => node.props?.className === 'reading-scroll').props.ref.current = { scrollTop: 300, scrollTo: ({ top }) => moves.push(top), querySelector: () => null };
     view.type('hello'); view.press(); await settle();
-    assert.equal(view.toBottom.length, 1);
-    ok = false; view.type('again'); view.press(); await settle();
-    assert.equal(view.toBottom.length, 1);
+    assert.deepEqual(moves, ['end', 'hold', 300]);
+  } finally { view.done(); }
+  const scroller = { scrollTop: 0, scrollHeight: 1000, clientHeight: 400, scrollTo({ top }) { this.scrollTop = top; }, addEventListener() {}, removeEventListener() {} };
+  const saved = ['ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'window'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, window: new EventTarget() });
+  const harness = hookHarness('src/features/reading/useStickToBottom.ts');
+  try {
+    const drawn = harness.render('useStickToBottom', { current: scroller }, { current: {} }, [], 's1').result;
+    drawn.holdPosition(); assert.equal(drawn.following(), false); drawn.toBottom(); assert.equal(drawn.following(), true, 'before any render');
+  } finally { harness.dispose(); for (const [name, descriptor] of saved) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name]; }
+});
+
+test('a stop is told the moment it is asked, until the round ends; a refused one takes it back', async () => {
+  let answer;
+  const view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: null })], { interrupt: () => new Promise(resolve => { answer = resolve; }) });
+  const told = () => [stopButton(view).props['aria-busy'], view.find(node => node.type === view.parts.WorkingLine).props.label];
+  try {
+    assert.deepEqual(told(), [false, '正在思考']);
+    stopButton(view).props.onClick(); assert.deepEqual(told(), [true, '正在停止'], 'before main answers');
+    assert.equal(stopButton(view).props.disabled, false, 'a stop that does not come can be asked again');
+    answer({ ok: true, value: {} }); await settle(); assert.deepEqual(told(), [true, '正在停止'], 'the round still goes on');
+    stopButton(view).props.onClick(); answer({ ok: false, error: 'no' }); await settle(); assert.deepEqual(told(), [false, '正在思考']);
+  } finally { view.done(); }
+});
+
+test('only the newest stop counts, one with no answer in ten seconds can be pressed again, and none is carried into the next round', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = [], working = ev => [ev('session.state', { state: 'running', reason: null })];
+  const view = sessionView(working, { interrupt: () => new Promise(resolve => answers.push(resolve)) }), busy = () => stopButton(view)?.props['aria-busy'];
+  const press = () => { stopButton(view).props.onClick(); view.tree(); };
+  try {
+    press(); press(); answers[0]({ ok: false, error: 'late' }); await settle();
+    assert.deepEqual([busy(), alertOf(view)], [true, undefined], 'the first one’s failure says nothing of the second');
+    t.mock.timers.tick(9_999); assert.equal(busy(), true); t.mock.timers.tick(1); assert.equal(busy(), false);
+    answers[1]({ ok: false, error: 'no' }); await settle(); assert.equal(alertOf(view), 'no', 'its reason is still told');
+    press(); answers[2]({ ok: true, value: {} }); await settle(); t.mock.timers.tick(60_000);
+    assert.equal(busy(), true, 'an answered stop stays until the round ends');
+    view.show(idle(view.ev)); assert.equal(busy(), undefined);
+    view.show(working(view.ev)); assert.equal(busy(), false, 'a round without a number is a new one too');
   } finally { view.done(); }
 });
 
@@ -2175,13 +2230,13 @@ test('a new request pulls the view to it even when the owner had scrolled up; an
   } finally { view.done(); }
 });
 
-test('跳到最新消息 goes there at once with motion off and smoothly with it on; the feed draws the groups the window counts, grouped once', () => {
+test('跳到最新消息 goes there at once, whatever the motion setting; the feed draws the groups the window counts, grouped once', () => {
   const view = sessionView(ev => [...idle(ev), ev('item.delta', { channel: 'text', text: 'one' }, { itemId: 'a1' })], {}, { scrolledUp: true });
   const root = document.documentElement.dataset, before = root.motion;
   try {
     const jump = () => view.find(node => node.type === 'button' && node.props['aria-label'] === '跳到最新消息').props.onClick();
     for (const motion of ['smooth', 'off']) { root.motion = motion; jump(); }
-    assert.deepEqual(view.toBottom, ['smooth', 'instant']);
+    assert.equal(view.toBottom.length, 2);
     const { entries, grouped } = view.feed();
     assert.deepEqual([grouped, view.feed().grouped === grouped], [view.parts.blocks(entries, true), true], 'the window’s own groups, kept while the conversation stays');
   } finally { view.done(); if (before === undefined) delete root.motion; else root.motion = before; }
@@ -2917,6 +2972,54 @@ test('a message a role refuses waits whole among the unsent ones, once, and noth
   assert.deepEqual([card.shown(view), card.unsent(view)], [['for lead', [], null, []], [['old', '发给 后端 · 1 张图片 · 带引用']]]);
   card.role = role; await card.post(view); card.takeBack(view); await card.post(view);
   assert.deepEqual([card.sends, card.talks, card.unsent(view)], [[['for lead', []]], [TO_BACKEND('old', [PICTURE('A')])], []]);
+});
+
+test('a message sent while a mark is still checked waits for the answer, goes once and to whom it names; not borne out, nothing goes and the words stay in the box', async t => {
+  const card = switchCard(t), view = card.open('rs1'); await card.draw(view); await card.mark(view, 'backend');
+  const check = async () => { const read = Promise.withResolvers(); card.members = () => read.promise; await card.mark(view, 'frontend'); return read; };
+  let read = await check(); await card.post(view, 'look'); await card.post(view);
+  assert.deepEqual([card.talks, card.shown(view)[0], view.toBottom.length > 0], [[], 'look', true]);
+  read.resolve({ ok: true, value: TEAM }); await card.draw(view);
+  assert.deepEqual([card.talks, card.sends, card.shown(view)], [[[['backend', 'frontend'], 'look', []]], [], ['', [], null, []]], 'two presses, one message');
+  card.members = async () => ({ ok: true, value: TEAM }); await card.mark(view, 'backend');
+  read = await check(); await card.post(view, 'again'); read.resolve({ ok: true, value: TEAM.slice(0, 2) }); await card.draw(view);
+  assert.deepEqual([card.talks.length, card.shown(view), alertOf(view)], [1, ['again', ['backend'], null, []], '会话或路由已变化，请查看当前模型路由。']);
+  card.members = async () => ({ ok: true, value: TEAM }); await card.mark(view, 'test');
+  read = await check(); await card.post(view); view.type('again, and more'); view.tree(); read.resolve({ ok: true, value: TEAM }); await card.draw(view);
+  assert.deepEqual([card.talks.length, card.shown(view)[0]], [1, 'again, and more'], 'words written meanwhile are the owner’s to send');
+});
+
+test('a picture taken off or attached while a mark is still checked keeps the message in the box, a refused one with its reason; one being read before goes along', async t => {
+  const card = switchCard(t), view = card.open('rs1'), all = { ok: true, value: TEAM };
+  const check = async () => { const read = Promise.withResolvers(); card.members = () => read.promise; await card.mark(view, 'frontend'); return read; };
+  const unmark = async () => { view.find(node => node.type === view.parts.MentionTargets).props.onRemove('frontend'); await card.draw(view); };
+  const pictures = () => view.find(node => node.type === view.parts.UserImages).props, answer = async read => { read.resolve(all); await card.draw(view); };
+  await card.draw(view); await card.mark(view, 'backend'); await card.picture(view, 'A');
+  let read = await check(); await card.post(view); pictures().onRemove(0); view.tree(); await answer(read);
+  assert.deepEqual([card.talks, card.shown(view)], [[], ['', ['backend', 'frontend'], null, []]], 'no empty message');
+  await unmark(); read = await check(); await card.post(view, 'look'); await card.picture(view, 'A'); await answer(read);
+  assert.deepEqual([card.talks, card.shown(view)], [[], ['look', ['backend', 'frontend'], null, [PICTURE('A')]]]);
+  await unmark(); read = await check(); await card.post(view);
+  const large = { type: 'image/png', size: 50 * 1024 * 1024 };
+  view.box().props.onPaste({ clipboardData: { getData: () => '', items: [{ kind: 'file', type: large.type, getAsFile: () => large }] }, preventDefault() {} });
+  await card.draw(view); const reason = alertOf(view); assert.ok(reason); await answer(read);
+  assert.deepEqual([card.talks, alertOf(view)], [[], reason]);
+  await unmark(); const reading = Promise.withResolvers(); await card.picture(view, 'B', reading.promise);
+  read = await check(); await card.post(view); reading.resolve(); await card.draw(view); await answer(read);
+  assert.deepEqual(card.talks, [[['backend', 'frontend'], 'look', [PICTURE('A'), PICTURE('B')]]]);
+});
+
+test('a draft that came back stays the message it was, its reason included, when marks put on it are taken back', async t => {
+  const card = switchCard(t), view = card.open('rs1'), { role, members } = card, { draftsOf } = card.hook.module;
+  await card.draw(view); await card.mark(view, 'backend'); card.role = async () => ({ ok: false, error: 'offline' });
+  // Refused twice, so the draft also is the second send of the first message.
+  await card.post(view, 'look'); card.takeBack(view); await card.post(view); card.takeBack(view); card.role = role;
+  const { box, rooms } = draftsOf('t1'), read = Promise.withResolvers(); assert.ok(box.from?.send.resendOf && box.why.backend);
+  card.members = () => read.promise; await card.mark(view, 'frontend'); await card.mark(view, 'test');
+  assert.equal(draftsOf('t1').box.from, undefined, 'to others as well it is another message');
+  read.resolve({ ok: true, value: TEAM.slice(0, 2) }); await card.draw(view); card.members = members;
+  const after = draftsOf('t1');
+  assert.deepEqual([after.box.from === box.from, after.box.why, after.box.targets.map(({ seat }) => seat), after.rooms], [true, box.why, ['backend'], rooms]);
 });
 
 test('taking a draft back changes places with what the box holds, even when that is only a quote and a member', async t => {
@@ -4926,6 +5029,16 @@ test('the owner’s first message sent before this session ran goes once the ses
       assert.equal(sends.length, 1, 'never sent twice');
     } finally { view.done(); }
   }
+});
+
+test('a first message that comes under a session already open goes at once, once', async () => {
+  const first = require('../src/shared/first-message.ts'), sends = [];
+  const view = sessionView(idle, { send: async (...args) => { sends.push(args[3]); return { ok: true, value: {} }; } });
+  try {
+    view.tree(); await settle(); first.holdFirstMessage('t1', '做个登录页');
+    view.tree(); await settle(); view.tree(); await settle();
+    assert.deepEqual([sends, first.heldFirstMessage('t1')], [['做个登录页'], null]);
+  } finally { view.done(); }
 });
 
 // ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { localModel } = require('../cli-adapters/registry.mjs');
 const { modelKey } = require('./cost.cjs');
@@ -35,13 +36,40 @@ function currentWeights(records) {
 const filesFor = userData => ['decisions.1.jsonl', 'decisions.checkpoint.jsonl', 'decisions.jsonl'].map(name => path.join(userData, 'dashboard', name));
 // One extra line allows a full checkpoint followed by an update of an existing id.
 const readOptions = { limit: READ_LIMIT + 1 };
+const RACY_NS = 2_000_000_000n, MAX_NOTE_CACHE = 8;
+const noteCache = new Map();
+
+function decisionStamp(files, nowNs) {
+  let settled = true;
+  const parts = files.map(file => {
+    const info = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!info) return '-';
+    if (info.mtimeNs >= nowNs - RACY_NS || info.ctimeNs >= nowNs - RACY_NS) settled = false;
+    return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+  });
+  return { key: parts.join('|'), settled };
+}
 
 // Weights the owner adopted on earlier dashboards stay in the files and keep reaching model routing.
 function routingNote(userData) {
-  const weights = currentWeights(filesFor(userData).flatMap(file => readJsonlSync(file, readOptions)));
-  if (!weights.length) return '';
+  const files = filesFor(userData);
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  const before = decisionStamp(files, nowNs), cached = noteCache.get(userData);
+  if (cached && cached.key === before.key) return cached.note;
+  const weights = currentWeights(files.flatMap(file => readJsonlSync(file, readOptions)));
   const values = weights.map(weight => `${JSON.stringify(weight.model)} / ${weight.kind}: ${weight.to}`).join('; ');
-  return `Owner-adopted routing weights (model / task kind): ${values}. Use these weights when choosing workers; other pairs keep the default weight of 1.`;
+  const note = weights.length
+    ? `Owner-adopted routing weights (model / task kind): ${values}. Use these weights when choosing workers; other pairs keep the default weight of 1.`
+    : '';
+  const after = decisionStamp(files, nowNs);
+  if (before.settled && after.settled && before.key === after.key) {
+    noteCache.delete(userData);
+    noteCache.set(userData, { key: after.key, note });
+    if (noteCache.size > MAX_NOTE_CACHE) noteCache.delete(noteCache.keys().next().value);
+  } else {
+    noteCache.delete(userData);
+  }
+  return note;
 }
 
 module.exports = { currentWeights, routingNote };

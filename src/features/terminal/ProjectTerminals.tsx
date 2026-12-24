@@ -28,15 +28,19 @@ function WithHandoff({ terminal, deps, children }: { terminal: ProjectTerminal; 
 // How many splits fit side by side in this width: the grid renders again only when that changes, not on every pixel of a resize.
 export const columnCap = (width: number) => (width < 600 ? 1 : width < 1150 ? 2 : 3);
 
+// Main that cannot be asked, or has not answered in this long, is one that could not be read: a message that waits for it goes to main, which says what is wrong.
+const AGENTS_MS = 5000;
 function useInstalledAgents(local: boolean) {
-  const [agents, setAgents] = useState<AgentsState | null>(null);
+  const [agents, setAgents] = useState<AgentsState | null | 'unreadable'>(null);
   useEffect(() => {
     const api = typeof window === 'undefined' ? undefined : window.agentrix;
-    if (!local || !api?.getAgents) return;
+    if (!local || !api) return;
     let active = true, changed = false;
     const off = api.onAgents?.(state => { changed = true; if (active) setAgents(state); });
-    void api.getAgents().then(result => { if (active && !changed && result.ok) setAgents(result.value); }, () => {});
-    return () => { active = false; off?.(); };
+    const read = (state: AgentsState | 'unreadable') => { if (active && !changed) setAgents(state); };
+    const timer = setTimeout(() => read('unreadable'), AGENTS_MS);
+    void api.getAgents?.().then(result => result.ok ? result.value : 'unreadable' as const, () => 'unreadable' as const).then(state => { clearTimeout(timer); read(state); });
+    return () => { active = false; clearTimeout(timer); off?.(); };
   }, [local]);
   return local ? agents : null;
 }

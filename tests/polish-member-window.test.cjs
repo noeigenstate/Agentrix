@@ -16,11 +16,11 @@ test('the member window opens, dims and casts its shadow as the other windows do
   assert.deepEqual(ring.map(({ properties }) => properties['anchor-name'] ?? properties['box-shadow']), ['--raised', 'var(--shadow-pop)', 'var(--shadow-dialog)']);
 });
 
-test('the member window’s rows have the control corner, the shared times and a press of their own; its centred button stays put when pressed', () => {
+test('the member window’s rows have the control corner, the shared times and a press that fills them at once; its centred button stays put when pressed', () => {
   for (const row of ['.member-window-task', '.member-window-step', '.member-window-detail']) assertRule(member, row, { 'border-radius': 'var(--radius-control)' });
   assert.deepEqual(member.declarations.filter(({ value }) => /(?<![\d.])(\.12s|120ms)/.test(value)), []);
   for (const pressed of ['.member-window-task:active:not([aria-selected="true"])', 'button.member-window-step:active']) {
-    assertRule(member, pressed, { background: 'var(--bg-selected)', 'transition-duration': 'var(--press-ms)' });
+    assertRule(member, pressed, { background: 'var(--bg-selected)', opacity: '1' });
   }
   // A pressed .button sets transform (styles.css), which would undo a transform that centres it.
   const jump = member.rule('.member-window-jump');

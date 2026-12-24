@@ -13,8 +13,8 @@
 .result-status.is-stopped .result-state { color: var(--text-3); }
 .result-status.is-running > .reading-step-state { width: 16px; height: 16px; }
 .result-sub { margin: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
-/* The step a failed round ended on and why, in an error well where the answer would be (a well: the app colour, a divider edge, radius 12). */
-.result-failure { margin: 0 0 0 var(--turn-pad); padding: 8px 12px; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app);
+/* The step a failed round ended on and why, in a soft well where the answer would be. */
+.result-failure { margin: 0 0 0 var(--turn-pad); padding: 8px 12px; border-radius: var(--radius-control); background: var(--soft);
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
 .result-more { display: grid; flex: none; place-items: center; width: var(--h-control); height: var(--h-control); padding: 0; border: 0; border-radius: var(--radius-control); background: none;
   color: var(--text-2); cursor: pointer; }
@@ -46,6 +46,8 @@
 .result-button:disabled { color: var(--text-disabled); cursor: default; }
 .result-button > svg { flex: none; width: 14px; height: 14px; }
 .result-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+/* 已复制 in the place of the button's own words keeps their width, so the buttons beside it stay where they are. */
+.result-button > span[data-idle]::after { content: attr(data-idle) / ""; display: block; height: 0; visibility: hidden; }
 @container (max-width: 268px) { .result-button { gap: var(--space-1); padding: 0 var(--space-2); } }
 @container (max-width: 410px) { .result-actions[data-count="3"] .result-button { gap: var(--space-1); padding: 0 var(--space-2); } }
 @container (max-width: 244px) { .result-button { justify-content: center; width: 32px; padding: 0; } .result-button > span { display: none; } }

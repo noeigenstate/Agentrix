@@ -236,3 +236,85 @@ test('a project’s past seats are read without starting Git, which holds the wi
   const read = folder => createRunFacts({}).readUsedSeats({ kind: 'local', path: folder });
   assert.deepEqual([read(repo), read(linked), read(plain)], [['devops'], ['devops'], []]);
 });
+
+test('recordControlFact and memory worker resolve standard Git repos without spawning Git', async t => {
+  const { dir } = location(t);
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-mem-nofork-'));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
+  const savedPath = process.env.PATH;
+  t.after(() => { process.env.PATH = savedPath; });
+  process.env.PATH = '';
+  const memory = createMainMemory({ userData, report: assert.fail });
+  const project = { id: 'p-nofork', kind: 'local', path: dir };
+  try {
+    assert.equal(memory.recordControlFact(project, dir, { type: 'stop', id: 'run-nf', messageId: 'm-nf', at: 10 }), true);
+    const seats = await memory.openProjectMemory(project, 'used-seats', {}, dir);
+    assert.deepEqual(seats, { available: true, seats: [] });
+  } finally {
+    await memory.releaseProject(project);
+    await memory.flush();
+  }
+});
+
+test('readUsedSeatsAsync reads through memory worker, deduplicates in-flight calls, caches on hit and retries after unavailability', async () => {
+  const project = { id: 'p-async', kind: 'local', path: path.join(os.tmpdir(), 'agx-async-seats') };
+  let calls = 0, release;
+  let nextResult = { available: false, seats: [] };
+  const memory = {
+    openProjectMemory(_project, op) {
+      assert.equal(op, 'used-seats');
+      calls++;
+      return new Promise(resolve => { release = () => resolve(nextResult); });
+    },
+  };
+  const facts = createRunFacts({ memory, projectOf: () => project });
+  const first = facts.readUsedSeatsAsync(project), second = facts.readUsedSeatsAsync(project);
+  await Promise.resolve();
+  assert.equal(calls, 1, 'concurrent reads share one worker call');
+  release();
+  assert.deepEqual(await Promise.all([first, second]), [[], []]);
+  nextResult = { available: true, seats: ['devops', 'security'] };
+  const retry = facts.readUsedSeatsAsync(project);
+  await Promise.resolve();
+  assert.equal(calls, 2, 'unavailable result is not cached so a later call retries');
+  release();
+  assert.deepEqual(await retry, ['devops', 'security']);
+  assert.deepEqual(await facts.readUsedSeatsAsync(project), ['devops', 'security']);
+  assert.deepEqual(facts.readUsedSeats(project), ['devops', 'security']);
+  assert.equal(calls, 2, 'cached seats satisfy both async and sync reads without reopening SQLite');
+});
+
+test('batched teamEntries and single-query listRules match anchors, revert flags, outdated contracts and revoke reasons', t => {
+  const db = openMemoryDb(':memory:');
+  t.after(() => db.close());
+  const writer = createMemoryWriter(db, { spoolDir: null });
+  const reader = createMemoryReader(db);
+  const author = writer.createRun({ run_id: 'r-author', seat: 'backend', title: 'Build API', description: 'desc', started_at: 10 });
+  writer.createRun({ run_id: 'r-open', seat: 'frontend', title: 'Consume API', description: 'desc', started_at: 20 });
+  const actor = { kind: 'role', run_id: 'r-author', task_id: author.task_id };
+  const c1 = writer.proposeEntry(actor, { kind: 'contract', key: 'api-v', title: 'API v1', paths: ['src/**'],
+    subject: 'API', provider_paths: ['src/api/**'], consumer_paths: ['src/ui/**'], terms: ['v1'] });
+  writer.confirmEntry({ kind: 'owner', evidence: 'ipc:memory:entry-confirm:c1' }, { entry_id: c1.entry_id });
+  writer.run_fact({ type: 'contracts-delivered', id: 'r-open', source: 'brief', at: 25, contracts: [{ key: 'api-v', version: 1 }] });
+  const c2 = writer.proposeEntry(actor, { kind: 'contract', key: 'api-v', title: 'API v2', paths: ['src/**'],
+    subject: 'API', provider_paths: ['src/api/**'], consumer_paths: ['src/ui/**'], terms: ['v2'] });
+  writer.confirmEntry({ kind: 'owner', evidence: 'ipc:memory:entry-confirm:c2' }, { entry_id: c2.entry_id });
+  const r1 = writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:r1' }, { title: 'Rule', body: 'Body v1', scope: 'project', scope_paths: [] });
+  const r2 = writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:r2' }, { rule_id: r1.rule_id, title: 'Rule', body: 'Body v2', scope: 'project', scope_paths: [] });
+  writer.revokeRule({ kind: 'owner', evidence: 'ipc:memory:rule-revoke:r2' }, r2.rule_id, 'No longer needed');
+
+  const { entries } = reader.teamEntries({ lead: true, all: true }, { history: true, limit: 50 });
+  const live = entries.find(e => e.id === c2.entry_id);
+  assert.equal(live.task?.title, 'Build API');
+  assert.ok(live.events.length >= 2);
+  assert.deepEqual(live.flags, ['contract_outdated']);
+  assert.deepEqual(live.outdated_runs, [{ run_id: 'r-open', seat: 'frontend', version: 1 }]);
+
+  const rules = reader.listRules();
+  const superseded = rules.find(r => r.id === r1.rule_id);
+  const revoked = rules.find(r => r.status === 'revoked');
+  assert.equal(superseded.status, 'superseded');
+  assert.ok(revoked);
+  assert.equal(revoked.reason, 'No longer needed');
+});

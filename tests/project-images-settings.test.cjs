@@ -64,7 +64,7 @@ test('removing an edited project unmounts its dialog and an empty workspace has 
 });
 
 function settingsDialogFixture(t, props = {}) {
-  const before = global.window, slots = [], updates = [];
+  const before = global.window, slots = [], updates = [], failures = [];
   global.window = { agentrix: new Proxy({}, { get: (_target, name) => { assert.fail(`settings navigation unexpectedly accessed ${String(name)}`); } }) };
   t.after(() => { global.window = before; });
   let cursor = 0;
@@ -82,6 +82,7 @@ function settingsDialogFixture(t, props = {}) {
       if (!last || deps.some((value, at) => !Object.is(value, last.deps[at]))) slots[index] = { value: build(), deps };
       return slots[index].value;
     },
+    useCallback: (callback, deps) => hooks.useMemo(() => callback, deps),
   };
   const List = () => null, Avatar = () => null;
   const filename = path.join(__dirname, '../src/features/settings/SettingsDialog.tsx'), mod = new Module(filename, module);
@@ -101,12 +102,13 @@ function settingsDialogFixture(t, props = {}) {
     : name === '../../shared/platform' ? { isMac: false, isLinux: false, commandShortcut: key => 'Ctrl+' + key }
     : name === '../shortcuts/shortcuts' ? { shortcut: () => 'Ctrl+Shift+V' } : components[name] || original(name);
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
-  const settings = { language: 'zh', uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} }, update = patch => updates.push(patch);
+  const settings = { language: 'zh', uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} };
+  const update = (patch, failed) => { updates.push(patch); failures.push(failed); };
   const render = () => { cursor = 0; return mod.exports.SettingsDialog({ settings, initialSection: 'appearance', localShell: null, agents: null, updates: null, update,
     close: empty, quit: empty, onGuide: empty, onAgents: empty, onCheckUpdate: empty, onInstallUpdate: empty, onDownloadPage: empty, projects, ...props }); };
   const find = predicate => nodes(render()).find(predicate);
   const section = id => find(node => node.props.id === `settings-${id}`);
-  return { render, updates, List, Avatar, find, section,
+  return { render, updates, failures, List, Avatar, find, section,
     open: () => find(node => node.props['data-project-images-open'] === true).props.onClick(),
     tab: id => find(node => node.props['data-settings-tab'] === id),
     // A page's rows, inside the fragment its kept rows come in.
@@ -217,4 +219,16 @@ test('interface zoom shows the current-percent hint only for automatic zoom and 
     assert.equal(select.options[0].label, '自动');
   }
   assert.equal(settingsDialogFixture(t).find(node => node.props.label === '界面缩放').props.options[0].label, '自动（当前 100%）');
+});
+
+test('a setting shows its new value before it is saved, goes back when the save fails, and an older failure leaves a newer choice', t => {
+  const h = settingsDialogFixture(t), shown = () => h.find(node => node.type === h.Avatar).props;
+  shown().update('a');
+  assert.equal(shown().avatar, 'a', 'at once, with the saved settings still the old ones');
+  shown().update('b');
+  assert.deepEqual(h.updates, [{ userAvatar: 'a' }, { userAvatar: 'b' }]);
+  assert.equal(h.failures[0]('denied'), 'denied', 'the reason is passed on');
+  assert.equal(shown().avatar, 'b');
+  h.failures[1]('denied');
+  assert.equal(shown().avatar, '');
 });

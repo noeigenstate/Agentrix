@@ -62,7 +62,10 @@ test('the sidebar’s open tab has a 2px bar inside its foot and no fill; the ho
   const sheet = readCss('src/features/files/files.css');
   assertRule(sheet, '.explorer-tabs button:hover', { background: 'var(--bg-hover)' });
   assert.deepEqual(sheet.rule('.explorer-tabs button:is(:hover, [aria-pressed="true"])'), { color: 'var(--text-1)' });
-  assertRule(sheet, '.explorer-tabs button[aria-pressed="true"]::after', { position: 'absolute', height: '2px', bottom: '3px', left: 'var(--space-3)', right: 'var(--space-3)' });
+  assertRule(sheet, '.explorer-tabs button[aria-pressed="true"]::after', { position: 'absolute', height: '2px', bottom: '3px', left: 'var(--space-2)', right: 'var(--space-2)' });
+  // The bar's 8px and a tab's own: its words start on the 16px line of the title and the lists under it.
+  assertRule(sheet, '.explorer-tabs button', { padding: '0 var(--space-2)' });
+  assert.equal(sheet.rule('.focus-sidebar')['--bg-sidebar'], undefined, 'the sidebar keeps its own layer');
 });
 
 function tree(t) {
@@ -319,4 +322,42 @@ test('splits count columns by width band; a split keeps its drawn view while the
   elements(first).find(node => node.type === Pane).props.onOpenLink('t', 'https://example.test');
   assert.deepEqual(opened, [['p', 'https://example.test']], 'the kept view opens links through the latest callback');
   assert.notEqual(view({ fontSize: 14 }), first, 'a value the view reads draws it again');
+});
+
+const answered = async () => { for (let turn = 0; turn < 20; turn++) await null; };
+
+test('a remote folder read again keeps its list until the answer is in; another folder starts empty', async t => {
+  const answers = [];
+  stubGlobals(t, { window: { agentrix: { listDirectory: () => new Promise(resolve => answers.push(resolve)) } } }, () => view.dispose());
+  const view = hookHarness('src/features/files/RemoteFilesDialog.tsx', { '@phosphor-icons/react': icons, './file-icons': {}, './i18n': { t: fill },
+    './platform': { commandShortcut: noop }, './remote-files-state': require('../src/features/files/remote-files-state.ts') });
+  const draw = () => elements(view.render('RemoteFilesDialog', { project: { id: 'p', name: 'P', path: '/p', kind: 'ssh' }, onClose: noop }).result);
+  const rows = () => draw().filter(node => node.type.name === 'Row');
+  draw(); answers[0]({ ok: true, value: { entries: [{ name: 'src', path: 'src', kind: 'directory' }], nextOffset: null, total: 1 } }); await answered();
+  draw().find(node => node.props['aria-label'] === '刷新项目目录').props.onClick();
+  assert.deepEqual([rows().length, answers.length], [1, 2]);
+  rows()[0].props.open('src');
+  assert.deepEqual([rows().length, answers.length], [0, 3]);
+});
+
+test('a recent project removed from the list goes at once and is back, with the reason, when that fails; the one being added shows it in its row', async t => {
+  const list = [{ name: 'A', path: '/a', exists: true, lastOpenedAt: 0 }, { name: 'B', path: '/b', exists: true, lastOpenedAt: 0 }], jsx = require('react/jsx-runtime');
+  const forgets = [], adds = [];
+  stubGlobals(t, { window: { agentrix: { getSSHInfo: async () => ({ ok: false }), getRecentProjects: async () => ({ ok: true, value: list }),
+    forgetRecentProject: () => new Promise(resolve => forgets.push(resolve)), addRecentProject: () => new Promise(resolve => adds.push(resolve)) } } }, () => view.dispose());
+  // RecentList is drawn where it stands, on the dialog's own hooks.
+  const drawn = make => (type, props, key) => typeof type === 'function' && type.name === 'RecentList' ? type(props) : make(type, props, key);
+  const view = hookHarness('src/features/workspace/AddProjectDialog.tsx', { 'react/jsx-runtime': { ...jsx, jsx: drawn(jsx.jsx), jsxs: drawn(jsx.jsxs) },
+    '@phosphor-icons/react': icons, './i18n': { t: fill, currentLanguage: () => 'zh' }, './cli-names': { cliNames: () => '' }, './held-turns.ts': { showModalHeld: () => noop } });
+  const draw = () => elements(view.render('AddProjectDialog', { onClose: noop, onAdded: noop, onError: noop }).result);
+  const open = () => draw().filter(node => node.props.className === 'recent-open');
+  draw(); await answered();
+  draw().find(node => node.props['aria-label'] === '从最近列表删除 A').props.onClick();
+  assert.equal(open().length, 1);
+  forgets[0]({ ok: false, error: '写不进去' }); await answered();
+  assert.deepEqual([open().length, draw().find(node => node.props.className === 'form-error').props.children], [2, '写不进去']);
+  open()[1].props.onClick();
+  assert.deepEqual(open().map(node => [node.props['aria-busy'], node.props.disabled]), [[false, true], [true, true]]);
+  adds[0]({ ok: false, error: '不行' }); await answered();
+  assert.deepEqual(open().map(node => [node.props['aria-busy'], node.props.disabled]), [[false, false], [false, false]]);
 });

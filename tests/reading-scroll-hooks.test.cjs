@@ -92,16 +92,13 @@ test('a live reply arriving before the unchanged pending card counts once; prepe
   assert.equal(h.render([{ id: 'old' }, ...entries(2), { id: 'new' }, { id: 'pending:echo' }]).result.unseen, 1);
 });
 
-test('automatic content growth interrupts a smooth latest-button jump with an instant pin', t => {
+test('the latest button is at the end at once, and content that grows then is followed', t => {
   const h = scrollHarness(t), list = entries(40);
   const initial = h.render(list).result; h.frame();
-  h.node.scrollTop = 200; initial.toBottom('smooth');
-  assert.equal(h.writes.at(-1).behavior, 'smooth');
+  h.node.scrollTop = 200; initial.toBottom();
+  assert.deepEqual([h.writes.at(-1).behavior, h.node.scrollTop], ['instant', h.node.scrollHeight - h.node.clientHeight]);
   h.node.scrollHeight = 1500; h.resize();
-  assert.equal(h.writes.at(-1).behavior, 'instant');
-  assert.equal(h.node.scrollTop, 1300);
-  h.node.scrollTop = 0; initial.toBottom();
-  assert.equal(h.writes.at(-1).behavior, 'instant', 'sending a prompt does not animate');
+  assert.deepEqual([h.writes.at(-1).behavior, h.node.scrollTop], ['instant', 1300]);
 });
 
 test('earlier-page layout compensates scroll height and anchors streamed arrivals', t => {
