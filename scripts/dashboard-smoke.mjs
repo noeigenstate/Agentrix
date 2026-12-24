@@ -31,7 +31,7 @@ const DAY = 86_400_000, now = Date.now(), ago = days => now - days * DAY;
 // an ellipsis, and its row must still name it in full.
 const PROJECTS = [{ id: 'p-agentrix', name: 'agentrix' }, { id: 'p-site', name: 'site' }, { id: 'p-empty', name: 'empty' }];
 const LONG_MODEL = 'vendor-experimental-reasoning-model-2026-10-preview-with-a-very-long-identifier';
-const OPUS = 'claude-opus-5-5', SOL = 'gpt-6.1-sol', GEMINI = 'gemini-3.8-flash';
+const OPUS = 'claude-opus-5-5', SOL = 'gpt-6.1-sol', GEMINI = 'gemini-3.8-flash', GEMINI_NAME = 'Gemini 3.8 Flash';
 const RUNS = [
   ...[[1, 'pass'], [2, 'pass'], [3, 'pass'], [10, 'fail'], [15, 'untested'], [20, 'pass']].map(([days, outcome], index) => ['p-agentrix', days, 'claude', OPUS, index % 2 ? 'frontend' : 'core', outcome]),
   ...[[1, 'pass'], [4, 'fail'], [8, 'unfinished'], [12, 'pass'], [25, 'untested']].map(([days, outcome]) => ['p-agentrix', days, 'codex', SOL, 'core', outcome]),
@@ -42,8 +42,8 @@ const RUNS = [
 // Task counts per model name as the overview writes them, in its row order, per range and for site alone over 30 days. Over 7 days every
 // model is a small sample, so pass rate alone ranks them: Opus 3/3, Gemini 2/2, Sol 2/3, the long id 0/1. On site, Gemini's 2/2 ties Sol's
 // 1/1 and the larger sample goes first.
-const EXPECTED = { '7 天': { 'Opus 5.5': 3, [GEMINI]: 2, 'GPT-6.1-Sol': 3, [LONG_MODEL]: 1 }, '30 天': { 'Opus 5.5': 6, 'GPT-6.1-Sol': 6, [GEMINI]: 2, [LONG_MODEL]: 1 },
-  全部: { 'Opus 5.5': 6, 'GPT-6.1-Sol': 7, [GEMINI]: 2, [LONG_MODEL]: 1 }, site30: { [GEMINI]: 2, 'GPT-6.1-Sol': 1 } };
+const EXPECTED = { '7 天': { 'Opus 5.5': 3, [GEMINI_NAME]: 2, 'GPT-6.1-Sol': 3, [LONG_MODEL]: 1 }, '30 天': { 'Opus 5.5': 6, 'GPT-6.1-Sol': 6, [GEMINI_NAME]: 2, [LONG_MODEL]: 1 },
+  全部: { 'Opus 5.5': 6, 'GPT-6.1-Sol': 7, [GEMINI_NAME]: 2, [LONG_MODEL]: 1 }, site30: { [GEMINI_NAME]: 2, 'GPT-6.1-Sol': 1 } };
 
 const end = outcome => outcome === 'unfinished' ? { reason: 'error', exitCode: 1 }
   : { reason: 'exit', exitCode: 0, ...(outcome === 'untested' ? {} : { checks: { passed: outcome === 'pass' ? 2 : 1, failed: outcome === 'fail' ? 1 : 0, skipped: 0 } }) };
@@ -227,7 +227,7 @@ async function checkTheme(theme, output, results) {
     await pick(dash, dash.getByRole('combobox', { name: '项目' }), ''); await reads(EXPECTED['30 天'], '30 天');
     // Two tasks at 100% sit under the small-sample caption, after the models with enough tasks; the long id is cut, never wrapped.
     const rows = await dash.evaluate(readRows);
-    assert.deepEqual(rows.map(row => [row.title, row.small]), [['Opus 5.5', false], ['GPT-6.1-Sol', false], [GEMINI, true], [LONG_MODEL, true]]);
+    assert.deepEqual(rows.map(row => [row.title, row.small]), [['Opus 5.5', false], ['GPT-6.1-Sol', false], [GEMINI_NAME, true], [LONG_MODEL, true]]);
     assert.equal(await dash.locator('.rel-caption').count(), 1);
     assert.ok(rows.every(row => row.oneLine && row.text === row.title && row.cut === (row.title === LONG_MODEL)), JSON.stringify(rows));
     assert.ok(await dash.locator('svg.chart polyline.line').count() >= 1, 'the trend draws its lines');

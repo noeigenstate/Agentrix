@@ -526,25 +526,31 @@ async function panelStage({ app, page, view, box, emit, event, output, checks, a
   checks.push('result panel: every command, loading, failure, toast, light and narrow captured and measured');
 }
 
+// The dialog and its menu open with a short scale (.97 to 1): their controls have their size once it has ended.
+const opened = surface => surface.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished)); });
+
 async function checkRoutingCardControls(dialog, count) {
+  await opened(dialog);
   const cards = await dialog.locator('[data-seat]').all();
   assert.equal(cards.length, count);
   assert.equal(await dialog.locator('[data-pick]').count(), count);
-  const check = async control => {
+  // The type scale (typography.css): what a seat runs reads at 14 px, every button and menu row at 13 px.
+  const check = async (control, font = '13px') => {
     await control.scrollIntoViewIfNeeded();
-    assert.equal(await control.evaluate(node => {
+    assert.equal(await control.evaluate((node, font) => {
       const { left, top, width, height } = node.getBoundingClientRect();
       const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-      return node.contains(hit) && width >= 32 && height >= 32 && parseFloat(getComputedStyle(node).fontSize) >= 14;
-    }), true, 'a routing control is reachable at its centre, at least 32×32, and uses at least 14 px text');
+      return node.contains(hit) && width >= 32 && height >= 32 && getComputedStyle(node).fontSize === font;
+    }, font), true, `a routing control is reachable at its centre, at least 32×32, and uses ${font} text`);
   };
   for (const card of cards) {
     const picker = card.locator('[data-pick]');
-    await check(picker);
+    await check(picker, '14px');
     await check(card.locator('[data-role-more]'));
     await picker.click();
     const menu = dialog.locator('[data-model-picker-menu]');
     await menu.waitFor();
+    await opened(menu);
     const efforts = await menu.locator('[data-tile-effort] [data-pop-effort]').all();
     assert.ok(efforts.length, 'the opened picker contains effort choices');
     for (const effort of efforts) await check(effort);
@@ -835,7 +841,8 @@ async function run(output, stages) {
     await emit([{ ...reply, replay: true }, event('request.resolved', { requestId: 'r1', resolution: 'cancelled', reason: null }), event('turn.completed', { status: 'completed', error: null }), event('session.state', { state: 'idle', reason: null })]);
     await waitFor(async () => (await view.locator('.native-request').count()) === 0, 'the resolved request is gone');
     assert.equal(await view.locator('.reading-assistant').count(), assistantBefore, 'a replayed event adds nothing');
-    assert.equal(await view.locator('button[title="中断（Esc）"]').count(), 0, 'no Stop once idle');
+    // The end of a turn is drawn with the next frame (native-store.ts), the resolved request at once.
+    await waitFor(async () => (await view.locator('button[title="中断（Esc）"]').count()) === 0, 'no Stop once idle', 1000);
     checks.push('replay adds nothing; resolved request leaves; Stop only while working');
 
     await panelStage({ app, page, view, box, emit, event, output, checks, agent: 'claude' });

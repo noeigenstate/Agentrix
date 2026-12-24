@@ -21,7 +21,7 @@ const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
 const { checkedVersion } = require('./executable.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
-const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750;
+const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750, STOP_RESULT_TIMEOUT_MS = 750;
 const LIMIT_TERMINALS = new Set(['blocking_limit', 'rapid_refill_breaker', 'api_error']);
 const SECRET_MARKER = '<secret>', PENDING_PLAIN_LIMIT = 4, MAX_TOJSON_DEPTH = 8, SECRET_SYNC_MS = 1000;
 
@@ -622,8 +622,24 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   // Stop covers only inputs already sent when it was pressed. Its result can arrive after more sends.
   function markInterrupted(run, expand = false) {
-    if (!run.interruptedInputs) run.interruptedInputs = new Set(sent.keys());
-    else if (expand) for (const id of sent.keys()) run.interruptedInputs.add(id);
+    if (!run.interruptedInputs) {
+      run.interruptedInputs = new Set(sent.keys());
+      run.interruptedAt = now();
+      run.stopResultTimedOut = false;
+    } else if (expand) for (const id of sent.keys()) run.interruptedInputs.add(id);
+  }
+  // Bound waiting for an interrupted turn's result so unresponsive turns fall through to shutdown once,
+  // without stalling for a full route timeout or repeating the same grace inside close().
+  async function waitStopResult(run, result) {
+    if (run.stopResultTimedOut) return;
+    const remaining = run.interruptedAt == null ? STOP_RESULT_TIMEOUT_MS : STOP_RESULT_TIMEOUT_MS - (now() - run.interruptedAt);
+    if (remaining <= 0) {
+      if (run.stoppedResult === result) run.stopResultTimedOut = true;
+      return;
+    }
+    let settled = false;
+    await waitWithin(result.promise.then(() => { settled = true; }), remaining);
+    if (!settled && run.stoppedResult === result) run.stopResultTimedOut = true;
   }
   async function interrupt({ keepQueue = true } = {}) {
     if (opening && !opening.closing && !observing) {
@@ -641,9 +657,12 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     requests.cancel();
     const shellsStopped = stopShells(true);
-    if (busy || waiting && run && !run.closing) await run.query.interrupt();
+    if (busy || waiting && run && !run.closing) {
+      try { await run.query.interrupt(); }
+      catch (error) { if (run.stoppedResult) run.stopResultTimedOut = true; throw error; }
+    }
     await shellsStopped;
-    if (end) await end.promise;
+    if (end) await waitStopResult(run, end);
   }
   // The SDK acknowledges interrupt before it emits the final result. Keep the accounting reader alive until then.
   async function stopForRouting(run) {
@@ -896,7 +915,8 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         endTurn(outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
-        run.interruptedInputs = null; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
+        run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = false;
+        run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         if (run.rerouted) run.routingGeneration = null;
         const dropQueue = run.dropQueue;
@@ -1256,7 +1276,7 @@ function createClaudeSession(spec, emit, dependencies) {
           markInterrupted(run);
           try { Promise.resolve(run.query.interrupt?.()).catch(() => {}); } catch { }
         }
-        await waitWithin(result.promise, 750);
+        await waitStopResult(run, result);
       }
       // Full retirement owns cleanup; ordinary Stop still preserves live background work.
       let failure;
