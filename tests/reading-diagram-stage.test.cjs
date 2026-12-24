@@ -256,8 +256,9 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
     t.diagnostic(`scrolled into view: at most ${scrolled.most} points a turn`);
     assert.ok(scrolled.most <= 88, String(scrolled.most));
     // A reply growing under a flowchart half read: its new picture is read on from there, never from the start.
-    await page.evaluate(text => window.harness.show(text), flow('末'));
-    await page.waitForFunction(() => window.harness.state().moving === 1 && window.harness.inside('.drawing > svg').length === 1);
+    // The count starts once the flowchart before it is painted too: its layer is in place a frame before its picture is built.
+    const scenes = await page.evaluate(text => { const { scenes } = window.harness.state(); window.harness.show(text); return scenes; }, flow('末'));
+    await page.waitForFunction(scenes => window.harness.state().scenes === scenes + 1 && window.harness.inside('.drawing > svg').length === 1, scenes);
     const start = await reads();
     await page.evaluate(text => window.harness.show(text), chain('k'));
     for (let round = 1; round <= 3; round++) {
