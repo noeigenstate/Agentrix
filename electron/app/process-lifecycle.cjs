@@ -115,12 +115,14 @@ function canCloseWindow(window) {
 // Closes the main window and waits for it to either finish closing or be held open by beforeunload.
 function closeWindowForQuit(window, onCancel) {
   if (!canCloseWindow(window)) return Promise.resolve(true);
+  // Kept from before the close: reading webContents of a closed window throws, also in its 'closed' event.
+  const contents = window.webContents;
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       window.off?.('close', onClose);
       window.off?.('closed', onClosed);
-      window.webContents?.off?.('will-prevent-unload', onPrevented);
+      contents.off?.('will-prevent-unload', onPrevented);
     };
     const finish = closed => {
       if (settled) return;
@@ -134,7 +136,7 @@ function closeWindowForQuit(window, onCancel) {
     const onPrevented = () => finish(false);
     window.once('close', onClose);
     window.once('closed', onClosed);
-    window.webContents.once('will-prevent-unload', onPrevented);
+    contents.once('will-prevent-unload', onPrevented);
     try {
       window.close();
     } catch (error) {

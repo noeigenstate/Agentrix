@@ -17,6 +17,11 @@ const realUpdates = require('../electron/updates.cjs');
 const until = async done => { for (let turn = 0; turn < 500 && !done(); turn++) await new Promise(resolve => setTimeout(resolve, 1)); };
 const translate = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 
+// As in Electron, a closed window's contents cannot be read any more, not even by its own 'closed' listeners.
+const contentsUntilClosed = (window, contents, closed) => Object.defineProperty(window, 'webContents', {
+  get() { if (closed()) throw new TypeError('Object has been destroyed'); return contents; },
+});
+
 // Simulates an Electron app + BrowserWindow lifecycle:
 // - window.close() emits 'close'; if not prevented, runs beforeunload -> either 'will-prevent-unload' or destroys and emits 'closed'.
 // - app.quit() emits 'before-quit'; if not prevented, tries closing the open window (as Electron does) before exiting.
@@ -43,8 +48,7 @@ function electronFixture({ platform = 'win32', closeToTray = false, preventUnloa
   const webContents = Object.assign(new EventEmitter(), {
     setBackgroundThrottling() {},
   });
-  const window = Object.assign(new EventEmitter(), {
-    webContents,
+  const window = Object.assign(contentsUntilClosed(new EventEmitter(), webContents, () => destroyed), {
     isDestroyed: () => destroyed,
     isFullScreen: () => false,
     flashFrame() {},
@@ -296,10 +300,10 @@ async function mainWiringFixture(t) {
   class FakeWindow extends EventEmitter {
     constructor() {
       super();
-      this.webContents = Object.assign(new EventEmitter(), {
+      contentsUntilClosed(this, Object.assign(new EventEmitter(), {
         mainFrame: { url: 'agentrix://app/index.html' },
         setBackgroundThrottling() {}, setWindowOpenHandler() {}, send() {},
-      });
+      }), () => destroyed);
       win = this;
     }
     isDestroyed() { return destroyed; } isFullScreen() { return false; } isMinimized() { return false; } isFocused() { return true; }
