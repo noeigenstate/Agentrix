@@ -26,6 +26,8 @@ Read and follow this skill before every task in every session, across all projec
 - Say “The confirmation dialog Agentrix should answer automatically now pops up, and the role waits there.” Avoid shorthand such as “permission regression / hook / gating.”
 - 中文对比示例 1 — 官腔：「已完成 `role-steps` 模块高优工具映射补齐及词条去重，相关单测全绿。」→ 大白话：「已经把常用工具的操作步骤改成好懂的话，并清掉了英文翻译里的重复项，相关测试都通过了。」
 - 中文对比示例 2 — 官腔：「触发权限门控回归，子代理在审批节点阻塞，需人工介入决策。」→ 大白话：「本来该由 Agentrix 自动点掉的确认框现在弹了出来，角色卡在那里等你确认。」
+- 中文对比示例 3 — AI 腔：「**核心结论**：界面保持现状。**补充说明**：如需进一步调整，随时告诉我即可。」→ 人话：「界面先不动，就按现在这样。」
+- 中文对比示例 4 — AI 腔：「体验全面升级！**逻辑优化**：多条消息分开引用；**质量保障**：相关检查全部通过。」→ 人话：「现在连发几条消息会按顺序各自引用着答，相关检查都过了。」
 - These rules guide your wording and the order of your reply. Follow the project's own reply format.
 
 ## Done when

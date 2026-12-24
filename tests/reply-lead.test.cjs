@@ -27,7 +27,7 @@ test('nothing leads where the opening is no plain paragraph, is too long, or wou
   for (const first of ['# 标题', '- 一条', '> 引用', '```\ncode\n```', '| a | b |\n|---|---|', '$$\nx\n$$', '标题\n---']) assert.equal(leadText(first + more), null, first);
   assert.equal(leadText(`${'很'.repeat(41)}。${more}`), null);
   assert.equal(leadText(`${'很'.repeat(39)}。${more}`), `${'很'.repeat(39)}。${more}`);
-  assert.equal(leadText(`审查通过：${'很'.repeat(41)}。${more}`), `审查通过：\n\n${'很'.repeat(41)}。${more}`, 'a long sentence leads by its short conclusion');
+  for (const opening of ['审查通过：', '界面保持现状，没有改动；', 'Review passed: ']) assert.equal(leadText(`${opening}${'很'.repeat(41)}。${more}`), null, `never cut after ${opening}`);
   assert.equal(leadText('改好了。1. 第一处。2. 第二处。'), null);
 });
 

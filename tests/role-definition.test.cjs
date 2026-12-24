@@ -144,6 +144,7 @@ test('reading a legacy routing file preserves its bytes and a save stores the no
 test('stored default reports upgrade in both languages and edits to wording or access survive', () => {
   const legacy = require('./fixtures/legacy-report-roles.json');
   const current = require('../electron/features/routing/role-defaults.json');
+  const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
   const stored = (id, definition) => cleanConfig({ roles: { [id]: { definition } } }, entry, undefined, { stored: true }).config;
   for (const [id, card] of Object.entries(legacy)) for (const lang of ['zh', 'en']) {
     const old = card[lang];
@@ -154,22 +155,56 @@ test('stored default reports upgrade in both languages and edits to wording or a
       assert.deepEqual(stored(id, edited).roles[id].definition, edited);
     }
   }
+  const prevFormats = [
+    'Owner chat only, except code/commits/files/briefs/fixed formats.',
+    'Result or action first. No itemized recap.',
+    'Decision facts only; 1 idea/plain line; numbers > adjectives.',
+    'Short? Plain text. Tables: 3+, short cells. ```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.',
+    '≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.',
+    '1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+  ].join('\n');
+  const prevOrchestrator = {
+    zh: {
+      ...current.orchestrator.zh,
+      description: current.orchestrator.zh.description.replace(OWNER_CHAT_RULE, prevFormats),
+    },
+    en: {
+      ...current.orchestrator.en,
+      description: current.orchestrator.en.description.replace(
+        REPORT_RULE.en,
+        'Plain everyday words; no paths/commands/code; local previews OK.\n'
+          + 'Start a paragraph with @Owner only for decisions (options, recommendation, why).\n' + prevFormats,
+      ),
+    },
+  };
+  for (const lang of ['zh', 'en']) {
+    const old = prevOrchestrator[lang];
+    assert.equal(isLegacyDefaultDefinition('orchestrator', old), true, `previous orchestrator.${lang}`);
+    assert.equal(isLegacyDefaultDefinition('orchestrator', current.orchestrator[lang]), false, `current orchestrator.${lang}`);
+    const upgraded = resolveTeam(entry, stored('orchestrator', old), defaults).roles.find(role => role.id === 'orchestrator');
+    assert.deepEqual(lang === 'zh' ? upgraded.definition : upgraded.definitionEnglish, current.orchestrator[lang], lang);
+    const edited = { ...old, description: old.description + '!' };
+    assert.deepEqual(stored('orchestrator', edited).roles.orchestrator.definition, edited);
+  }
 });
 
 test('owner chat and worker replies lead with the outcome and limit detail and formatting', () => {
   assert.match(OWNER_CHAT_RULE, /Owner chat only, except code\/commits\/files\/briefs\/fixed formats/);
+  const multiOwner = "2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.";
+  assert.equal(OWNER_CHAT_RULE.split(multiOwner).length, 2);
   const formats = [
-    'Result or action first. No itemized recap.', 'Decision facts only; 1 idea/plain line; numbers > adjectives.',
-    'Short? Plain text. Tables: 3+, short cells.', '```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.',
-    '≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.',
-    '1-line tight, no inner space/outer A-Z0-9:', '==key==', '!!risk!!', '++done++', '??decide??',
+    'Result or action first. No itemized recap.',
+    'Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.',
+    '```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.',
+    '≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
   ];
   for (const lang of ['zh', 'en']) {
     assert.equal(REPORT_RULE[lang].split(OWNER_CHAT_RULE).length, 2);
     const brief = reportRules(lang);
+    assert.ok(!brief.includes(multiOwner), `${lang} worker brief omits the orchestrator multi-message rule`);
     for (const rule of [REPORT_RULE[lang], brief]) {
       for (const example of formats) assert.equal(rule.split(example).length, 2, example);
-      assert.doesNotMatch(rule, /short bullets|at most one table|最多一张|代码块、JSON/);
+      assert.doesNotMatch(rule, /\[!NOTE\]|\[!TIP\]|\[!IMPORTANT\]|Decision facts only|Short\? Plain text|short bullets|at most one table|最多一张|代码块、JSON/);
     }
     assert.ok(Buffer.byteLength(brief) <= (lang === 'zh' ? 960 : 683), 'keep each brief within its earlier byte count');
   }
@@ -177,6 +212,7 @@ test('owner chat and worker replies lead with the outcome and limit detail and f
   assert.doesNotMatch(READING_NOTE, /["\\\n\r]/);
   const plainReply = readFileSync(require.resolve('../resources/skills/plain-reply/SKILL.md'), 'utf8');
   assert.equal((plainReply.match(/官腔：[\s\S]*?→ 大白话：/g) ?? []).length, 2);
+  assert.ok((plainReply.match(/AI 腔：[\s\S]*?→ 人话：/g) ?? []).length >= 2);
 });
 
 test('a role card or shared brief with the report rule keeps one copy of the owner formats', t => {
@@ -185,7 +221,7 @@ test('a role card or shared brief with the report rule keeps one copy of the own
   for (const source of [{ shared }, { roleCard: REPORT_RULE.zh }]) {
     const brief = briefOf({ cwd, agent: 'codex', allow: [], toOwner: true, ...source }, Buffer.from('Explain.')).toString();
     assert.ok(brief.includes(OWNER_CHAT_RULE) && brief.includes(ROLE_ANSWER_RULE.en));
-    for (const example of ['No itemized recap.', '```mermaid', '[!NOTE]', '==key==']) assert.equal(brief.split(example).length, 2, example);
+    for (const example of ['No itemized recap.', '```mermaid', 'Callout: real risk only.', '==key==']) assert.equal(brief.split(example).length, 2, example);
   }
 });
 
@@ -200,7 +236,7 @@ test('orchestrator uses the single report rule and default roles omit file lists
   assert.ok([...REPORT_RULE.zh].length <= 600 && [...REPORT_RULE.en].length <= 600, 'unified report rules stay within the 600-char limit');
   assert.match(REPORT_RULE.zh, /大白话先说结论.*只写影响决定的内容，不逐条复述过程.*不写路径、命令或代码名/);
   assert.doesNotMatch(REPORT_RULE.zh, /交回工具的发现字段|finish_role\.findings/);
-  assert.match(REPORT_RULE.en, /Plain everyday words;.*local previews OK\..*Result or action first.*No itemized recap/s);
+  assert.match(REPORT_RULE.en, /No paths\/commands\/code; local previews OK\..*2\+ owner messages:.*Result or action first\. No itemized recap\./s);
   assert.doesNotMatch(REPORT_RULE.en, /finish_role\.findings/);
   assert.match(REPORT_RULE.zh, /单独成段.*@主人.*选项.*建议和理由.*不需要主人决定时不要 @/);
   assert.match(REPORT_RULE.en, /start a paragraph with @Owner only for decisions.*options, recommendation, why/i);
@@ -275,6 +311,7 @@ test('every role kind, CLI, and brief size carries the single unified reporting 
   const factory = require('../electron/features/routing/role-defaults.json');
   const direct = briefOf({ cwd, agent: 'codex', toOwner: true, allow: [] }, Buffer.from('Compare three choices.')).toString();
   assert.ok(direct.includes('# Your answer goes to the owner') && direct.includes(reportRules('en')));
+  assert.ok(!direct.includes('2+ owner messages:'));
   const cards = [
     ['builtin-architect', roleDefinitionText({ name: '架构师', definition: factory.architect.zh })],
     ['library-backend', roleDefinitionText({ name: '后端', definition: factory.backend.zh })],
@@ -286,6 +323,7 @@ test('every role kind, CLI, and brief size carries the single unified reporting 
       for (const small of [false, true]) {
         const rendered = briefOf({ cwd, agent, readOnly: true, allow: [], small, ...(roleCard && { roleCard }) }, Buffer.from('检查功能。')).toString('utf8');
         assert.equal(rendered.split(reportRules('zh')).length, 2, `${label}/${agent}/small=${small} must include the Chinese rule exactly once`);
+        assert.ok(!rendered.includes('2+ owner messages:'), `${label}/${agent}/small=${small} omits orchestrator multi-message rule`);
         assert.ok(!rendered.includes(ROLE_ANSWER_RULE.en), `${label}/${agent}/small=${small} must not repeat the rule in English`);
         assert.equal(rendered.split('# Plain replies').length, 2);
         assert.match(rendered, /^- Verify claims yourself\./m);

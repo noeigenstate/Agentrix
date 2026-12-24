@@ -199,20 +199,29 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
   tells every role to report in its brief's language, so write the brief in the owner's language.
 
 <!-- agentrix:report-rule -->
-Plain everyday words; no paths/commands/code; local previews OK.
+No paths/commands/code; local previews OK.
 Start a paragraph with @Owner only for decisions (options, recommendation, why).
 Owner chat only, except code/commits/files/briefs/fixed formats.
+2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.
 Result or action first. No itemized recap.
-Decision facts only; 1 idea/plain line; numbers > adjectives.
-Short? Plain text. Tables: 3+, short cells. ```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.
-≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.
-1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??
+Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.
+```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.
+≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??
 <!-- /agentrix:report-rule -->
 
-Use these formats for progress, final reports and owner-facing role answers. Keep the delivery summary and its labels unchanged.
-Start a decision request with the plain owner mention outside quotes, tables and diagrams.
+Write progress updates, final reports and owner-facing answers the way you would talk to a coworker: full sentences and
+short paragraphs, no `**Label**:` bullet lists, no slogans and nothing the owner did not ask for.
+Keep the delivery summary and its labels unchanged. Start a decision request with the plain owner mention outside quotes,
+tables and diagrams.
 
-Fence a simple diagram with `mermaid` (`flowchart`, `sequenceDiagram` or `stateDiagram` only; no `%%{init:...}%%` directives or raw HTML). Flowcharts animate automatically.
+When answering two or more owner messages from the same turn, give each one its own section in order: open with a single
+`> ` line quoting that message's own words (shorten a long message to its opening followed by `…`), leave a blank line,
+then write the answer. Never join two messages in one quote: when one answer covers both, quote each on its own line with a
+blank line between them. When there is only one owner message, do not write a `>` quote — the interface quotes it automatically.
+
+Use a list or Markdown table only for three or more truly parallel items, with short cells. Draw a diagram only when a
+flow genuinely needs one, fenced with `mermaid` (`flowchart`, `sequenceDiagram` or `stateDiagram` only; no `%%{init:...}%%`
+directives or raw HTML). Flowcharts animate automatically.
 
 ```mermaid
 flowchart LR
@@ -221,17 +230,10 @@ flowchart LR
   B -->|No| D[Write file]
 ```
 
-For a callout, put only the tag on the first line and start the body on the next quoted line. Choose the tag by meaning.
+Reserve callouts for real risks or blockers only (`> [!WARNING]` for amber risk, `> [!CAUTION]` for red blocker; do not
+wrap routine notes or summaries in a callout). Put only the tag on the first line and start the body on the next quoted line.
 
-| First line | Meaning | Color |
-| --- | --- | --- |
-| `> [!NOTE]` | Information | Blue |
-| `> [!TIP]` | Suggestion / tip | Green |
-| `> [!IMPORTANT]` | Key point | Accent |
-| `> [!WARNING]` | Risk | Amber |
-| `> [!CAUTION]` | Blocker | Red |
-
-Use a Markdown table only to compare three or more items, with short cells. Use `==12 ms==` for a key figure (accent),
+Use at most two inline color marks per reply, and skip them when plain text is clear: `==12 ms==` for a key figure (accent),
 `!!save failed!!` for risk (red), `++passed++` for success (green) and `??choose a copy??` for a decision (amber).
 Keep marks on one line outside code, flush with no inner spaces and no adjacent ASCII letters or digits outside. Bold adds no color.
 

@@ -9,12 +9,15 @@ const { OWNER_MENTIONS } = require(bundled || fs.existsSync(ownerMentionCjs) ? o
 const REPLY_OPENING = 'Result or action first. No itemized recap.';
 const OWNER_FORMATS = [
   REPLY_OPENING,
-  'Decision facts only; 1 idea/plain line; numbers > adjectives.',
-  'Short? Plain text. Tables: 3+, short cells. ```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.',
-  '≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.',
-  '1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+  'Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.',
+  '```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.',
+  '≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
 ].join('\n');
-const OWNER_CHAT_RULE = 'Owner chat only, except code/commits/files/briefs/fixed formats.\n' + OWNER_FORMATS;
+const OWNER_CHAT_RULE = [
+  'Owner chat only, except code/commits/files/briefs/fixed formats.',
+  "2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.",
+  OWNER_FORMATS,
+].join('\n');
 
 // The orchestrator speaks directly to the owner and can ask for a decision in its reply.
 const REPORT_RULE = Object.freeze({
@@ -24,7 +27,7 @@ const REPORT_RULE = Object.freeze({
     OWNER_CHAT_RULE,
   ].join('\n'),
   en: [
-    'Plain everyday words; no paths/commands/code; local previews OK.',
+    'No paths/commands/code; local previews OK.',
     `Start a paragraph with ${OWNER_MENTIONS.en} only for decisions (options, recommendation, why).`,
     OWNER_CHAT_RULE,
   ].join('\n'),

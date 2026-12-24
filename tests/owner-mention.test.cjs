@@ -253,6 +253,42 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
   assert.equal(isLegacyDefaultDefinition('orchestrator', preBrevityEn), true);
   assert.equal(detectOwnerMention(factory.orchestrator.zh.description), null);
   assert.equal(detectOwnerMention(factory.orchestrator.en.description), null);
+  // Prior 1.7.x orchestrator defaults (before quoting & anti-AI-speak rules) upgrade silently too.
+  for (const prevReport of [
+    ['用大白话先说结论，简述影响、验证结果、失败原因和限制。技术细节只放进交回工具的发现字段，可附本机预览路径。\n'
+      + '需要主人决定的事单独成段，以 @主人 开头，写明选项、建议和理由。不需要主人决定时不要 @。\n'
+      + 'Owner chat only. Exclude code, commit messages, files, role briefs and fixed formats.\n'
+      + 'Prefer ```mermaid for flows/causes beyond 1–2 sentences. Use Markdown tables for comparing 3+ items, lists or before/after data.\n'
+      + 'Quote line 1 is just > [!NOTE] (blue info), [!TIP] (green done), [!IMPORTANT] (accent key), [!WARNING] (amber risk) or [!CAUTION] (red block).\n'
+      + 'Color key words only, tight on one line. ==key== !!risk!! ++done++ ??decide??. **Bold** is plain.',
+    'Plain result first. Technical details in finish_role.findings.\n'
+      + 'Start a paragraph with @Owner only for decisions (options, recommendation, why).\n'
+      + 'Owner chat only. Exclude code, commit messages, files, role briefs and fixed formats.\n'
+      + 'Prefer ```mermaid for flows/causes beyond 1–2 sentences. Use Markdown tables for comparing 3+ items, lists or before/after data.\n'
+      + 'Quote line 1 is just > [!NOTE] (blue info), [!TIP] (green done), [!IMPORTANT] (accent key), [!WARNING] (amber risk) or [!CAUTION] (red block).\n'
+      + 'Color key words only, tight on one line. ==key== !!risk!! ++done++ ??decide??. **Bold** is plain.'],
+    ['用大白话先说结论或主人要做的事。只写影响决定的内容，不逐条复述细节和过程。技术细节只放进交回工具的发现字段，可附本机预览路径。\n'
+      + '需要主人决定的事单独成段，以 @主人 开头，写明选项、建议和理由。不需要主人决定时不要 @。\n'
+      + 'Owner chat only, except code/commits/files/briefs/fixed formats.\n'
+      + 'Result or action first. No itemized recap.\n'
+      + 'Only what affects decisions. 1 idea per short plain sentence. Numbers over adjectives.\n'
+      + 'Short? Plain text. Tables only to compare 3+. ```mermaid only for flows >2 sentences.\n'
+      + '≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).\n'
+      + 'Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??',
+    'Technical details only in finish_role.findings. Local preview paths are OK.\n'
+      + 'Start a paragraph with @Owner only for decisions (options, recommendation, why).\n'
+      + 'Owner chat only, except code/commits/files/briefs/fixed formats.\n'
+      + 'Result or action first. No itemized recap.\n'
+      + 'Only what affects decisions. 1 idea per short plain sentence. Numbers over adjectives.\n'
+      + 'Short? Plain text. Tables only to compare 3+. ```mermaid only for flows >2 sentences.\n'
+      + '≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).\n'
+      + 'Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??'],
+  ]) {
+    const oldZh = { ...factory.orchestrator.zh, description: factory.orchestrator.zh.description.replace(REPORT_RULE.zh, prevReport[0]) };
+    const oldEn = { ...factory.orchestrator.en, description: factory.orchestrator.en.description.replace(REPORT_RULE.en, prevReport[1]) };
+    assert.equal(isLegacyDefaultDefinition('orchestrator', oldZh), true);
+    assert.equal(isLegacyDefaultDefinition('orchestrator', oldEn), true);
+  }
 
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-owner-brief-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

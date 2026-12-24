@@ -257,6 +257,9 @@ export type ConversationEntry = {
   generated?: GeneratedPicture; tool?: AgentActionBrief & { failed: boolean };
   // A message Agentrix typed in for the lead (a role or CI notice); the conversation hides it.
   internal?: true;
+  // The owner sent this message while the lead's turn ran, and that turn took it: it opens no round of its own. Set only where the source names the turn
+  // (a native session's events); a terminal's record and a resumed Claude transcript name none.
+  joined?: true;
   // The model an agent's reply or step was spoken by, as its record names it; absent when the record names none.
   model?: string;
   // Main found a paragraph that opens with the owner's @ (@主人 / @Owner) in this reply: the window marks that paragraph.

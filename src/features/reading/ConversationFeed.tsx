@@ -26,6 +26,7 @@ import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, ReplyFacts, RunningStatus, StepState } from './ResultCard';
 import { failureReason, latestResult, roundStartAt, unconfirmed, writtenBy, type RoundAsk, type RoundFacts } from './result-round';
 import { endedReplies, lastSaid, provesAny } from './reply-lead.ts';
+import { asksByReply, splitAnswer, type AsksByReply } from './answer-parts.ts';
 import { foldWhenFree, isNote, openOnJump, type ReaderPlace } from './round-notes.ts';
 import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { FileCards, previewable } from './FileCards';
@@ -166,24 +167,31 @@ const OMITTED_WORDS = '（内容太长，为避免界面卡顿只显示了开头
 const readable = (text: string) => text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
 
 // The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
-const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [];
+const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [], NO_ASKS: readonly RoundAsk[] = [];
 // A reply card inside its agent's turn, with the local pictures, pages and videos it names shown under it
 // (the agents are told they can show one this way: reading-note.cjs). progress: a line said on the way to the round's answer, drawn quieter than it.
 // growing: the reply the agent is still writing, whose words are laid out again at Markdown's pace. Each streamed piece would read all of it again, so
 // the closing block is looked for only once words its heading needs are there, and the files it names are read once it is written.
 // lead: the answer an ended round closed on, with what the round's steps prove: Markdown leads it with its conclusion and the row of tags (ReplyFacts),
 // whose list stays as the reader left it. No other reply is given one.
-export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, lead, pathOf, onError }: {
+// asks: the messages it may answer. One it quotes heads the part that answers it (answer-parts.ts), each part led by its own conclusion; with more than one
+// part the tags are the whole answer's, under all of it. The parts have no box, so an answer that comes to a second one keeps the first as it stands.
+export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, lead, asks = NO_ASKS, pathOf, onError }: {
   entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; growing?: boolean; lead?: RoundFacts;
-  pathOf?: PathOf; onError: (message: string) => void;
+  asks?: readonly RoundAsk[]; pathOf?: PathOf; onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
   const shown = useMemo(() => { const text = entry.text || ''; return readable(DELIVERY_HEADING.test(text) ? withoutDelivery(text) : text); }, [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
   const named = useMemo(() => entry.text && !growing ? replyFiles(entry.text) : NO_FILES, [entry.text, growing]);
   const [open, setOpen] = useState(false), tags = lead && (provesAny(lead) ? <ReplyFacts facts={lead} open={open} onToggle={() => setOpen(!open)} /> : null);
-  const words = shown ? <Markdown text={entry.omitted ? t('这条内容太长，为避免界面卡顿没有显示；完整内容仍保存在对话记录里。') : shown}
-    ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} lead={tags} /> : null;
+  const said = entry.omitted ? t('这条内容太长，为避免界面卡顿没有显示；完整内容仍保存在对话记录里。') : shown;
+  const parts = useMemo(() => splitAnswer(said, entry.omitted ? NO_ASKS : asks, growing), [said, entry.omitted, asks, growing]), several = parts.length > 1;
+  const words = shown ? <>{parts.map(({ ask, text }, index) => <Fragment key={index}>
+    {ask && <ReplyQuote asks={[ask]} projectId={projectId} />}
+    {(text || !ask) && <Markdown text={text} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing && index === parts.length - 1}
+      lead={several && lead ? null : tags} />}
+  </Fragment>)}{several && tags && <div className="reading-proof is-whole">{tags}</div>}</> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;
@@ -389,16 +397,16 @@ function useNotes(closed: boolean, notes: number, reader: ReaderPlace | undefine
 // runs: the role calls' names, given only to a turn that draws a role call. statusBelow: the room's items come after this turn, so the feed draws the
 // working line under them and the turn leaves it out. enter: the turn began while the feed was shown; itemEnter: of one identity, whether a block
 // came into it after (live-arrival.ts). lead: the turn's last words are the answer its round ended on, with what the round's steps prove; cut: that round
-// failed or was stopped, so its words on the way are not folded. reader: the scroll the feed stands in (useNotes).
+// failed or was stopped, so its words on the way are not folded. asks: the messages its words may quote. reader: the scroll the feed stands in (useNotes).
 // paused: the feed is out of sight, given to the turn that ends it, where a step may still run. Every prop is always passed, so the memo compares them all.
 type AgentTurnProps = {
   turn: AgentTurn; agent: AgentProvider; who: string; detail: string | null; model: string | null; projectId: string; main: boolean; latest: boolean;
   round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; paused: boolean; runs: RoleRuns | undefined; statusBelow: boolean;
-  lead: RoundFacts | undefined; cut: boolean; reader: ReaderPlace | undefined; pathOf: PathOf;
+  lead: RoundFacts | undefined; cut: boolean; asks: readonly RoundAsk[] | undefined; reader: ReaderPlace | undefined; pathOf: PathOf;
   enter: 'user' | 'reply' | undefined; itemEnter: (id: string) => 'item' | undefined; onError: (message: string) => void;
 };
 const NO_RUNS: RoleRuns = new Map();
-function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, paused, runs = NO_RUNS, statusBelow, lead, cut,
+function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, paused, runs = NO_RUNS, statusBelow, lead, cut, asks,
   reader, pathOf, enter, itemEnter, onError }: AgentTurnProps) {
   const live = round?.status ?? null, liveStatus = statusBelow ? null : live, tail = turn.blocks.at(-1);
   const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
@@ -414,8 +422,9 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
   const firstAt = shown[0] ? atOf(shown[0]) : turn.at, headAt = closed ? atOf(shown[lastWords]) : firstAt;
   let shownTime = stepTime(firstAt);
   const headStatus = !round ? undefined : holdsAnchor && round.ended ? round.ended : state === 'running' ? <RunningStatus at={turn.at} /> : undefined;
-  // What the round answers comes first; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
-  const quoted = holdsAnchor ? quotedAsks(round?.asks ?? []) : [], working = !!live && !!round?.running;
+  // What the round answers comes first, but what the answer quotes itself; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
+  const final = shown[lastWords], inside = holdsAnchor && final?.kind === 'message' ? splitAnswer(final.entry.text ?? '', asks ?? NO_ASKS).map(({ ask }) => ask?.id) : [];
+  const quoted = holdsAnchor ? quotedAsks(round?.asks ?? []).filter(({ id }) => !inside.includes(id)) : [], working = !!live && !!round?.running;
   return <TimelineStep at={headAt} kind="agent" agent={agent} who={who} detail={detail} status={headStatus} state={state} latest={latest}
     aside={count > 0 && <button type="button" className="reading-notes" aria-expanded={notes.shown} onClick={notes.toggle}>
       {t('过程 {count} 条', { count })}<CaretDown size={12} aria-hidden="true" /></button>}
@@ -437,7 +446,7 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
           note={note ? notes.shown ? 'shown' : 'folded' : undefined} enter={note ? undefined : itemEnter(block.entry.id)}>
           {holdsResult && round?.beforeResult}
           <Reply entry={block.entry} agent={agent} who={who} projectId={projectId} result={holdsResult} pathOf={pathOf} onError={onError}
-            progress={main && !answer && (working || order < lastWords)} growing={growing && !answer && block === tail} lead={answer} />
+            progress={main && !answer && (working || order < lastWords)} growing={growing && !answer && block === tail} lead={answer} asks={asks} />
           {holdsResult && round?.afterResult}
         </AgentTurnItem>;
       })}
@@ -564,6 +573,13 @@ function useAnswers(entries: ConversationEntry[], idle: boolean, unfinished: boo
   return { replies, cut };
 }
 
+// The messages each of the lead's replies may quote (never a role's: leads), a list of one identity while it reads the same.
+const NO_REPLIES: AsksByReply = new Map();
+function useAsks(entries: ConversationEntry[], leads: boolean) {
+  const last = useRef(NO_REPLIES);
+  return useMemo(() => (last.current = leads ? asksByReply(entries, last.current) : NO_REPLIES), [entries, leads]);
+}
+
 // The model the latest entry that names one spoke with.
 export const latestModel = (entries: readonly ConversationEntry[]) => [...entries].reverse().find(entry => entry.model)?.model ?? null;
 
@@ -604,7 +620,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   // A new reading that names the same runs keeps the one before, so a streamed piece does not redraw every turn that draws a role call.
   const ran = useRef(NO_RUNS);
   const runs = useMemo(() => (ran.current = keepRuns(ran.current, roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])))), [entries]);
-  const { replies, cut } = useAnswers(entries, !live && !running, !!decorations?.unfinished, main && role === undefined);
+  const leads = main && role === undefined, { replies, cut } = useAnswers(entries, !live && !running, !!decorations?.unfinished, leads), asks = useAsks(entries, leads);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.
   const last = grouped.at(-1);
   let latestUser = -1, latestAgent = -1;
@@ -638,8 +654,8 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
         return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}
           latest={latest} round={latest ? decorations : null} anchor={latest ? decorations ? decorations.anchor : result?.anchor : undefined}
           liveTools={tail && (live || main)} growing={tail && live} paused={tail && paused} runs={drawsRoles(turn, main) ? runs : undefined}
-          statusBelow={latest && statusBelow} lead={said ? replies.get(said) : undefined} cut={!!said && cut.has(said)} reader={decorations?.reader} pathOf={pathOf}
-          enter={turnEnter(arrival, turn.id)} itemEnter={turnIn} onError={report} />;
+          statusBelow={latest && statusBelow} lead={said ? replies.get(said) : undefined} cut={!!said && cut.has(said)} asks={said ? asks.get(said) : undefined}
+          reader={decorations?.reader} pathOf={pathOf} enter={turnEnter(arrival, turn.id)} itemEnter={turnIn} onError={report} />;
       }), statusBelow && <TrailingStatus agent={kind} speaking={speaking} cli={cli} at={entries.at(-1)?.at}
         model={latestAgent >= 0 ? models.get((turns[latestAgent] as AgentTurn).id) ?? null : model ?? null} running={running}>{decorations!.status}</TrailingStatus>)}
       {children}

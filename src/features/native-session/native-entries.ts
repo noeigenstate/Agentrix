@@ -8,7 +8,8 @@ import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, itemsInOrder, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
-import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
+import type { TakenModel } from './native-store.ts';
+import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, oneMessagePerTurn, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
 
 // The reading view's tool step, with what the step printed (a command's output, a tool's result): a "!" card shows it, and a failed round's last step
 // gives the first line as its reason.
@@ -90,15 +91,32 @@ const held = (model: NativeModel, item: NativeItem) => refused(model, item) || m
 // took it (one it held in its queue), so it stays above what was said after it.
 const earliest = (at: number, sentAt: number | undefined) => sentAt && sentAt > 0 && (!at || sentAt < at) ? sentAt : at;
 
+// The owner's messages that joined a turn already under way, by the turns the events name and never by time: the turn that ran as the message was sent is
+// the one that took it, and an earlier message is that turn's too. A message put in as it was sent (Claude's, under its own id) is taken where its receipt
+// says; one the runtime echoed (Codex's, live or replayed) is in the turn its item names. Over ACP every message is a turn of its own, and a replayed history bears one id throughout.
+function joinedOf(model: TakenModel, list: readonly NativeItem[]): ReadonlySet<NativeItem> {
+  const joined = new Set<NativeItem>(), begun = new Set<string>();
+  if (oneMessagePerTurn(model.identity?.transport)) return joined;
+  for (const item of list) {
+    if (item.kind !== 'user-message' || item.content.discarded === true || held(model, item)) continue;
+    const id = idOf(item), turn = item.id === id && model.receipts[id] ? model.taken?.[id] : item.turnId;
+    if (!turn) continue;
+    if (turn === item.turnId && begun.has(turn) && !internal(item)) joined.add(item);
+    begun.add(turn);
+  }
+  return joined;
+}
+
 // One item's entry, or null when it shows none. held: the runtime has not taken the message (only a user message reads it); own: the message as
-// sent from here (only a user message reads it); settled: its turn is over (only a step reads it).
-function entryOf(item: NativeItem, held: boolean, own: SentMessage | undefined, settled: boolean): MessageEntry | null {
+// sent from here (only a user message reads it); settled: its turn is over (only a step reads it); joined: joinedOf names it.
+function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'language' | 'entry'>): MessageEntry | null {
   const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
   if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
   if (item.kind === 'user-message') {
     const text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
     const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
-    return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) } : null;
+    return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}),
+      ...(joined ? { joined: true as const } : {}) } : null;
   }
   if (item.kind === 'agent-message' || item.kind === 'plan') {
     const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
@@ -116,34 +134,34 @@ function entryOf(item: NativeItem, held: boolean, own: SentMessage | undefined, 
 // The entry made for an item, with what it was made from: the model keeps an unchanged item's object from batch to batch, so the same item read
 // the same way gives back the same entry and the feed's finished turns see nothing new.
 // Its words are written in the language of the moment it was made.
-type Made = { held: boolean; own: SentMessage | undefined; settled: boolean; language: string; entry: MessageEntry | null };
+type Made = { held: boolean; own: SentMessage | undefined; settled: boolean; joined: boolean; language: string; entry: MessageEntry | null };
 const made = new WeakMap<NativeItem, Made>();
-function cachedEntry(model: NativeModel, item: NativeItem, own: SentMessage | undefined, settled: boolean) {
+function cachedEntry(model: NativeModel, item: NativeItem, own: SentMessage | undefined, settled: boolean, joined: boolean) {
   // Only what the item's kind reads is part of the key, so a turn's end remakes its steps and not its messages.
   const user = item.kind === 'user-message', step = !user && item.kind !== 'agent-message' && item.kind !== 'plan' && !noticeText(item);
-  const key = { held: user && held(model, item), own: user ? own : undefined, settled: step && settled, language: currentLanguage() }, known = made.get(item);
-  if (known && known.held === key.held && known.own === key.own && known.settled === key.settled && known.language === key.language) return known.entry;
-  const entry = entryOf(item, key.held, key.own, key.settled);
+  const key = { held: user && held(model, item), own: user ? own : undefined, settled: step && settled, joined, language: currentLanguage() }, known = made.get(item);
+  if (known && known.held === key.held && known.own === key.own && known.settled === key.settled && known.joined === joined && known.language === key.language) return known.entry;
+  const entry = entryOf(item, key);
   made.set(item, { ...key, entry });
   return entry;
 }
 
 // The entries last made for an order (null for an item that shows none), and what they were made from: while only items changed since, as with each
 // streamed piece, only those items are asked for their entries again, which a long conversation would otherwise pay for all of its items.
-type Read = { list: readonly NativeItem[]; from: readonly unknown[]; entries: readonly (MessageEntry | null)[] };
+type Read = { list: readonly NativeItem[]; from: readonly unknown[]; joined: ReadonlySet<NativeItem>; entries: readonly (MessageEntry | null)[] };
 const reads = new WeakMap<string[], Read>();
 const NONE_SENT: readonly SentMessage[] = [];
 
 // sent: the messages sent from here, by id: the pictures that went with one (a record that carries none has them here) and when it was sent.
-export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] = NONE_SENT): ConversationEntry[] {
+export function nativeEntries(model: TakenModel, sent: readonly SentMessage[] = NONE_SENT): ConversationEntry[] {
   // A step with no result once its turn is over (the session ended, or is idle with no turn running) is cut off, not running.
   const settled = isOver(model) || model.session?.state === 'idle' && !model.turn.running;
   const list = itemsInOrder(model), from = [sent, model.receipts, settled, currentLanguage()], last = reads.get(model.order);
   const known = last?.from.every((value, index) => value === from[index]) ? last : undefined;
-  const mine = new Map(sent.map(message => [message.id, message]));
-  const entries = list.map((item, place) => known?.list[place] === item ? known.entries[place]
-    : item.content.discarded === true ? null : cachedEntry(model, item, mine.get(idOf(item)), settled));
-  reads.set(model.order, { list, from, entries });
+  const joined = joinedOf(model, list), mine = new Map(sent.map(message => [message.id, message]));
+  const entries = list.map((item, place) => known?.list[place] === item && known.joined.has(item) === joined.has(item) ? known.entries[place]
+    : item.content.discarded === true ? null : cachedEntry(model, item, mine.get(idOf(item)), settled, joined.has(item)));
+  reads.set(model.order, { list, from, joined, entries });
   return entries.filter(entry => entry !== null);
 }
 

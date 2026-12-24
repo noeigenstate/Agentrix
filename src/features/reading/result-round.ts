@@ -17,11 +17,11 @@ function endedBefore(entries: readonly ConversationEntry[], index: number) {
   for (let before = index - 1; before >= 0; before--) if (!entries[before].queued) return entries[before].role === 'assistant' && !!entries[before].text;
   return false;
 }
-// Where a round begins: at a message asked of the agent, or at one main sent on its own once the round before it has ended. One main sent while the agent
+// Where a round begins: at a message asked of the agent (not one its running turn took, `joined`), or at one main sent on its own once the round before it has ended. One main sent while the agent
 // still worked joins that round. The main conversation, its result and the quote all split the rounds by this one rule, so an answer to a notice is never
 // drawn as part of, or quoted as the answer to, the owner's message before it.
 export const opensRound = (entries: readonly ConversationEntry[], index: number) =>
-  asked(entries[index]) || internal(entries[index]) && !entries[index].queued && endedBefore(entries, index);
+  asked(entries[index]) && !entries[index].joined || internal(entries[index]) && !entries[index].queued && endedBefore(entries, index);
 function startOf(entries: readonly ConversationEntry[]) {
   for (let index = entries.length - 1; index >= 0; index--) if (opensRound(entries, index)) return index;
   return -1;
@@ -54,8 +54,10 @@ export function roundFacts(steps: readonly ConversationEntry[]): RoundFacts {
 export const isAnswer = (last: ConversationEntry | undefined) => last?.role === 'assistant' && !!last.text && !last.omitted;
 const replyOf = (round: readonly ConversationEntry[]) => lastWhere(round, entry => entry.role === 'assistant' && entry.text);
 
-// What the round was asked: nothing for a round a message main sent began, whose words are not the owner's to show or send again.
-const requestOf = (entries: readonly ConversationEntry[], start: number) => start >= 0 && asked(entries[start]) ? entries[start].text ?? '' : '';
+// What the round was asked: the message that opened it and those that joined it. A message main sent is left out: its words are not the owner's to show or
+// send again.
+const requestOf = (entries: readonly ConversationEntry[], start: number) =>
+  start < 0 ? '' : entries.slice(start).flatMap(entry => asked(entry) && entry.text ? [entry.text] : []).join('\n\n');
 
 // What the round did, from the agent's own conversation: the last thing you asked, the answer it ended on, and the
 // files its steps wrote.
@@ -78,10 +80,11 @@ export type ResultFacts = { durationMs?: number | null; spend?: string; tokens?:
 export type RoundAsk = { id: string; text: string; images?: string[]; imagesOmitted?: boolean; at: number; sender?: ConversationEntry['sender']; inserted: boolean };
 // The messages since the last answer in words, oldest first: a message sent while the agent still worked joins the round it went into. Without a turn end in
 // the records, an answer in words is taken as the end of the round before, so an earlier round's message is never quoted as this one's. A round a message
-// main sent began quotes nothing.
+// main sent began quotes only what joined it. The messages that joined the round are all its own, whatever the agent said between them.
 function asksOf(entries: readonly ConversationEntry[], start: number): RoundAsk[] {
   const found: number[] = [];
   for (let index = start; index >= 0 && !(entries[index].role === 'assistant' && entries[index].text); index--) if (asked(entries[index])) found.unshift(index);
+  for (let index = start + 1; index < entries.length; index++) if (asked(entries[index])) found.push(index);
   return found.map((index, order) => {
     const { id, text = '', images, at, sender } = entries[index], omitted = (entries[index] as { imagesOmitted?: boolean }).imagesOmitted;
     return { id, text, ...(images ? { images } : {}), ...(omitted ? { imagesOmitted: true } : {}), at, ...(sender ? { sender } : {}), inserted: order > 0 };
@@ -115,7 +118,8 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   const start = startOf(entries);
   if (!idle || start < 0) return null;
   const round = entries.slice(start + 1), last = round.at(-1);
-  if (!last) return null;
+  // A round that stopped at a message that joined it never answered that message, so it has nothing to hand in.
+  if (!last || last.joined) return null;
   const reply = replyOf(round);
   const base = {
     request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),

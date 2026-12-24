@@ -9,8 +9,11 @@ import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from
 import { nativeBridge } from './native-bridge.ts';
 import { type NativeHistory, type NativeModel, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
 
+// The model with the turn that took each message, by the message's id: a Claude message names the turn that ran as it was sent, and only its receipt says
+// whether that turn or a later one read it.
+export type TakenModel = NativeModel & { taken?: Readonly<Record<string, string>> };
 export type NativeEntry = {
-  model: NativeModel;
+  model: TakenModel;
   // The session the owner closed the finished view of: a different session shows again.
   dismissed: string | null;
   // Main's copy of the owner's drafts from the last snapshot, until `takeHandoff` takes it off (draft-handoff.ts says when it is used).
@@ -81,6 +84,12 @@ function stopResync(terminalId: string) { clearTimeout(resyncing.get(terminalId)
 const leadBindingChanged = (event: AgentEvent) => !event.replay && event.type === 'switch.updated' && !!event.payload.fromAgent
   && (event.payload.outcome === 'switched' || event.payload.outcome === 'restored');
 
+function withTaken(model: TakenModel, events: readonly AgentEvent[]): TakenModel {
+  const found = events.flatMap(event => event.type === 'input.receipt' && event.payload.status === 'consumed' && event.turnId
+    ? [[event.payload.clientMessageId, event.turnId] as const] : []);
+  return found.length ? { ...model, taken: { ...model.taken, ...Object.fromEntries(found) } } : model;
+}
+
 // The events still waiting for the frame, taken out of it.
 function takeBatch(terminalId: string) {
   const batch = batches.get(terminalId);
@@ -101,10 +110,10 @@ async function load(terminalId: string) {
   if (showingOf(terminalId) !== showing || !loading.delete(terminalId)) return;
   const known = entries.get(terminalId), asked = waiting.get(terminalId) ?? [];
   waiting.delete(terminalId);
-  const snapshot = result?.ok && result.value ? fromSnapshot(result.value) : null;
+  const snapshot = result?.ok && result.value ? withTaken(fromSnapshot(result.value), result.value.events) : null;
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model, resync: again } = applyEvents(base, asked);
-  publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null });
+  publish(terminalId, { model: withTaken(model, asked), dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null });
   if (pendingRefresh.delete(terminalId)) { stopResync(terminalId); void load(terminalId); return; }
   const failures = result?.ok ? 0 : (snapshotFailures.get(terminalId) ?? 0) + 1;
   snapshotFailures.set(terminalId, failures);
@@ -139,7 +148,7 @@ function flush(terminalId: string) {
   const events = takeBatch(terminalId), known = entries.get(terminalId);
   if (!events.length || !known) return;
   const { model, resync: again } = applyEvents(known.model, events);
-  publish(terminalId, { ...known, model });
+  publish(terminalId, { ...known, model: withTaken(model, events) });
   // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
   if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
     stopResync(terminalId);

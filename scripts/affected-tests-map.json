@@ -693,7 +693,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "14e2e242457149599844649fc9900fc0c361f122e1b79f66e36db4f1ec1fe54c",
+      "digest": "53f4a522c682535887710ad5ff72e3c18acb9bc1d6bd4a55c4991451aad42639",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],

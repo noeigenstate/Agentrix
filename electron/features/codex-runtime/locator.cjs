@@ -9,10 +9,9 @@ const { SHIM_MARKER, STAND_IN_MARKER } = require('../../shared/agentrix-shims.cj
 const VIAS = Object.freeze(['path', 'npm-shim', 'npm-vendor', 'npm-hoisted', 'npm-prefix', 'registry-path', 'official-installer', 'winget', 'system',
   'scoop', 'chocolatey', 'volta', 'bun', 'pnpm', 'yarn', 'nvm', 'fnm', 'vscode-extension', 'registry', 'drive-scan']);
 const VERSION = /\b\d+\.\d+\.\d+(?:-[\w.]+)?/, VERSION_TIMEOUT_MS = 10000, SHIM_BYTES = 65536, SOURCE = 'codex-runtime locator';
-// A throttled refresh (window focus) searches with the stored Windows PATH at most this often. While nothing is found,
-// the local drives are scanned by themselves at most once a day after a scan that went everywhere (its time is kept
-// across starts), and within the hour, and at the next start, after one a limit or the deadline cut short. A scan
-// settles within SCAN_DEADLINE_MS whatever a drive does.
+// A throttled refresh (window focus) searches with the stored Windows PATH at most this often. While nothing is found, the local
+// drives are scanned by themselves once a day after a scan that went everywhere (its time is kept across starts), and within the
+// hour and at the next start after one that was cut short. A scan settles within SCAN_DEADLINE_MS whatever a drive does.
 const REFRESH_MS = 60000, SCAN_MS = 24 * 3600000, PARTIAL_SCAN_MS = 3600000, SCAN_DEADLINE_MS = 30000;
 // What the drive scan counts as a candidate: a codex.exe in a folder, or npm's package below it (the folder is its prefix).
 const SCAN_HITS = { names: ['codex.exe'], probes: [['node_modules', '@openai', 'codex', 'bin', 'codex.js']] };
@@ -23,12 +22,9 @@ const STRICT = new Set(['drive-scan', 'registry']), CODEX_OUTPUT = /^codex(?:-cl
 const VENDOR_DEPTH = 3;
 // The Windows CPUs npm ships a platform package for, and the target triple of each one's binary.
 const TRIPLES = { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' };
-// The package a shim runs: relative to the shim's folder (group 1) — npm's `%dp0%\node_modules\@openai\codex` (a global
-// prefix) or `$basedir/../@openai/codex` (a project's node_modules\.bin), pnpm's `%~dp0\global\5\node_modules\@openai\codex`
-// — or, where no relative path reaches it, by an absolute path (group 2): a drive or a UNC share, quoted, as pnpm's
-// cmd-shim writes when its global dir is on another drive than PNPM_HOME (`"C:\…\codex\bin\codex.js"` in codex.cmd,
-// `"C:/…/codex/bin/codex.js"` in codex.ps1 and the sh shim). Either way the shim must name @openai/codex's bin/codex.js,
-// and an absolute path must end there (a quote or a space follows): `codex.js.bak` or `codex.jsx` names nothing.
+// The package a shim runs: relative to the shim's folder (group 1), as npm's and pnpm's are (`%dp0%\node_modules\@openai\codex`,
+// `$basedir/../@openai/codex`), or by an absolute quoted path (group 2: a drive or a UNC share), as pnpm writes when its global dir
+// is on another drive. It must name @openai/codex's bin/codex.js and end there: `codex.js.bak` or `codex.jsx` names nothing.
 const SHIM_PACKAGE = /(?:%~?dp0%?|\$basedir)[\\/]((?:[^"\r\n%$]*?[\\/])?@openai[\\/]codex)[\\/]bin[\\/]codex\.js|(?<=["'])((?:[A-Za-z]:|[\\/]{2}[^"'\\/\r\n]+[\\/][^"'\\/\r\n]+)(?:[\\/][^"'\r\n%$]*?)?[\\/]@openai[\\/]codex)[\\/]bin[\\/]codex\.js(?=["'\s])/gi;
 
 // What `codex --version` printed, or why it printed none, and whether it read as Codex's own (`codex`). Its input is
@@ -76,11 +72,8 @@ const newestFirst = names => names.map(name => [name, (name.match(/\d+/g) ?? [])
   .sort(([, a], [, b]) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return (b[i] ?? -1) - (a[i] ?? -1); return 0; })
   .map(([name]) => name);
 
-// Where other installers put Codex on Windows, searched after WinGet, as [folder, via, file?], and only those that are
-// there, so the search says where it really looked: Scoop's app and shims (user, then global), Chocolatey's and Volta's
-// shims, Bun's bin and global packages, pnpm's home, Yarn's bin and global packages, nvm-windows' active link and each
-// version (newest first), fnm's versions, and the codex.exe the OpenAI extension of VS Code and its forks bundles
-// (newest first, this CPU's first).
+// Where other installers put Codex on Windows, searched after WinGet, as [folder, via, file?], only those that are there, so the
+// search says where it really looked. Versions come newest first, and a VS Code extension's builds this CPU's first.
 async function managerFolders({ env, home, arch }, files, path) {
   const at = (base, ...parts) => (base ? path.join(base, ...parts) : null);
   const list = async dir => { try { return (await files.readdir(dir)).map(String); } catch { return null; } };
@@ -110,10 +103,9 @@ async function managerFolders({ env, home, arch }, files, path) {
 const registryFolders = registered => [...(registered?.files ?? []).map(file => [nodePath.win32.dirname(file), 'registry', file]),
   ...(registered?.folders ?? []).flatMap(folder => [[folder, 'registry'], [nodePath.win32.join(folder, 'bin'), 'registry']])];
 
-// What the registry names for Codex: App Paths' codex.exe (user, then machine) and the InstallLocation of each
-// Uninstall entry whose DisplayName mentions Codex, read through the PowerShell of the environment's own SystemRoot
-// (an environment without one reads nothing), as readStoredPath reads the stored PATH. Nothing is written; a read that
-// fails or takes too long gives null.
+// What the registry names for Codex: App Paths' codex.exe (user, then machine) and the InstallLocation of each Uninstall entry
+// whose DisplayName mentions Codex, read through the PowerShell of the environment's own SystemRoot (none without one).
+// Nothing is written; a read that fails or takes too long gives null.
 function readRegistry(env, { run = execFile, timeoutMs = 5000 } = {}) {
   const root = variable(env, 'SystemRoot');
   if (!root) return Promise.resolve(null);
@@ -226,11 +218,10 @@ function createCodexLocator({ probe = execFile, files = fs, storedPath = readSto
     const searched = [...new Set(places.map(([place]) => shown(place)))], folders = new Set();
     let pathFolders = 0, incomplete = null;
 
-    // What one folder offers, in the wrapper's order, as [file, via, path] (`path` is what a terminal is told: the shim
-    // the wrapper takes, or the file itself), and the npm packages it holds or its shims run, each with the
-    // vendor/<triple> folders its layouts name as [folder, via]. `only` limits the folder to one of its files. A shim
-    // the wrapper takes before codex.exe puts its packages first. WinGet's links folder offers its package's own
-    // program before the link, which may be a link or a launcher. `within` is where the folder really is.
+    // What one folder offers, in the wrapper's order, as [file, via, path] (`path` is what a terminal is told), and the npm packages
+    // it holds or its shims run, each with its layouts' vendor/<triple> folders as [folder, via]. `only` limits it to one file. A shim
+    // the wrapper takes before codex.exe puts its packages first. WinGet's links folder offers its package's own program before the
+    // link, which may be a launcher. `within` is where the folder really is.
     async function offered(folder, via, only) {
       if (!windows) return { candidates: [[only ?? path.join(folder, 'codex'), via, only ?? path.join(folder, 'codex')]], packages: [] };
       const names = only ? [only] : ['.ps1', ...(variable(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean), ''].map(suffix => path.join(folder, `codex${suffix}`));
@@ -283,9 +274,8 @@ function createCodexLocator({ probe = execFile, files = fs, storedPath = readSto
       // A PATH folder that is an install folder takes its name; npm's prefix on PATH is told by its layout instead.
       const named = place || places.find(([placeFolder, via]) => via !== 'npm-prefix' && path.relative(placeFolder, folder) === '')?.[1];
       const { candidates, packages, shim, within } = await offered(folder, named ?? null, only);
-      // The answer for a candidate that runs (told to `found` without a version while its check runs); one a vendor
-      // tree turned up is not really on a share the folder is not on. A scan's or the registry's candidate is the
-      // answer only once its --version reads as Codex's, so it is never told before.
+      // The answer for a candidate that runs (told to `found` without a version while its check runs). A vendor tree's is not really
+      // on a share the folder is not on; a scan's or the registry's is the answer, and told, only once its --version reads as Codex's.
       const take = async ([file, layoutVia, at], confined) => {
         const program = await runnable(file, windows), strict = STRICT.has(layoutVia);
         if (!program || confined && !onShareOf(within, program.real, path)) return null;
@@ -326,12 +316,10 @@ function createCodexLocator({ probe = execFile, files = fs, storedPath = readSto
       return same && stat.size === result.fingerprint.size && stat.mtimeMs === result.fingerprint.mtimeMs;
     } catch { return false; }
   }
-  // Nothing found on Windows. The kept hit's folder is searched again as a scan's would be, so an in-place update keeps
-  // Codex found (and kept anew); nothing that runs there drops it and scans at once. Otherwise a scan of the local
-  // drives (`due`, which the caller starts once the answer is kept) begins when none runs and one was asked for
-  // (`scan`), or a full search finds none yet, or the last one (this process's, or the complete empty one the store
-  // keeps) a day old, or an hour old when it was cut short. The answer says whether a scan is running, has looked
-  // everywhere ('done') or was cut short ('partial').
+  // Nothing found on Windows. The kept hit's folder is searched again as a scan's would be, so an in-place update keeps Codex found;
+  // nothing that runs there drops it and scans at once. Otherwise a scan (`due`, started by the caller once the answer is kept) begins
+  // when none runs and one was asked for (`scan`), or a full search finds none yet, or the last one is a day old, an hour when it was
+  // cut short. The answer says whether a scan is running, has looked everywhere ('done') or was cut short ('partial').
   async function unfound(options, mode, full, chosen, result) {
     const kept = await Promise.resolve().then(() => store?.read()).catch(() => null);
     let dropped = false;

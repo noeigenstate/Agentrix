@@ -1,5 +1,5 @@
-// Where a text's opening ends when it is drawn large: its first sentence, or that sentence's short conclusion. A role's report in the room and a reply's
-// conclusion (reply-lead.ts) are cut by this one rule. Pure, so both views and their tests share it.
+// Where a text's opening ends when it is drawn large: its first sentence (sentenceLead: a reply's conclusion, reply-lead.ts), or else that sentence's
+// short conclusion (leadCut: a role's report in the room). Pure, so both views and their tests share it.
 import { wholePieces } from './markdown-escape.ts';
 
 // The opening is at most this many sentences of the first paragraph's first line: the rest of the report follows it in the normal size.
@@ -62,11 +62,15 @@ function clauseCut(line: string, words: string) {
 }
 
 export const firstLine = (text: string) => /^.*/.exec(text)![0];
-// Where the opening of a paragraph ends: after its first sentence, or at its first line break when that comes earlier. A sentence too wide to lead
-// ends it at its short conclusion instead ("Review passed: ..."); 0 when it has none, so nothing leads.
+// Where the opening of a paragraph ends: after its first sentence, or at its first line break when that comes earlier; 0 when that is too wide to lead.
+export function sentenceLead(text: string, sentences = LEAD_SENTENCES): number {
+  const line = firstLine(text), end = sentenceCut(covered(line), sentences);
+  return widthOf(line.slice(0, end)) <= LEAD_WIDTH ? end : 0;
+}
+// The same, where a sentence too wide to lead ends at its short conclusion instead ("Review passed: ..."); 0 when it has none, so nothing leads.
 export function leadCut(text: string, sentences = LEAD_SENTENCES): number {
-  const line = firstLine(text), words = covered(line), end = sentenceCut(words, sentences);
-  return widthOf(line.slice(0, end)) <= LEAD_WIDTH ? end : clauseCut(line, words.slice(0, end));
+  const line = firstLine(text), words = covered(line);
+  return sentenceLead(text, sentences) || clauseCut(line, words.slice(0, sentenceCut(words, sentences)));
 }
 
 // How many sentences a paragraph holds. Its last words count as one without a mark of their own; a line break alone ends none.

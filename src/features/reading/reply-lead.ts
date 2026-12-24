@@ -2,7 +2,7 @@
 // first paragraph large, the row of tags under it). The tags come from the round's own steps (roundFacts), never from the words.
 import { Lexer, type Token } from 'marked';
 import type { ConversationEntry } from '../../shared/types';
-import { leadCut, sentencesIn } from './lead-cut.ts';
+import { sentenceLead, sentencesIn } from './lead-cut.ts';
 import { isAnswer, lastWhere, opensRound, roundFacts, type RoundFacts } from './result-round.ts';
 
 const NO_STEPS: RoundFacts = { passed: 0, failed: 0, files: 0, checks: [] };
@@ -45,11 +45,12 @@ const wordsIn = (blocks: readonly Token[]): number => blocks.reduce((count, bloc
 const FORMULA = /^\s*(?:\$\$|\\\[)/;
 
 // The reply with its first sentence as a paragraph of its own, when that is short enough to lead and enough follows it: two more sentences, or a list,
-// code, a table or a heading. Null otherwise, and where what follows the sentence would read as another block once it begins a line ("1. ...").
+// code, a table or a heading. It is never cut at a colon or a semicolon: a sentence too long to lead
+// stays in the words. Null otherwise, and where what follows the sentence would read as another block once it begins a line ("1. ...").
 export function leadText(text: string): string | null {
   const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, ''), first = blocksOf(source)[0];
   if (first?.type !== 'paragraph' || FORMULA.test(source)) return null;
-  const cut = leadCut(source);
+  const cut = sentenceLead(source);
   if (!cut) return null;
   const inside = first.raw.slice(cut).trim(), after = blocksOf(source.slice(cut).trimStart()).filter(block => block.type !== 'space');
   if (inside && after[0]?.type !== 'paragraph') return null;

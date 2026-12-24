@@ -76,6 +76,11 @@ test('native mode, solo leads and teams get the owner chat rule once on launch a
     assert.match(rule, /Result or action first\. No itemized recap\./);
     assert.doesNotMatch(rule, /["\\\n\r]/);
   }
+  assert.ok(chat.includes("2+ owner messages: one part each, in order, opened by a `>` line with that message's own words."));
+  assert.match(chat, /Coworker prose, short paras; no \*\*label\*\*: lists, slogans, unasked extras\./);
+  assert.match(chat, /Callout: real risk only\./);
+  assert.match(chat, /≤2\/reply/);
+  assert.doesNotMatch(chat, /\[!NOTE\]|\[!TIP\]|\[!IMPORTANT\]/);
   const workers = [{ id: 'qa', name: 'QA', enabled: true }];
   for (const remote of [false, true]) {
     for (const conductor of [true, false]) for (const roles of [[], workers]) {

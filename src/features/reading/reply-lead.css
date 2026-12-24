@@ -9,6 +9,12 @@
    They stand under the conclusion, or under all the words of an answer that has none. */
 .reading-proof { margin-top: var(--space-3); user-select: none; }
 .reading-markdown > .reading-proof { margin: 0 0 var(--space-6); }
+/* An answer in parts, each under the quote of the message it answers (answer-parts.ts): a part stands well apart from the one before it, two quotes of one
+   part close together, and the tags of the whole answer apart from its last part. The quote is on the words' edge, which the message already keeps. */
+.reading-assistant > .reply-quote { margin: 0; }
+.reading-assistant > .reply-quote:not(:first-child) { margin-top: var(--space-8); }
+.reading-assistant > .reply-quote + .reply-quote { margin-top: var(--space-2); }
+.reading-assistant > .reading-proof.is-whole { margin-top: var(--space-6); }
 .reading-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 /* A tag of checks is a button as small as any tag, pressed within a control's 32px. */
 .reading-facts > button { position: relative; border: 0; font-family: inherit; cursor: pointer; }
