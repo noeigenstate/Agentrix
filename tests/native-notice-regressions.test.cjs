@@ -721,3 +721,146 @@ test('shell command after startup interrupt keeps pause guard armed on Codex unt
   assert.equal(h.router.awaitingLeadInput('t1', runtimeSessionId), false);
   await waitFor(() => h.flushes.length === 1, 'owner message releases held notices', SOON);
 });
+
+async function flushTicks() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+test('a late rejection from an earlier Claude interrupt does not mark the next turn timed out or drop its unread role notice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const fake = fakeSdk({ auto: false, interruptResult: false });
+  const origQuery = fake.sdk.query;
+  const int1Entered = Promise.withResolvers(), int1Gate = Promise.withResolvers(), int2Entered = Promise.withResolvers();
+  let calls = 0;
+  fake.sdk.query = spec => {
+    const query = origQuery(spec);
+    return {
+      ...query,
+      async interrupt() {
+        await query.interrupt();
+        if (++calls === 1) { int1Entered.resolve(); return int1Gate.promise; }
+        int2Entered.resolve();
+      },
+    };
+  };
+  let session;
+  const ready = Promise.withResolvers(), delivered = new Map();
+  const waitDelivered = id => delivered.get(id) ?? (delivered.set(id, Promise.withResolvers()), delivered.get(id));
+  const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
+  const claude = makeClaudeHarness(t, {
+    fake,
+    onEvent: e => {
+      if (e.type === 'routing.updated' && e.payload.observed?.model) ready.resolve();
+      if (e.type === 'input.receipt' && e.payload.status === 'delivered') waitDelivered(e.payload.clientMessageId).resolve();
+      h.host.roleInputEvent(h.pane, e);
+    },
+  });
+  session = claude.session;
+  await session.start();
+  await session.send({ clientMessageId: 'm1', text: 'turn 1' });
+  await ready.promise;
+  fake.emit({ type: 'assistant', uuid: 'a1', user_message_uuid: 'm1', message: { id: 'a1', content: [{ type: 'text', text: 'busy 1' }] } });
+  await flushTicks();
+
+  const stop1 = session.interrupt({ keepQueue: false }).catch(error => error);
+  await int1Entered.promise;
+  fake.emit({
+    type: 'result', uuid: 'res-1', user_message_uuid: 'm1', user_message_uuids: ['m1'],
+    is_error: true, subtype: 'error_during_execution', queued_turn_count: 0, total_cost_usd: 0, modelUsage: {},
+  });
+  await flushTicks();
+  assert.equal(session.snapshot().state, 'idle');
+
+  await session.send({ clientMessageId: 'm2', text: 'turn 2' });
+  await waitDelivered('m2').promise;
+  fake.emit({ type: 'assistant', uuid: 'a2', user_message_uuid: 'm2', message: { id: 'a2', content: [{ type: 'text', text: 'busy 2' }] } });
+  const role2 = randomUUID();
+  await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: role2, reason: 'exit', exitCode: 0 });
+  await waitDelivered(role2).promise;
+
+  const stop2 = session.interrupt({ keepQueue: false });
+  await int2Entered.promise;
+  int1Gate.reject(new Error('late interrupt failure'));
+  assert.match((await stop1)?.message || '', /late interrupt failure/);
+
+  const closing = session.close();
+  await flushTicks();
+  t.mock.timers.tick(150);
+  await flushTicks();
+  assert.equal(fake.closes.length, 0, 'close() still waits for turn 2 stop result instead of treating turn 1 error as turn 2 timeout');
+  fake.emit({
+    type: 'result', uuid: 'res-2', user_message_uuid: 'm2', user_message_uuids: ['m2'],
+    is_error: true, subtype: 'error_during_execution', queued_turn_count: 1, total_cost_usd: 0, modelUsage: {},
+  });
+  await Promise.all([stop2, closing]);
+  const receipts = claude.events.filter(e => e.type === 'input.receipt' && e.payload.clientMessageId === role2).map(e => e.payload.status);
+  assert.deepEqual(receipts, ['queued', 'delivered', 'rejected']);
+  assert.equal(h.notices.has(`finished:${role2}`), false, 'unread role notice is retained instead of marked consumed');
+});
+
+test('a late Claude result during close() with an active background task settles unread input without interrupting stopBackground', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const fake = fakeSdk({ auto: false, interruptResult: false });
+  const origQuery = fake.sdk.query;
+  const interrupted = Promise.withResolvers(), stopTaskCalled = Promise.withResolvers();
+  const stoppedTasks = [];
+  fake.sdk.query = spec => {
+    const query = origQuery(spec);
+    return {
+      ...query,
+      async interrupt() { await query.interrupt(); interrupted.resolve(); },
+      async stopTask(taskId) { stoppedTasks.push(taskId); stopTaskCalled.resolve(); },
+    };
+  };
+  let session;
+  const ready = Promise.withResolvers(), delivered = new Map();
+  const waitDelivered = id => delivered.get(id) ?? (delivered.set(id, Promise.withResolvers()), delivered.get(id));
+  const h = makeHostFixture({ onSend: (msg, source) => session.send({ ...msg, internal: source === 'system' }) });
+  const claude = makeClaudeHarness(t, {
+    fake,
+    onEvent: e => {
+      if (e.type === 'routing.updated' && e.payload.observed?.model) ready.resolve();
+      if (e.type === 'input.receipt' && e.payload.status === 'delivered') waitDelivered(e.payload.clientMessageId).resolve();
+      h.host.roleInputEvent(h.pane, e);
+    },
+  });
+  session = claude.session;
+  await session.start();
+  await session.send({ clientMessageId: 'm1', text: 'working' });
+  await ready.promise;
+  fake.emit({ type: 'assistant', uuid: 'a1', user_message_uuid: 'm1', message: { id: 'a1', content: [{ type: 'text', text: 'busy' }] } });
+  fake.emit({ type: 'system', subtype: 'task_started', task_id: 'bg-1', run_id: 1, is_backgrounded: true });
+  await flushTicks();
+  const roleId = randomUUID();
+  await h.host.roleEnded(h.pane, h.project, { type: 'dispatch-end', id: roleId, reason: 'exit', exitCode: 0 });
+  await waitDelivered(roleId).promise;
+  assert.equal(session.activity().count, 1);
+
+  const stopP = session.interrupt({ keepQueue: false });
+  await interrupted.promise;
+  const closeP = session.close();
+  await flushTicks();
+  t.mock.timers.tick(750);
+  await stopTaskCalled.promise;
+  await flushTicks();
+  assert.deepEqual(stoppedTasks, ['bg-1']);
+
+  // Late result arrives while stopBackground() is waiting for task_notification.
+  fake.emit({
+    type: 'result', uuid: 'res-1', user_message_uuid: 'm1', user_message_uuids: ['m1'],
+    is_error: true, subtype: 'error_during_execution', queued_turn_count: 1, total_cost_usd: 0, modelUsage: {},
+  });
+  await flushTicks();
+  t.mock.timers.tick(25);
+  await flushTicks();
+  assert.equal(fake.closes.length, 0, 'late result during close() must not cancelQuery before stopBackground() confirms');
+
+  fake.emit({ type: 'system', subtype: 'task_notification', task_id: 'bg-1', run_id: 2, status: 'stopped' });
+  await flushTicks();
+  t.mock.timers.tick(25);
+  await Promise.all([stopP, closeP]);
+  assert.equal(fake.closes.length, 1);
+  const receipts = claude.events.filter(e => e.type === 'input.receipt' && e.payload.clientMessageId === roleId).map(e => e.payload.status);
+  assert.deepEqual(receipts, ['queued', 'delivered', 'rejected']);
+  assert.equal(h.notices.has(`finished:${roleId}`), false, 'unread role notice is preserved during close');
+});

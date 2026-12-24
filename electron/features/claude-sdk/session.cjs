@@ -407,7 +407,7 @@ function createClaudeSession(spec, emit, dependencies) {
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, version = null, release = false, starting = false, started = false, closed = false, stopping = false;
-  let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
+  let providerId = spec.providerSessionId || null, state = 'starting', turnId = null, turnInputId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null, initialRoutingSent = false;
   let routingGeneration = 0, routing = null, deferring = null;
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
@@ -571,7 +571,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }
   }
   function begin(origin, clientMessageId) {
-    turnId = randomUUID(); stream.turn(turnId);
+    turnId = randomUUID(); turnInputId = clientMessageId ?? null; stream.turn(turnId);
     rates.nativeBegin(now());
     clearUsageTimer(); lastUsageAt = -Infinity;
     rateUsage = { ...rateUsage, round: null };
@@ -582,11 +582,11 @@ function createClaudeSession(spec, emit, dependencies) {
     if (usagePending) publishRateUsage();
     else clearUsageTimer();
     publish('turn.completed', outcome);
-    rates.nativeEnd(); turnId = null; stream.turn(null);
+    rates.nativeEnd(); turnId = null; turnInputId = null; stream.turn(null);
   }
   function beginReply(run, message) {
     // Only the CLI's acknowledgement of a waiting owner message can arm completion. Background replies can arrive first.
-    const owner = spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(id => pendingInput(id) && !internalIds.has(id));
+    const owner = !stopping && spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(id => pendingInput(id) && !internalIds.has(id));
     if (!owner && message.type === 'result') return tellConsumed();
     run.busy = true;
     begin(owner ? 'user' : 'automatic', owner || message.user_message_uuid || null);
@@ -625,21 +625,22 @@ function createClaudeSession(spec, emit, dependencies) {
     if (!run.interruptedInputs) {
       run.interruptedInputs = new Set(sent.keys());
       run.interruptedAt = now();
-      run.stopResultTimedOut = false;
+      run.stopResultTimedOut = null;
     } else if (expand) for (const id of sent.keys()) run.interruptedInputs.add(id);
   }
+  const hasPendingOtherInput = run => !!run.interruptedInputs && [...run.interruptedInputs].some(id => id !== turnInputId && pendingInput(id));
   // Bound waiting for an interrupted turn's result so unresponsive turns fall through to shutdown once,
   // without stalling for a full route timeout or repeating the same grace inside close().
   async function waitStopResult(run, result) {
-    if (run.stopResultTimedOut) return;
+    if (run.stoppedResult !== result || run.stopResultTimedOut === result) return;
     const remaining = run.interruptedAt == null ? STOP_RESULT_TIMEOUT_MS : STOP_RESULT_TIMEOUT_MS - (now() - run.interruptedAt);
     if (remaining <= 0) {
-      if (run.stoppedResult === result) run.stopResultTimedOut = true;
+      if (run.stoppedResult === result) run.stopResultTimedOut = result;
       return;
     }
     let settled = false;
     await waitWithin(result.promise.then(() => { settled = true; }), remaining);
-    if (!settled && run.stoppedResult === result) run.stopResultTimedOut = true;
+    if (!settled && run.stoppedResult === result) run.stopResultTimedOut = result;
   }
   async function interrupt({ keepQueue = true } = {}) {
     if (opening && !opening.closing && !observing) {
@@ -659,10 +660,13 @@ function createClaudeSession(spec, emit, dependencies) {
     const shellsStopped = stopShells(true);
     if (busy || waiting && run && !run.closing) {
       try { await run.query.interrupt(); }
-      catch (error) { if (run.stoppedResult) run.stopResultTimedOut = true; throw error; }
+      catch (error) { if (end && run.stoppedResult === end) run.stopResultTimedOut = end; throw error; }
     }
     await shellsStopped;
-    if (end) await waitStopResult(run, end);
+    if (end) {
+      if (hasPendingOtherInput(run)) await end.promise;
+      else await waitStopResult(run, end);
+    }
   }
   // The SDK acknowledges interrupt before it emits the final result. Keep the accounting reader alive until then.
   async function stopForRouting(run) {
@@ -915,25 +919,33 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         endTurn(outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
-        run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = false;
+        run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = null;
         run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         if (run.rerouted) run.routingGeneration = null;
         const dropQueue = run.dropQueue;
         run.dropQueue = false;
         const afterDrop = run.afterDrop?.splice(0) || [];
-        if (limited || !canContinue()) {
+        const blocked = limited || !canContinue();
+        const drop = !!(interrupted && (routing || dropQueue));
+        const unreadPre = interrupted && !blocked ? unreadAfter(message, interrupted) : [];
+        const hasPreQueue = drop && !blocked && (message.queued_turn_count > 0 || unreadPre.length > 0
+          || [...interrupted].some(id => sent.get(id) === 'queued'));
+        if (stopping) {
+          // close() owns shutdown and background-task teardown; a late result only settles inputs.
+          run.busy = false; rejectDeferred(afterDrop);
+          if (blocked) settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true);
+          else if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue);
+          run.stoppedResult?.resolve(); run.stoppedResult = null;
+          continue;
+        }
+        if (blocked) {
           run.busy = false; rejectDeferred(afterDrop);
           settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true);
           if (run.background.size) { setState('idle'); run.stoppedResult?.resolve(); run.stoppedResult = null; continue; }
-          idle = limited ? !stopping : true; cancelQuery(run, limited ? 'provider_limit' : 'path_changed'); break;
+          idle = true; cancelQuery(run, limited ? 'provider_limit' : 'path_changed'); break;
         }
-        const drop = !!(interrupted && (routing || dropQueue));
-        const unreadPre = interrupted ? unreadAfter(message, interrupted) : [];
-        const unreadSet = new Set(unreadPre);
-        const hasPreQueue = drop && (message.queued_turn_count > 0 || unreadPre.length > 0
-          || [...interrupted].some(id => sent.get(id) === 'queued'));
-        if (interrupted) settleInterrupted(interrupted, unreadSet, hasPreQueue);
+        if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue);
         if (hasPreQueue) {
           // A plain SDK interrupt leaves queued commands in the CLI. Retire that queue before new input can reach it.
           deferred = afterDrop;
@@ -945,8 +957,7 @@ function createClaudeSession(spec, emit, dependencies) {
         const unread = (spec.owner === 'dispatch' || interrupted) && [...sent.keys()].some(pendingInput) || unreadAfter(message).length > 0;
         if (!(message.queued_turn_count > 0) && !unread) {
           run.busy = false;
-
-          if (spec.owner === 'dispatch' || stopping && !run.background.size) { idle = !stopping; cancelQuery(run, stopping ? 'stop' : 'idle'); break; }
+          if (spec.owner === 'dispatch') { idle = true; cancelQuery(run, 'idle'); break; }
           // The billing choice or the key changed during this turn: the query ends with it, so no automatic turn bills the old
           // credential and the next message opens one on the new. A query with background tasks keeps them (and its credential).
           if (renewable(run)) { idle = true; cancelQuery(run, 'path_changed'); break; }
@@ -1285,7 +1296,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (run) cancelQuery(run, 'stop');
       normalize.settleTools('interrupted');
       tellConsumed();
-      for (const [id, status] of sent) if (status !== 'consumed') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
+      for (const [id, status] of sent) if (status === 'queued' || status === 'delivered') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
       if (!disconnected) setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);
       try { closeRemote(); } catch (error) { failure ??= error; }
