@@ -67,7 +67,7 @@ function mount(t, file, name, props) {
     useRef(initial) { const index = cursor++; return slots[index] ??= { current: initial }; },
     useEffect(callback, deps) {
       const index = cursor++, last = slots[index];
-      if (last && deps.every((value, at) => Object.is(value, last.deps[at]))) return;
+      if (last && deps?.every((value, at) => Object.is(value, last.deps[at]))) return;
       effects.push(() => { last?.cleanup?.(); slots[index] = { deps, cleanup: callback() }; });
     },
   };
