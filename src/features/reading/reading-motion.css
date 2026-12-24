@@ -37,8 +37,8 @@
 /* A code block's 复制 answers the click (ConversationFeed marks it while it says 已复制). */
 .reading-code-bar button[data-copied="true"] { animation: reading-copied var(--motion-dialog) var(--ease-out-expo); }
 /* Send sinks a little deeper than other buttons. */
-.reading-composer .icon-button.reading-send { transition: transform var(--motion-press) var(--ease-out); }
-.reading-composer .icon-button.reading-send:active:not(:disabled) { transform: scale(.92); }
+.reading-composer .icon-button.reading-send { transition: scale var(--motion-press) var(--ease-out); }
+.reading-composer .icon-button.reading-send:active:not(:disabled) { scale: .92; }
 
 :root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
   .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {

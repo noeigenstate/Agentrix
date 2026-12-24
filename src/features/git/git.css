@@ -63,9 +63,9 @@ button.git-file:active { background: var(--bg-selected); transition-duration: 0s
 .git-hunk-action { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 1px solid var(--hairline);
   border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; white-space: nowrap; }
 .git-hunk-action:hover:not(:disabled) { background: var(--bg-hover); }.git-hunk-action:disabled { opacity: .5; cursor: default; }
-:is(.git-hunk-action, .git-history-pages button) { transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, transform var(--press-ms) var(--ease-out); }
+:is(.git-hunk-action, .git-history-pages button) { transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 :is(.git-hunk-action, .git-history-pages button):hover { transition-duration: 0s, 0s, var(--press-ms); }
-:is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { transform: scale(.97); transition-duration: 0s; }
+:is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { scale: .97; transition-duration: 0s; }
 /* The button whose step is on its way keeps its full ink while the others wait. */
 :is(.git-hunk-action, .git-diff-view .preview-option)[aria-busy="true"]:disabled { opacity: 1; }
 .git-hunk-lines { overflow-x: auto; background: var(--bg-card); }

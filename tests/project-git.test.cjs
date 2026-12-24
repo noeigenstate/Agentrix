@@ -571,6 +571,14 @@ test('Git stages, unstages and reverts files with emoji, quotes, spaces and Chin
   }
 });
 
+test('a worktree whose main repository is gone is no repository, in the words of Git before and since 2.56', async t => {
+  const f = await fixture(t);
+  for (const stderr of ['fatal: not a git repository: ../gone\n', 'fatal: gitfile does not point to a valid repository: /tmp/wt/.git\n']) {
+    const { tracked } = trackGitCommands(t, (_file, _args, _options, done) => { done(Object.assign(new Error('git'), { code: 128 }), '', stderr); });
+    assert.deepEqual(await tracked.readGitRaw(f.dir, 'status'), { repository: false, prefix: '', output: '' });
+  }
+});
+
 test('local Git cache invalidates on worktree commondir rewrite and falls back for single-line or ambiguous config', async t => {
   const f = await fixture(t);
   await f.write('a.txt', 'v1\n'); await f.git('add', '.'); await f.git('commit', '-m', 'root');

@@ -2,6 +2,8 @@
 // and a settings window that closes only when a click both began and ended on its scrim.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { settingsView } = require('./helpers/settings-view.cjs');
 
@@ -42,7 +44,7 @@ test('every window has the one scrim, and the team window and its menus open as 
 });
 
 test('a pressed button sinks and a pressed row only fills, except the row already chosen', () => {
-  const button = styles.blocks.find(({ properties }) => properties.transform === 'scale(.97)' && !properties.opacity);
+  const button = styles.blocks.find(({ properties }) => properties.scale === '.97' && !properties.opacity);
   for (const name of ['.button', '.icon-button', '.seats-btn:not([role="tab"])']) assert.ok(button.selector.includes(name), name);
   const rows = styles.blocks.filter(({ selector, properties }) => selector.includes(':active') && properties.background === 'var(--bg-selected)' && selector.startsWith(':root '));
   assert.equal(rows.length, 1);
@@ -51,6 +53,15 @@ test('a pressed button sinks and a pressed row only fills, except the row alread
   for (const name of pressed) assert.ok(rows[0].selector.includes(name), name);
   for (const chosen of ['[aria-current]', '[aria-selected="true"]', '[aria-checked="true"]', ':disabled']) assert.ok(rows[0].selector.split(':active')[1].includes(chosen), chosen);
   assert.ok(themes.rule(':root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active)'), 'the light hover gives way to the press');
+});
+
+test('no press effect sets a transform: it would take the place of the one a button is centred by, and move it from under the pointer', () => {
+  const sheets = fs.readdirSync(path.join(__dirname, '../src'), { recursive: true }).filter(name => name.endsWith('.css'));
+  assert.ok(sheets.length > 20);
+  for (const name of sheets) {
+    const pressed = readCss(path.join('src', name)).blocks.filter(({ selector, properties }) => selector.includes(':active') && properties.transform);
+    assert.deepEqual(pressed.map(({ selector }) => selector), [], name);
+  }
 });
 
 test('four layers step up in both themes: canvas, sidebar, body panel, then inputs and menus', () => {

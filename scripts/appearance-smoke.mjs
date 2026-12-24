@@ -44,9 +44,9 @@ async function capture(name) {
   const bytes = await page.screenshot({ animations: 'disabled', timeout: 15000 });
   await fs.writeFile(path.join(output, name), bytes);
   if (surface) {
-    assert.equal(surface.background, 'rgb(36, 36, 36)', 'the sampled surface belongs to the overview card');
+    assert.equal(surface.background, 'rgb(32, 32, 32)', 'the sampled surface belongs to the overview card');
     const pane = await app.evaluate(({ nativeImage }, { encoded, x, y }) => { const image = nativeImage.createFromBuffer(Buffer.from(encoded, 'base64')), size = image.getSize(), pixels = image.toBitmap(), offset = (Math.floor(size.height * y) * size.width + Math.floor(size.width * x)) * 4; return [pixels[offset + 2], pixels[offset + 1], pixels[offset]]; }, { encoded: bytes.toString('base64'), ...surface });
-    assert.deepEqual(pane, [36, 36, 36], 'screenshot must show the flat grey card');
+    assert.deepEqual(pane, [32, 32, 32], 'screenshot must show the flat grey card');
     results.cardSurface = { ...surface, pixels: pane };
   }
   if (expanded) {

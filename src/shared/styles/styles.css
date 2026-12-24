@@ -92,13 +92,13 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* The pointer's fill and ink come at once and fade out softly when it leaves; a press shows whole in the next frame and only its release eases. None of this has weight,
    so a view's own transition wins. */
 :where(button) { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease, color var(--hover-ms) ease; }
-:where(.button, .icon-button, .seats-btn) { transition-property: background-color, border-color, color, transform;
+:where(.button, .icon-button, .seats-btn) { transition-property: background-color, border-color, color, scale;
   transition-duration: var(--hover-ms), var(--hover-ms), var(--hover-ms), var(--press-ms); transition-timing-function: ease, ease, ease, var(--ease-out); }
 :where(button:hover) { transition-duration: 0s, 0s, 0s, var(--press-ms); }
 /* Whatever answers a click dims while pressed, unless its own rules below or in its view say more. A press inside an open menu's or a row's button is that button's alone. */
 :where(button, summary, [role="tab"], [role="menuitem"], [role="option"]):where(:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)) { opacity: .72; }
-/* A button sinks a little (transform only, so nothing moves around it); the window's buttons fill the bar's edge and stay still. */
-:is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); transition-duration: 0s; }
+/* A button sinks a little: by scale, so nothing moves around it and one placed by its transform (centred over a pane) stays under the pointer. The window's buttons fill the bar's edge and stay still. */
+:is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { scale: .97; transition-duration: 0s; }
 .window-actions .icon-button:active { background: var(--bg-selected); }
 /* A whole row (a menu's item, a category, a tab) only fills when pressed, and the chosen one stays as it is. :root lifts it over each row's own hover. */
 :root :is(.dropdown button, .select-menu li, .settings-nav button, .home-nav button, .titlebar-brand, .seats-menu-item, .seats-gem, .seats-btn[role="tab"], .file-popup-folder button,

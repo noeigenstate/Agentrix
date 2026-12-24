@@ -93,9 +93,9 @@
 /* The state tag: one shape in four colours (see the top of this file); the dot says the same by shape. */
 .status-badge { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 400; white-space: nowrap; color: var(--text-2); }
 .status-button { border: 0; background: transparent; font: inherit; font-size: 11px;
-  transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, transform var(--press-ms) var(--ease-out); }
+  transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 .status-button:hover { transition-duration: 0s, 0s, var(--press-ms); }
-.status-button:active:not(:disabled) { transform: scale(.97); transition-duration: 0s; }
+.status-button:active:not(:disabled) { scale: .97; transition-duration: 0s; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .status-badge.is-working { color: var(--running); background: var(--bg-selected); }
 .status-badge.is-complete { color: var(--success); }

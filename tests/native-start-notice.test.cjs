@@ -486,6 +486,8 @@ test('delayed role notice after model-switch reopen fires completion notificatio
   await switching;
   await h.router.settled();
   await waitFor(() => h.roleSent().length === 1, 'role notice delivered after model switch', SOON);
+  await waitFor(() => h.alerts.length > 0, 'completion alert after the summary turn', SOON);
+  await h.router.settled();
   assert.equal(h.alerts.length, 1, 'completion alert fires exactly once after summary turn');
   assert.equal(h.project.completionArmed, false, 'completion stays disarmed');
 });

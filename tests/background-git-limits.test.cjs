@@ -52,6 +52,12 @@ test('resolveDbPath bounds synchronous git lookup and returns null on timeout wi
   assert.equal(resolveStubbed(repo, { create: true }), null);
   assert.equal(fs.existsSync(path.join(repo, '.agentrix')), false);
 
+  // A worktree whose main repository is gone keeps its records beside it, in the words of Git before and since 2.56.
+  for (const stderr of ['fatal: not a git repository: ../gone\n', 'fatal: gitfile does not point to a valid repository: /tmp/wt/.git\n']) {
+    failure = Object.assign(new Error('git'), { status: 128, stderr });
+    assert.equal(path.resolve(resolveStubbed(plain).dbPath), path.join(plain, '.agentrix', 'memory.db'));
+  }
+
   // Genuine non-git directories and normal git repositories keep their expected database locations.
   const standalone = resolveDbPath(plain);
   assert.equal(standalone.isGit, false);

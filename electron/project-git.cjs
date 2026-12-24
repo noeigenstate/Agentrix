@@ -467,7 +467,7 @@ async function readGitRaw(directory, action, value) {
       '--name-status', '-z', '--no-ext-diff', '--no-textconv', '-M', `${value}^{commit}`, '--', '.']);
     return { repository: true, prefix, output };
   } catch (error) {
-    if (/not a git repository|must be run in a work tree/i.test(error.message)) return { repository: false, prefix: '', output: '' };
+    if (/not a git repository|gitfile does not point to a valid repository|must be run in a work tree/i.test(error.message)) return { repository: false, prefix: '', output: '' };
     throw error;
   }
 }

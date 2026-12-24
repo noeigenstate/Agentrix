@@ -142,9 +142,9 @@ try {
   const closedLead = await page.evaluate(id => window.agentrix.closeTerminal(id), firstCard);
   assert.ok(closedLead.ok && closedLead.value, 'close the fixture orchestrator terminal');
   console.log('PASS: expanding an empty project starts the offline orchestrator and its conversation');
-  // The grey design: a card is one flat card-coloured pane (#242424 in the workbench), with no blur.
+  // The grey design: a card is one flat card-coloured pane (#202020 in the workbench), with no blur.
   const material = await page.locator('.project-panel').first().evaluate(el => ({ filter: getComputedStyle(el).backdropFilter, background: getComputedStyle(el).backgroundColor }));
-  assert.deepEqual(material, { filter: 'none', background: 'rgb(36, 36, 36)' });
+  assert.deepEqual(material, { filter: 'none', background: 'rgb(32, 32, 32)' });
   console.log('PASS: desktop loads six real project folders');
 
   for (const project of projects) {

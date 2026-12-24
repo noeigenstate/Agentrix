@@ -92,7 +92,7 @@ test('Git that never answers gives null after 10 s and is asked again next time'
 test('default team locator resolves repo, subdir, worktree and outside-git directly from .git files and invalidates on removal or recreation', async t => {
   const { execFileSync } = require('node:child_process');
   const { gitEnvironment } = require('../electron/project-git.cjs');
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-team-files-')));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-team-files-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const repo = path.join(base, 'repo'), sub = path.join(repo, 'nested', 'dir');
   const wt = path.join(base, 'wt'), plain = path.join(base, 'plain'), bare = path.join(base, 'bare.git');
@@ -137,7 +137,7 @@ test('default team locator resolves repo, subdir, worktree and outside-git direc
 test('default team locator invalidates on worktree commondir rewrite, env changes, nested git init and single-line config', async t => {
   const { execFileSync } = require('node:child_process');
   const { gitEnvironment } = require('../electron/project-git.cjs');
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-team-inv-')));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-team-inv-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const mainA = path.join(base, 'mainA'), mainB = path.join(base, 'mainB');
   const wt = path.join(base, 'wt'), incRepo = path.join(base, 'incRepo'), incSub = path.join(incRepo, 'sub');

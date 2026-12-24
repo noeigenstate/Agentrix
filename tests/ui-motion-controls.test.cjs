@@ -23,7 +23,7 @@ test('motion on the tokens moves only transform and opacity, in keyframes and in
   }
   const styles = readCss('src/shared/styles/styles.css');
   assert.deepEqual(styles.rule(':is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button)'),
-    { transform: 'scale(.97)', 'transition-duration': '0s' });
+    { scale: '.97', 'transition-duration': '0s' });
   assert.equal(styles.rule('button.button:disabled').opacity, '1');
 });
 

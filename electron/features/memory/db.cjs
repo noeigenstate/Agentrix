@@ -897,7 +897,7 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite, fro
     }).replace(/\r?\n$/, '').split(/\r?\n/);
     if (!common || !root) return null;
   } catch (error) {
-    if (error.code || error.signal || error.killed || !/not a git repository/.test(String(error.stderr || ''))) return null;
+    if (error.code || error.signal || error.killed || !/not a git repository|gitfile does not point to a valid/.test(String(error.stderr || ''))) return null;
   }
   const teamDir = common && path.join(common, 'agentrix');
   const teamDb = teamDir && path.join(teamDir, 'memory.db');

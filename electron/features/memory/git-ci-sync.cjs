@@ -25,7 +25,7 @@ function git(execFile, cwd, args) {
 
 async function revision(execFile, cwd, name) {
   const value = await git(execFile, cwd, ['rev-parse', '--verify', '--quiet', name + '^{commit}']).catch(error => {
-    if (error.code === 1 || /not a git repository/.test(error.stderr || '')) return '';
+    if (error.code === 1 || /not a git repository|gitfile does not point to a valid/.test(error.stderr || '')) return '';
     throw error;
   });
   return SHA.test(value.trim()) ? value.trim().toLowerCase() : null;

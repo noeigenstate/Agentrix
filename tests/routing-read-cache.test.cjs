@@ -213,14 +213,17 @@ test('dashboard routingNote caches across unchanged file stats and invalidates o
   const file = path.join(dashDir, 'decisions.jsonl');
   const row = (id, to) => JSON.stringify({ v: 1, at: 1000, id, state: 'adopted', weight: { model: 'claude-sonnet-4-6', kind: 'core', from: 1, to } }) + '\n';
   fs.writeFileSync(file, row('d1', 1.2));
-  const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 10_000);
+  // The clock runs ahead of what was just written, so that it counts as settled; the last rewrite below is read by the real one.
+  const clock = Date.now, now = clock();
+  let ahead = true;
+  t.mock.method(Date, 'now', () => ahead ? now + 10_000 : clock());
   const opens = t.mock.method(fs, 'openSync');
   const first = routingNote(userData), second = routingNote(userData);
   assert.equal(first, second);
   assert.match(first, /1\.2/);
   const countAfterTwo = opens.mock.calls.filter(c => String(c.arguments[0]) === file).length;
   assert.equal(countAfterTwo, 1, 'second call with identical settled stats hits cache');
+  ahead = false;
   fs.writeFileSync(file, row('d1', 1.4));
   const third = routingNote(userData);
   assert.match(third, /1\.4/, 'updated file invalidates cached routing note');

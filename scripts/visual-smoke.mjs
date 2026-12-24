@@ -128,9 +128,9 @@ try {
   assert.equal(await breathing(1), 1, 'an old unread completion keeps breathing until it is viewed');
   assert.equal(await breathing(2), 0, 'ready shell stays quiet');
   await page.screenshot({ path: path.join(output, 'grey-working.png') });
-  // Every card is one flat #242424 pane with radius 16 (workspace.css): no blur, no shadow, no gradient, and the header band is no fill of its own.
+  // Every card is one flat #202020 pane with radius 16 (workspace.css): no blur, no shadow, no gradient, and the header band is no fill of its own.
   const pane = await panel(0).evaluate(node => { const style = getComputedStyle(node); return { filter: style.backdropFilter, color: style.backgroundColor, image: style.backgroundImage, shadow: style.boxShadow, radius: style.borderRadius }; });
-  assert.deepEqual(pane, { filter: 'none', color: 'rgb(36, 36, 36)', image: 'none', shadow: 'none', radius: '16px' }, `a card is one flat grey pane: ${JSON.stringify(pane)}`);
+  assert.deepEqual(pane, { filter: 'none', color: 'rgb(32, 32, 32)', image: 'none', shadow: 'none', radius: '16px' }, `a card is one flat grey pane: ${JSON.stringify(pane)}`);
   const inner = await panel(0).evaluate(node => [node.querySelector('.panel-header')].map(part => {
     const style = getComputedStyle(part);
     return { backdrop: style.backdropFilter, fill: style.backgroundColor, image: style.backgroundImage, shadow: style.boxShadow, margin: style.margin };
@@ -139,7 +139,7 @@ try {
   await page.screenshot({ path: path.join(output, `grey.png`) });
   assert.equal(await panel(0).locator('.status-badge').innerText(), '正在处理');
   const chips = await page.locator('.panel-index').evaluateAll(nodes => nodes.map(node => ({ background: getComputedStyle(node).backgroundColor, color: getComputedStyle(node).color, weight: getComputedStyle(node).fontWeight })));
-  assert.ok(chips.every(chip => chip.background === 'rgb(55, 55, 55)' && chip.color === 'rgb(242, 242, 242)' && chip.weight === '600'), `the number chips are one grey tag: ${JSON.stringify(chips)}`);
+  assert.ok(chips.every(chip => chip.background === 'rgb(57, 57, 57)' && chip.color === 'rgb(242, 242, 242)' && chip.weight === '400'), `the number chips are one grey tag: ${JSON.stringify(chips)}`);
   assert.equal(await breathing(2), 0, `Catalina: ready shell stays quiet`);
   await checkContrast();
   const cdp = await page.context().newCDPSession(page);

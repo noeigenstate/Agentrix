@@ -136,14 +136,14 @@ test('a pressed row or tab only takes the selected fill; a small button sinks at
     [activity, '.activity-call-rows li:has(> .activity-call-open:active)::before']];
   for (const [css, selector] of rows) {
     assertRule(css, selector, { background: 'var(--bg-selected)' });
-    assert.equal(css.rule(selector).transform, undefined, selector);
+    assert.deepEqual([css.rule(selector).transform, css.rule(selector).scale], [undefined, undefined], selector);
   }
   // A member's row paints from a variable its other parts read too.
   assertRule(team, '.team-member .team-member-main:active', { '--row': 'var(--bg-selected)' });
   const buttons = [[files, ':is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button)'], [git, ':is(.git-hunk-action, .git-history-pages button)'], [workspace, '.status-button']];
   for (const [css, selector] of buttons) {
-    assert.match(css.rule(selector).transition, /transform var\(--press-ms\) var\(--ease-out\)$/, selector);
-    assert.deepEqual(css.rule(`${selector}:active:not(:disabled)`), { transform: 'scale(.97)', 'transition-duration': '0s' }, selector);
+    assert.match(css.rule(selector).transition, /scale var\(--press-ms\) var\(--ease-out\)$/, selector);
+    assert.deepEqual(css.rule(`${selector}:active:not(:disabled)`), { scale: '.97', 'transition-duration': '0s' }, selector);
     assert.equal(css.rule(`${selector}:hover`)['transition-duration'], '0s, 0s, var(--press-ms)', selector);
   }
   for (const css of [files, workspace, git, team, memory, activity]) assert.ok(!css.declarations.some(({ value }) => /--motion-press/.test(value)));

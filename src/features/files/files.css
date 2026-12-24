@@ -47,9 +47,9 @@
 /* A pressed tab or row takes the selected fill and stays still (the open tab stays as it is); a pressed small button sinks. */
 .explorer-tabs button:active:not([aria-pressed="true"]) { background: var(--bg-selected); transition-duration: 0s; }
 :is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button) {
-  transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, transform var(--press-ms) var(--ease-out); }
+  transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 :is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):hover { transition-duration: 0s, 0s, var(--press-ms); }
-:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):active:not(:disabled) { transform: scale(.97); transition-duration: 0s; }
+:is(.preview-option, .remote-files-tool, .remote-files-download, .tree-load-more, .conflict-actions button):active:not(:disabled) { scale: .97; transition-duration: 0s; }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
