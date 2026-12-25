@@ -8,6 +8,7 @@ import { styleTerminal } from './terminal-styling';
 import { terminalOptions, terminalTheme } from './terminal-theme';
 import { gpuRenderer, setTerminalWeight, terminalRenderer, useTerminalRenderer } from './terminal-renderer';
 import { terminalFontFamily } from './terminal-font';
+import { tellRoom } from './terminal-shown.ts';
 import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
@@ -355,10 +356,12 @@ function useContextMenu(at: { x: number; y: number } | null, box: RefObject<HTML
   }, [at]);
 }
 
-export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpenLink, remote = false }: {
+export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpenLink, remote = false, shown = true }: {
   id: string; sessionId: string | null; fontSize: number; focused: boolean; onError: (message: string) => void;
   onOpenLink: (id: string, target: string) => void;
   remote?: boolean;
+  // Whether the pane has room as it opens; it finds out by itself afterwards. One opened hidden takes no GPU context until it shows.
+  shown?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
@@ -421,7 +424,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     setTerminalWeight(terminal, chosenWeight());
     // Before open(): with the GPU renderer chosen, open() starts on it. Opened first, xterm built the DOM renderer only to replace it, and its
     // letter measuring forced the window's layout four times, most of the first shell's 130 ms frame.
-    gpu.current = gpuRenderer(terminal); gpu.current.set(terminalRenderer() === 'gpu');
+    gpu.current = gpuRenderer(terminal, shown); gpu.current.set(terminalRenderer() === 'gpu');
     terminal.open(host.current);
     // node-pty uses its bundled modern ConPTY, including on Windows 10.
     // 21376 is xterm's capability threshold for VT wrapping and reflow.
@@ -444,7 +447,13 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     };
     terminal.element?.addEventListener('contextmenu', contextMenu);
     let disposed = false;
-    const visible = () => !disposed && !!host.current && host.current.clientWidth > 20 && host.current.clientHeight > 20;
+    // Asked before each fit: the renderer hears it first, as the pane is fitted to that renderer's cells.
+    const visible = () => {
+      if (disposed) return false;
+      const room = !!host.current && host.current.clientWidth > 20 && host.current.clientHeight > 20;
+      tellRoom(terminal, room);
+      return room;
+    };
     const view = connectTerminal(terminal, id, sessionId, { remote, visible, settled: () => settled(), report: message => report.current(message) });
     connection.current = view;
     const selection = terminal.onSelectionChange(() => { if (host.current) host.current.dataset.hasSelection = String(terminal.hasSelection()); });
@@ -509,8 +518,9 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
       fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(fontFrame); clearTimeout(settle);
       terminal.textarea?.removeEventListener('focus', focusIn); terminal.textarea?.removeEventListener('blur', focusOut); focusOut();
       terminal.element?.removeEventListener('contextmenu', contextMenu);
-      gpu.current?.dispose(); gpu.current = null;
+      // The terminal first: a GPU renderer released from an open one builds the DOM renderer in its place.
       terminal.dispose(); term.current = null;
+      gpu.current?.dispose(); gpu.current = null;
     };
   }, [id, sessionId]);
 

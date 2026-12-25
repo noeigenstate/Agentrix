@@ -179,3 +179,111 @@ test('snapshots leave out .agentrix and mark oversized dirty files by size and t
   fs.truncateSync(large, 32 * 1024 * 1024 + 2);
   assert.deepEqual(changedBetween(before, snapshot(directory)), ['big.bin']);
 });
+
+test('directTestsFor stops early when exactCount is false while preserving exact candidateCount by default', t => {
+  const { directory } = repository(t);
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-dt-cap-'));
+  t.after(() => fs.promises.rm(cacheDir, { recursive: true, force: true }));
+  const files = {};
+  for (let i = 0; i < 20; i++) files[`tests/m-${String(i).padStart(2, '0')}.test.cjs`] = "require('../src/a.js');\n";
+  for (let i = 0; i < 5; i++) files[`tests/z-${i}.test.cjs`] = "require('../src/b.js');\n";
+  writeFiles(directory, files);
+  const repo = repoFiles(directory);
+  let testReads = 0;
+  const origRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (String(file).replace(/\\/g, '/').includes('/tests/')) testReads++;
+    return origRead.call(fs, file, ...args);
+  });
+  const early = directTestsFor(directory, ['src/a.js'], repo, { exactCount: false, cacheDir });
+  assert.deepEqual(early, { tests: [], skipped: 'cap_exceeded', candidateCount: MAX_AUTO_ALLOW_TESTS + 1 });
+  assert.equal(testReads, MAX_AUTO_ALLOW_TESTS + 1, 'stops as soon as cap_exceeded is certain');
+  const exact = directTestsFor(directory, ['src/a.js'], repo, { cacheDir });
+  assert.deepEqual(exact, { tests: [], skipped: 'cap_exceeded', candidateCount: 20 });
+});
+
+test('directTestsFor caches per-file refs across calls and processes and re-reads only changed files', t => {
+  const { directory } = repository(t);
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-dt-cache-'));
+  t.after(() => fs.promises.rm(cacheDir, { recursive: true, force: true }));
+  writeFiles(directory, {
+    'tests/one.test.cjs': "require('../src/a.js');\n",
+    'tests/two.test.cjs': "require('../src/b.js');\n",
+    'tests/three.test.cjs': "const x = 'unrelated';\n",
+  });
+  const repo = repoFiles(directory);
+  assert.deepEqual(directTestsFor(directory, ['src/a.js'], repo, { cacheDir }), {
+    tests: ['tests/one.test.cjs'], skipped: null, candidateCount: 1,
+  });
+
+  const reads = [];
+  const origRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const s = String(file).replace(/\\/g, '/');
+    if (s.includes('/tests/')) reads.push(path.posix.basename(s));
+    return origRead.call(fs, file, ...args);
+  });
+  assert.deepEqual(directTestsFor(directory, ['src/b.js'], repo, { cacheDir }), {
+    tests: ['tests/two.test.cjs'], skipped: null, candidateCount: 1,
+  });
+  assert.deepEqual(reads, [], 'second call in-process reads no test files');
+
+  const childProbe = `
+    const fs = require('node:fs');
+    let reads = 0;
+    const orig = fs.readFileSync;
+    fs.readFileSync = function(f, ...a) {
+      if (String(f).replace(/\\\\/g, '/').includes('/tests/')) reads++;
+      return orig.call(this, f, ...a);
+    };
+    const { repoFiles, directTestsFor } = require(process.argv[1]);
+    const dir = process.argv[2], cacheDir = process.argv[3];
+    const res = directTestsFor(dir, ['src/b.js'], repoFiles(dir), { cacheDir });
+    console.log(JSON.stringify({ reads, res }));
+  `;
+  const child = JSON.parse(execFileSync(process.execPath, ['-e', childProbe, require.resolve('../electron/boundaries.cjs'), directory, cacheDir],
+    { encoding: 'utf8', windowsHide: true }));
+  assert.equal(child.reads, 0, 'fresh process reuses disk cache with zero test file reads');
+  assert.deepEqual(child.res, { tests: ['tests/two.test.cjs'], skipped: null, candidateCount: 1 });
+
+  const changedFile = path.join(directory, 'tests/three.test.cjs');
+  fs.writeFileSync(changedFile, "require('../src/b.js'); // changed\n");
+  assert.deepEqual(directTestsFor(directory, ['src/b.js'], repo, { cacheDir }), {
+    tests: ['tests/three.test.cjs', 'tests/two.test.cjs'], skipped: null, candidateCount: 2,
+  });
+  assert.deepEqual(reads, ['three.test.cjs'], 'only the modified test file is re-read');
+});
+
+test('snapshot reuses precomputed head and SHA-256 digests without re-reading unchanged dirty files', t => {
+  const { directory } = repository(t);
+  const aPath = path.join(directory, 'src/a.js'), bPath = path.join(directory, 'src/b.js');
+  fs.writeFileSync(aPath, 'dirty-a\n');
+  fs.writeFileSync(bPath, 'dirty-b\n');
+  const repo = repoFiles(directory);
+  const plain = snapshot(directory, repo);
+  const keyOf = file => {
+    const s = fs.lstatSync(file, { bigint: true });
+    return `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  };
+  const sha = file => require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const digests = new Map([
+    ['src/a.js', { statKey: keyOf(aPath), hash: sha(aPath), safe: true }],
+    ['src/b.js', { statKey: keyOf(bPath), hash: sha(bPath), safe: false }],
+  ]);
+  const readPaths = [];
+  const origRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    readPaths.push(String(file));
+    return origRead.call(fs, file, ...args);
+  });
+  const reused = snapshot(directory, repo, { head: plain.head, digests });
+  assert.deepEqual(readPaths.filter(p => p === aPath || p === bPath), [], 'dirty files with matching digests are not re-read');
+  assert.equal(reused.head, plain.head);
+  assert.deepEqual(reused.status, plain.status);
+  assert.deepEqual(changedBetween(plain, reused), []);
+  const safeSnap = snapshot(directory, repo, { head: plain.head, digests, safeOnly: true });
+  assert.deepEqual(readPaths.filter(p => p === aPath || p === bPath), [bPath], 'safeOnly re-reads racy entries while reusing safe ones');
+  assert.deepEqual(changedBetween(plain, safeSnap), []);
+  fs.writeFileSync(aPath, 'dirty-a-edited\n');
+  assert.deepEqual(changedBetween(reused, snapshot(directory, repo)), ['src/a.js']);
+});

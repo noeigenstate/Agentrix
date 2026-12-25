@@ -113,3 +113,9 @@ test('nothing here blurs what lies under it or masks what scrolls: both are draw
   for (const [name, css] of Object.entries(sheets))
     assert.deepEqual(css.declarations.filter(({ property }) => /^(-webkit-)?(backdrop-filter|mask)/.test(property)), [], name);
 });
+
+test('every update note has its marker on one line, and none ends in a line of one character', () => {
+  const notes = readCss('src/features/guide/release-notes.css'), marker = notes.rule('.release-notes .release-note-highlight::before');
+  assert.deepEqual([marker.left, marker.top], [undefined, undefined], 'a highlighted note keeps the list’s own place');
+  assertRule(notes, '.release-notes', { 'text-wrap': 'pretty' });
+});

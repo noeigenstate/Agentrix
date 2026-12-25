@@ -133,6 +133,20 @@ test('manifest model, display and install defaults preserve the existing choices
   });
 });
 
+test('a role file keeps every Antigravity depth when the model list lacks the model', () => {
+  const { cleanConfig } = require('../electron/features/routing/team-roles.cjs');
+  const entry = { seats: ['orchestrator', 'developer'], library: [], roles: [] };
+  for (const model of ['gemini-4-neon', 'agy:claude-opus-5-5']) for (const effort of ['minimal', 'xhigh', 'max', 'ultra']) {
+    const roles = Object.fromEntries(entry.seats.map(id => [id, { model, effort }]));
+    const { config, ignored } = cleanConfig({ roles }, entry, [], { stored: true, file: true });
+    assert.deepEqual([config.roles, ignored], [roles, []], effort);
+  }
+  const unknown = { developer: { model: 'gemini-4-neon', effort: 'unsupported' } };
+  // A word that is no known depth stays as written, so the role stops with its reason and never runs another choice.
+  const kept = cleanConfig({ roles: unknown }, entry, [], { stored: true, file: true });
+  assert.deepEqual([kept.config.roles, kept.ignored], [unknown, []]);
+});
+
 test('native adapters use the runtime bound to their host', () => {
   const spec = { agent: 'codex' }, emit = () => {};
   const first = { create(...args) { assert.deepEqual(args, [spec, emit]); return this; } };

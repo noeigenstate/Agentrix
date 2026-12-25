@@ -8,7 +8,7 @@ const readline = require('node:readline');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
-const { validateSmallScope, detachedRuns,
+const { validateSmallScope, seatUnavailable, detachedRuns,
   renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
   RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
@@ -161,10 +161,9 @@ const START_FIELDS = {
   parent_task_id: text('Parent task UUID for a fresh task.'),
   depends_on: strings,
 };
-const EFFORT = oneOf('low', 'medium', 'high');
 const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = START_FIELDS;
 const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: { ...flag, description: OWNER_MESSAGE },
-  roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: { ...ROLE_FIELDS, effort: EFFORT } } } } };
+  roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: ROLE_FIELDS } } } };
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
@@ -636,8 +635,7 @@ function startError(events) {
   return new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
 }
 
-function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title, effort }) {
-  if (effort !== undefined && !validInput(effort, EFFORT)) throw new Error('effort must be low, medium or high.');
+function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title }) {
   if (worktree !== undefined && readOnly) throw new Error('A read-only role cannot create a worktree.');
   if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
     throw new Error('from must be a non-empty branch or commit and requires worktree.');
@@ -780,8 +778,11 @@ function teamSeat(liveSeats, seat) {
   }
   const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
   if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
+  if (seats[id].unavailable) throw new Error(seatUnavailable(seat, seats[id]));
   return seats[id];
 }
+// A lead that still sends the retired `effort` starts its role at the seat's depth.
+const withoutEffort = ({ effort: _effort, ...role }) => role;
 
 function runSuggestScope(args = {}, { cwd, env, ssh, openMemory }) {
   const defined = Object.fromEntries(Object.entries(args ?? {}).filter(([, value]) => value !== undefined));
@@ -858,7 +859,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   let lastRoleStatus;
   let nextSweep = 0, sweeping = false;
   function sweep() {
-    if (!cleanup || sweeping || now() < nextSweep) return;
+    if (!cleanup || !ssh || sweeping || now() < nextSweep) return;
     nextSweep = now() + 60_000;
     sweeping = true;
     void sweepRoleArtifacts(tempRoot, { now: now(), onRemoved: (folder, days) => {
@@ -1097,7 +1098,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // start_role, or a role of start_roles (`group`: the call's preface and launch wait). `signal` ends only the launch wait.
   async function startRole({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
     ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
-    effort, ownerSections } = {}, group = null, signal) {
+    ownerSections } = {}, group = null, signal) {
     bindConversation();
     const launchRuns = runs, launchRegistry = registry, calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
@@ -1106,7 +1107,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const permissionNotice = readOnlyNotice(choice.access);
     if (permissionNotice) [readOnly, allow] = [true, []];
     const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections }), { batch } = owner;
-    validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title, effort });
+    validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
     const claim = { seat, title, readOnly, allow, cwd: worktree === undefined ? folder || cwd : null };
@@ -1131,7 +1132,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const launched = batch && !checkout ? Promise.withResolvers() : null;
       const starting = launch(work, [agent, '--detach', '--seat', slot.seat, '--role', role, '--title', title,
         ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
-        ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []), ...(effort ? ['--effort-cap', effort] : []),
+        ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
         roleArtifacts: artifacts, signal,
         beforeLaunch: async id => { await bind(id); const run = register(id); await launchRegistry?.save([run]); },
@@ -1188,7 +1189,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       bindConversation();
       const preface = roundPreface(ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null, shared);
       const seen = new Set(), stagger = agent => seen.has(agent) ? 1200 : (seen.add(agent), 0);
-      const results = await Promise.allSettled(roles.map(role => validInput(role, items)
+      const results = await Promise.allSettled(roles.map(role => validInput(withoutEffort(role ?? {}), items)
         ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }, signal) : Promise.reject(new Error('Invalid role fields.'))));
       preface.commit(results.some(result => result.status === 'fulfilled'));
       const started = [], failed = [];

@@ -49,3 +49,33 @@ test('native scope bindings isolate accounts and closed watchers drop late nativ
   service.watch({ ...options, codexHome: options.codexHome + '-other' }, () => {}); await flush();
   assert.equal(nativeReads, 1); assert.equal(legacyReads, 1); binding.dispose();
 });
+
+for (const [how, leave] of [
+  ['closes', newest => newest.binding.dispose()],
+  ['is released before its binding is gone', newest => { newest.runtime.parked = true; }],
+  ['closes during its read', newest => { newest.hang = () => newest.binding.dispose(); }],
+]) {
+  test(`usage comes from a fresh sign-in read, not an older conversation, after the newest ${how}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+    const limits = usedPercent => ({ limitsById: { codex: { primary: { usedPercent, windowDurationMins: 300 } } }, observedAtMs: Date.now() });
+    const service = new CodexAccountUsage({ scope: async () => null,
+      read: async () => ({ resets: null, resetQuery: { state: 'unavailable' }, limits: [{ minutes: 300, percent: 30, resetsAt: null }], at: Date.now() }) });
+    t.after(() => service.dispose());
+    const attach = percent => {
+      const item = { hang: null, runtime: { readLimits: () => { if (!item.hang) return Promise.resolve(limits(percent)); item.hang(); return new Promise(() => {}); } } };
+      item.binding = service.attachRuntime(options, item.runtime);
+      return item;
+    };
+    const older = attach(10), newest = attach(20), values = [];
+    const watcher = service.watch(options, value => values.push(value)), entry = service.entries.get(watcher.key);
+    const next = async () => { t.mock.timers.tick(30000); await entry.readPromise; return values.at(-1).limits[0].percent; };
+    await entry.readPromise;
+    assert.equal(values.at(-1).limits[0].percent, 20);
+    leave(newest);
+    assert.equal(await next(), 30);
+    const later = attach(40);
+    older.binding.dispose();
+    assert.equal(await next(), 40, 'a new conversation answers again, whatever an older one does');
+    later.binding.dispose(); watcher.dispose();
+  });
+}

@@ -42,35 +42,47 @@ function locateAgy(env = process.env) {
 
 const MAX_VERSION_CACHE = 32;
 
-function createAgyInspector({ locate = locateAgy, files = fs, probe = run } = {}) {
-  const cache = new Map();
+function fileVersionKey(file, files = fs) {
+  try {
+    const real = files.realpathSync?.native ? files.realpathSync.native(file) : files.realpathSync(file);
+    const stat = files.statSync(real);
+    return `${real}\0${stat.size}\0${stat.mtimeMs}`;
+  } catch { return null; }
+}
+
+function createVersionCache(max = MAX_VERSION_CACHE) {
+  const entries = new Map();
+  return {
+    get(key) { return key ? entries.get(key) ?? null : null; },
+    set(key, version) {
+      if (!key || !version) return;
+      entries.delete(key);
+      if (entries.size >= max) entries.delete(entries.keys().next().value);
+      entries.set(key, version);
+    },
+  };
+}
+
+const sharedVersionCache = createVersionCache();
+
+function createAgyInspector({ locate = locateAgy, files = fs, probe = run, cache = createVersionCache() } = {}) {
   return async function inspect(env = process.env) {
     const file = locate(env);
     if (!file) return { installed: false, version: null, file, reason: 'not_found' };
-    let key = null;
-    try {
-      const real = files.realpathSync?.native ? files.realpathSync.native(file) : files.realpathSync(file);
-      const stat = files.statSync(real);
-      key = `${real}\0${stat.size}\0${stat.mtimeMs}`;
-    } catch {}
-    if (key && cache.has(key)) {
-      const version = cache.get(key);
-      return { installed: true, version, file, reason: older(version) ? 'too_old' : null };
-    }
+    const key = fileVersionKey(file, files);
+    const cached = cache.get(key);
+    if (cached) return { installed: true, version: cached, file, reason: older(cached) ? 'too_old' : null };
     // Named run so the launch-site guard keeps seeing this call; tests pass their own through `probe`.
     const run = probe;
     const { stdout } = await run(file, ['--version'], { env: cliEnvironment(env), windowsHide: true, timeout: 10000, maxBuffer: 65536 }).catch(() => ({}));
     const version = versionOf(stdout);
-    if (key && version) {
-      if (cache.size >= MAX_VERSION_CACHE) cache.delete(cache.keys().next().value);
-      cache.set(key, version);
-    }
+    cache.set(key, version);
     const reason = !version ? 'unreadable' : older(version) ? 'too_old' : null;
     return { installed: true, version, file, reason };
   };
 }
 
-const inspectAgy = createAgyInspector();
+const inspectAgy = createAgyInspector({ cache: sharedVersionCache });
 
 async function supportedExecutable(env, inspect = inspectAgy) {
   const { file, version } = await inspect(env);
@@ -81,4 +93,7 @@ async function supportedExecutable(env, inspect = inspectAgy) {
   return file;
 }
 
-module.exports = { cliEnvironment, createAgyInspector, inspectAgy, locateAgy, supportedExecutable, versionOf, older, minVersion };
+module.exports = {
+  cliEnvironment, createAgyInspector, createVersionCache, fileVersionKey, inspectAgy, locateAgy,
+  sharedVersionCache, supportedExecutable, versionOf, older, minVersion,
+};

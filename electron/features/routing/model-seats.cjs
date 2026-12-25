@@ -1,8 +1,9 @@
 // Seat choices are configuration, never evidence of which model actually ran.
-const { modelRow } = require('./model-catalog.cjs');
+const { modelRow, mergeModelRow } = require('./model-catalog.cjs');
 const { canLead } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf, localModel, canonicalModelId } = require('../cli-adapters/registry.mjs');
-const { adapterOfModel, agentOfModel, EFFORT, allowsUltracode, validModel, rankByName: rankOf, unsupportedEffort, modelSeatFast } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, EFFORT, effortValue, effortRuledOut, allowsUltracode, validModel, namesNoModel, rankByName: rankOf, unsupportedEffort, modelSeatFast,
+  speedUnknown, noFastMode, versionOrder, releaseOf, aliasTargets } = require('./seat-rules.mjs');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const TEAM_ROLES = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
 // The retired research seat keeps its old model for projects that still use it.
@@ -10,35 +11,82 @@ const SONNET_ROLES = new Set(['designer', 'qa', 'game-qa', 'level-content', 'res
 const refusal = (code, seat, message) => ({ ok: false, code, ...(seat ? { seat } : {}), message });
 const fail = (code, seat, message) => { throw Object.assign(new Error(message), refusal(code, seat, message)); };
 
-function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchestrator', remote = false) {
-  if (!object(raw) || !validModel(raw.model)) fail('invalid-model', seat, 'Expected a valid model id of at most 160 characters.');
-  const { manifest } = adapterOfModel(raw.model);
-  if (isLead && !canLead(manifest)) fail('invalid-model', seat, 'This CLI is available only for dispatched roles.');
-  const { id: agent, models: { efforts } } = manifest;
-  const model = canonicalModelId(raw.model);
-  const row = models?.find(row => row.model === model);
-  if (typeof raw.effort !== 'string' || !EFFORT.test(raw.effort) || !stored && !(row?.efforts || efforts).includes(raw.effort)) {
-    fail('invalid-effort', seat, unsupportedEffort(agent));
-  }
-  const { fast } = raw;
-  const deferSpeed = stored || remote && manifest.models.sshRoutingCatalog;
-  if (fast !== undefined && fast !== 'ultrafast' && (typeof fast !== 'boolean' || !deferSpeed && fast && !row?.fast)) {
-    fail('fast-not-allowed', seat, 'Fast mode is unavailable for this model.');
-  }
-  const speed = fast === 'ultrafast' ? modelSeatFast(fast, manifest, row, deferSpeed) : fast;
-  const ultracode = allowsUltracode(model, isLead);
-  if (Object.hasOwn(raw, 'ultracode') && (typeof raw.ultracode !== 'boolean' || !stored && raw.ultracode && isLead && !ultracode)) {
-    fail('ultracode-not-allowed', seat, 'Ultracode requires a Claude orchestrator and a boolean setting.');
-  }
-  return { model, effort: raw.effort, ...(speed !== undefined ? { fast: speed } : {}), ...(ultracode && raw.ultracode && { ultracode: true }) };
+function defaultEffortFor(model, models) {
+  const id = canonicalModelId(model);
+  const row = models?.find(item => item.model === id);
+  if (row?.defaultEffort && EFFORT.test(row.defaultEffort)) return row.defaultEffort;
+  if (row?.efforts?.length) return row.efforts.includes('high') ? 'high' : row.efforts[0];
+  const { efforts } = adapterOfModel(id).manifest.models;
+  return efforts.includes('high') ? 'high' : efforts[0];
 }
 
-// A corrupt stored choice must not erase another seat.
+const isSpeed = fast => fast === undefined || typeof fast === 'boolean' || fast === 'ultrafast';
+// A speed the model is known not to have, or one that is no speed at all. Nothing is lowered here: a choice is kept or refused.
+const refusedFast = (fast, manifest, row, defer) => !isSpeed(fast) || !!fast && !defer && modelSeatFast(fast, manifest, row) !== fast;
+// A value that means nothing, kept as short plain text for the owner to read.
+const plainText = value => (typeof value === 'string' ? value : String(JSON.stringify(value)))
+  .replace(/[^\w ?!.,+()-]/g, '?').trim().slice(0, 32).trim();
+// The model a settings file names. One that is no name is kept in brackets, which no model id has.
+const BRACKETED = /^\((.*)\)$/;
+function writtenModel(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (validModel(name)) return canonicalModelId(name);
+  const text = plainText(value);
+  return BRACKETED.test(text) ? text : `(${text.slice(0, 30).trim()})`;
+}
+function writtenEffort(value) {
+  const text = plainText(value);
+  // Brackets keep an empty text, null or an overlong word from passing for a depth.
+  return effortValue(value) ?? (text && !effortValue(text) ? text : `(${text.slice(0, 30)})`);
+}
+function writtenFast(value) {
+  if (isSpeed(value)) return value;
+  const text = plainText(value);
+  return text.toLowerCase() === 'ultrafast' ? 'ultrafast' : text;
+}
+// Why a seat whose file holds a value that means nothing cannot start. Nothing is put in its place.
+function unreadableSeat({ model, effort, fast }) {
+  if (!validModel(model)) return `The settings hold "${model.replace(BRACKETED, '$1')}", which is no model name. Choose a model for this role.`;
+  if (!EFFORT.test(effort)) return `The settings hold "${effort}", which is no thinking depth. Choose a depth for this role.`;
+  return isSpeed(fast) ? null : `The settings hold "${fast}", which is no speed. Set fast to true, false or "ultrafast".`;
+}
+// The seat a start or a seat file takes: an unreadable value goes as a word no CLI knows, never as another depth.
+const startSeat = seat => unreadableSeat(seat)
+  ? { ...seat, ...(!validModel(seat.model) && { model: 'unreadable' }), effort: EFFORT.test(seat.effort) ? seat.effort : 'unreadable', ...(!isSpeed(seat.fast) && { fast: false }) } : seat;
+
+// `stored` reads a choice as it was saved. `saved` is the seat a new save starts from: what the save leaves as it was is not judged again.
+function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchestrator', remote = false, saved = null) {
+  const model = object(raw) && raw.model !== undefined ? writtenModel(raw.model) : null;
+  const kept = model !== null && saved?.model === model ? saved : null;
+  if (model === null || !stored && !kept && !validModel(raw.model)) fail('invalid-model', seat, 'Expected a valid model id of at most 160 characters.');
+  if (!stored && !kept && namesNoModel(model)) fail('invalid-model', seat, 'This name is not a model.');
+  const { manifest } = adapterOfModel(model);
+  if (isLead && !canLead(manifest)) fail('invalid-model', seat, 'This CLI is available only for dispatched roles.');
+  const row = models?.find(row => row.model === model);
+  const effort = raw.effort === undefined && stored ? defaultEffortFor(model, models) : writtenEffort(raw.effort);
+  if (!stored && kept?.effort !== effort && (!EFFORT.test(effort) || effortRuledOut(effort, row))) {
+    fail('invalid-effort', seat, unsupportedEffort(manifest.id));
+  }
+  const fast = writtenFast(raw.fast);
+  if (!stored && (!kept || (kept.fast ?? false) !== (fast ?? false)) && refusedFast(fast, manifest, row, remote && manifest.models.sshRoutingCatalog)) {
+    fail('fast-not-allowed', seat, `${fast === 'ultrafast' ? 'Ultrafast' : 'Fast'} mode is unavailable for this model.`);
+  }
+  const ultracode = allowsUltracode(model, isLead);
+  if (Object.hasOwn(raw, 'ultracode') && !stored && (typeof raw.ultracode !== 'boolean' || raw.ultracode && isLead && !ultracode)) {
+    fail('ultracode-not-allowed', seat, 'Ultracode requires a Claude orchestrator and a boolean setting.');
+  }
+  return { model, effort, ...(fast !== undefined ? { fast } : {}), ...(ultracode && raw.ultracode === true && { ultracode: true }) };
+}
+
+// A choice without a usable model must not erase another seat.
 function cleanStoredSeats(raw, seatIds) {
   if (!object(raw)) return {};
   return Object.fromEntries(seatIds.flatMap(id => {
     if (!Object.hasOwn(raw, id)) return [];
-    try { return [[id, cleanSeat(raw[id], id, null, true)]]; } catch { return []; }
+    try {
+      const seat = cleanSeat(raw[id], id, null, true);
+      return validModel(seat.model) ? [[id, seat]] : [];
+    } catch { return []; }
   }));
 }
 
@@ -48,15 +96,18 @@ function catalog(installed, knownModels = [], refusals = {}) {
     const normalized = modelRow(row, row.source || 'live');
     if (!normalized) continue;
     const index = rows.findIndex(item => item.model === normalized.model);
-    if (index < 0) rows.push(normalized); else rows[index] = normalized;
+    if (index < 0) rows.push(normalized);
+    else rows[index] = rows[index].source === 'alias' ? normalized : mergeModelRow(rows[index], normalized, row);
+    const merged = index < 0 ? normalized : rows[index];
     const aliasIndex = row.alias && aliasesOf(row.alias).includes(row.alias) ? rows.findIndex(item => item.model === row.alias) : -1;
     if (aliasIndex >= 0) {
-      rows[aliasIndex] = { ...normalized, model: row.alias, label: rows[aliasIndex].label, source: 'alias', listed: true };
+      rows[aliasIndex] = { ...merged, model: row.alias, label: rows[aliasIndex].label, source: 'alias', listed: true };
     }
   }
   return rows.map(row => {
-    const available = !!installed[row.family];
-    return { ...row, efforts: [...row.efforts], available, ...(!available && { reason: refusals[row.family] ?? `${adapterOf(row.family).manifest.label} is not installed.` }) };
+    const available = !!installed[row.family] && !refusals[row.family];
+    return { ...row, efforts: [...row.efforts], available,
+      ...(!available && { reason: refusals[row.family] ?? `${adapterOf(row.family).manifest.label} is not installed.` }) };
   });
 }
 
@@ -69,11 +120,11 @@ function catalogDefaults({ id, models: { aliases, fallback, fastDefault } }, kno
   return [modelRow({ model: fallback, label, fast: fastDefault }, 'cached')];
 }
 
-const versionOrder = (left, right) => Number(left[0]) - Number(right[0]) || Number(left[1] || 0) - Number(right[1] || 0);
 const high = model => ({ model, effort: 'high' });
 
 function providerDefault({ id, models: { fallback, preferred, fastDefault } }, rows) {
-  const choices = rows.filter(row => row.available !== false && row.listed !== false && agentOfModel(row.model) === id);
+  // A row's `available` follows the last read of the list, which moves no default.
+  const choices = rows.filter(row => row.listed !== false && agentOfModel(row.model) === id);
   if (!fallback) {
     const row = choices.find(row => row.isDefault) ?? choices[0];
     return row ? { model: row.model, effort: row.defaultEffort ?? row.efforts?.[0] ?? 'high' } : null;
@@ -123,28 +174,11 @@ function effective(defaults, global = {}, project = {}) {
 
 // Date and context variants have the same reviewer identity. Explicit provider aliases take precedence for launch.
 const aliasesOf = model => adapterOfModel(model).manifest.models.aliases;
-function releaseOf(model) {
-  const release = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(model.replace(/\[1m\]$/, '').replace(/-\d{8}$/, ''));
-  return release && aliasesOf(model).includes(release[1]) ? release : null;
-}
-function aliasTargets(models) {
-  const latest = new Map();
-  for (const row of models) {
-    const release = releaseOf(row.model);
-    if (!release || row.listed === false) continue;
-    const alias = release[1], version = release.slice(2), explicit = row.alias === alias;
-    const prior = latest.get(alias), order = prior ? versionOrder(version, prior.version) : 0;
-    if (!prior || explicit && !prior.explicit || explicit === prior.explicit && (order > 0 || !order && row.model === release[0])) {
-      latest.set(alias, { model: row.model, version, explicit });
-    }
-  }
-  return latest;
-}
 
 function agentAlias(model, models) {
   if (aliasesOf(model).includes(model)) return model;
   const alias = releaseOf(model)?.[1];
-  return alias && aliasTargets(models).get(alias)?.model === model ? alias : null;
+  return aliasesOf(model).includes(alias) && aliasTargets(models).get(alias)?.model === model ? alias : null;
 }
 
 const concreteAlias = (alias, models) => aliasTargets(models).get(alias)?.model;
@@ -160,44 +194,96 @@ function modelIdentity(models) {
 const hasRemoteCatalog = ({ models }) => models.sshRoutingCatalog || models.remoteCatalog;
 
 function resolveSeat(choice, fallback, installed, models, isLead = false, remote = false) {
-  const remoteChoice = remote && choice && hasRemoteCatalog(adapterOfModel(choice.model).manifest);
-  const selected = choice && (remoteChoice || installed[agentOfModel(choice.model)]) ? choice : fallback;
+  const selected = choice ?? fallback;
   if (!selected) return null;
   const seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
-  if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
   const { manifest } = adapterOfModel(seat.model);
+  const remoteChoice = remote && !!choice && hasRemoteCatalog(manifest);
+  if (!choice && row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
   if (seat.fast !== undefined && !(remoteChoice && manifest.models.sshRoutingCatalog)) seat.fast = modelSeatFast(seat.fast, manifest, row);
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
 
+// A conductor whose model is no name belongs to no CLI.
+const namelessLead = (map, lead) => Object.hasOwn(map, lead) && !validModel(map[lead].model);
+
 function leadOptions(map, agent, installed, models = [], lead = 'orchestrator', remote = false) {
   const adapter = adapterOf(agent);
   if (!adapter || !canLead(adapter.manifest)) return null;
+  // Without options a CLI starts on its own default model.
+  if (namelessLead(map, lead)) return startSeat(map[lead]);
   const configured = Object.hasOwn(map, lead) && agentOfModel(map[lead].model) === agent;
   if (!installed[agent] && !(remote && configured && hasRemoteCatalog(adapter.manifest))) return null;
   const fallback = providerDefault(adapter.manifest, models);
-  return resolveSeat(configured ? map[lead] : null, fallback, installed, models, true, remote);
+  return resolveSeat(configured ? startSeat(map[lead]) : null, fallback, installed, models, true, remote);
 }
 
 function leadConfiguration(map, lead, installed, models, remote = false, refusals = {}) {
   const ids = adapters().filter(({ manifest }) => canLead(manifest)).map(({ manifest }) => manifest.id);
-  const leads = Object.fromEntries(ids.map(id => [id, refusals[id] ? null : leadOptions(map, id, installed, models, lead, remote)]));
+  const nameless = namelessLead(map, lead);
+  const leads = Object.fromEntries(ids.map(id => [id, refusals[id] && !nameless ? null : leadOptions(map, id, installed, models, lead, remote)]));
   const preferred = Object.hasOwn(map, lead) ? agentOfModel(map[lead].model) : null;
+  if (nameless) return { leads, leadAgent: null };
   // Never silently substitute another CLI when routing explicitly configured a lead whose CLI is unavailable.
   return { leads, leadAgent: preferred ? (leads[preferred] ? preferred : null) : ids.find(id => leads[id]) ?? null };
 }
 
-function seatIssues(map, models, remote = false) {
+function cliStateOf(agents, family) {
+  if (!object(agents) || !Object.hasOwn(agents, family) || !object(agents[family])) return 'unknown';
+  const state = agents[family];
+  if (state.installed == null || state.pending === true || state.checking === true || state.scan === 'running') return 'unknown';
+  if (!state.installed) return 'missing';
+  if (state.incomplete === true) return 'incomplete';
+  if (state.reason === 'too_old') return 'outdated';
+  return 'ready';
+}
+
+function seatCliIssue(slot, family, row, models, state = {}) {
+  const { installed, agents, cliStates, catalogErrors, catalogPending, remoteRefusals } = state;
+  if (remoteRefusals?.[family]) return { slot, code: 'cli-refused', family, reason: remoteRefusals[family] };
+  const error = catalogErrors?.[family];
+  const cliState = cliStates?.[family] ?? (agents ? cliStateOf(agents, family)
+    : installed ? (!Object.hasOwn(installed, family) || installed[family] == null ? 'unknown' : installed[family] ? 'ready' : 'missing')
+      : row?.available === false ? 'missing' : null);
+  if (cliState === 'refused') return { slot, code: 'cli-refused', family, ...(row?.reason && { reason: row.reason }) };
+  if (cliState === 'unknown') return { slot, code: 'cli-unknown', family };
+  if (cliState === 'missing' || error === 'cli_required') return { slot, code: 'cli-missing', family, ...(row?.reason && { reason: row.reason }) };
+  if (cliState === 'outdated' || error === 'cli_outdated') return { slot, code: 'cli-outdated', family };
+  if (cliState === 'incomplete') return { slot, code: 'cli-incomplete', family };
+  if (error === 'auth_required') return { slot, code: 'auth-required', family };
+  if (error === 'no_models') return { slot, code: 'catalog-empty', family };
+  const familyListed = models.some(item => item.family === family && item.listed !== false && item.available !== false);
+  if (catalogPending?.[family] && (!row || row.listed === false)) return { slot, code: 'catalog-loading', family };
+  if (error === 'probe_failed' && (!row || row.listed === false)) return { slot, code: 'catalog-error', family };
+  if (!familyListed && (installed || agents || cliStates)) return { slot, code: 'catalog-empty', family };
+  if (!familyListed && models.some(item => item.family === family && item.available === false)) return { slot, code: 'cli-missing', family };
+  return null;
+}
+
+function seatIssues(map, models, remote = false, state = {}) {
   const issues = [];
   for (const [slot, seat] of Object.entries(map)) {
+    if (!validModel(seat.model)) {
+      // No CLI is at fault, so none is named.
+      issues.push({ slot, code: 'cli-refused', reason: unreadableSeat(seat) });
+      continue;
+    }
     const row = models.find(row => row.model === seat.model);
-    if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', substitute: seat.model });
-    if (row && !row.efforts.includes(seat.effort)) issues.push({ slot, code: 'effort-unsupported', substitute: row.defaultEffort || row.efforts[0] });
-    const manifest = adapterOfModel(seat.model).manifest;
+    const { manifest } = adapterOfModel(seat.model), family = manifest.id;
+    const cliIssue = seatCliIssue(slot, family, row, models, state);
+    const unreadable = unreadableSeat(seat), badEffort = !EFFORT.test(seat.effort);
+    if (unreadable && !badEffort) issues.push({ slot, code: 'cli-refused', family, reason: unreadable });
+    if (cliIssue) issues.push(cliIssue);
+    else if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', family, model: seat.model, substitute: seat.model });
+    if (badEffort || effortRuledOut(seat.effort, row)) {
+      issues.push({ slot, code: 'effort-unsupported', family, model: seat.model, effort: seat.effort, efforts: [...(row ?? manifest.models).efforts] });
+    }
+    if (cliIssue || unreadable) continue;
     if (remote && manifest.models.sshRoutingCatalog && (!row?.available || !row.listed || row.fastReason === 'unknown')) continue;
-    if (seat.fast && (row || seat.fast === 'ultrafast')) {
+    // An unlisted model's speed is unknown: it is asked for as chosen, so nothing was adjusted.
+    if (seat.fast && (noFastMode(manifest) || !speedUnknown(row))) {
       const substitute = modelSeatFast(seat.fast, manifest, row);
       if (seat.fast !== substitute) issues.push({ slot, code: 'fast-unsupported', substitute });
     }
@@ -205,5 +291,17 @@ function seatIssues(map, models, remote = false) {
   return issues;
 }
 
-module.exports = { cleanSeat, cleanStoredSeats, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
-  leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, rankOf };
+// Why the seat file refuses a start. A program that is missing, too old, signed out or not checked yet is no reason here: the
+// file may be older than the install or sign-in, and the start looks for the program itself and says what it found.
+function seatUnavailableMessage(issue, seat) {
+  const unreadable = unreadableSeat(seat);
+  if (unreadable || issue?.code !== 'effort-unsupported') return unreadable;
+  const supported = issue.efforts?.length ? ` (supported: ${issue.efforts.join(', ')})` : '';
+  return `${seat.model} does not support effort "${seat.effort}"${supported}.`;
+}
+
+// The same for a choice that is still under review.
+const seatStop = (seat, row) => seatUnavailableMessage(effortRuledOut(seat.effort, row) ? { code: 'effort-unsupported', efforts: row.efforts } : null, seat);
+
+module.exports = { cleanSeat, unreadableSeat, startSeat, seatStop, cleanStoredSeats, defaultEffortFor, cliStateOf, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
+  leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

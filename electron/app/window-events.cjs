@@ -115,8 +115,15 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
   showRendererFailure, onRendererReset, onPreventUnload, platform = process.platform }) {
   // Native fullscreen can temporarily mark a visible window as occluded.
   // Keep its live terminals and zoom painting; throttle only after hiding it.
-  for (const event of ['hide', 'minimize']) window.on(event, () => window.webContents.setBackgroundThrottling(true));
-  for (const event of ['show', 'restore']) window.on(event, () => window.webContents.setBackgroundThrottling(false));
+  // The page is told as well (src/shared/seen.ts): created without throttling, it still counts itself as visible while the window is minimized.
+  let seen = true;
+  const see = next => { seen = next; window.webContents.setBackgroundThrottling(!seen); send('window:seen', seen); };
+  for (const event of ['hide', 'minimize']) window.on(event, () => see(false));
+  // On Windows a full-screen window minimized comes back with enter-full-screen in place of restore.
+  window.on('enter-full-screen', () => { if (!seen) see(true); });
+  for (const event of ['show', 'restore']) window.on(event, () => see(true));
+  // A page loaded again while nobody sees the window starts without what the old one was told.
+  window.webContents.on('dom-ready', () => { if (!seen) send('window:seen', false); });
   window.once('ready-to-show', () => window.show());
   window.on('focus', () => { clearAttention(); window.flashFrame(false); });
   // Renderer reloads must preserve the fullscreen and unread-count titles owned by main.

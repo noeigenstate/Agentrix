@@ -75,3 +75,9 @@ test('only a paragraph that joins a reply on the page fades in, by opacity alone
   assert.deepEqual(played, [], 'off, and the system asking for less motion');
   assert.deepEqual([`${FADE.duration}ms`, FADE.easing], [tokens['--motion-enter'], tokens['--ease-out']]);
 });
+
+test('a question keeps its words off its edges, and a focus ring at the edge of the conversation is whole', () => {
+  assertRule(reading, '.reading-choice', { padding: '12px 16px' });
+  assertRule(reading, '.reading-scroll', { 'scroll-padding': 'var(--space-1)' });
+  assertRule(readCss('src/features/native-session/native-session.css'), '.native-ask .reading-question-input', { 'margin-top': '4px', 'padding-inline': '12px' });
+});

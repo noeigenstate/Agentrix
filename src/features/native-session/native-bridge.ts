@@ -36,6 +36,8 @@ export type NativeUsage = {
 };
 
 export interface NativeBridge {
+  // What main hears of a card's message box (composer-state.ts); an older main keeps no process for it.
+  composer?: SessionApi['composer'];
   start(terminalId: string, options: { agent: NativeAgent; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
   resume?: SessionApi['resume'];
   history?: SessionApi['history'];
@@ -71,6 +73,9 @@ export interface NativeBridge {
 
 // The one place that reads the bridge off window (Bridge's own type is the main side's).
 export const nativeBridge = (): NativeBridge | null => (typeof window === 'undefined' ? null : (window.agentrix as unknown as { nativeSession?: NativeBridge } | undefined)?.nativeSession ?? null);
+
+// Wakes a session whose process main released, as the owner turns to its card; any other is left as it is.
+export const warmSession = (terminalId: string) => (typeof window === 'undefined' ? undefined : window.agentrix?.native?.warm(terminalId));
 
 // Opens a page through the project, the way every link is opened (the caller only passes an address it trusts).
 export const openProjectLink = (projectId: string, url: string) => window.agentrix.openLink(projectId, url);

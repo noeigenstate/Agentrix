@@ -276,6 +276,21 @@ test('one task shows no list, and an idle member shows one sentence and its mode
   assert.equal(ticking, 0, 'a finished run shown alone holds no clock either');
 });
 
+test('the head says what runs beside what was chosen, and never what was asked for as what runs', async t => {
+  const chosen = { model: 'claude-opus-5-5', effort: 'high', fast: false }, lines = async (patch, reported = {}) => {
+    const win = await open(t, { items: [], runs: { a: view('a', []) }, seat: null });
+    win.state.project.terminals[0].agentUsage.calls = [{ ...call([task('a', 'frontend', patch)]), ...reported }];
+    win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend' }); await win.redraw();
+    const texts = win.ui.byClass('member-window-who')[0].children.filter(node => node.type === 'small').map(node => win.ui.text(node));
+    win.ui.dispose(); return texts;
+  };
+  assert.deepEqual(await lines({ expected: chosen }), ['Claude Code · Sonnet 5.5 · 高', '设置的是 Opus 5.5，实际运行的是 Sonnet 5.5。']);
+  assert.deepEqual(await lines({ expected: chosen }, { model: 'claude-opus-5-5', effort: 'low' }), ['Claude Code · Opus 5.5 · 低', '设置的是 Opus 5.5 · 高，实际运行的是 Opus 5.5 · 低。']);
+  assert.deepEqual(await lines({ expected: chosen }, { model: 'claude-opus-5-5' }), ['Claude Code · Opus 5.5 · 高']);
+  assert.deepEqual(await lines({ expected: chosen }, { model: 'claude-opus-5-5', effort: null }), ['Claude Code · Opus 5.5 · 思考强度未报告']);
+  assert.deepEqual(await lines({ expected: chosen, declared: chosen, state: 'starting' }, chosen), ['Claude Code · Opus 5.5（未确认） · 思考强度未报告']);
+});
+
 test('a run that ends while the window is open puts its report or reason on top and keeps its steps', async t => {
   const steps = [step('read', 'learn', { count: 2, items: ['a.ts', 'b.ts'], area: 'agents' }), step('edit', 'edit', { items: ['a.ts'] })];
   const item = task('a', 'frontend'), runs = { a: view('a', steps) };

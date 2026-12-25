@@ -7,7 +7,7 @@ const { AgentCalls } = require('./agent-calls.cjs');
 const { TokenRates } = require('./token-rate.cjs');
 const { DIRECT_USAGE_FRESH_MS } = require('./claude-account-usage.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
-const { claudeAccountKey, configureAccountKey } = require('./account-key.cjs');
+const { claudeAccountKey, configureAccountKey: setClaudeAccountKey } = require('./account-key.cjs');
 
 // What an agent spends, as its own records tell it, for the activity pane: the service its model is reached through,
 // how full the context window is, the tokens this round and this conversation took and, for Codex, how much of the
@@ -232,14 +232,34 @@ async function claudeAccount(file = claudeState(), direct = null) {
   return selectClaudeAccount(claudeAccountFrom(state), direct);
 }
 
+let claudeStateCache = new WeakMap();
+const CLAUDE_CACHE_RACY_NS = 2_000_000_000n;
+const claudeStatSig = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+const claudeStatSettled = (info, nowNs) => info.mtimeNs < nowNs - CLAUDE_CACHE_RACY_NS && info.ctimeNs < nowNs - CLAUDE_CACHE_RACY_NS;
+
+function configureAccountKey(...args) {
+  claudeStateCache = new WeakMap();
+  return setClaudeAccountKey(...args);
+}
+
 async function readClaudeAccountCache(env = process.env) {
   const get = name => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
   const root = get('CLAUDE_CONFIG_DIR');
   const file = root ? path.join(root, '.claude.json') : path.join(get('USERPROFILE') || get('HOME') || os.homedir(), '.claude.json');
+  const cacheKey = process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+  const keyBuf = claudeAccountKey();
   let handle;
   try {
+    const info = await fs.stat(file, { bigint: true });
+    if (info.size > 16n * 1024n * 1024n) throw new Error('cache_size');
+    const sig = claudeStatSig(info), cached = claudeStateCache.get(keyBuf)?.get(cacheKey);
+    if (cached?.sig === sig) {
+      return { ...cached.account, connection: { kind: cached.kind, active: false, source: 'Claude Code cache', observedAt: Date.now(), scopeId: cached.scopeId } };
+    }
     handle = await fs.open(file, 'r');
-    if ((await handle.stat()).size > 16 * 1024 * 1024) throw new Error('cache_size');
+    const opened = await handle.stat({ bigint: true });
+    if (opened.size > 16n * 1024n * 1024n) throw new Error('cache_size');
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
     const state = JSON.parse(await handle.readFile('utf8'));
     // A quota cache alone does not identify how a CLI is signed in. Retain only
     // the explicit subscription billing kind; never expose account identifiers.
@@ -250,10 +270,21 @@ async function readClaudeAccountCache(env = process.env) {
     // is whole (a half-written one never parses, an empty one says nothing) and has a name of its own, so the account
     // that was there is seen to be gone. It stays 'unknown': a CLI that never signed in, or uses an API key, reads the same.
     const whole = state && typeof state === 'object' && !Array.isArray(state) && Object.keys(state).length > 0;
-    const scopeId = account || whole ? createHmac('sha256', claudeAccountKey())
+    const scopeId = account || whole ? createHmac('sha256', keyBuf)
       .update(JSON.stringify([file, account?.accountUuid, account?.organizationUuid, account?.emailAddress, account?.billingType])).digest('hex') : null;
-    return { ...claudeAccountFrom(state), connection: { kind, active: false, source: 'Claude Code cache', observedAt: Date.now(), scopeId } };
+    const extracted = claudeAccountFrom(state);
+    const after = await handle.stat({ bigint: true });
+    const afterSig = claudeStatSig(after);
+    if (claudeAccountKey() === keyBuf && afterSig === claudeStatSig(opened) && claudeStatSettled(after, nowNs)) {
+      let entries = claudeStateCache.get(keyBuf);
+      if (!entries) claudeStateCache.set(keyBuf, entries = new Map());
+      entries.delete(cacheKey);
+      entries.set(cacheKey, { sig: afterSig, account: extracted, kind, scopeId });
+      if (entries.size > 16) entries.delete(entries.keys().next().value);
+    }
+    return { ...extracted, connection: { kind, active: false, source: 'Claude Code cache', observedAt: Date.now(), scopeId } };
   } catch {
+    claudeStateCache.get(keyBuf)?.delete(cacheKey);
     return { connection: { kind: 'unknown', active: false, source: 'Claude Code cache', observedAt: null } };
   } finally { await handle?.close(); }
 }

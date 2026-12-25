@@ -476,12 +476,12 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.settle();
     assert.deepEqual([f.source.interrupts, decisions.get('pane').id], [1, 'role']);
     const event = f.events.findLast(event => event.type === 'routing.updated');
-    f.host.structuredEvent('pane', { ...event, payload: { ...event.payload, observed: { model: 'stale', effort: 'low' } } });
-    const late = { effective: {}, observed: { model: 'stale', effort: 'low' } };
-    f.source.api.publish('routing.updated', late);
+    assert.deepEqual(event.payload.declared, { model: CODEX.model, effort: 'medium', fast: false });
+    // The router holds back what an older seat ran on. What this seat really runs on replaces the settings, above all where it differs.
+    f.source.api.publish('routing.updated', { declared: CODEX, effective: {}, observed: { model: 'stale', effort: 'low' } });
     assert.equal(f.events.findLast(row => row.type === 'routing.updated'), event);
-    f.host.structuredEvent('pane', { ...event, payload: late });
-    assert.partialDeepStrictEqual(f.active().agentSettings, { model: CODEX.model, effort: 'medium' });
+    f.source.api.publish('routing.updated', { declared: event.payload.declared, effective: {}, observed: { model: 'other', effort: 'low' }, reason: 'model_mismatch' });
+    assert.partialDeepStrictEqual(f.active().agentSettings, { model: 'other', effort: 'low' });
   });
 
   test('a late interrupted end from before a model switch cannot rearm crash recovery after the next reply', limits, async t => {
@@ -497,14 +497,14 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.events.findLast(row => row.type === 'turn.completed').turnId, f.source.turn);
   });
 
-  test('a save while the pane is stopped supersedes its historical model on exact resume', () => {
+  test('an exact resume runs on the owner’s seat, whatever the conversation last ran on and with or without a save meanwhile', () => {
     const project = { id: 'p', kind: 'ssh', path: '/project' }, sessions = new Map();
     const restore = { agent: 'agy', threadId: 'thread', nativeModelOptions: { model: 'historical', effort: 'low' } };
     const store = { projects: [project], settings: {}, findTerminal: () => ({ record: { restore } }), setRestore: (_, patch) => Object.assign(restore, patch) };
     const deps = { store, sessions, nativeSpecs: new Map(), randomUUID, adapterOf, findProject: () => project,
       routing: { seatsInfo: () => ({ leadAgent: 'agy' }), leadOptions: () => AGY } };
     const { nativeSpec } = createHostInputs(deps);
-    assert.equal(nativeSpec('p', 'agy', true).model, 'historical');
+    assert.partialDeepStrictEqual(nativeSpec('p', 'agy', true), { ...AGY, providerSessionId: 'thread' });
     createSessionPresentation(deps).refreshRoutingNotes(new Set(), 'p');
     assert.partialDeepStrictEqual(nativeSpec('p', 'agy', true), { ...AGY, providerSessionId: 'thread' });
   });

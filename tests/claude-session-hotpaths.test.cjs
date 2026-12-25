@@ -127,9 +127,9 @@ test('a background stop failure reaches the SDK closer after retiring the query'
 test('a seat applied while the query is prepared, or before its first reply, reaches that query', async t => {
   const gate = Promise.withResolvers(), models = [], flags = [];
   const f = fixture(t, { configure: () => ({ initializationResult: async () => { await gate.promise; return { account: { apiKeySource: 'ANTHROPIC_API_KEY' } }; },
-    supportedModels: async () => [], setModel: async model => models.push(model), applyFlagSettings: async value => flags.push(value) }) });
+    getContextUsage: async () => ({}), setModel: async model => models.push(model), applyFlagSettings: async value => flags.push(value) }) });
   await f.session.start();
-  const listed = f.session.models();
+  const listed = f.session.send({ clientMessageId: 's1', text: '/status' });
   const applied = f.session.applyRouting({ model: 'next', effort: 'medium', fast: false });
   gate.resolve();
   await Promise.all([listed, applied]);

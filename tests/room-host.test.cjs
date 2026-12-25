@@ -115,7 +115,7 @@ function historyRouter(t, f, rooms) {
       if (prior) await router.stop(terminalId, prior.runtimeSessionId);
       return handlers['native:resume'](terminalId, { agent: 'agy', sessionId });
     },
-    async reconnect() { disconnect(); await router.settled(); },
+    async reconnect() { router.focusChanged(terminalId); disconnect(); await router.settled(); },
   };
 }
 

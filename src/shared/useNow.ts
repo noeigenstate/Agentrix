@@ -1,4 +1,23 @@
 import { useEffect, useState } from 'react';
+import { isSeen } from './seen.ts';
+
+// One timer for every view that counts up, however many agents run, so the window wakes once a second for all of them. A window
+// nobody can see has none: seen again, it tells them at once.
+const counting = new Set<() => void>();
+let second: ReturnType<typeof setInterval> | undefined;
+const tellSecond = () => { for (const tell of [...counting]) tell(); };
+const page = () => typeof document === 'undefined' ? undefined : document;
+const pace = () => { clearInterval(second); second = isSeen() ? setInterval(tellSecond, 1000) : undefined; };
+const seenAgain = () => { pace(); if (second !== undefined) tellSecond(); };
+export function everySecond(tell: () => void) {
+  if (!counting.size) { pace(); page()?.addEventListener?.('visibilitychange', seenAgain); }
+  counting.add(tell);
+  return () => {
+    if (!counting.delete(tell) || counting.size) return;
+    clearInterval(second); second = undefined;
+    page()?.removeEventListener?.('visibilitychange', seenAgain);
+  };
+}
 
 // The time, once a second while `live`; a view with nothing counting up passes false and holds no timer.
 export function useNow(initial: number | (() => number), live = true) {
@@ -7,8 +26,7 @@ export function useNow(initial: number | (() => number), live = true) {
     if (!live) return;
     // Coming back to life after a pause the held time is old: catch up at once (a fresh mount keeps its initial time).
     setNow(held => Date.now() - held >= 1000 ? Date.now() : held);
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return everySecond(() => setNow(Date.now()));
   }, [live]);
   return now;
 }

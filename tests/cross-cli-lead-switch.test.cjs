@@ -574,9 +574,10 @@ test('a failed process close cannot commit a ready target', async t => {
 });
 
 for (const recovery of ['auto reconnect', '/new', 'model fallback']) test('a failed close during ' + recovery + ' blocks another model and input', async t => {
-  const f = await fixture(t, agy), started = Promise.withResolvers(), id = f.original.nativeRuntimeSessionId;
-  f.stages.set(agy.agent, { started, hold: Promise.withResolvers() });
+  // Only a pane the owner is looking at reconnects by itself.
   const fresh = recovery === '/new', reconnect = recovery === 'auto reconnect';
+  const f = await fixture(t, agy, {}, { isFocused: () => reconnect }), started = Promise.withResolvers(), id = f.original.nativeRuntimeSessionId;
+  f.stages.set(agy.agent, { started, hold: Promise.withResolvers() });
   const pending = fresh ? f.router.newConversation('pane', id) : reconnect ? f.source.state('disconnected') : f.router.applyRouting('pane', { model: 'B' });
   const opening = await started.promise;
   f.stages.clear();

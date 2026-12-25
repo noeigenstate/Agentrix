@@ -2,23 +2,161 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 // Pending reads outlive explorer mounts so remounts and FilePopup share the same IPC request.
 const pendingDirectoryReads = new Map();
 // One ipcRenderer listener per channel, added with its first callback and removed with its last. Main sends every terminal's packets on one
-// channel; a callback that names its terminal (only: { id, sessionId }) is handed that terminal's alone, so a packet crosses into the page once,
-// for its own pane, and not once for every pane. Callbacks hear a packet in the order they subscribed.
+// channel; a callback that names its terminal (only: { id, sessionId }) is indexed by target in O(1) so a packet wakes only its own pane
+// without scanning other panes. Callbacks still hear every packet in the exact order they subscribed.
 const channels = new Map();
 const wants = (only, data) => !only || data?.id === only.id && data.sessionId === only.sessionId;
-const listen = (channel, callback, only) => {
-  if (!channels.has(channel)) {
-    const subscribers = new Set();
-    const listener = (_event, data) => { for (const each of [...subscribers]) if (wants(each.only, data)) each.callback(data); };
-    channels.set(channel, { subscribers, listener });
-    ipcRenderer.on(channel, listener);
+const targetKeyOf = value => value && typeof value.id === 'string' && typeof value.sessionId === 'string'
+  ? `${value.id}\0${value.sessionId}` : null;
+function dispatchChannel(entry, data) {
+  const key = entry.byTarget.size ? targetKeyOf(data) : null;
+  const targeted = key !== null ? entry.byTarget.get(key) : null;
+  if (!entry.wildcards.size) {
+    if (!targeted?.size) return;
+    if (targeted.size === 1) { targeted.values().next().value.callback(data); return; }
+    for (const each of [...targeted]) each.callback(data);
+    return;
   }
-  const { subscribers, listener } = channels.get(channel), subscriber = { callback, only };
-  subscribers.add(subscriber);
+  if (!targeted?.size) {
+    if (entry.wildcards.size === 1) {
+      const onlyOne = entry.wildcards.values().next().value;
+      if (wants(onlyOne.only, data)) onlyOne.callback(data);
+      return;
+    }
+    for (const each of [...entry.wildcards]) if (wants(each.only, data)) each.callback(data);
+    return;
+  }
+  const matched = [];
+  for (const each of entry.wildcards) if (wants(each.only, data)) matched.push(each);
+  for (const each of targeted) matched.push(each);
+  matched.sort((a, b) => a.seq - b.seq);
+  for (const each of matched) each.callback(data);
+}
+const listen = (channel, callback, only) => {
+  let entry = channels.get(channel);
+  if (!entry) {
+    entry = { wildcards: new Set(), byTarget: new Map(), count: 0, nextSeq: 0, listener: null };
+    entry.listener = (_event, data) => dispatchChannel(entry, data);
+    channels.set(channel, entry);
+    ipcRenderer.on(channel, entry.listener);
+  }
+  const key = targetKeyOf(only);
+  const subscriber = { callback, only, key, seq: ++entry.nextSeq };
+  if (key !== null) {
+    let bucket = entry.byTarget.get(key);
+    if (!bucket) entry.byTarget.set(key, bucket = new Set());
+    bucket.add(subscriber);
+  } else {
+    entry.wildcards.add(subscriber);
+  }
+  entry.count++;
   return () => {
-    if (!subscribers.delete(subscriber) || subscribers.size) return;
+    let removed = false;
+    if (subscriber.key !== null) {
+      const bucket = entry.byTarget.get(subscriber.key);
+      if (bucket?.delete(subscriber)) {
+        removed = true;
+        if (!bucket.size) entry.byTarget.delete(subscriber.key);
+      }
+    } else {
+      removed = entry.wildcards.delete(subscriber);
+    }
+    if (!removed || --entry.count > 0) return;
     channels.delete(channel);
-    ipcRenderer.removeListener(channel, listener);
+    ipcRenderer.removeListener(channel, entry.listener);
+  };
+};
+// Reconstruct full Workspace snapshots from delta patches on `workspace:changed`, keeping full-object broadcasts transparent.
+function applyFields(prev, fields, removedFields) {
+  const next = { ...prev };
+  if (Array.isArray(removedFields)) for (const key of removedFields) delete next[key];
+  if (fields && typeof fields === 'object') for (const key of Object.keys(fields)) next[key] = fields[key];
+  return next;
+}
+function applyListById(prevList, order, items, applyItem) {
+  if (!order && !items) return prevList;
+  const byId = new Map();
+  for (const item of prevList) byId.set(item.id, item);
+  const ids = order ?? prevList.map(item => item.id);
+  const next = new Array(ids.length);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i], prior = byId.get(id);
+    next[i] = items && Object.hasOwn(items, id) ? applyItem(prior, items[id]) : prior;
+  }
+  return next;
+}
+const applyTerminalPatch = (prior, patch) => patch?.__terminalPatch === 1 && prior
+  ? applyFields(prior, patch.fields, patch.removedFields) : patch;
+function applyProjectPatch(prior, patch) {
+  if (patch?.__projectPatch !== 1 || !prior) return patch;
+  const next = applyFields(prior, patch.fields, patch.removedFields);
+  if (patch.terminalsOrder || patch.terminals) {
+    next.terminals = applyListById(prior.terminals || [], patch.terminalsOrder, patch.terminals, applyTerminalPatch);
+  }
+  return next;
+}
+function applyWorkspacePatch(prev, patch) {
+  const next = applyFields(prev, patch.fields, patch.removedFields);
+  if (patch.order || patch.projects) {
+    next.projects = applyListById(prev.projects || [], patch.order, patch.projects, applyProjectPatch);
+  }
+  return next;
+}
+const stateSubscribers = new Set();
+// Main numbers its messages upwards. seenSeq is the highest number that arrived, applied or not: a message at or below it is late, and the full
+// state asked for when it was passed covers it. stateEpoch counts what makes an answer still on its way outdated.
+let cachedWorkspace = null, cachedSeq = null, seenSeq = 0, stateEpoch = 0, resyncing = false, resyncAgain = false;
+function deliverState(state) {
+  if (stateSubscribers.size === 1) { stateSubscribers.values().next().value.callback(state); return; }
+  for (const each of [...stateSubscribers]) if (stateSubscribers.has(each)) each.callback(state);
+}
+// One request at a time: gaps met meanwhile share the next one, and an answer that fails is asked for once more.
+function requestStateResync(retry = true) {
+  if (resyncing) { resyncAgain = true; return; }
+  resyncing = true;
+  resyncAgain = false;
+  const epoch = stateEpoch;
+  const settle = result => {
+    const next = result && typeof result === 'object' && 'ok' in result ? (result.ok ? result.value : null) : result;
+    const current = epoch === stateEpoch;
+    resyncing = false;
+    if (resyncAgain) requestStateResync();
+    else if (current && !next && retry) requestStateResync(false);
+    if (!current || !next) return;
+    cachedWorkspace = next;
+    cachedSeq = null;
+    deliverState(next);
+  };
+  ipcRenderer.invoke('workspace:state').then(settle, () => settle(null)).catch(() => {});
+}
+function onWorkspaceChanged(_event, payload, fullSeq) {
+  const patch = payload?.__workspacePatch === 1, seq = patch ? payload.seq : fullSeq;
+  if (typeof seq === 'number') {
+    if (seq <= seenSeq) return;
+    seenSeq = seq;
+  }
+  if (patch && (!cachedWorkspace || cachedSeq !== payload.base)) { requestStateResync(); return; }
+  stateEpoch++;
+  resyncAgain = false;
+  cachedWorkspace = patch ? applyWorkspacePatch(cachedWorkspace, payload) : payload;
+  cachedSeq = typeof seq === 'number' ? seq : null;
+  deliverState(cachedWorkspace);
+}
+const listenWorkspaceState = callback => {
+  const subscriber = { callback };
+  if (!stateSubscribers.size) {
+    ipcRenderer.on('workspace:changed', onWorkspaceChanged);
+    // The answer on its way was asked for by a listener that has gone, and may miss what main sent since.
+    resyncAgain = resyncing;
+  }
+  stateSubscribers.add(subscriber);
+  return () => {
+    if (!stateSubscribers.delete(subscriber) || stateSubscribers.size) return;
+    ipcRenderer.removeListener('workspace:changed', onWorkspaceChanged);
+    stateEpoch++;
+    cachedWorkspace = null;
+    cachedSeq = null;
+    resyncAgain = false;
   };
 };
 // Single urgent native events arrive on `native:event`; cross-session batches arrive on `native:events` and are
@@ -26,6 +164,11 @@ const listen = (channel, callback, only) => {
 const nativeEventSubscribers = new Set();
 // A listener that fails on one event is reported and costs neither the rest of the batch nor the other listeners.
 const deliverNativeEvent = data => {
+  if (nativeEventSubscribers.size === 1) {
+    const onlyOne = nativeEventSubscribers.values().next().value;
+    try { onlyOne.callback(data); } catch (error) { queueMicrotask(() => { throw error; }); }
+    return;
+  }
   for (const each of [...nativeEventSubscribers]) {
     if (!nativeEventSubscribers.has(each)) continue;
     try { each.callback(data); } catch (error) { queueMicrotask(() => { throw error; }); }
@@ -66,7 +209,11 @@ contextBridge.exposeInMainWorld('agentrix', {
     entries: (projectId, terminalId) => ipcRenderer.invoke('room:entries', projectId, terminalId),
     onEntries: callback => listen('room:entries', callback),
   },
+  // The owner is about to write in this pane: main wakes its session if it is parked, else does nothing.
+  native: { warm: terminalId => ipcRenderer.send('native:warm', terminalId) },
   nativeSession: {
+    // Whether the pane's message box holds a draft and whether the owner is in it; main keeps the process of such a session.
+    composer: (terminalId, state) => ipcRenderer.invoke('native:composer', terminalId, state),
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
     openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),
@@ -213,7 +360,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   copy: text => ipcRenderer.invoke('clipboard:copy', text),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   terminalFocus: (id, focused) => ipcRenderer.send('terminal:focus', id, focused),
-  onState: callback => listen('workspace:changed', callback),
+  onState: listenWorkspaceState,
   onTerminalData: (callback, only) => listen('terminal:data', callback, only),
   onTerminalSize: (callback, only) => listen('terminal:size', callback, only),
   onFocusProject: callback => listen('project:focus', callback),
@@ -224,6 +371,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   toggleFullScreen: () => ipcRenderer.send('window:fullscreen'),
   isFullScreen: () => ipcRenderer.invoke('window:is-fullscreen'),
   onFullScreen: callback => listen('window:fullscreen-changed', callback),
+  onSeen: callback => listen('window:seen', callback),
   onFrameEscape: callback => listen('window:frame-escape', callback),
   callFile: (terminalId, callId, kind) => ipcRenderer.invoke('agents:callFile', terminalId, callId, kind)
     .then(result => result.ok ? result.value : { ok: false, code: 'refused' }),

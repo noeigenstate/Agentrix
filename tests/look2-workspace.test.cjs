@@ -63,7 +63,7 @@ test('the header reads name, then state, then number and branch, and all of it a
   assertRule(workspace, '.status-badge.is-complete .status-dot', { color: 'var(--success)' });
   for (const [tone, ink] of [['--running', '--running'], ['--success', '--success-text'], ['--danger', '--danger-text']]) {
     const state = { '--running': 'working', '--success': 'review', '--danger': 'error' }[tone];
-    assertRule(workspace, `.status-badge.is-${state}`, { color: `var(${ink})`, background: `color-mix(in srgb, var(${tone}) var(--tag-mix), var(--bg-card))` });
+    assertRule(workspace, `.status-badge.is-${state}`, { color: `var(${ink})`, background: `color-mix(in srgb, var(${tone}) var(--tag-mix), var(--tag-ground))` });
     const base = rgb(value(dark, '--bg-card')), tint = rgb(value(dark, tone)).map((part, at) => part * .14 + base[at] * .86);
     assert.ok(contrast(rgb(value(dark, ink)), tint) >= 4.5, state);
   }
@@ -108,4 +108,59 @@ test('motion moves only opacity, transform and scale, and an unread card redraws
     assert.deepEqual(Object.keys(properties).filter(key => !['opacity', 'transform', 'scale'].includes(key)), [], `${name} ${context}`);
   assert.match(workspace.rule(`${CARD}.has-unread:not([data-focus-flight], .drag-source) .panel-signal`).animation, /^signal-breathe 2\.5s steps\(/);
   assertRule(start, '.lead-start-mark', { animation: 'lead-start-mark-in var(--motion-enter) var(--ease-out) var(--motion-enter) backwards' });
+});
+
+// ---- the edges: lines that meet, a hint that covers nothing, a lifted card's shadow ----
+const settings = readCss('src/features/settings/settings.css'), seats = readCss('src/features/agents/seats-dialog.css');
+const px = value => parseFloat(value);
+
+test('the drag hint stands inside the 40px title bar, clear of every card, and at the foot when the bar is away', () => {
+  const hint = workspace.rule('.reorder-hint'), bar = px(readCss('src/shared/styles/styles.css').rule('.titlebar').height);
+  const control = px(readCss('src/shared/styles/themes.css').blocks.find(({ properties }) => properties['--h-control']).properties['--h-control']);
+  assert.equal(hint.height, 'var(--h-control)');
+  assert.ok(px(hint.top) + control <= bar);
+  const foot = { top: 'auto', right: 'auto', bottom: 'var(--space-4)', left: '50%', transform: 'translateX(-50%)' };
+  assertRule(workspace, ':is(.app-shell.titlebar-auto, .titlebar:has(.search-input) ~ .workspace-layout) .reorder-hint', foot);
+});
+
+test('in a narrow window the drag hint stands before the window buttons, not over the tabs, and a lifted card shows no focus ring', () => {
+  const narrow = workspace.rule('.reorder-hint', '@media (max-width: 1000px)'), buttons = 3 * px(styles.rule('.window-actions .icon-button').width);
+  assert.deepEqual([narrow.left, narrow.transform, px(narrow.right)], ['auto', 'none', buttons + 8]);
+  // English is the longer: the tabs end at 323px and the hint is 303px wide, measured in the window.
+  assert.ok(820 - px(narrow.right) - 303 > 323 + 8 && 1001 / 2 - 303 / 2 > 323 + 8);
+  assertRule(workspace, '.agentrix.is-reordering .drag-source .panel-name', { outline: 'none' });
+  assertRule(workspace, '.panel-name', { 'border-radius': 'var(--radius-control)' });
+});
+
+test('the settings’ controls end on one line from page to page, and the close cross and the footer’s words stand on lines of the page', () => {
+  const pane = settings.rule('.settings-pane'), side = px(pane.padding.split(' ')[1]), bar = px(readCss('src/shared/styles/styles.css').rule('::-webkit-scrollbar').width);
+  assert.equal(pane.overflow, 'auto scroll', 'the scrollbar’s room is there on a page that fits');
+  assert.equal(px(settings.rule('.settings-close').right), side + bar - 10);
+  assertRule(settings, '.dialog-heading > .icon-button', { 'margin-right': '-10px' });
+  const narrow = '@media (max-width: 900px)';
+  assert.equal(px(settings.rule('.settings-close', narrow).right), px(settings.rule('.settings-main-head, .settings-pane', narrow)['padding-inline']) + bar - 10);
+  const item = settings.rule('.settings-nav button'), foot = settings.rule('.settings-sidebar-footer .text-button'), inset = px(settings.rule('.settings-sidebar-footer').padding.split(' ')[1]);
+  assert.equal(inset + px(foot.padding.split(' ')[3]) + 16 + px(foot.gap), px(item.padding.split(' ')[1]) + 18 + px(item.gap));
+});
+
+test('a message in the settings stands in the dialog’s own corner, not over the chat input behind it', () => {
+  const box = settings.rule('.settings-dialog.settings-paned'), [width, height] = [box.width, box.height].map(size => /^min\((\d+px), calc\(100v[wh] - 40px\)\)$/.exec(size)[1]);
+  assertRule(styles, '.settings-dialog > .notice-toast', { right: `calc(max(20px, (100vw - ${width}) / 2) + var(--space-4))`, bottom: `calc(max(20px, (100vh - ${height}) / 2) + var(--space-4))` });
+});
+
+test('a lifted role card casts a window’s shadow, as a lifted project card does, and the team window has a solid edge', () => {
+  assertRule(seats, '.seats-team-grid.is-reordering .seats-team-card.drag-source::after', { 'box-shadow': 'var(--shadow-dialog)' });
+  assertRule(seats, '.seats-team-slot.drag-placeholder::before', { background: 'var(--bg-sidebar)' });
+  assertRule(seats, '.seats-dialog', { border: '1px solid var(--border)' });
+});
+
+test('beside the explorer the pane’s first line, its menu button and the project’s name stand on one line', () => {
+  const wide = '@media (min-width: 1001px)', focus = '.focus-mode .project-panel.has-activity';
+  const header = workspace.rule(`${focus} .panel-header`, wide), pane = workspace.rule(`${focus} .activity-pane`, wide);
+  const name = readCss('src/features/files/files.css').rule('.explorer-title'), pad = px(workspace.rule('.focus-mode .project-panel')['--panel-pad']);
+  assert.equal(name.margin.split(' ')[0], 'var(--space-3)');
+  const line = 12 + 32 / 2;
+  assert.equal(pad + px(pane['padding-top']) + 20 / 2, line);
+  const [up, , down] = header.margin.split(' ').map(px);
+  assert.deepEqual([pad + up + px(workspace.rule('.project-panel')['--panel-header-height']) / 2, up + down], [line, 0], 'what lies under the header keeps its place');
 });

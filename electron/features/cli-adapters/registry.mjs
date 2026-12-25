@@ -20,8 +20,10 @@ export function modelKey(model, { id, models: { prefix } }) {
   return prefix && (model.startsWith(prefix) || agentOfModel(model) !== id) ? prefix + model : model;
 }
 
-export function canonicalModelId(model) {
-  const { manifest } = adapterOfModel(model);
+// The names of a CLI with a rule of its own are lowercase, however they were written. One only the last rule matches stays as it is.
+export function canonicalModelId(written) {
+  const lower = written.toLowerCase(), own = adapterOfModel(lower), last = registered.at(-1);
+  const model = own === last ? written : lower, { manifest } = own;
   const local = stripPrefix(model, manifest.models.prefix);
   return local === model ? model : modelKey(local, manifest);
 }

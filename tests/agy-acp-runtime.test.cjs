@@ -179,7 +179,8 @@ test('agy never publishes or uses a model whose effort failed and can restore th
   await assert.rejects(runtime.applyRouting({ model, effort: 'xhigh' }), /effort refused/);
   assert.equal(events.all.slice(before).some(event => event.type === 'routing.updated'), false);
   assert.partialDeepStrictEqual(runtime.modelOptions(), flash);
-  assert.equal((await runtime.send(input('draft'))).status, 'rejected');
+  await sendTurn(runtime, events, 'NEXT');
+  assert.deepEqual(runtime.routing.observed, { ...flash, fast: null }, 'the refused change left nothing behind');
   await runtime.applyRouting({ model, effort: 'low' });
   assert.partialDeepStrictEqual(await runtime.applyRouting({ model, effort: 'default' }), { model, effort: 'high' });
 });
@@ -508,10 +509,10 @@ test('resuming skips unchanged config values and falls back with a non-fatal not
   assert.equal(retired.runtime.snapshot().state, 'idle');
   assert.deepEqual(retired.written.filter(row => row.method === 'session/set_config_option'), []);
   assert.equal(retired.events.all.some(event => event.type === 'error'), false);
-  const retiredRouting = retired.events.all.find(event => event.type === 'routing.updated')?.payload;
+  const retiredRouting = retired.events.all.findLast(event => event.type === 'routing.updated')?.payload;
   assert.deepEqual(retiredRouting.effective, { model: 'gemini-4-carbon', effort: 'high', fast: false });
   assert.equal(retiredRouting.reason, 'model_fallback');
-  assert.equal(retiredRouting.notice, '原来的模型 gemini-retired-1 已不可用，当前继续使用 Gemini 4 Carbon。');
+  assert.equal(retiredRouting.notice, '设置的是 gemini-retired-1 · xhigh，实际运行的是 Gemini 4 Carbon · high。');
   await retired.runtime.close();
 
   const rejected = await resumeScripted(t, { owner: 'dispatch', model: 'gemini-3.8-flash', effort: 'high' });
@@ -528,7 +529,7 @@ test('resuming skips unchanged config values and falls back with a non-fatal not
   effortOnly.say({ id: effortOnly.load.id, result: { sessionId: SESSION, configOptions: carbonOptions } });
   assert.deepEqual(await effortOnly.resumed, { providerSessionId: SESSION });
   assert.deepEqual(effortOnly.written.filter(row => row.method === 'session/set_config_option'), []);
-  const effortRouting = effortOnly.events.all.find(event => event.type === 'routing.updated')?.payload;
+  const effortRouting = effortOnly.events.all.findLast(event => event.type === 'routing.updated')?.payload;
   assert.equal(effortRouting.reason, 'model_fallback');
   assert.equal(effortRouting.notice, '原来的思考强度 xhigh 已不可用，当前继续使用 high。');
   await effortOnly.runtime.close();
@@ -557,7 +558,6 @@ test('startup and resume errors map each real cause to a plain message without a
     [Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout' }), 'Google Antigravity CLI（agy）等待回应超时，请重试。'],
     [Object.assign(new Error('frame_limit'), { code: 'frame_limit' }), 'Google Antigravity CLI（agy）返回的单条内容过大，超出通信上限，暂时无法加载。'],
     [Object.assign(new Error('disconnected'), { code: 'disconnected' }), '与 Google Antigravity CLI（agy）的连接已断开，请重试。'],
-    [Object.assign(new Error('rpc_rejected'), { code: -32000, serverMessage: 'Working directory not found' }), '暂时无法连回 Google Antigravity CLI（agy）会话，请重试。'],
     [Object.assign(new Error('rpc_rejected'), { code: -32000, serverMessage: 'Internal server error' }), '暂时无法连回 Google Antigravity CLI（agy）会话，请重试。'],
   ];
   for (const [error, expected] of cases) {
@@ -657,7 +657,7 @@ test('probes model choices without a prompt and verifies models from transcripts
     model, label, efforts, defaultEffort: efforts.includes('high') ? 'high' : 'default', fast: false, isDefault: index === 0,
   })));
   const probeRequests = wire().slice(1);
-  const probedIds = ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', flash.model, 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'];
+  const probedIds = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', flash.model, 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'];
   assert.deepEqual(probeRequests.map(row => row.method), ['initialize', 'session/new', ...probedIds.map(() => 'session/set_config_option'), 'session/close']);
   assert.deepEqual(probeRequests.slice(2, -1).map(row => row.params.value), probedIds);
   assert.deepEqual(await fs.promises.readdir(path.join(dataDir, 'agy')), []);

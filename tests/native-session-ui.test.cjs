@@ -479,14 +479,14 @@ test('Codex running the normal tier after fast was asked for is told gently once
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream({ provider: 'codex', transport: 'codex-app-server' });
   const routing = (reason, fast) => ({ declared: { model: 'gpt-6.2-sol', effort: 'high', fast: true }, effective: { model: 'gpt-6.2-sol', effort: 'high', fast }, observed: { model: null, effort: null, fast: null }, reason });
   const started = applyEvents(emptyModel(), [ev('routing.updated', routing(null, true))]).model;
-  assert.equal(started.routingNotice, null, 'a fast session that runs fast says nothing');
+  assert.equal(started.speedNotice, null, 'a fast session that runs fast says nothing');
   const fell = applyEvents(started, [ev('routing.updated', routing('fast_unsupported', false))]).model;
-  assert.deepEqual([fell.routingNotice, fell.model], [{ sequence: 2, reason: 'fast_unsupported', fast: false }, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
-  assert.deepEqual(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.routingNotice, fell.routingNotice, 'a later plain update neither repeats nor clears it');
+  assert.deepEqual([fell.speedNotice.sequence, fell.speedNotice.reason, fell.speedNotice.fast, fell.routingNotice, fell.model], [2, 'fast_unsupported', false, null, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
+  assert.deepEqual(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.speedNotice, fell.speedNotice, 'a later plain update neither repeats nor clears it');
   const replayed = applyEvents(emptyModel(), [ev('routing.updated', routing('fast_unsupported', false), { replay: true })]).model;
-  assert.equal(replayed.routingNotice, null, 'a replayed fallback is not told again');
+  assert.equal(replayed.speedNotice, null, 'a replayed fallback is not told again');
   const ultra = (fast) => ({ ...routing('fast_unsupported', fast), declared: { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' } });
-  assert.deepEqual([true, false].map(fast => applyEvents(emptyModel(), [ev('routing.updated', ultra(fast))]).model.routingNotice.fast), [true, false],
+  assert.deepEqual([true, false].map(fast => applyEvents(emptyModel(), [ev('routing.updated', ultra(fast))]).model.speedNotice.fast), [true, false],
     'the notice keeps the tier main runs instead: fast, or normal');
 
   const { NativeToast, fastFallbackText } = load('features/native-session/NativeToast.tsx');
@@ -2160,7 +2160,9 @@ test('the native view writes to no terminal, never expands a project, and reache
   const files = fs.readdirSync(path.join(src, 'features/native-session')).filter(file => /\.tsx?$/.test(file));
   const forbidden = ['writeTerminal', 'startTerminal', 'closeTerminal',
     'readClipboard', 'onExpand', 'expandProject', 'console', 'localStorage', 'sessionStorage'];
-  for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden), [], file);
+  // The copy of unsent drafts that outlives a reload is the one thing kept in the page's storage, and only that file writes it.
+  const allowed = file => file === 'draft-keep.ts' ? ['sessionStorage'] : [];
+  for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden.filter(name => !allowed(file).includes(name))), [], file);
   const windowBridge = node => ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
     && node.expression.text === 'window' && node.name.text === 'agentrix';
   assert.deepEqual(files.filter(file => sourceNodes(folder + '/' + file, windowBridge).length), ['native-bridge.ts']);
@@ -4945,8 +4947,11 @@ test('a live notice that fast is unsupported is a note of two seconds, once per 
     const later = [...live, ev('session.state', { state: 'idle', reason: null })];
     view.show(later); view.tree(); view.tree();
     assert.deepEqual(view.toasts(), [], 'the same sequence is not told again');
-    view.show([...later, routing(ev)]); view.tree(); view.tree();
-    assert.deepEqual(view.toasts(), ['快速模式不可用'], 'a newer live notice is told');
+    const same = routing(ev), agrees = ev('routing.updated', { declared: { fast: true }, effective: { model: 'gpt-6.2-sol', fast: true }, observed: {}, reason: null }), newer = routing(ev);
+    view.show([...later, same]); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [], 'nor the same difference reported again');
+    view.show([...later, same, agrees, newer]); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), ['快速模式不可用'], 'one that comes after a report that agreed is told');
   } finally { view.done(); }
 });
 
@@ -4957,7 +4962,7 @@ test('a resumed agy conversation whose saved model is gone tells main’s senten
     observed: { model: 'gemini-new' }, reason: 'model_fallback', ...(notice !== null && { notice }) }, extra);
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), mv = stream(agy);
   const told = applyEvents(emptyModel(), [routing(mv)]).model;
-  assert.deepEqual([told.routingNotice, told.model], [{ sequence: 1, reason: 'model_fallback', text: words }, 'gemini-new'], 'main’s sentence is kept as given');
+  assert.deepEqual([told.routingNotice.reason, told.routingNotice.text, told.model], ['model_fallback', words, 'gemini-new'], 'main’s sentence is kept as given');
   const replay = { replay: true }, plain = (ev, extra) => ev('routing.updated', { effective: { model: 'gemini-new' }, observed: { model: 'gemini-new' }, reason: null }, extra);
   assert.equal(applyEvents(emptyModel(), [routing(mv, replay), mv('turn.started', {}, replay)]).model.routingNotice, null, 'a replayed fallback a turn followed is old news');
   assert.equal(applyEvents(emptyModel(), [routing(mv, replay), plain(mv, replay)]).model.routingNotice, null, 'and so is one a later routing state replaced');
@@ -4980,6 +4985,50 @@ test('a resumed agy conversation whose saved model is gone tells main’s senten
   } finally { view.done(); }
 });
 
+test('another model than chosen is a note until the owner closes it or a report agrees; the same again is not told twice', () => {
+  const codex = { provider: 'codex', transport: 'codex-app-server' }, words = '设置的是 gpt-6.2-sol，实际运行的是 gpt-5。';
+  const report = (ev, model, reason) => ev('routing.updated', { declared: { model: 'gpt-6.2-sol' }, effective: { model }, observed: {}, reason });
+  const view = sessionView(idle, {}, codex), off = () => view.fold([report(view.ev, 'gpt-5', 'model_mismatch')]);
+  const shown = () => { view.tree(); return view.toasts(); };
+  try {
+    off(); assert.deepEqual(shown(), [words]);
+    view.find(node => node.type?.name === 'NativeToast').props.onDismiss();
+    assert.deepEqual(shown(), []);
+    off(); assert.deepEqual(shown(), [], 'every turn reports it again');
+    view.fold([report(view.ev, 'gpt-6.2-sol', null)]); shown(); off();
+    assert.deepEqual(shown(), [words], 'news again after it had agreed');
+    view.fold([report(view.ev, 'gpt-6.2-sol', null)]); assert.deepEqual(shown(), [], 'agreed: gone by itself');
+  } finally { view.done(); }
+});
+
+test('a released session is woken once for a visit to the box, and by a drop, a dictation or its card opening; not by a drawing', () => {
+  const warmed = [], count = () => warmed.splice(0).length, native = { warm: id => warmed.push(id) }, waits = {};
+  const view = sessionView(idle, {}, { waits });
+  window.agentrix.native = native;
+  const key = { key: 'a', nativeEvent: { isComposing: false }, currentTarget: {}, preventDefault() {} }, root = () => elements(view.tree())[0];
+  const drop = () => root().props.onDrop({ preventDefault() {}, dataTransfer: { types: ['Files'], files: [] } });
+  try {
+    view.tree(); view.fold([view.ev('session.state', { state: 'idle', reason: null })]); view.tree();
+    assert.equal(count(), 0);
+    view.box().props.onFocus(); view.box().props.onKeyDown(key); view.box().props.onPaste({ clipboardData: { items: [], getData: () => 'words' } }); drop();
+    assert.equal(count(), 1, 'one visit');
+    view.box().props.onBlur(); drop(); assert.equal(count(), 1, 'a drop from outside the box');
+    view.box().props.onKeyDown(key); view.box().props.onKeyDown(key); assert.equal(count(), 1, 'a first key');
+    view.box().props.onBlur();
+    elements(view.tree()).find(node => node.type?.name === 'DictationStart').props.onStart(); assert.equal(count(), 1, 'a dictation');
+    waits.autoFocus = true; view.tree(); view.tree(); assert.equal(count(), 1, 'the card opened');
+  } finally { view.done(); }
+});
+
+test('while a question waits for the owner the working line does not say it is thinking', () => {
+  const view = sessionView(ev => [...idle(ev), ev('turn.started', {}), ev('request.opened', { requestId: 'q1', kind: 'question', blocking: false })], {});
+  const label = () => view.find(node => node.type === view.parts.WorkingLine).props.label;
+  try {
+    assert.equal(label(), '等你确认');
+    view.fold([view.ev('request.resolved', { requestId: 'q1' })]); assert.equal(label(), '正在思考');
+  } finally { view.done(); }
+});
+
 // A resume is read in through a snapshot, and main marks every event of a snapshot as replayed, the fallback it told a moment ago included.
 test('a conversation taken back through a snapshot tells main’s fallback sentence while it is the latest routing state and no turn came after; once only', async t => {
   const agy = { provider: 'agy', transport: 'agy-acp' }, words = '原来的模型 gemini-ghost 已不可用，当前继续使用 gemini-new。', replay = { replay: true };
@@ -4992,7 +5041,8 @@ test('a conversation taken back through a snapshot tells main’s fallback sente
   const bridge = { onEvent: () => () => {}, snapshot: async () => ({ ok: true, value: { runtimeSessionId: 'rs1', lastSequence: events.length, events } }) };
   await withBridge(bridge, async store => {
     store.ensureNativeSession('t1'); await settle();
-    assert.deepEqual(entriesOf(store).get('t1').model.routingNotice, { sequence: 4, reason: 'model_fallback', text: words }, 'the snapshot of a resume keeps main’s sentence');
+    const { sequence, reason, text } = entriesOf(store).get('t1').model.routingNotice;
+    assert.deepEqual({ sequence, reason, text }, { sequence: 4, reason: 'model_fallback', text: words }, 'the snapshot of a resume keeps main’s sentence');
   });
   const { fromSnapshot } = load('features/native-session/native-model.ts'), later = stream(agy), after = [...resumed(later), later('turn.started', {}, replay)];
   assert.equal(fromSnapshot({ lastSequence: after.length, events: after }).routingNotice, null, 'a snapshot with a turn after the fallback has nothing to tell');

@@ -1,6 +1,6 @@
 // The running screen: an overall ring, then a card per approach with the model working now and a tile per run that fills in as it finishes. With several
 // sources the cards and tiles are grouped by source, each with its own state and spend.
-import { memo, useState, useSyncExternalStore } from 'react';
+import { memo, useState } from 'react';
 import { Check, Minus, SpinnerGap, Stop, Warning, X } from '@phosphor-icons/react';
 import type { LabExperiment, LabRun } from '../../shared/lab-types';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -58,14 +58,9 @@ function Board({ experiment }: { experiment: LabExperiment }) {
   </>;
 }
 
-// data-unseen: the window is hidden or minimized (electron/features/lab/preload.cjs).
-const isSeen = () => document.visibilityState !== 'hidden' && !document.documentElement.hasAttribute('data-unseen');
-const onVisibility = (change: () => void) => { document.addEventListener('visibilitychange', change); return () => document.removeEventListener('visibilitychange', change); };
-
 // The line whose times count up: the only part drawn each second, and only while the window is seen.
 function Pace({ experiment }: { experiment: LabExperiment }) {
-  const seen = useSyncExternalStore(onVisibility, isSeen, () => true);
-  const { elapsedMs, remainingMs } = progress(experiment, useNow(() => Date.now(), seen));
+  const { elapsedMs, remainingMs } = progress(experiment, useNow(Date.now));
   return <p>{t('已用 {elapsed} · 预计还需 {left} · 已花 {spent}', { elapsed: duration(elapsedMs), left: duration(remainingMs), spent: money(experiment.spentUsd) })}</p>;
 }
 

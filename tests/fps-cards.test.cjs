@@ -143,33 +143,41 @@ test('from one opened project straight to another, or back from a search, a card
   assert.deepEqual(h.show([0, 1, 2]), [1, 2], 'the one the search did not hide keeps its pace');
 });
 
-test('a reply whose places cannot be read takes the answer’s ink all the same, and so do those after it', t => {
-  const frames = [], quiet = new Set();
-  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop });
+// The replies that end, on a page whose observers of their blocks (looks) are told by hand which are in view.
+function ends(t) {
+  const frames = [], looks = [], quiet = new Set(), noted = [];
+  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop, IntersectionObserver: class {
+    constructor(seen, { root }) { this.targets = []; if (root === 'bad') throw new Error('no view'); looks.push(() => seen(this.targets.map(target => ({ target, isIntersecting: target.near })))); }
+    observe(target) { this.targets.push(target); } disconnect() {} } });
   const { brighten } = require('../src/features/reading/quiet-ink.ts');
-  const ending = (name, closest) => brighten({ children: [], closest, setAttribute: () => quiet.add(name), removeAttribute: () => quiet.delete(name) });
-  const stops = [ending('bad', () => { throw new Error('no place'); }), ending('good', () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 10 }) }))];
-  assert.throws(frames.pop(), /no place/);
+  const element = (name, near) => ({ near, setAttribute: () => quiet.add(name), removeAttribute: () => quiet.delete(name), getElementsByTagName: () => [],
+    getBoundingClientRect: () => { noted.push(name); return { top: 0, bottom: 0 }; } });
+  const end = (name, view = 'view') => brighten({ ...element(name, true), children: [element(`${name} in view`, true), element(`${name} above`, false)], closest: () => view });
+  return { frames, looks, quiet, noted, end };
+}
+
+test('a reply whose view cannot be watched takes the answer’s ink all the same, and so do those after it', t => {
+  const { frames, looks, quiet, end } = ends(t), stops = [end('bad', 'bad'), end('good')];
+  assert.throws(frames.shift(), /no view/);
   assert.deepEqual([[...quiet], frames.length], [['good'], 1]);
-  frames.pop()(); assert.equal(quiet.size, 0);
+  frames.shift()(); looks.shift()(); assert.deepEqual([...quiet], ['good above']);
   for (const stop of stops) stop();
 });
 
-test('replies that end together take the answer’s ink one in each frame, each with its places read before its first mark is written', t => {
-  const frames = [], log = [];
-  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop });
-  const { brighten } = require('../src/features/reading/quiet-ink.ts');
-  const element = (top, name) => ({ setAttribute: () => log.push(`write ${name}`), removeAttribute: () => log.push(`write ${name}`), getElementsByTagName: () => [],
-    getBoundingClientRect: () => { log.push(`read ${name}`); return { top, bottom: top + 10 }; } });
-  const stops = [0, 1, 2].map(name => brighten({ ...element(0, name), children: [element(0, name)], closest: () => element(0, name) }));
-  for (const name of [0, 1, 2]) {
-    assert.equal(frames.length, 1, 'one frame serves them all');
-    log.length = 0; frames.pop()();
-    assert.deepEqual(log, [`read ${name}`, `read ${name}`, `write ${name}`]);
-    // Its blocks out of view follow in frames of their own (spread); here there are none.
-    if (frames.length > 1) frames.splice(0, 1);
+test('replies that end together take the answer’s ink one in each frame, and none has the layout read: the browser tells which blocks are in view', t => {
+  const { frames, looks, quiet, noted, end } = ends(t), names = ['a', 'b', 'c'], stops = names.map(name => end(name));
+  for (const [index, name] of names.entries()) {
+    const run = frames.shift(); run();
+    assert.equal(looks.length, 1, 'one reply in a frame');
+    looks.shift()();
+    assert.deepEqual([quiet.has(name), quiet.has(`${name} in view`), quiet.has(`${name} above`)], [false, false, true]);
+    assert.deepEqual(names.slice(index + 1).filter(next => !quiet.has(next)), []);
+    // The next reply's frame was asked for first; the blocks out of view follow in frames of their own (spread).
+    frames.splice(1);
   }
+  assert.deepEqual(noted, [], 'no place is read');
   for (const stop of stops) stop();
+  assert.equal(quiet.size, 0);
 });
 
 test('several blocks that come together appear from under one sheet of the conversation’s ground, so one element fades and not each block', t => {

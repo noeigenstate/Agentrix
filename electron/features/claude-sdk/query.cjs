@@ -14,9 +14,12 @@ const path = require('node:path');
 // Keep the CLI's own preset and entrypoint; do not replace its system prompt.
 const IDENTITY_CONTEXT = "You are Claude Code, Anthropic's official CLI for Claude.";
 const ROLE_ENV = new Set(['AGENTRIX_BOOTSTRAP', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'ELECTRON_RUN_AS_NODE']);
-const OWN_AGENT_TOOLS = ['Agent', 'Task'];
-const OWN_AGENTS_DENIED = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-  permissionDecisionReason: OWN_AGENTS_OFF + ' If start_role is not loaded, load mcp__agentrix__start_role with ToolSearch first.' } };
+const OWN_AGENT_TOOLS = ['Agent', 'Task', 'Workflow'];
+const OWN_AGENTS_DENIED = OWN_AGENTS_OFF + ' If start_role is not loaded, load mcp__agentrix__start_role with ToolSearch first.';
+// Why a call of Claude's own helpers is refused in the mode the session has now, or null.
+const ownAgentRefusal = (spec, name) => OWN_AGENT_TOOLS.includes(name) && ownAgentsOff(spec) ? OWN_AGENTS_DENIED : null;
+// Ultracode tells Claude to run its own workflows on every substantive task, so a conductor or a role never gets it.
+const ultracodeOn = spec => spec.ultracode === true && !ownAgentsOff(spec);
 const NATIVE_CONTEXT = IDENTITY_CONTEXT + '\n'
   + 'If you need the user to run a shell command themselves, suggest they type `! <command>` in the prompt; its output becomes context in this conversation.\n';
 function privateSettings(value, signal) {
@@ -40,6 +43,7 @@ function inputQueue(onTake = () => {}) {
       values.push(value); wake?.();
     },
     close() { closed = true; values.length = 0; wake?.(); },
+    size: () => values.length,
     async *[Symbol.asyncIterator]() {
       while (!closed) {
         if (!values.length) await new Promise(resolve => { wake = resolve; });
@@ -155,7 +159,7 @@ function sessionEnvironment(spec, key, remote) {
 // a plain release, with no prerelease or build suffix after it. `turn`: the turn-ending hooks' record, which the session clears
 // as each turn ends (turnState).
 function queryOptions(spec, { key, executable, version = null, release = false, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool,
-  onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {}, onTurnEnd = () => {}, turn = turnState(), permissions = spec.permissions }) {
+  onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {}, onTurnEnd = () => {}, onHook = () => {}, turn = turnState(), permissions = spec.permissions }) {
   const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, remote = spec.kind === 'ssh';
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv. A lead's server is always loaded on a Claude Code
@@ -173,7 +177,7 @@ function queryOptions(spec, { key, executable, version = null, release = false, 
   };
   // The effort Claude Code applied to the session's own turn, which only its hooks name (a sub-agent's hook carries its own).
   const reportEffort = input => { try { if (!input.agent_id && typeof input.effort?.level === 'string') onEffort(input.effort.level); } catch { } };
-  const settings = { fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(key && routeSettings(spec)) };
+  const settings = { fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(ultracodeOn(spec) && { ultracode: true }), ...(key && routeSettings(spec)) };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
     // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
@@ -198,12 +202,15 @@ function queryOptions(spec, { key, executable, version = null, release = false, 
     ...(roleServer && { mcpServers: { [worker ? 'agentrix_role' : 'agentrix']: roleServer } }),
     hooks: { PreToolUse: [{ onFailure: 'block', hooks: [async input => {
       reportEffort(input);
+      onHook(input);
       await policy.prepare?.(input.tool_name, input.tool_input);
       const decision = policy(input.tool_name, input.tool_input);
       // The policy's 'defer' means "not ours to decide". To the CLI a hook's 'defer' means "pause this tool and end the turn",
       // so the owner's rules get their say by the hook answering nothing. The session's mode is read on every call, so a
       // conversation the owner switches to conductor mode loses its own sub-agents at once.
-      if (decision.behavior === 'defer') return OWN_AGENT_TOOLS.includes(input.tool_name) && ownAgentsOff(spec) ? OWN_AGENTS_DENIED : {};
+      const refusal = decision.behavior === 'defer' ? ownAgentRefusal(spec, input.tool_name) : null;
+      if (refusal) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal } };
+      if (decision.behavior === 'defer') return {};
       if (decision.behavior === 'deny' && decision.action) onRefusal({ action: decision.action, reason: decision.reasonCode });
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
     }] }],
@@ -246,4 +253,5 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = nul
   return source;
 }
 
-module.exports = { inputQueue, queryOptions, turnState, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };
+module.exports = { inputQueue, queryOptions, ultracodeOn, ownAgentRefusal, turnState, bypassAsks, ownerAsks, ownerMode, ownerPermissions,
+  localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };

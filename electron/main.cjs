@@ -42,6 +42,7 @@ const { createNativeHost } = require('./features/native-session/host.cjs');
 const { createCiWatch } = require('./features/ci-watch/index.cjs');
 const { createRoleWaits } = require('./features/role-waits/index.cjs');
 const { createNativeSessions, createNativeUsage } = require('./features/native-session/index.cjs');
+const { id: validNativeId } = require('./features/native-session/validate.cjs');
 const { createHostInputs } = require('./features/native-session/host-inputs.cjs');
 const { createProjectAccounts } = require('./features/native-session/project-accounts.cjs');
 const { inspectClaudeExecutable, resolveClaudeExecutable } = require('./features/claude-sdk/executable.cjs');
@@ -212,6 +213,12 @@ let shellPathReady = Promise.resolve();
 let claudeFirst = Promise.resolve(), codexFirst = Promise.resolve();
 let activeTerminal = null;
 let activeFileTree = null;
+function setActiveTerminal(value) {
+  const next = value ?? null;
+  if (next === activeTerminal) return;
+  activeTerminal = next;
+  nativeSessions?.focusChanged?.(next);
+}
 let fileOperations, filesIpc;
 let voiceManager;
 let routing;
@@ -287,6 +294,7 @@ const host = {
   get claudeFirst() { return claudeFirst; },
   get claudeLocator() { return claudeLocator; }, get cmdPath() { return cmdPath; }, get codexFirst() { return codexFirst; },
   get nativeSessions() { return nativeSessions; }, set nativeSessions(value) { nativeSessions = value; },
+  get activeTerminal() { return activeTerminal; },
   get powershellPath() { return powershellPath; },
   get sshAuth() { return sshAuth; }, get zshStartup() { return zshStartup; },
   acceptShellEvent, createNativeUsage,
@@ -384,7 +392,7 @@ function refreshMemberPresenceAt(at) {
 const claudeLocator = createLocator({ storedPath });
 const agyInstall = adapterOf('agy')?.install;
 const agents = new AgentsManager({
-  onChange: state => send('agents:changed', state), translate: t,
+  onChange: state => { send('agents:changed', state); routing?.agentsChanged(); }, translate: t,
   claude: () => claudeLocator.peek(), refreshClaude: () => checkClaude('refresh'), codex: () => codexLocator.peek(), refreshCodex: () => checkCodex('scan'),
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
 // Published CLI releases, checked in the background after startup; an update runs only on the owner's click, never while a local session or role of that CLI runs.
@@ -407,6 +415,7 @@ function checkLeadPresence() {
     }
   }
   if (!changed) return;
+  const previous = leadPresence;
   const next = new Map();
   for (const [id, session] of sessions) {
     const remote = session.remoteConnection || session.terminal;
@@ -416,10 +425,10 @@ function checkLeadPresence() {
   leadPresence = next;
   refreshMemberPresence();
   for (const [id, session] of sessions) {
-    const remote = session.remoteConnection || session.terminal;
-    if (session.cliActive && session.status !== 'exited' && remote?.connected === true && !remote.closed) {
-      void roomHost?.refreshRoom(session.projectId, id).catch(report);
-    }
+    const curr = next.get(id), prev = previous?.get(id);
+    if (!curr.cliActive || curr.exited || !curr.open) continue;
+    if (prev && prev.open && prev.cliActive && !prev.exited && prev.agent === curr.agent && prev.bootstrap === curr.bootstrap) continue;
+    void roomHost?.refreshRoom(session.projectId, id).catch(report);
   }
 }
 function syncSecondaryWindows() {
@@ -432,6 +441,7 @@ function syncSecondaryWindows() {
 const stateBroadcaster = createStateBroadcaster({
   send,
   publicState,
+  delta: true,
   report,
   checkLeadStates: checkLeadPresence,
   syncWindows: syncSecondaryWindows,
@@ -584,13 +594,16 @@ app.whenReady()
     registerCliUpdatesIpc({ handle, cliUpdates });
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
     listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
+    listen('native:warm', terminalId => { if (validNativeId(terminalId)) void nativeSessions?.warm?.(terminalId); });
     registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
       registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
       allowEditorClose, liveTerminalCount, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
-      registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls, publicState, projectImageAuto, fs,
+      registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
+      publicState: () => { stateBroadcaster.reset(); return publicState(); },
+      projectImageAuto, fs,
       takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
@@ -603,7 +616,7 @@ app.whenReady()
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       get quitting() { return quitting; }, set quitting(value) { quitting = value; },
       set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; }, set voiceSegments(value) { voiceSegments = value; },
-      get activeTerminal() { return activeTerminal; }, set activeTerminal(value) { activeTerminal = value; },
+      get activeTerminal() { return activeTerminal; }, set activeTerminal(value) { setActiveTerminal(value); },
       get activeFileTree() { return activeFileTree; }, set activeFileTree(value) { activeFileTree = value; },
     });
     const windowStartup = {
@@ -611,7 +624,7 @@ app.whenReady()
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
-      resetRenderer: page => { detachTerminalViews(sessions, page); activeTerminal = null; activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
+      resetRenderer: page => { detachTerminalViews(sessions, page); setActiveTerminal(null); activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },
@@ -637,6 +650,10 @@ app.whenReady()
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
     cliUpdates.start();
     sweepLeadHandoffs();
+    try {
+      require('./app/role-sweep.cjs').startRoleSweep({ app, sessions, isQuitting: () => quitting,
+        sweep: (dir, opts) => require(path.join(integrationDir, 'role-artifacts.cjs')).sweepRoleArtifacts(dir, opts) });
+    } catch (error) { report(error); }
     await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, broadcast, isQuitting: () => quitting,
       startTerminal: restoreAtStartup, startupRestores });

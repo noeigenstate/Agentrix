@@ -34,7 +34,7 @@ const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide s
   error: 'is-error', complete: 'is-complete', idle: '' };
 
 function statusText(project: Project, { kind, items }: ProjectState) {
-  // An agent's message that calls the owner (@主人) and has no answer yet comes first: it is what the project waits on.
+  // What waits on the owner's answer comes first: an agent's message that calls the owner (@主人), an open question or a permission request.
   if (kind === 'decide') return t('需要你决定');
   if (kind === 'awaiting') return t('等你确认');
   if (kind === 'stuck') return membersText(items, '{name} 卡住了', '{count} 个角色卡住了');

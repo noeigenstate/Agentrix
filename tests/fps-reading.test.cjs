@@ -93,24 +93,28 @@ test('only a growing reply whose last line has no end has an open row', t => {
 
 // Frames that run when told, and a reply of blocks 100 high in a view of 200 that stands at `top`.
 function ink(t, top, count = 40) {
-  const frames = [], reads = [];
+  const frames = [], looks = [], reads = [];
   const block = index => ({ marks: new Set(), setAttribute(name) { this.marks.add(name); }, removeAttribute(name) { this.marks.delete(name); }, getElementsByTagName: () => ({ length: 59 }),
-    getBoundingClientRect() { reads.push(blocks.some(each => each.marks.size)); return { top: index * 100, bottom: index * 100 + 100 }; } });
-  const blocks = Array.from({ length: count }, (_, index) => block(index));
-  const reply = Object.assign(block(0), { children: blocks, closest: () => ({ getBoundingClientRect: () => ({ top, bottom: top + 200 }) }) });
-  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: id => { frames[id - 1] = noop; } });
+    getBoundingClientRect() { reads.push(index); return { top: 0, bottom: 0 }; }, near: index * 100 + 100 >= top && index * 100 <= top + 200 });
+  const blocks = Array.from({ length: count }, (_, index) => block(index)), view = {};
+  const reply = Object.assign(block(0), { children: blocks, closest: () => view });
+  // The browser tells an observer of what it watches once the frame is laid out.
+  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: id => { frames[id - 1] = noop; }, IntersectionObserver: class {
+    constructor(seen, { root }) { assert.equal(root, view); this.targets = []; this.tell = () => seen(this.targets.map(target => ({ target, isIntersecting: target.near }))); looks.push(this); }
+    observe(target) { this.targets.push(target); } disconnect() { looks.splice(looks.indexOf(this), 1); } } });
   const { brighten } = require('../src/features/reading/quiet-ink.ts');
-  const stop = brighten(reply), frame = () => { for (const [index, run] of [...frames.entries()]) { frames[index] = noop; run(); } };
-  return { reply, blocks, reads, frame, stop, quiet: () => blocks.flatMap((each, index) => each.marks.size ? [index] : []) };
+  const stop = brighten(reply), draw = () => { for (const [index, run] of [...frames.entries()]) { frames[index] = noop; run(); } };
+  const tell = () => { for (const look of [...looks]) look.tell(); };
+  return { reply, blocks, reads, draw, tell, frame: () => { draw(); tell(); }, stop, quiet: () => blocks.flatMap((each, index) => each.marks.size ? [index] : []) };
 }
 
-test('as a reply becomes the answer the blocks in view take its ink together in the next frame, and the others a few in each frame after', t => {
+test('as a reply becomes the answer the blocks in view take its ink together after the next frame, and the others a few in each frame after', t => {
   const h = ink(t, 3850);
   assert.deepEqual([h.reply.marks.size, h.reads.length], [1, 0], 'the commit reads no layout and changes no block');
-  h.frame();
-  assert.equal(h.reply.marks.size, 0);
+  h.draw(); assert.deepEqual([h.reply.marks.size, h.quiet()], [1, []], 'nothing changes in the frame the other replies draw in');
+  h.tell(); assert.equal(h.reply.marks.size, 0);
   assert.deepEqual(h.quiet(), Array.from({ length: 38 }, (_, index) => index), 'only those out of view are still quiet');
-  assert.ok(h.reads.every(marked => !marked), 'every place is read before the first mark is written');
+  assert.deepEqual(h.reads, [], 'no place is read, which would lay the page out once more');
   let left = 38, most = 0, frames = 0;
   for (; h.quiet().length && frames < 60; frames++) { h.frame(); most = Math.max(most, left - h.quiet().length); left = h.quiet().length; }
   assert.deepEqual([left, most], [0, 2], '120 elements in a frame at most');
@@ -120,6 +124,7 @@ test('a reply taken from the page, or quiet again, is left with no mark', t => {
   for (const after of [0, 1, 4]) {
     const h = ink(t, 0);
     for (let step = 0; step < after; step++) h.frame();
+    if (!after) h.draw();
     h.stop(); h.frame();
     assert.deepEqual([h.reply.marks.size, h.quiet()], [0, []]);
   }

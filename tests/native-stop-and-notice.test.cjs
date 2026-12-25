@@ -104,6 +104,7 @@ const REFUSAL_MODES = [
   ['api_unavailable_busy', 'claude', 'invalid_key'],
   ['api_unavailable_idle', 'claude', 'invalid_key'],
   ['reconnecting', 'agy', 'reconnecting'],
+  ['left_down', 'agy', 'reconnecting'],
   ['session_closed', 'codex', 'session_closed'],
   ['disconnected', 'codex', 'disconnected'],
   ['switch_in_progress', 'codex', 'switch_in_progress'],
@@ -113,7 +114,8 @@ for (const [mode, agent, expectedReason] of REFUSAL_MODES) {
   test(`automatic notice rejected before admission (${mode}) is retained without unsent bubble and delivered once`, async t => {
     const readGate = Promise.withResolvers(), readEntered = Promise.withResolvers();
     const waitReady = Promise.withResolvers(), waitGate = Promise.withResolvers();
-    let holdHandback = mode === 'reconnecting', triggerSwitch = mode === 'switch_in_progress';
+    const reopens = mode === 'reconnecting' || mode === 'left_down';
+    let holdHandback = reopens, triggerSwitch = mode === 'switch_in_progress';
     const h = makeNoticeHarness(t, {
       onReadHandback: async () => {
         if (holdHandback) { holdHandback = false; readEntered.resolve(); await readGate.promise; }
@@ -126,7 +128,7 @@ for (const [mode, agent, expectedReason] of REFUSAL_MODES) {
         await waitReady.promise;
       },
       startHook: async num => {
-        if ((mode === 'reconnecting' || mode === 'switch_in_progress') && num === 2) {
+        if ((reopens || mode === 'switch_in_progress') && num === 2) {
           waitReady.resolve();
           await waitGate.promise;
         }
@@ -147,13 +149,20 @@ for (const [mode, agent, expectedReason] of REFUSAL_MODES) {
     } else if (mode === 'disconnected') {
       h.created[0].setState('disconnected');
       await h.endRole(roleId, replay => releases.push(replay));
-    } else if (mode === 'reconnecting') {
+    } else if (reopens) {
+      // A pane in use reconnects at once; one nobody needs stays down until this notice asks for it.
+      if (mode === 'reconnecting') h.router.focusChanged('t1');
       const sending = h.endRole(roleId, replay => releases.push(replay));
       await readEntered.promise;
       h.created[0].disconnect();
-      await waitReady.promise;
+      if (mode === 'reconnecting') await waitReady.promise;
+      else {
+        await h.router.settled();
+        assert.equal(h.created.length, 1, 'an idle pane nobody needs is not reopened by its own disconnect');
+      }
       readGate.resolve();
       await sending;
+      await waitReady.promise;
     } else {
       await h.endRole(roleId, replay => releases.push(replay));
     }
@@ -189,6 +198,32 @@ for (const [mode, agent, expectedReason] of REFUSAL_MODES) {
     assert.deepEqual(releases, [true], `${mode}: recovery must not re-trigger completion release`);
   });
 }
+
+test('a notice reopens a pane left down once: a failed reopening or a lead moved to another CLI keeps it for the owner', async t => {
+  let fail = true, target = null;
+  const h = makeNoticeHarness(t, {
+    switchTarget: () => target,
+    startHook: async num => { if (num === 2 && fail) throw Object.assign(new Error('agy_auth_required'), { code: 'agy_auth_required' }); },
+  });
+  const notice = n => h.host.deliverSystemNotice(h.s, h.project, { key: `ci:${n}`, text: `CI ${n}` });
+  const first = await h.router.start('t1', { agent: 'agy' });
+  h.s.nativeRuntimeSessionId = first.runtimeSessionId;
+  h.created[0].disconnect();
+  target = { agent: 'codex', path: 'native', model: 'm2' };
+  await notice(0);
+  await h.router.settled();
+  assert.deepEqual([h.receipts.at(-1).reason, h.created.length], ['disconnected', 1], 'the seat moved: the old CLI is not reopened');
+  target = null;
+  for (const n of [1, 2]) { await notice(n); await h.router.settled(); }
+  assert.deepEqual(h.receipts.slice(-2).map(receipt => receipt.reason), ['reconnecting', 'disconnected']);
+  assert.equal(h.created.length, 2, 'a reopening that failed is not tried again by a notice');
+  assert.equal(h.delivered.length, 0);
+  fail = false;
+  const resumed = await h.router.start('t1', { agent: 'agy', resume: true });
+  h.s.nativeRuntimeSessionId = resumed.runtimeSessionId;
+  await h.host.flushRoleEnds('t1');
+  assert.deepEqual(h.delivered.map(item => item.text).sort(), ['CI 0', 'CI 1', 'CI 2'], 'every held notice goes once the owner reconnects');
+});
 
 test('two concurrent stop() calls during model-switch restart share one cleanup and leave no session running', async t => {
   const resumeStarted = Promise.withResolvers(), closeEntered = Promise.withResolvers();

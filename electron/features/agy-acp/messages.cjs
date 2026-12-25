@@ -1,4 +1,5 @@
 const { isSessionNotFound } = require('./session.cjs');
+const { diagnosticLine } = require('../agents/start-failure.cjs');
 
 // The sentences an agy session's start failure says, by its code: an SSH session's own where the server is the one to act.
 // The dispatch helper reads them too, for a role it runs on a server (integration/dispatch.cjs).
@@ -22,6 +23,18 @@ const localMessages = {
   write_failed: '与 Google Antigravity CLI（agy）的连接已断开，请重试。',
 };
 
+// A path in quotes, or up to the next space: a later word that still holds a separator belongs to it.
+const PATHS = /(["'`])(?:file:|~|<home>|[A-Za-z]:)?[\\/][^"'`]*\1|(?:file:\/\/|<home>(?=[\\/])|~[\\/]|\b[A-Za-z]:[\\/]|\\\\|(?<![\w:/.])\/(?=[\w.]))[^\s"'`<>]*(?:\s+[^\s"'`<>]*[\\/][^\s"'`<>]*)*/g;
+const NO_REASON = /^(?:rpc[ _]rejected|(?:an? )?(?:internal|unknown|unexpected|server)(?: server)?(?: error)?(?: occurred)?|error|failed|<path>)?[.!]?$/i;
+
+// The program's own reason for refusing a request, without secrets, paths or names; null when it gave none.
+function refusalMessage(error) {
+  if (error?.message !== 'rpc_rejected' || typeof error.code === 'string' || !error.serverMessage) return null;
+  // Masked before it is cut: a secret or path cut short is no longer recognized.
+  const reason = diagnosticLine(diagnosticLine(error.serverMessage, { limit: Infinity }).replace(PATHS, '<path>'));
+  return NO_REASON.test(reason) ? null : `Google Antigravity CLI（agy）拒绝了请求：${reason}`;
+}
+
 function startupMessage(error, spec) {
   const code = error?.code || error?.message;
   if (spec?.kind === 'ssh' && remoteMessages[code]) return remoteMessages[code];
@@ -32,8 +45,10 @@ function startupMessage(error, spec) {
   }
   if (isSessionNotFound(error)) return localMessages.agy_session_not_found;
   if (localMessages[code]) return localMessages[code];
+  const refusal = refusalMessage(error);
+  if (refusal) return refusal;
   return spec?.providerSessionId ? '暂时无法连回 Google Antigravity CLI（agy）会话，请重试。'
     : '无法启动 Google Antigravity CLI（agy）会话。';
 }
 
-module.exports = { remoteMessages, localMessages, startupMessage };
+module.exports = { remoteMessages, localMessages, refusalMessage, startupMessage };

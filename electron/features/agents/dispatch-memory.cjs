@@ -1,9 +1,29 @@
 // Local collaboration memory for a dispatch. SSH helpers leave these reads and writes on the desktop.
 const fs = require('node:fs');
 const path = require('node:path');
-const { diffStatsBetween, matches, snapshot } = require('../../boundaries.cjs');
+const { homedir, userInfo } = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { createRepoCache, diffStatsBetween, matches, ownsOf, snapshot, statKeyOf } = require('../../boundaries.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { isReadOnly } = require('../cli-adapters/workers.cjs');
+
+const bundled = module.agentrixRuntimeLayout === 'bundled';
+const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
+const MEMORY_ADMISSION_FAILURES = new Map([
+  ['memory.task_already_running', 'This task already has a running role.'],
+  ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet.'],
+  ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
+]);
+
+let loadedRunSteps;
+function loadRunSteps() {
+  if (loadedRunSteps) return loadedRunSteps;
+  const cjs = path.join(__dirname, '../run-steps/run-steps.cjs');
+  const steps = require(bundled || fs.existsSync(cjs) ? cjs : '../run-steps/run-steps.mjs');
+  const { stepRedactor } = require('../run-steps/redact.cjs');
+  return loadedRunSteps = { ...steps, stepRedactor };
+}
 
 let loadedMemoryModules;
 function memoryModules() {
@@ -25,7 +45,8 @@ const memoryUnavailable = reason => ({ available: false, reason });
 function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, dispatch = false, waitForLock = !dispatch, existing = false } = {}) {
   const modules = memoryModules();
   if (!modules) return memoryUnavailable('memory_modules_unavailable');
-  const location = dbPath ? { dbPath, dir: path.dirname(dbPath) } : modules.resolveDbPath(cwd, { create: !readOnly && !existing, canWrite: memoryWriteRoot });
+  const location = dbPath ? { dbPath, dir: path.dirname(dbPath) }
+    : modules.resolveDbPath(cwd, { create: !readOnly && !existing, canWrite: memoryWriteRoot, fromFiles: !env.GIT_DIR && !env.GIT_WORK_TREE });
   if (!location) return memoryUnavailable('memory_db_unavailable');
   if ((dbPath || existing) && !readOnly && !memoryWriteRoot(location.dir)) return memoryUnavailable('memory_db_unavailable');
   let db, reason;
@@ -83,9 +104,133 @@ function memoryWriteRoot(directory) {
   } catch { return false; }
 }
 
-// Bounded so a huge working tree leaves the code state unknown instead of blocking the role start.
-function readCodeFingerprint(cwd, gitRoot, options = { maxMs: 2500, maxBytes: 64 * 1024 * 1024 }) {
-  return memoryModules()?.codeFingerprint?.(cwd, gitRoot, options) ?? null;
+const FP_RACY_NS = 2_000_000_000n;
+const GIT_OVERRIDE_RE = /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i;
+const fpCache = createRepoCache('agentrix-code-digests', v => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string');
+const sameRootPath = (a, b) => {
+  const ra = path.resolve(a), rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+};
+const fpGitEnv = () => {
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+  for (const key of Object.keys(env)) if (GIT_OVERRIDE_RE.test(key)) delete env[key];
+  return env;
+};
+const fpGitTimeout = budget => Number.isFinite(budget?.maxMs) ? Math.max(1, Math.ceil(budget.maxMs - (Date.now() - budget.startedAt))) : undefined;
+const fpGit = (cwd, args, budget) => execFileSync('git', args, {
+  cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: fpGitTimeout(budget), env: fpGitEnv(),
+});
+const isInternalPath = file => file === '.agentrix' || file.startsWith('.agentrix/');
+
+function parseStageBuffer(buffer) {
+  const names = buffer.toString('utf8');
+  if (!Buffer.from(names).equals(buffer)) throw new Error('Unsupported Git filename encoding');
+  const files = new Map();
+  for (const record of names.split('\0')) {
+    if (!record) continue;
+    if (record.startsWith('? ')) {
+      const file = record.slice(2).replace(/\/$/, '');
+      if (!isInternalPath(file) && !files.has(file)) files.set(file, {});
+      continue;
+    }
+    const end = record.indexOf('\t');
+    const [mode, object, stage] = record.slice(2, end).split(' ');
+    if (stage !== '0') throw new Error('Unmerged code state');
+    const file = record.slice(end + 1);
+    if (!isInternalPath(file)) files.set(file, { mode, object });
+  }
+  return files;
+}
+
+function digestRegular(file, stat) {
+  const digest = createHash('sha256');
+  if (stat.size <= 32n * 1024n * 1024n) digest.update(fs.readFileSync(file));
+  else {
+    const fd = fs.openSync(file, 'r'), buf = Buffer.allocUnsafe(128 * 1024);
+    try { for (let count; (count = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) digest.update(buf.subarray(0, count)); }
+    finally { fs.closeSync(fd); }
+  }
+  return digest.digest('hex');
+}
+
+function spendFpBudget(budget, bytes) {
+  budget.bytes += bytes;
+  if (budget.bytes > budget.maxBytes || Date.now() - budget.startedAt > budget.maxMs) throw new Error('Code state budget exceeded');
+}
+
+function fpRegularFile(rel, absolute, stat, indexed, budget, known, seen, digests) {
+  spendFpBudget(budget, Number(stat.size));
+  const statKey = statKeyOf(stat), hit = known.get(rel);
+  let hash, safe;
+  if (hit && hit[0] === statKey) {
+    hash = hit[1];
+    seen.set(rel, hit);
+    safe = true;
+  } else {
+    const readAt = BigInt(Date.now()) * 1_000_000n;
+    hash = digestRegular(absolute, stat);
+    safe = stat.mtimeNs < readAt - FP_RACY_NS && stat.ctimeNs < readAt - FP_RACY_NS;
+    if (safe) { seen.set(rel, [statKey, hash]); budget.dirty = true; }
+  }
+  digests?.set(rel, { statKey, hash, safe });
+  const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
+  return [executable ? 'executable' : 'regular', hash];
+}
+
+function fpDirectory(absolute, indexed, budget, cacheOpts) {
+  const submodule = indexed.mode === '160000';
+  if (indexed.mode && !submodule) throw new Error('Unsupported working-tree entry');
+  const checkout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
+  if (!checkout && submodule) return ['submodule', 'gitlink:' + indexed.object];
+  const nestedRoot = checkout && fpGit(absolute, ['rev-parse', '--show-toplevel'], budget).toString('utf8').replace(/\r?\n$/, '');
+  if (!nestedRoot || path.relative(fs.realpathSync.native(absolute), fs.realpathSync.native(nestedRoot))) {
+    throw new Error('Unsupported working-tree directory');
+  }
+  return [submodule ? 'submodule' : 'nested-repository', fpTree(nestedRoot, budget, { cacheOpts })];
+}
+
+function fpTree(root, budget, { stage = null, digests = null, cacheOpts = {} } = {}) {
+  const buf = stage ?? fpGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z'], budget);
+  const files = parseStageBuffer(buf);
+  const handle = fpCache.load(root, cacheOpts), known = handle.entries;
+  const seen = new Map(), digest = createHash('sha256');
+  const prevDirty = budget.dirty;
+  budget.dirty = false;
+  for (const file of [...files.keys()].sort()) {
+    spendFpBudget(budget, 0);
+    const absolute = path.join(root, file), indexed = files.get(file);
+    const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
+    let part;
+    if (!stat) part = ['missing', null];
+    else {
+      if (stat.isDirectory()) part = fpDirectory(absolute, indexed, budget, cacheOpts);
+      else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
+      else if (stat.isFile()) part = fpRegularFile(file, absolute, stat, indexed, budget, known, seen, digests);
+      else throw new Error('Unsupported working-tree entry');
+      if (statKeyOf(fs.lstatSync(absolute, { bigint: true })) !== statKeyOf(stat)) throw new Error('A file changed while reading the code state');
+    }
+    digest.update(JSON.stringify([file, ...part]) + '\n');
+  }
+  if (budget.dirty || seen.size !== known.size) fpCache.save(handle, seen);
+  budget.dirty = prevDirty;
+  return 'sha256-v1:' + digest.digest('hex');
+}
+
+// Bounded sha256-v1 tree fingerprint (exact match with memory/query.cjs) that reuses repoFiles' staged ls-files,
+// persists non-racy per-file SHA-256 digests across member processes, and populates digests for boundaries.snapshot.
+function readCodeFingerprint(cwd, gitRoot, options = {}) {
+  if (!cwd || /^ssh:\/\//.test(cwd)) return null;
+  const maxMs = options?.maxMs ?? 2500, maxBytes = options?.maxBytes ?? 64 * 1024 * 1024;
+  const budget = { maxMs, maxBytes, bytes: 0, startedAt: Date.now(), dirty: false };
+  try {
+    const repo = options?.repo;
+    const canReuseStage = Boolean(repo?._stage && Buffer.isBuffer(repo._stage)
+      && !Object.keys(process.env).some(key => GIT_OVERRIDE_RE.test(key)));
+    const root = gitRoot ?? (canReuseStage && repo.root ? repo.root
+      : fpGit(cwd, ['rev-parse', '--show-toplevel'], budget).toString('utf8').replace(/\r?\n$/, ''));
+    const stage = canReuseStage && repo.root && sameRootPath(repo.root, root) ? repo._stage : null;
+    return fpTree(root, budget, { stage, digests: options?.digests ?? null, cacheOpts: options });
+  } catch { return null; }
 }
 
 function dispatchMemoryWriter(memory, notice) {
@@ -334,7 +479,7 @@ function memoryRunInput(id, options, brief, head, startedAt) {
     base_commit: head?.commit ?? null, allow: options.allow, read_only: isReadOnly(options), small: !!options.small, started_at: startedAt };
 }
 
-function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, leadId, notice = () => {} }) {
+function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, leadId, repo, notice = () => {} }) {
   let memory;
   try { memory = openMemory(options.cwd, { env, dispatch: true }); }
   catch { notice('memory_write_unavailable', 'open'); }
@@ -344,11 +489,12 @@ function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint
     const run = writeMemory('createRun', { ...row, ...(leadId && { lead_id: leadId, helper_pid: process.pid }) });
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
-    const codeState = memoryRun && run?.available !== false ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
+    const codeDigests = new Map();
+    const codeState = memoryRun && run?.available !== false ? fingerprint(options.cwd, env, memory?.gitRoot, { repo, digests: codeDigests }) : null;
     const recordRunFact = fact => writeMemory('run_fact', fact);
     const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState, recordRunFact);
     const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
-    return { memory, writeMemory, recordRunFact, taskId, memoryRun, memoryContext, codeState, memorySeat };
+    return { memory, writeMemory, recordRunFact, taskId, memoryRun, memoryContext, codeState, codeDigests, memorySeat };
   } catch (error) {
     memory?.close?.();
     throw error;
@@ -499,6 +645,112 @@ function checkRoleHandback(binding, env, files = changedFiles) {
   } finally { memory.close?.(); }
 }
 
+function areaResolver(cwd, repo) {
+  if (!repo?.files?.length) return undefined;
+  const rules = [];
+  for (const file of repo.files) {
+    if (path.posix.basename(file) !== 'BOUNDARY.md') continue;
+    try {
+      const owns = ownsOf(fs.readFileSync(path.join(repo.root, file), 'utf8'));
+      const dir = path.posix.dirname(file), name = dir === '.' ? null : path.posix.basename(dir);
+      if (name && owns.length) rules.push({ name, owns });
+    } catch {}
+  }
+  if (!rules.length) return undefined;
+  const root = path.resolve(repo.root || cwd);
+  return filePath => {
+    const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
+    const rel = path.relative(root, resolved).split(path.sep).join('/');
+    if (rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')) {
+      const hit = rules.find(rule => matches(rule.owns, rel));
+      if (hit) return hit.name;
+    }
+    return filePath.split(/[\\/]/).filter(Boolean).at(-2) || null;
+  };
+}
+
+function fitStep(step) {
+  if (Buffer.byteLength(JSON.stringify(step)) <= STEP_FRAME_BYTES) return step;
+  const items = [...step.items];
+  while (items.length && Buffer.byteLength(JSON.stringify({ ...step, items })) > STEP_FRAME_BYTES) items.pop();
+  return { ...step, items };
+}
+
+function stepChunks(steps, removed = []) {
+  const chunks = [];
+  let chunk, bytes = 0;
+  const add = (list, value) => {
+    const width = Buffer.byteLength(JSON.stringify(value)) + 1;
+    if (!chunk || chunk[list]?.length >= STEP_FRAME_LIMIT || bytes + width > STEP_FRAME_BYTES) {
+      chunks.push(chunk = { steps: [] }); bytes = 25;
+    }
+    (chunk[list] ??= []).push(value); bytes += width;
+  };
+  for (const step of steps) add('steps', fitStep(step));
+  for (const id of removed) add('removed', id);
+  return chunks;
+}
+
+function createStepTracker({ id, cwd, repo, env = process.env, send, interval = STEP_INTERVAL, now = Date.now }) {
+  let api = null, options = null, fold = null, timer = null, closed = false;
+  const sent = new Map();
+  const init = () => {
+    if (api) return;
+    api = loadRunSteps();
+    const homes = [homedir(), env.HOME, env.USERPROFILE].filter(Boolean);
+    let username = '';
+    try { username = userInfo().username; } catch {}
+    const users = [env.USER, env.USERNAME, username].filter(Boolean);
+    const areaOf = areaResolver(cwd, typeof repo === 'function' ? repo() : repo);
+    options = { redact: api.stepRedactor({ homes, users }), ...(areaOf && { areaOf }) };
+    fold = api.emptyFold();
+  };
+  const sendDirty = () => {
+    clearTimeout(timer); timer = null;
+    if (!fold) return;
+    const changed = [];
+    for (const step of fold.steps) {
+      const encoded = JSON.stringify(step);
+      if (sent.get(step.id) === encoded) continue;
+      sent.set(step.id, encoded);
+      changed.push(step);
+    }
+    const active = new Set(fold.steps.map(step => step.id)), removed = [];
+    for (const key of sent.keys()) if (!active.has(key)) { sent.delete(key); removed.push(key); }
+    for (const chunk of stepChunks(changed, removed)) send({ type: 'dispatch-steps', id, ...chunk, at: now() });
+  };
+  return {
+    accept(event) {
+      if (closed || event?.replay || event?.type !== 'item.upsert' || !event.payload) return;
+      init();
+      const next = api.stepEvent(event);
+      if (!next) return;
+      if (!Number.isFinite(next.at)) next.at = now();
+      const folded = api.foldEvent(fold, next, options);
+      if (folded === fold) return;
+      fold = folded;
+      if (!timer) { timer = setTimeout(sendDirty, interval); timer.unref?.(); }
+    },
+    flush(at = now()) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer); timer = null;
+      if (!fold?.steps.length && !sent.size) return;
+      if (fold.steps.length) {
+        const endAt = Math.max(at, ...fold.steps.map(step => step.endedAt ?? step.at));
+        fold = api.foldEvent(fold, { type: 'run.end', at: endAt }, options);
+      }
+      sendDirty();
+    },
+    dispose() { closed = true; clearTimeout(timer); timer = null; },
+  };
+}
+
+function checkEvidenceAtHandback(binding, checks) {
+  const fingerprint = readCodeFingerprint(binding.cwd, binding.gitRoot);
+  return fingerprint ? { fingerprint, indexes: checks.map((_, index) => index) } : null;
+}
+
 module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
-  createCheckObserver, checkRoleHandback, LOCKED_CONTEXT,
+  createCheckObserver, checkRoleHandback, checkEvidenceAtHandback, LOCKED_CONTEXT, MEMORY_ADMISSION_FAILURES, createStepTracker,
   memoryChange, memoryFinalInput, saveRoleHandback, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };

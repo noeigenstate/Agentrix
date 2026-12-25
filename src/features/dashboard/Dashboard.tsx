@@ -1,6 +1,6 @@
 // The dashboard window's page. It reads only through window.agentrixDashboard (electron/features/dashboard/preload.cjs) and answers one
 // question: how reliably each model's tasks come back tested. Three charts, top to bottom, and two filters: project and time range.
-import { memo, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { memo, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Minus, Square, X } from '@phosphor-icons/react';
 import type { DashboardBridge, DashboardQuery, DashboardRange, DashboardSummary } from '../../shared/dashboard-types';
 import { applyLanguage, currentLanguage, t } from '../../shared/i18n';
@@ -62,7 +62,8 @@ const Charts = memo(function Charts({ models, minTasks, trend, kinds, language }
 });
 
 export function DashboardView({ summary, query, error, loading = false, named, onQuery, actions }: DashboardViewProps) {
-  const names = summary ? summary.models.map(row => row.model).join('\n') : '', looks = useMemo(() => modelLooks(names ? names.split('\n') : []), [names]);
+  const names = summary ? summary.models.map(row => row.model).join('\n') : '', kept = useRef<ReturnType<typeof modelLooks>>(undefined);
+  const looks = useMemo(() => kept.current = modelLooks(names ? names.split('\n') : [], kept.current), [names]);
   const project = summary?.projects.find(item => item.id === query.projectId);
   const projects = [{ value: '', label: t('全部项目') }, ...(summary?.projects ?? []).map(item => ({ value: item.id, label: item.name }))];
   const ranges: [DashboardRange, string][] = [['7d', t('7 天')], ['30d', t('30 天')], ['all', t('全部')]];

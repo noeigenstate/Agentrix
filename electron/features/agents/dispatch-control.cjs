@@ -398,7 +398,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
 }
 
 function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, leadControl,
-  onControl = async () => 'queued', onEvent = () => {}, timeout = 2000 }) {
+  onControl = async () => 'queued', onEvent = () => {}, onDisconnect = () => {}, timeout = 2000 }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(address), pending = new Map();
     let registered = false, connected = false, failure, counter = 0, serial = Promise.resolve();
@@ -434,6 +434,7 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
     }, () => {
       clearTimeout(timer);
       if (!registered) reject(failure || unavailable('registration_closed'));
+      else onDisconnect();
       for (const task of pending.values()) task.reject(Object.assign(new Error('control_disconnected'), { uncertain: true }));
       pending.clear();
     });

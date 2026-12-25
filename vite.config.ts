@@ -4,6 +4,10 @@ import react from '@vitejs/plugin-react';
 const katexFont = /[/\\]katex[/\\]dist[/\\]fonts[/\\][^/\\]+\.woff2$/;
 const katexStyles = /[/\\]katex[/\\]dist[/\\]katex\.min\.css$/;
 const legacyFontSources = /(url\([^)]*\.woff2\)\s*format\("woff2"\))(?:,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("[^"]*"\))+/g;
+// Each Phosphor icon holds six drawings, one a weight, and all are built as the page starts. The app draws none in these two
+// (tests/res-idle.test.cjs), which are over a third of the icons' code.
+const iconDrawings = /@phosphor-icons[/\\]react[/\\]dist[/\\]defs[/\\]/;
+const unusedWeights = /\n  \[\n    "(?:duotone|thin)",[\s\S]*?\n  \],?/g;
 
 export default defineConfig(({ command }) => ({
   plugins: [react(), {
@@ -17,6 +21,12 @@ export default defineConfig(({ command }) => ({
     enforce: 'pre',
     transform(css, id) {
       if (katexStyles.test(id)) return css.replace(legacyFontSources, '$1');
+    },
+  }, {
+    name: 'icon-weights',
+    enforce: 'pre',
+    transform(code, id) {
+      if (iconDrawings.test(id)) return { code: code.replace(unusedWeights, ''), map: null };
     },
   }],
   base: './',

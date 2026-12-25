@@ -71,7 +71,10 @@ function nativeWatchPath(filename) {
 // after a few months. Each terminal needs their modification times to find its own conversation, so one
 // listing per sessions folder is shared by all terminals and kept current by a directory watcher.
 class SessionFiles {
-  constructor(directory) { this.directory = directory; this.files = new Map(); this.changed = new Set(); this.namesAt = 0; this.walkedAt = 0; this.missed = false; }
+  constructor(directory, key) {
+    this.directory = path.resolve(directory); this.key = key;
+    this.files = new Map(); this.changed = new Set(); this.namesAt = 0; this.walkedAt = 0; this.missed = false;
+  }
   watch() {
     if (this.watcher) return;
     // Node 24 watches a missing folder without an error and never reports anything from it. Until the folder
@@ -126,9 +129,11 @@ class SessionFiles {
     }));
   }
   async refresh(fresh) {
+    if (fresh) await Promise.resolve();
+    this.walkStarted = true;
     // Nothing asks once the last Codex session has closed; release the watcher then.
     clearTimeout(this.idle);
-    this.idle = setTimeout(() => { this.unwatch(); if (listings.get(this.directory) === this) listings.delete(this.directory); }, IDLE_CLOSE);
+    this.idle = setTimeout(() => { this.unwatch(); if (listings.get(this.key) === this) listings.delete(this.key); }, IDLE_CLOSE);
     this.idle.unref?.();
     // A watched folder that is gone is not always reported (macOS drops the event now and then): its listing is stale.
     if (this.watcher && !fs.existsSync(this.directory)) { this.unwatch(); this.missed = true; }
@@ -142,10 +147,16 @@ class SessionFiles {
     if (this.changed.size) await this.update();
     return [...this.files.values()];
   }
-  // Share cached reads; a fresh lookup must start after any in-flight walk, which may predate its worker.
+  // Share cached reads; fresh lookups share an unstarted fresh walk or one follow-up walk.
   list(fresh = false) {
-    if (this.pending) return fresh ? this.pending.then(() => this.list(true)) : this.pending;
-    const pending = this.pending = this.refresh(fresh).finally(() => { if (this.pending === pending) this.pending = null; });
+    if (this.pending) {
+      if (!fresh || this.pendingFresh && !this.walkStarted) return this.pending;
+      return this.nextFresh ??= this.pending.then(() => { this.nextFresh = null; return this.list(true); });
+    }
+    this.pendingFresh = fresh; this.walkStarted = false;
+    const pending = this.pending = this.refresh(fresh).finally(() => {
+      if (this.pending === pending) this.pending = null;
+    });
     return pending;
   }
 }
@@ -158,24 +169,29 @@ function disposeAll() {
 }
 // Every rollout file under a sessions folder as { filename, name, modified }, in no particular order.
 function rolloutFiles(directory, fresh = false) {
-  let listing = listings.get(directory);
-  if (!listing) listings.set(directory, listing = new SessionFiles(directory));
+  const key = directoryKey(directory) || directory;
+  let listing = listings.get(key);
+  if (!listing) listings.set(key, listing = new SessionFiles(directory, key));
   return listing.list(fresh);
 }
 
 // A rollout file opens with its session_meta record, which never changes, so it is read once per file.
 // Gives { id, cwd, source }, or null when the file does not start with one (or is still empty).
-const metas = new Map();
-async function sessionMeta(filename) {
-  if (metas.has(filename)) return metas.get(filename);
-  for await (const record of records(filename)) {
-    const payload = record.type === 'session_meta' && record.payload ? record.payload : null;
-    const meta = payload ? { id: payload.id, cwd: payload.cwd, source: payload.source } : null;
-    if (metas.size >= META_LIMIT) metas.delete(metas.keys().next().value);
-    metas.set(filename, meta);
-    return meta;
-  }
-  return null;
+const metas = new Map(), metaPending = new Map();
+function sessionMeta(filename) {
+  if (metas.has(filename)) return Promise.resolve(metas.get(filename));
+  if (metaPending.has(filename)) return metaPending.get(filename);
+  const task = (async () => {
+    for await (const { type, payload } of records(filename)) {
+      const meta = type === 'session_meta' && payload ? { id: payload.id, cwd: payload.cwd, source: payload.source } : null;
+      if (metas.size >= META_LIMIT) metas.delete(metas.keys().next().value);
+      metas.set(filename, meta);
+      return meta;
+    }
+    return null;
+  })().finally(() => metaPending.delete(filename));
+  metaPending.set(filename, task);
+  return task;
 }
 
 // A transcript name is a capability only within its trusted CLI root. Resolve links before opening it;

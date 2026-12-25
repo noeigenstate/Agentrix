@@ -376,12 +376,13 @@ function createRoomNotes(history, report = () => {}, translate = text => text) {
 }
 
 const entryKey = (room, id, owner = true) => JSON.stringify([room.project.id, room.terminalId, owner, owner ? id.toLowerCase() : id]);
+const roomBucketKey = (projectId, terminalId) => `${projectId}\0${terminalId}`;
 
-function liveEntries(room, stored, recent) {
+function liveEntries(room, stored, roomRecent) {
   const entries = new Map();
   const key = entry => entry.speaker.kind === 'owner' ? entry.id.toLowerCase() : entry.id;
-  for (const { projectId, entry } of recent.values()) {
-    if (projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId)) entries.set(key(entry), entry);
+  for (const { entry } of roomRecent?.values() ?? []) {
+    if (hasSegment(room, entry.segmentId)) entries.set(key(entry), entry);
   }
   for (const { entry } of (stored?.rows ?? []).toReversed()) {
     const local = entries.get(key(entry)), next = entry.blocks?.[0]?.next;
@@ -402,7 +403,40 @@ function liveEntries(room, stored, recent) {
 }
 
 function createRoomStorage(history, memory, send, { say, stageReply }, getObserver) {
-  const recent = new Map();
+  const recent = new Map(), recentByRoom = new Map(), roomsByTerminal = new Map();
+  function rememberRecent(key, item) {
+    const bucketKey = roomBucketKey(item.projectId, item.entry.roomId);
+    if (recent.has(key)) recent.delete(key);
+    recent.set(key, item);
+    let bucket = recentByRoom.get(bucketKey);
+    if (!bucket) {
+      recentByRoom.set(bucketKey, bucket = new Map());
+      let keys = roomsByTerminal.get(item.entry.roomId);
+      if (!keys) roomsByTerminal.set(item.entry.roomId, keys = new Set());
+      keys.add(bucketKey);
+    } else if (bucket.has(key)) {
+      bucket.delete(key);
+    }
+    bucket.set(key, item);
+    if (recent.size > 768) {
+      const oldestKey = recent.keys().next().value;
+      const oldest = recent.get(oldestKey);
+      recent.delete(oldestKey);
+      if (oldest) {
+        const oldBucketKey = roomBucketKey(oldest.projectId, oldest.entry.roomId);
+        const oldBucket = recentByRoom.get(oldBucketKey);
+        if (oldBucket) {
+          oldBucket.delete(oldestKey);
+          if (!oldBucket.size) {
+            recentByRoom.delete(oldBucketKey);
+            const keys = roomsByTerminal.get(oldest.entry.roomId);
+            keys?.delete(oldBucketKey);
+            if (keys && !keys.size) roomsByTerminal.delete(oldest.entry.roomId);
+          }
+        }
+      }
+    }
+  }
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
   const write = async (room, ...entries) => accepted(await memory.openProjectMemory(room.project, 'write', { entries }, room.cwd));
   async function readOwner(room, query) {
@@ -427,8 +461,18 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
   }
   async function load(room, query) {
     const { key, owner = false } = query;
-    const local = owner ? recent.get(entryKey(room, key)) : [...recent.values()].findLast(({ projectId, entry }) =>
-      projectId === room.project.id && entry.roomId === room.terminalId && (entry.id === key || entry.id.endsWith(`:room:${key}`)));
+    let local;
+    if (owner) {
+      local = recent.get(entryKey(room, key));
+    } else {
+      const bucket = recentByRoom.get(roomBucketKey(room.project.id, room.terminalId));
+      if (bucket?.size) {
+        const suffix = `:room:${key}`;
+        for (const item of bucket.values()) {
+          if (item.entry.id === key || item.entry.id.endsWith(suffix)) local = item;
+        }
+      }
+    }
     const result = local ?? await read(room, 'room-records', query);
     const entries = local ? [local.entry] : result?.entries ?? [];
     if (query.replyTo && result?.replyDecisionKey) return [{ ...entries[0], replyDecisionKey: result.replyDecisionKey }];
@@ -449,15 +493,15 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
       const row = roomRecord(room.terminalId, entry, exists ? { ...source, projectionOnly: true } : source);
       if (recent.get(key)?.recordId === row.id) return { accepted: true, changed: false };
       if (!latest && entry.blocks?.[0]?.kind === 'dispatch' && await sameDispatch(room, load, entry)) {
-        bounded(recent, key, { projectId: room.project.id, recordId: row.id, entry }, 768);
+        rememberRecent(key, { projectId: room.project.id, recordId: row.id, entry });
         return { accepted: true, changed: false };
       }
       // The new message and the superseded receipt share one memory batch, before any target is contacted.
       const updates = original ? [roomRecord(room.terminalId, original, await revision(room, original))] : [];
       if (entry.replyTo) stageReply(room, entry.id);
       if (!await write(room, row, ...updates)) return false;
-      if (original) bounded(recent, entryKey(room, original.id), { projectId: room.project.id, recordId: updates[0].id, entry: original }, 768);
-      bounded(recent, key, { projectId: room.project.id, recordId: row.id, entry, replyDecisionKey: source?.decisionKey }, 768);
+      if (original) rememberRecent(entryKey(room, original.id), { projectId: room.project.id, recordId: updates[0].id, entry: original });
+      rememberRecent(key, { projectId: room.project.id, recordId: row.id, entry, replyDecisionKey: source?.decisionKey });
       return { accepted: true, changed: true };
     },
     load, currentConversation: (room, segmentId) => currentConversation(history, room.project.id, room.terminalId, segmentId),
@@ -472,10 +516,21 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
     const earlierSegments = room.segmentIds.filter(id => id !== room.segmentId);
     const stored = await read(room, 'room-records', { segmentId: room.segmentId, earlierSegments });
     // A read may span a switch. Its rows still belong to the requested chain.
-    return { conversation: currentConversation(history, room.project.id, room.terminalId), entries: liveEntries(room, stored, recent) };
+    return {
+      conversation: currentConversation(history, room.project.id, room.terminalId),
+      entries: liveEntries(room, stored, recentByRoom.get(roomBucketKey(room.project.id, room.terminalId))),
+    };
   }
   function forgetTerminal(terminalId) {
-    for (const [key, item] of recent) if (item.entry.roomId === terminalId) recent.delete(key);
+    const keys = roomsByTerminal.get(terminalId);
+    if (!keys) return;
+    roomsByTerminal.delete(terminalId);
+    for (const bucketKey of keys) {
+      const bucket = recentByRoom.get(bucketKey);
+      if (!bucket) continue;
+      for (const entryId of bucket.keys()) recent.delete(entryId);
+      recentByRoom.delete(bucketKey);
+    }
   }
   return { feed, read, write, sent, saved, latest, load, entries, forgetTerminal };
 }
@@ -1024,7 +1079,11 @@ function createSshForget(history, ownerRuns, report) {
       bounded(paneProjects, terminalId, projectId, 256);
     },
     forget(terminalId) {
-      if (disposed || !ownerRuns.hasSshFor(terminalId)) { ownerRuns.forgetTerminal(terminalId); return; }
+      if (disposed || !ownerRuns.hasSshFor(terminalId)) {
+        paneProjects.delete(terminalId);
+        ownerRuns.forgetTerminal(terminalId);
+        return;
+      }
       ownerRuns.forgetLocalTerminal(terminalId);
       const fallback = history.projectIdOf?.(terminalId) || paneProjects.get(terminalId) || null;
       const existing = pending.get(terminalId);

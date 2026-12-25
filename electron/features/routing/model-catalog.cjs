@@ -3,7 +3,7 @@ const path = require('node:path');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { adapterOfModel } = require('../cli-adapters/registry.cjs');
 const { adapters, agentIds, canonicalModelId } = require('../cli-adapters/registry.mjs');
-const { EFFORT, validModel, rankByName: rankOf } = require('./seat-rules.mjs');
+const { EFFORT, effortValue, validModel, rankByName: rankOf } = require('./seat-rules.mjs');
 
 const RETAIN = 30 * 24 * 60 * 60 * 1000;
 const FAILED_RETRY = 60_000;
@@ -22,6 +22,64 @@ function trackModelRuntime(runtime, { local = true, runtimes, observe }) {
   return runtime;
 }
 
+const listedEffort = item => effortValue(typeof item === 'string' ? item : item?.reasoningEffort ?? item?.value ?? item?.id);
+
+function explicitEfforts(raw) {
+  if (!raw || typeof raw !== 'object' || raw.effortsReason === 'unknown') return [];
+  const supplied = raw.efforts ?? raw.supportedEffortLevels ?? raw.supportedReasoningEfforts;
+  const list = Array.isArray(supplied) ? supplied.map(listedEffort).filter(Boolean) : [];
+  const fallbackDefault = listedEffort(raw.defaultEffort ?? raw.defaultReasoningEffort);
+  if (fallbackDefault && fallbackDefault !== 'default' && list.length && !list.includes(fallbackDefault)) {
+    list.push(fallbackDefault);
+  }
+  return [...new Set(list)].slice(0, 32);
+}
+
+const isDefaultOnlyEfforts = efforts => Array.isArray(efforts) && efforts.length === 1 && efforts[0] === 'default';
+const hasRealEfforts = efforts => Array.isArray(efforts) && efforts.some(value => value !== 'default');
+// A session adds the model it runs to its list by its bare id, with no depths and no speed. That row confirms neither.
+const namesOnly = raw => {
+  const label = raw?.label || raw?.displayName;
+  return !!label && label === (raw.resolvedModel || raw.model || raw.value) && !raw.description && raw.fast === false
+    && raw.fastReason === undefined && !explicitEfforts(raw).length;
+};
+const explicitFast = raw => {
+  if (!raw || typeof raw !== 'object' || raw.fastReason === 'unknown' || namesOnly(raw)) return false;
+  if (typeof (raw.fast ?? raw.supportsFastMode) === 'boolean') return true;
+  if ([raw.serviceTiers, raw.additionalSpeedTiers, raw.service_tiers, raw.additional_speed_tiers].some(Array.isArray)) return true;
+  return raw.fastReason === 'unsupported' || raw.fastReason === 'agent-tool';
+};
+
+function mergeModelRow(prior, incoming, raw) {
+  if (!prior || !incoming) return incoming ?? prior ?? null;
+  const rawEfforts = explicitEfforts(raw);
+  const keepPriorEfforts = !rawEfforts.length
+    || isDefaultOnlyEfforts(incoming.efforts) && hasRealEfforts(prior.efforts);
+  const merged = { ...incoming };
+  if (namesOnly(raw)) merged.label = prior.label;
+  if (keepPriorEfforts && prior.efforts?.length) {
+    merged.efforts = [...prior.efforts];
+    if (prior.effortsReason) merged.effortsReason = prior.effortsReason; else delete merged.effortsReason;
+    if (prior.defaultEffort && merged.efforts.includes(prior.defaultEffort)) merged.defaultEffort = prior.defaultEffort;
+    else if (!merged.efforts.includes(merged.defaultEffort)) {
+      merged.defaultEffort = merged.efforts.includes('high') ? 'high' : merged.efforts[0];
+    }
+  }
+  if (!explicitFast(raw) && (prior.fast || prior.fastReason && prior.fastReason !== 'unknown')) {
+    merged.fast = prior.fast;
+    if (prior.ultrafast) merged.ultrafast = true; else delete merged.ultrafast;
+    if (!merged.fast && prior.fastReason) merged.fastReason = prior.fastReason; else delete merged.fastReason;
+  }
+  return merged;
+}
+
+// Earlier releases saved a row that only named the running model as one without fast mode. The lists of a CLI with aliases name every model.
+function savedRow(raw) {
+  const guessed = raw?.label && raw.label === raw.model && raw.fast === false && raw.fastReason === 'unsupported' && !raw.effortsReason
+    && validModel(raw.model) && adapterOfModel(raw.model).manifest.models.aliases.length > 0;
+  return guessed ? { ...raw, fastReason: 'unknown', effortsReason: 'unknown' } : raw;
+}
+
 function modelRow(raw, source = 'live') {
   if (!raw || typeof raw !== 'object') return null;
   const id = raw.resolvedModel || raw.model || raw.value;
@@ -29,20 +87,19 @@ function modelRow(raw, source = 'live') {
   const model = canonicalModelId(id);
   const { manifest: { id: family, models: { efforts: baseEfforts, ultrafastTier } }, nativePolicy } = adapterOfModel(model);
   if (nativePolicy?.isCatalogModel?.(model) === false) return null;
-  const supplied = raw.efforts ?? raw.supportedEffortLevels ?? raw.supportedReasoningEfforts?.map(item => item.reasoningEffort);
-  const efforts = Array.isArray(supplied) ? [...new Set(supplied.filter(value => typeof value === 'string' && EFFORT.test(value)))].slice(0, 32) : [];
+  const efforts = explicitEfforts(raw);
   const levels = efforts.length ? efforts : [...baseEfforts];
-  const advertised = raw.fast ?? raw.supportsFastMode;
+  const advertised = namesOnly(raw) ? undefined : raw.fast ?? raw.supportsFastMode;
   const tierLists = [raw.serviceTiers, raw.additionalSpeedTiers, raw.service_tiers, raw.additional_speed_tiers].filter(Array.isArray);
   const tiers = tierLists.flat().map(tier => typeof tier === 'string' ? tier : tier?.id);
   const fast = advertised === true || tiers.includes('fast') || tiers.includes('priority');
   const ultrafast = ultrafastTier && (tiers.includes(ultrafastTier) || !tierLists.length && raw.family === family && raw.ultrafast === true);
   const fastReason = ['unsupported', 'unknown', 'agent-tool'].includes(raw.fastReason) ? raw.fastReason
     : advertised === false || tierLists.length ? 'unsupported' : 'unknown';
-  const defaultEffort = raw.defaultEffort ?? raw.defaultReasoningEffort;
+  const defaultEffort = listedEffort(raw.defaultEffort ?? raw.defaultReasoningEffort);
   const alias = raw.alias || raw.value;
   return { model, label: String(raw.label || raw.displayName || model).replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, 80), family,
-    efforts: levels, defaultEffort: levels.includes(defaultEffort) ? defaultEffort : levels.includes('high') ? 'high' : levels[0],
+    efforts: levels, ...(!efforts.length && { effortsReason: 'unknown' }), defaultEffort: levels.includes(defaultEffort) ? defaultEffort : levels.includes('high') ? 'high' : levels[0],
     fast, ...(ultrafast && { ultrafast: true }), ...(!fast ? { fastReason } : {}),
     rank: [1, 2, 3].includes(raw.rank) ? raw.rank : rankOf(model), available: true, source,
     listed: raw.listed !== false, ...(typeof alias === 'string' && adapterOfModel(alias).manifest.models.aliases.includes(alias) && { alias }),
@@ -63,29 +120,45 @@ class ModelCatalog {
       }
     } catch (error) { if (error.code !== 'ENOENT') report(error); }
   }
-  normalize(rows, family, source) {
-    const result = [], seen = new Set();
-    for (const raw of Array.isArray(rows) ? rows : []) {
+  normalize(rows, family, source, priorByModel = null) {
+    const result = [], byModel = new Map();
+    for (const item of Array.isArray(rows) ? rows : []) {
+      const raw = source === 'cached' ? savedRow(item) : item;
       const row = modelRow(raw, source);
-      if (!row || row.family !== family || seen.has(row.model)) continue;
-      seen.add(row.model); result.push({ ...row, ...(Number.isFinite(raw.lastSeen) ? { lastSeen: raw.lastSeen } : {}) });
-      if (result.length === 300) break;
+      if (!row || row.family !== family) continue;
+      const stamped = { ...row, ...(Number.isFinite(raw.lastSeen) ? { lastSeen: raw.lastSeen } : {}) };
+      const existingIndex = byModel.get(row.model);
+      if (existingIndex === undefined) {
+        const merged = priorByModel?.has(row.model) ? mergeModelRow(priorByModel.get(row.model), stamped, raw) : stamped;
+        byModel.set(row.model, result.length);
+        result.push(merged);
+        if (result.length === 300) break;
+        continue;
+      }
+      const existing = result[existingIndex];
+      const replace = existing.listed === false && stamped.listed !== false
+        || existing.listed === stamped.listed && !hasRealEfforts(existing.efforts) && hasRealEfforts(stamped.efforts);
+      result[existingIndex] = replace ? mergeModelRow(existing, stamped, raw) : mergeModelRow(stamped, existing, raw);
     }
     return result;
   }
   rows() { return agentIds().flatMap(id => this.data[id].rows.filter(row => row.listed || this.now() - row.lastSeen < RETAIN)); }
   timestamps() { return Object.fromEntries(agentIds().map(id => [id, this.data[id].at])); }
   errors() { return Object.fromEntries([...this.failures].map(([family, { code }]) => [family, code])); }
+  refreshing() { return Object.fromEntries(agentIds().map(id => [id, this.pending.has(id)])); }
   fail(family, code) {
     const previous = this.failures.get(family)?.code;
     this.failures.set(family, { at: this.now(), code });
     if (code !== previous) this.changed();
   }
+  // An error read before the CLI itself changed says nothing about the CLI there is now.
+  forgetError(family) { this.failures.delete(family); }
   accept(family, rows, background = false) {
     const prior = this.data[family];
     if (!Array.isArray(rows) || !prior?.rows) return;
-    const at = this.now(), fresh = this.normalize(rows, family, 'live').map(row => ({ ...row, listed: true, lastSeen: at }));
-    if (background && !fresh.length) return this.fail(family, 'no_models');
+    const at = this.now(), priorByModel = new Map(prior.rows.map(row => [row.model, row]));
+    const fresh = this.normalize(rows, family, 'live', priorByModel).map(row => ({ ...row, listed: true, lastSeen: at }));
+    if (!fresh.length) return this.fail(family, 'no_models');
     const recovered = this.failures.delete(family);
     const ids = new Set(fresh.map(row => row.model));
     const retained = prior.rows.filter(row => !ids.has(row.model) && at - row.lastSeen < RETAIN)
@@ -114,4 +187,4 @@ class ModelCatalog {
   }
 }
 
-module.exports = { EFFORT, validModel, rankOf, modelRow, ModelCatalog, trackModelRuntime };
+module.exports = { EFFORT, validModel, rankOf, modelRow, mergeModelRow, explicitEfforts, ModelCatalog, trackModelRuntime };

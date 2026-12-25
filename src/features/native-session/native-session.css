@@ -12,7 +12,7 @@
 .native-ask { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
 .native-ask legend { float: left; width: 100%; padding: 0; }
 .native-ask .reading-choice-options { clear: both; }
-.native-ask .reading-question-input { margin-top: 4px; }
+.native-ask .reading-question-input { margin-top: 4px; padding-inline: 12px; }
 .native-error { margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); }
 
 /* A finished session: what ended it and the way to start another. */

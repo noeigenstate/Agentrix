@@ -103,10 +103,10 @@ test('SSH Antigravity uses only the server inventory and a refusal overrides a c
   assert.equal(store.seatsInfo('p1').installed.agy, false);
   assert.equal(store.setRouting('project', remote.id, routing({ orchestrator: choice }), null).ok, true);
   assert.equal(store.leadAgent(remote.id), 'agy');
-  models.agy = () => { throw new Error(why); };
+  models.agy = () => { throw Object.assign(new Error(why), { code: 'agy_cli_required' }); };
   const blocked = await store.refreshSeats(remote.id);
   assert.deepEqual([blocked.leadAgent, blocked.installed.agy, blocked.remoteRefusals.agy], [null, false, why]);
-  assert.equal(store.leadOptions(remote.id, 'agy', { remote: true }), null);
+  assert.deepEqual(store.leadOptions(remote.id, 'agy', { remote: true }), choice, 'the start itself says what is wrong');
   models.agy = () => [choice];
   assert.equal((await store.refreshSeats(remote.id)).leadAgent, 'agy');
 });
@@ -114,13 +114,14 @@ test('SSH Antigravity uses only the server inventory and a refusal overrides a c
 test('an SSH project’s Claude seats follow its server’s check: a server without claude greys them with the server’s reason', async t => {
   const { store, projects } = fixture(t), remote = projects[2];
   assert.equal(store.setRouting('project', remote.id, routing({ orchestrator: seat('sonnet') }), null).ok, true);
-  let answer = new Error('远端没有找到 claude。');
+  let answer = Object.assign(new Error('远端没有找到 claude。'), { code: 'claude_cli_required' });
   store.checkRemote = async (id, agent) => {
     assert.equal(id, remote.id);
     if (agent === 'claude' && answer) throw answer;
   };
   let info = await store.refreshSeats(remote.id);
   assert.deepEqual([info.installed.claude, info.leadAgent], [false, null]);
+  assert.deepEqual(store.leadOptions(remote.id, 'claude'), seat('sonnet'));
   assert.deepEqual(info.remoteRefusals, { claude: '远端没有找到 claude。' });
   assert.deepEqual(store.seatsInfo('p1').remoteRefusals, {}, 'a local project keeps this computer’s installation');
   store.getAgents = () => ({});
@@ -129,6 +130,78 @@ test('an SSH project’s Claude seats follow its server’s check: a server with
   assert.deepEqual([info.installed.claude, info.leadAgent], [true, 'claude']);
   assert.deepEqual(info.remoteRefusals, {});
 });
+
+const CHOICES = {
+  claude: { model: 'claude-sonnet-5-5', effort: 'max', fast: false },
+  agy: { model: 'gemini-4-neon', effort: 'xhigh', fast: false },
+  codex: { model: 'gpt-6.2-sol', effort: 'xhigh', fast: 'ultrafast' },
+};
+const seatOfSpec = ({ model, effort, fast }) => ({ model, effort, fast });
+// The two ways a conversation starts, through the host's own code: a pane's first one and a new one in the same pane.
+function startsOf(store, project, agent) {
+  const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
+  const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+  const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
+  let next = 0;
+  const deps = { app: { getPath: () => os.tmpdir() }, path, adapterOf, routing: store, sessions: new Map(), nativeSpecs: new Map(), findProject: () => project,
+    store: { projects: [project], settings: {}, findTerminal: () => ({ project, record: {} }) }, randomUUID: () => `start-${++next}`,
+    runtimeDir: os.tmpdir(), integrationDir: '/integration', writeBootstrap: () => null, createTerminalEnvironment: () => ({}), withoutAppImage: env => env,
+    startupNote: () => '', handoffFile: () => '', writeSeatMap: () => '', report: assert.fail };
+  Object.assign(deps, createHostInputs(deps));
+  const spec = deps.nativeSpec(project.id, agent, false), first = seatOfSpec(spec);
+  createNativeHost(deps).nativeRouterOptions(null, null, null).prepareConversation(spec)(false);
+  return [first, seatOfSpec(spec)];
+}
+
+for (const [agent, choice] of Object.entries(CHOICES)) {
+  test(`SSH ${agent}: a lost link changes neither the lead, its start nor the defaults, whenever the read fails`, async t => {
+    const { store, projects: [, , remote], changes } = fixture(t);
+    let failure = new Error('link down');
+    store.readRemoteModels = async (_id, id) => { if (failure) throw failure; return [{ model: CHOICES[id].model }]; };
+    store.checkRemote = async () => { if (failure) throw failure; };
+    const facts = () => { const { leadAgent, leads, defaults } = store.seatsInfo(remote.id); return { leadAgent, leads, defaults }; };
+    const fresh = facts();
+    await store.refreshSeats(remote.id);
+    assert.deepEqual(facts(), fresh, 'a project without a choice keeps its default lead');
+    assert.equal(store.setRouting('project', remote.id, { conductor: true, roles: { orchestrator: choice } }, null).ok, true);
+    for (const state of ['never read', 'read', 'lost after a read']) {
+      const before = state === 'lost after a read' && facts();
+      failure = state === 'read' ? null : new Error('link down');
+      const info = await store.refreshSeats(remote.id);
+      assert.equal(info.leadAgent, agent, state);
+      assert.deepEqual(startsOf(store, remote, agent), [choice, choice], state);
+      if (before) assert.deepEqual(facts(), before);
+      if (failure) assert.equal(info.remoteRefusals[agent], 'link down', 'the window still says it');
+    }
+    // The server's own word that the program is missing holds through a lost link, until the server answers again.
+    failure = Object.assign(new Error('missing'), { code: `${agent}_cli_required` });
+    assert.equal((await store.refreshSeats(remote.id)).leadAgent, null);
+    assert.deepEqual(startsOf(store, remote, agent), [choice, choice], 'missing');
+    failure = new Error('link down');
+    assert.equal((await store.refreshSeats(remote.id)).leadAgent, null);
+    failure = Object.assign(new Error('signed out'), { code: 'rpc_rejected', category: 'auth' });
+    assert.equal((await store.refreshSeats(remote.id)).leadAgent, agent, 'a program that asks for a sign-in is there');
+    assert.ok(changes.length);
+  });
+
+  test(`local ${agent}: an old list read never blocks the lead or changes its start`, t => {
+    const { store, projects: [project] } = fixture(t), other = Object.keys(CHOICES).find(id => id !== agent);
+    const installed = Object.fromEntries(Object.keys(CHOICES).map(id => [id, { installed: true }]));
+    store.getAgents = () => installed;
+    store.observeModels(agent, [{ model: choice.model, efforts: [choice.effort], serviceTiers: ['fast', 'ultrafast'] }]);
+    assert.equal(store.setRouting('project', project.id, { conductor: true, roles: { orchestrator: choice } }, null).ok, true);
+    const { defaults, leads } = store.seatsInfo(project.id);
+    for (const code of ['auth_required', 'cli_required', 'cli_outdated', 'probe_failed', 'no_models']) {
+      store.modelCatalog.fail(agent, code);
+      const info = store.seatsInfo(project.id);
+      assert.deepEqual([info.leadAgent, info.leads, info.defaults], [agent, leads, defaults], code);
+      assert.deepEqual(startsOf(store, project, agent), [choice, choice], code);
+    }
+    store.getAgents = () => ({ ...installed, [agent]: { installed: false } });
+    assert.deepEqual([store.seatsInfo(project.id).leadAgent, store.leadOptions(project.id, other)?.model !== choice.model], [null, true]);
+    assert.deepEqual(startsOf(store, project, agent), [choice, choice], 'missing: the start says so');
+  });
+}
 
 test('Antigravity model IDs are canonical in routing.json and the generated team table, including the lead', t => {
   const { store, projects: [project] } = fixture(t);
@@ -370,8 +443,8 @@ test('routing saves validate atomically and project files are independent of the
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
   for (const [roles, code] of [
     [{ unknown: seat('opus') }, 'invalid-role'], [{ developer: seat('bad;id') }, 'invalid-model'],
-    [{ developer: { model: 'gpt-6.1-sol', effort: 'max' } }, 'invalid-effort'],
-    [{ designer: { ...seat('sonnet'), fast: true } }, 'fast-not-allowed'],
+    [{ developer: { model: 'gpt-6.1-sol', effort: '???' } }, 'invalid-effort'],
+    [{ designer: { ...seat('sonnet'), fast: 'turbo' } }, 'fast-not-allowed'],
     [{ orchestrator: { enabled: false } }, 'lead-locked'],
   ]) {
     const result = store.setRouting('template', null, routing(roles), null);
@@ -628,7 +701,7 @@ test('worker and lead seats go live in the running conversation', t => {
   assert.equal(store.dispatchSeats(id).designer.model, 'opus');
 });
 
-test('the running lead takes the saved seat in its own family with a supported effort', t => {
+test('the running lead keeps the saved seat in its own family and reports an unsupported effort instead of lowering it', t => {
   const { store, projects: [project] } = fixture(t), id = project.id;
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
   let efforts = ['low', 'high'];
@@ -643,9 +716,11 @@ test('the running lead takes the saved seat in its own family with a supported e
   assert.notEqual(lead()[0], 'gpt-6.2-sol', 'a Claude conversation keeps a Claude lead');
   assert.equal(save({ model: 'claude-sonnet-5-5', effort: 'high' }).ok, true);
   efforts = ['low'];
-  assert.deepEqual(store.leadOptions(id, 'claude'), { model: 'claude-sonnet-5-5', effort: 'low' });
-  store.launch(project, false, sessionId = 'two', { agent: 'claude', started: true });
-  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'low']);
+  assert.deepEqual(store.leadOptions(id, 'claude'), { model: 'claude-sonnet-5-5', effort: 'high' });
+  assert.equal(info().issues.some(issue => issue.slot === 'orchestrator' && issue.code === 'effort-unsupported'), true);
+  const launched = store.launch(project, false, sessionId = 'two', { agent: 'claude', started: true });
+  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'high']);
+  assert.match(launched.agentSeats.orchestrator.unavailable, /does not support effort "high"/);
 });
 
 test('an SSH receipt confirms the team and mode independently of the conversation model', t => {
@@ -716,6 +791,35 @@ test('routing file watches publish a debounced change for local projects only', 
   assert.equal(changes.length, before + 1);
   const { routing: source } = store.seatsInfo(project.id);
   assert.deepEqual([source.state, source.layer], ['pending', 'accepted']);
+});
+
+test('template and SSH saves name the version they started from, and a second writer is refused', t => {
+  const { store, projects } = fixture(t);
+  for (const [scope, id] of [['template', null], ['project', projects[2].id]]) {
+    const base = store.seatsInfo(id).savedDigests[scope];
+    const first = store.setRouting(scope, id, routing({ architect: { enabled: true, ...seat('haiku') } }), base);
+    assert.equal(first.digest, store.seatsInfo(id).savedDigests[scope]);
+    assert.equal(store.setRouting(scope, id, routing(), base).code, 'file-changed');
+    assert.equal(store.setRouting(scope, id, routing(), first.digest).ok, true);
+  }
+});
+
+test('a routing file that appears while its watch attaches, and one whose event was lost, are both found', async t => {
+  const { store, projects: [project], changes } = fixture(t);
+  store.seatsInfo(project.id);
+  let appear = () => put(routeFile(project), routeDocument({ qa: { enabled: true } }));
+  t.mock.method(fs, 'watch', () => { appear?.(); appear = null; return { on() {}, close() {} }; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  store.syncWatchers();
+  await store.routingWatchers.get(project.path).poll();
+  t.mock.timers.tick(300);
+  const attached = changes.length;
+  assert.ok(attached > 0);
+  put(routeFile(project), routeDocument({ qa: { enabled: false, fresh: false } }));
+  t.mock.timers.tick(30_000);
+  for (let turn = 0; turn < 10; turn++) await null;
+  t.mock.timers.tick(300);
+  assert.equal(changes.length, attached + 1);
 });
 
 test('Agentrix saves publish once and cache review details only for UI reads', async t => {
@@ -839,8 +943,11 @@ test('sixteen enabled seats fit the launch cap and carry no role text', t => {
   const map = store.dispatchSeats('p1');
   assert.equal(Object.keys(map).length, 16);
   const { writeSeatMap, SEAT_BYTES } = require('../electron/features/agents/call-seat.cjs');
-  const fields = ['model', 'effort', 'fast', 'agentModel', 'access', 'fresh', 'card', 'roleDir'];
+  const fields = ['model', 'effort', 'fast', 'agentModel', 'access', 'fresh', 'card', 'roleDir', 'unavailable'];
   for (const value of Object.values(map)) assert.ok(Object.keys(value).every(key => fields.includes(key)));
+  assert.equal(map.reviewer.unavailable, undefined);
+  assert.equal(map.developer.unavailable, undefined, 'the start itself looks for Codex');
+  assert.equal(store.seatsInfo('p1').issues.find(issue => issue.slot === 'developer').code, 'cli-missing');
   const { card, access } = map['x-' + 'm'.repeat(21) + '0'];
   assert.equal(access, 'read');
   const text = fs.readFileSync(path.join(map.orchestrator.roleDir, card + '.md'), 'utf8');
@@ -924,7 +1031,8 @@ test('a catalog-validated Claude fast orchestrator supplies the same three value
   writeBootstrap({ file, eventServer: { name: 'fake', address: 'fake' }, lead: store.leadOptions('p1', 'claude') });
   assert.equal(fs.readFileSync(file + '.lead', 'utf8'), 'claude-opus-6-0\nadaptive\n1\nnull\n');
   store.getAgents = () => ({ claude: { installed: false }, codex: { installed: true } });
-  assert.equal(store.leadOptions('p1', 'claude'), null);
+  assert.deepEqual(store.leadOptions('p1', 'claude'), { model: 'claude-opus-6-0', effort: 'adaptive', fast: true });
+  assert.equal(store.seatsInfo('p1').leadAgent, null, 'a running lead does not move to a CLI that is not there');
   assert.deepEqual(store.leadOptions('ssh', 'claude', { remote: true }), { model: 'claude-opus-6-0', effort: 'adaptive', fast: true });
 });
 

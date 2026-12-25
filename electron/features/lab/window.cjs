@@ -62,9 +62,12 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
         if (created.isDestroyed()) return;
         contents.setBackgroundThrottling?.(true); contents.send('lab:seen', false);
       });
-      for (const event of ['show', 'restore']) created.on(event, () => {
-        if (created.isDestroyed()) return;
-        contents.setBackgroundThrottling?.(false); contents.send('lab:seen', true); onSeen();
+      // On Windows a full-screen window minimized comes back with enter-full-screen in place of restore.
+      let away = false;
+      created.on('minimize', () => { away = true; });
+      for (const event of ['show', 'restore', 'enter-full-screen']) created.on(event, () => {
+        if (created.isDestroyed() || event === 'enter-full-screen' && !away) return;
+        away = false; contents.setBackgroundThrottling?.(false); contents.send('lab:seen', true); onSeen();
       });
       created.once('closed', () => { if (window === created) { window = null; loading = null; lastAppearance = ''; } });
       // Shown at the first paint, the page's spinner on #101010: a window shown before it has painted is filled with the system's own dark or light.

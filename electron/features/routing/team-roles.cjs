@@ -5,9 +5,9 @@ const {
 } = require('./role-definition.mjs');
 const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { roleDefinitionText, roleCardKey } = require('../agents/role-definition.cjs');
-const { writeSeatMap } = require('../agents/call-seat.cjs');
-const { adapterOfModel, agentOfModel, resolveSeatFast } = require('./seat-rules.mjs');
-const { agentIds, canonicalModelId } = require('../cli-adapters/registry.mjs');
+const { writeSeatMap, SEAT_BYTES } = require('../agents/call-seat.cjs');
+const { adapterOfModel, agentOfModel, modelSeatFast, noFastMode, validModel } = require('./seat-rules.mjs');
+const { agentIds } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
 
 const seatKeys = ['model', 'effort', 'fast', 'ultracode'];
@@ -40,18 +40,14 @@ const fail = (code, role, field, extra) => {
   throw Object.assign(new Error(extra?.message ?? field ?? code), { code, role, ...(field && { field }), ...extra });
 };
 const unknownKey = (value, keys) => Object.keys(value).some(key => !keys.includes(key));
-const unsafeFileModel = value => typeof value === 'string' && (value.endsWith(':') || value.includes('://'));
+const unsafeFileModel = value => {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return validModel(name) && (name.endsWith(':') || name.includes('://'));
+};
 // A saved card order: distinct role ids. Ids that name no role are kept until the next save compacts them away.
 const badOrder = order => order !== undefined && (!Array.isArray(order) || !order.every(validRoleId) || new Set(order).size !== order.length);
 const summaryLine = description => String(description || '').split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
 const mapRetiredId = id => retiredRole(id)?.replacement ?? id;
-const fileEffort = ({ model, effort }, catalog) => {
-  if (effort === undefined || typeof model !== 'string') return true;
-  const { efforts, fileEfforts } = adapterOfModel(model).manifest.models;
-  if (efforts.includes(effort) || fileEfforts.includes(effort)) return true;
-  const id = canonicalModelId(model);
-  return catalog?.find(row => row.model === id)?.efforts.includes(effort) ?? false;
-};
 
 const LEGACY_DEFAULT = Symbol('legacyDefault');
 
@@ -96,7 +92,7 @@ function customFields(id, raw, entry, stored, names) {
   return { name, definition, ...(raw.from && { from: raw.from }), ...(duty && { duty }), ...(outputs && { outputs }) };
 }
 
-function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remote) {
+function roleConfig(id, raw, entry, catalog, stored, ignored, names, remote, saved) {
   if (stored && !validRoleId(id)) fail('bad-format');
   if (!object(raw)) fail('invalid-role', id);
   if (unknownKey(raw, roleKeys)) fail('unknown-key', id);
@@ -123,11 +119,14 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remot
     }
   }
   const isLead = id === entry.seats[0];
+  // A role that is off runs nothing: its choice is kept as it is and judged when the role joins the team.
+  const off = !isLead && raw.enabled === false;
   if (Object.hasOwn(raw, 'ultracode') && typeof raw.ultracode !== 'boolean') fail('ultracode-not-allowed', id);
   if (seatKeys.some(key => Object.hasOwn(raw, key) && (key !== 'ultracode' || isLead))) {
     try {
-      if (file && !fileEffort(raw, catalog)) fail('invalid-effort', id);
-      Object.assign(fields, modelSeats.cleanSeat(raw, id, catalog, stored, isLead, remote));
+      Object.assign(fields, modelSeats.cleanSeat(raw, id, catalog, stored || off, isLead, remote, saved));
+      // A write may carry a stopped seat in the form it was read in, never a new name that is none.
+      if (!ignored && fields.model !== raw.model && !validModel(fields.model)) fail('invalid-model', id);
     }
     catch (error) {
       if (!ignored) throw error;
@@ -137,7 +136,8 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remot
   return fields;
 }
 
-function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [], remote = false } = {}) {
+// `saved` holds the roles a new save starts from: a seat it leaves alone never fails it.
+function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [], remote = false, saved = {} } = {}) {
   if (!object(raw) || !object(raw.roles)) fail('bad-format');
   // Tolerate the legacy preset field and the retired services block (the memory model seat) on read: neither is checked,
   // reported or kept in the normalized config.
@@ -150,7 +150,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     if (file && unsafeFileModel(value?.model)) fail('bad-format', id);
     const input = stored && object(value) ? { ...value } : value;
     if (stored && object(input) && legacyCopies.includes(id)) delete input.definition;
-    const fields = roleConfig(id, input, entry, catalog, stored, ignored, file, names, remote);
+    const fields = roleConfig(id, input, entry, catalog, stored, ignored, names, remote, Object.hasOwn(saved, id) ? saved[id] : null);
     if (!fields) return [];
     const configured = Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
     delete fields[LEGACY_DEFAULT];
@@ -189,8 +189,6 @@ function baseRows(entry, { roles }) {
 }
 
 const seatFrom = override => override.model === undefined ? undefined : Object.fromEntries(seatKeys.filter(key => Object.hasOwn(override, key)).map(key => [key, override[key]]));
-const sameSeat = (left, right) => left?.model === right?.model && left?.effort === right?.effort
-  && (left?.fast ?? false) === (right?.fast ?? false) && !!left?.ultracode === !!right?.ultracode;
 
 function libraryDefault(defaults, lead) {
   const model = 'sonnet', provider = agentOfModel(model);
@@ -215,7 +213,7 @@ function customRow(entry, id, value, inherited, defaultFresh) {
   const kind = definedKind(id, entry.seats[0], definition, fresh);
   return { inherited, seat: seatFrom(value) ?? inherited, row: {
     id, name, definition, duty: summaryLine(definition.description), outputs: value.outputs ?? '', detail: '', kind, source: 'custom',
-    ...(from && { from, inherits: from }), defaultEnabled: true, defaultFresh, enabled: value.enabled ?? true, fresh, locked: roleLocks(kind, 'custom'),
+    ...(from ? { from, inherits: from } : inherited ? { defaultSeat: inherited } : {}), defaultEnabled: true, defaultFresh, enabled: value.enabled ?? true, fresh, locked: roleLocks(kind, 'custom'),
   } };
 }
 
@@ -248,9 +246,9 @@ function resolveTeam(entry, config, defaults) {
     return [resolved, ...custom.filter(([, value]) => value.from === base.id)
       .map(([id, value]) => customRow(entry, id, value, resolved.seat, resolved.row.fresh))];
   });
-  const leadSeat = chosen(entry.seats[0]).seat;
-  const { ultracode, ...standaloneSeat } = leadSeat ?? {};
-  shipped.push(...custom.filter(([, value]) => !value.from).map(([id, value]) => customRow(entry, id, value, leadSeat && standaloneSeat, false)));
+  // A role made without copying another runs with Developer's model until it picks its own.
+  const developerSeat = rows.has('developer') ? chosen('developer').seat : undefined;
+  shipped.push(...custom.filter(([, value]) => !value.from).map(([id, value]) => customRow(entry, id, value, developerSeat, false)));
   const team = orderRoles(shipped, config.order, item => item.row);
   const roles = team.map(item => item.row), enabled = roles.filter(row => row.enabled);
   return { team, order: compactOrder(shipped.map(item => item.row), config.order), shippedOrder: builtIn.map(row => row.id),
@@ -296,7 +294,7 @@ function compactConfig(entry, config, activeDefaults) {
   const defaults = modelSeats.defaultsFor(installed, [], roleIds(entry));
   const team = resolveTeam(entry, config, defaults);
   const active = activeDefaults && resolveTeam(entry, config, activeDefaults);
-  const roles = Object.fromEntries(team.team.flatMap(({ row, seat, inherited }) => {
+  const roles = Object.fromEntries(team.team.flatMap(({ row, seat }) => {
     if (!Object.hasOwn(config.roles, row.id)) return [];
     const override = config.roles[row.id];
     const fields = row.source === 'custom' ? { name: row.name, ...(row.from && { from: row.from }), definition: row.definition }
@@ -305,16 +303,15 @@ function compactConfig(entry, config, activeDefaults) {
     if (detach) delete fields.from;
     if (row.enabled !== row.defaultEnabled || movedToLibrary.has(row.id) && override.enabled === false) fields.enabled = row.enabled;
     if (row.fresh !== row.defaultFresh) fields.fresh = row.fresh;
-    if (override.model !== undefined && (row.deprecated || movedToLibrary.has(row.id) || !sameSeat(seat, inherited))) {
-      Object.assign(fields, seatFrom(override));
-    }
+    // The owner's choice stays a choice, also when it equals the default; only a reset takes it out of the config.
+    Object.assign(fields, seatFrom(override));
     if (detach) {
-      const choice = active ? active.team.find(item => item.row.id === row.id)?.seat : seat;
+      const choice = active?.team.find(item => item.row.id === row.id)?.seat ?? seat;
       if (choice) Object.assign(fields, choice);
       if (row.fresh) fields.fresh = true;
     }
-    // Explicit enabled: false distinguishes saved settings for retired/moved roles from legacy implicit enablement.
-    if (!row.enabled && Object.keys(fields).length && (row.deprecated || movedToLibrary.has(row.id))) fields.enabled = false;
+    // Explicit enabled: false distinguishes saved settings for retired/moved roles from legacy implicit enablement, and marks a kept seat as off.
+    if (!row.enabled && Object.keys(fields).length && (override.enabled === false && fields.model || row.deprecated || movedToLibrary.has(row.id))) fields.enabled = false;
     return Object.keys(fields).length ? [[row.id, fields]] : [];
   }));
   const order = Object.values(config.roles).some(value => retiredRole(value.from))
@@ -324,23 +321,36 @@ function compactConfig(entry, config, activeDefaults) {
 }
 
 function dispatchChoice(choice, catalog, remote) {
-  if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
-  return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+  const { manifest } = adapterOfModel(choice.model);
+  if (noFastMode(manifest) ? !choice.fast : choice.fast !== 'ultrafast' || remote && manifest.models.sshRoutingCatalog) return choice;
+  return { ...choice, fast: modelSeatFast(choice.fast, manifest, catalog?.find(row => row.model === choice.model)) };
 }
 
-function buildSeatSnapshot(map, catalog, roles, { localCard, remote = false, roleDir, lead = 'orchestrator' } = {}) {
+function buildSeatSnapshot(map, catalog, roles, { localCard, remote = false, roleDir, lead = 'orchestrator', issues = [] } = {}) {
   if (!map) return null;
   const byId = new Map(roles?.map(role => [role.id, role]));
+  const blocking = new Map();
+  for (const issue of issues || []) {
+    // The issues were read with the saved team: a role outside the map is not part of this start.
+    if (blocking.has(issue.slot) || !Object.hasOwn(map, issue.slot)) continue;
+    const message = modelSeats.seatUnavailableMessage(issue, map[issue.slot]);
+    if (message) blocking.set(issue.slot, message);
+  }
   const seats = Object.fromEntries(Object.entries(map).map(([id, choice]) => {
-    choice = dispatchChoice(choice, catalog, remote);
+    const unavailable = modelSeats.unreadableSeat(choice) ?? blocking.get(id);
+    choice = dispatchChoice(modelSeats.startSeat(choice), catalog, remote);
     const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
       : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
-    if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
+    const extra = unavailable ? { unavailable } : {};
+    if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel, ...extra }];
     const text = roleDefinitionText(role), card = roleCardKey(text);
     localCard?.(card, text);
-    return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card }];
+    return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card, ...extra }];
   }));
   if (roleDir && seats[lead]) seats[lead] = { ...seats[lead], roleDir };
+  if (blocking.size && Buffer.byteLength(writeSeatMap(seats)) > SEAT_BYTES) {
+    for (const id of blocking.keys()) if (seats[id] && !modelSeats.unreadableSeat(map[id])) delete seats[id].unavailable;
+  }
   return seats;
 }
 

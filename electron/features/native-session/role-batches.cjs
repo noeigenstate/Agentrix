@@ -137,8 +137,8 @@ function runningNote(running, stuck) {
 // against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
 // replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
-  // checks: the abort controllers of each pane's checks still running.
-  const panes = new Map(), passed = new Map(), batchHistory = new Map(), checks = new Map();
+  // checks: the abort controllers of each pane's checks still running; buckets: shared timers by poll interval.
+  const panes = new Map(), passed = new Map(), batchHistory = new Map(), checks = new Map(), buckets = new Map();
   const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
   const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   // Keep this map until discard so a lookup can tell whether its pane was closed while it read the batch.
@@ -189,12 +189,28 @@ function createRoleBatches(deps, send) {
     poll(entry, batch.members ? Math.min(CHECK_MS, Math.max(100, coalesceMs)) : CHECK_MS);
   }
 
-  // Looks at the wait every `ms`, the earlier timer replaced when the interval changes (a batch listed while its ends wait).
+  function unpoll(entry) {
+    const ms = entry.every;
+    if (ms === undefined) return;
+    entry.every = undefined;
+    const bucket = buckets.get(ms);
+    if (!bucket || !bucket.entries.delete(entry) || bucket.entries.size) return;
+    buckets.delete(ms);
+    bucket.stop?.();
+  }
+
+  // Shares one timer per poll interval across waiting batches; moves the entry when its interval changes.
   function poll(entry, ms = entry.every ?? CHECK_MS) {
-    if (entry.stop && entry.every === ms) return;
-    entry.stop?.();
+    if (entry.every === ms && buckets.get(ms)?.entries.has(entry)) return;
+    unpoll(entry);
     entry.every = ms;
-    entry.stop = deps.every(() => check(entry).catch(deps.report), ms);
+    let bucket = buckets.get(ms);
+    if (!bucket) {
+      bucket = { entries: new Set(), stop: null };
+      bucket.stop = deps.every(() => Promise.all([...bucket.entries].map(item => check(item).catch(deps.report))), ms);
+      buckets.set(ms, bucket);
+    }
+    bucket.entries.add(entry);
   }
 
   // One look of a wait at a time: a call while one runs asks for one more look after it and shares its end, so a slow receipt
@@ -211,7 +227,7 @@ function createRoleBatches(deps, send) {
   // The periodic look while ends wait or a member has not begun: a member that waits to start, one whose end the app never heard but
   // its receipt holds, and one its helper never began, which the read given the pane's bootstrap ends (dispatch-intake.cjs readRoleReceipt).
   async function look(entry) {
-    if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return entry.stop?.();
+    if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return unpoll(entry);
     const bootstrap = deps.bootstrapOf(entry.terminalId);
     if (!bootstrap) {
       entry.awaySince ??= deps.now();
@@ -272,7 +288,7 @@ function createRoleBatches(deps, send) {
   // Ends a wait: a later end of its batch waits anew.
   function forget(entry) {
     entry.released = true;
-    entry.stop?.();
+    unpoll(entry);
     const entries = panes.get(entry.terminalId);
     if (entries?.get(entry.id) === entry) entries.delete(entry.id);
   }
@@ -397,10 +413,13 @@ function createRoleBatches(deps, send) {
         return letGo(entry, entry.batch, !entry.batch?.members, runningNote(running, new Map()));
       }));
     },
+    has(terminalId) {
+      return Boolean(panes.get(terminalId)?.size);
+    },
     discard(terminalId) {
       for (const entry of panes.get(terminalId)?.values() ?? []) {
         entry.released = true;
-        entry.stop?.();
+        unpoll(entry);
         for (const notice of entry.held.values()) notice.release?.(false);
       }
       for (const controller of checks.get(terminalId) ?? []) controller.abort();
@@ -408,6 +427,11 @@ function createRoleBatches(deps, send) {
       panes.delete(terminalId);
       passed.delete(terminalId);
       for (const key of batchHistory.keys()) if (key.startsWith(`${terminalId}\n`)) batchHistory.delete(key);
+    },
+    close() {
+      for (const terminalId of [...panes.keys()]) this.discard(terminalId);
+      for (const bucket of [...buckets.values()]) bucket.stop?.();
+      buckets.clear();
     },
   };
 }

@@ -153,6 +153,7 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
         finally { opening = false; }
       };
       const runtime = { ...session, start: open, resume: open,
+        get parked() { return session.parked; },
         close() {
           return closing ||= (async () => {
             try { await session.close(); } finally { release(); sessions.delete(runtime); flush(); }

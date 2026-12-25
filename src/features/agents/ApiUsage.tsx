@@ -15,6 +15,7 @@ import type { AgentUsage, AgentsState, ProjectTerminal, SeatsInfo } from '../../
 import { t } from '../../shared/i18n';
 import { adapterOf, adapters, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { newerVersion, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { isSeen } from '../../shared/seen.ts';
 import { type LimitsPayload, type NativeAgent, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { useUsageRevision } from '../native-session/native-store.ts';
 import { BillingLink } from '../native-session/native-billing-link.ts';
@@ -257,11 +258,10 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
     };
     state.read = () => void read();
     // The minute's read pauses while the window is hidden; coming back into view reads once and starts the minute again.
-    const shown = () => document.visibilityState !== 'hidden';
-    let again = shown() ? setInterval(state.read, REFRESH_MS) : undefined;
+    let again = isSeen() ? setInterval(state.read, REFRESH_MS) : undefined;
     const onVisibility = () => {
       clearInterval(again); again = undefined;
-      if (shown()) { state.read(); again = setInterval(state.read, REFRESH_MS); }
+      if (isSeen()) { state.read(); again = setInterval(state.read, REFRESH_MS); }
     };
     const first = setTimeout(state.read, 0);
     document.addEventListener('visibilitychange', onVisibility);

@@ -246,7 +246,7 @@ async function isCacheMetaValid(meta, envSig) {
 // Registration asks for details; existing readers still get the team or null from this same lookup.
 // execFile has node:child_process's signature, so a test can delay or fail Git.
 function createTeamLocator({ execFile = nodeExecFile, now = Date.now } = {}) {
-  const commons = new Map();
+  const commons = new Map(), pending = new Map();
   const useFileProbe = execFile === nodeExecFile;
   const commonOfGit = (cwd, real, envSig) => new Promise(resolve => execFile('git', ['rev-parse', '--git-common-dir'],
     { cwd, encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout, stderr) => {
@@ -263,13 +263,15 @@ function createTeamLocator({ execFile = nodeExecFile, now = Date.now } = {}) {
       }, () => resolve({ status: 'git_error', common: null }));
     }));
   const commonOf = async (cwd, real, envSig) => (useFileProbe && await commonOfFiles(real, envSig)) || commonOfGit(cwd, real, envSig);
-  async function lookup(cwd, details) {
+  async function resolveCommon(cwd) {
     let real;
-    try { real = await fs.realpath(cwd); } catch { return { status: 'git_error', common: null, team: null }; }
+    try { real = await fs.realpath(cwd); } catch { return { status: 'git_error', common: null }; }
     const envSig = useFileProbe ? gitEnvSignature() : '';
     let cached = commons.get(real);
     if (cached && now() - cached.at < COMMON_DIR_TTL_MS && useFileProbe) {
-      if (cached.envSig !== envSig || (cached.settled && !await isCacheMetaValid(cached.meta, envSig).catch(() => false))) {
+      const valid = cached.envSig === envSig && (!cached.settled || await (cached.validating ??= isCacheMetaValid(cached.meta, envSig)
+        .catch(() => false).finally(() => { cached.validating = null; })));
+      if (!valid) {
         if (commons.get(real) === cached) commons.delete(real);
         cached = null;
       }
@@ -284,11 +286,19 @@ function createTeamLocator({ execFile = nodeExecFile, now = Date.now } = {}) {
       });
       commons.set(real, cached = entry);
     }
-    const { status, common } = await cached.common.catch(() => ({ status: 'git_error', common: null }));
-    if (!common) {
-      if (commons.get(real) === cached) commons.delete(real);
-      return { status, common: null, team: null };
+    const resolved = await cached.common.catch(() => ({ status: 'git_error', common: null }));
+    if (!resolved.common && commons.get(real) === cached) commons.delete(real);
+    return resolved;
+  }
+  async function lookup(cwd, details) {
+    const key = normDir(path.resolve(cwd));
+    let inflight = pending.get(key);
+    if (!inflight) {
+      inflight = resolveCommon(cwd).finally(() => { if (pending.get(key) === inflight) pending.delete(key); });
+      pending.set(key, inflight);
     }
+    const { status, common } = await inflight;
+    if (!common) return { status, common: null, team: null };
     try {
       const team = teamAt(common, cwd);
       if (details && team && !(await fs.stat(team.board)).isDirectory()) return { status: 'no_team', common, team: null };

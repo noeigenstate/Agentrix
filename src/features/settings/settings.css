@@ -20,6 +20,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
    A list that scrolls in a dialog is positioned, so it is painted after the words around it: painted among them, it cuts them off from this ground. */
 .dialog-content { padding: 24px; background: var(--bg-card); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
+/* The cross itself ends on the dialog's right edge of words and buttons, not its 32px button. */
+.dialog-heading > .icon-button { margin-right: -10px; }
 .dialog-heading h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
 /* Rows stand apart by space alone; a hairline starts a new group of them. Their names are regular: the page's title is the one strong line.
@@ -137,14 +139,17 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-nav button:hover:not([aria-current]) { color: var(--text-1); background: var(--bg-input); }
 .settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
 .settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--hairline); }
-.settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 8px; padding: 8px 8px; font-size: 12px; }
+/* Its 16px icons and its words stand on the lines of the categories' 18px icons and words above. */
+.settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 13px; padding: 8px 8px 8px 9px; font-size: 12px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 100px;
   padding: 0 80px 0 40px; border-bottom: 1px solid var(--hairline); border-top-right-radius: 15px; overflow: clip; background: var(--bg-card); }
 .settings-main-head h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 32px; }
 .settings-main-head p { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
-.settings-close { position: absolute; top: 16px; right: 24px; }
-.settings-pane { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; border-bottom-right-radius: 15px; background: var(--bg-card); }
+/* The cross ends on the right edge of the page's controls: 40px and the page's 6px scrollbar, less the 10px between the cross and its button's edge. */
+.settings-close { position: absolute; top: 16px; right: 36px; }
+/* The scrollbar's room is kept on a page that fits too: the controls' right edge stays where it is from category to category. */
+.settings-pane { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: auto scroll; padding: 8px 40px 32px; border-bottom-right-radius: 15px; background: var(--bg-card); }
 .settings-pane > * { max-width: 800px; margin-inline: auto; }
 /* A row's controls share one height, a small button's too: the dropdowns' and the app's own buttons'. */
 .settings-paned .button.small { height: var(--h-control); }
@@ -153,6 +158,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
   .settings-shell { grid-template-columns: 216px minmax(0, 1fr); }
   .settings-main-head, .settings-pane { padding-inline: 24px; }
   .settings-main-head { padding-right: 64px; }
+  .settings-close { right: 20px; }
 }
 @media (max-width: 640px) {
   .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }

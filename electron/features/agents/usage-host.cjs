@@ -1,4 +1,6 @@
+const { createHmac, randomBytes } = require('node:crypto');
 const { agentOfModel } = require('../cli-adapters/registry.mjs');
+const FOCUS_ENV_KEY = randomBytes(32);
 
 function createCodexServices(host) {
   const { createCodexLocator, scanDrives, fixedDrives, os, path, app, readNativeJson, writeNativeJson,
@@ -37,6 +39,34 @@ function createCodexServices(host) {
   return { codexLocator, codexExecutable, codexAccounts, projectAccounts };
 }
 
+async function loadFocusedAccount(cache, { manifest: { id }, usage }, env, cwd, now) {
+  const key = usage.quotaHome({}, env), held = cache.get(id);
+  if (held && held.key === key && !held.abort.signal.aborted) {
+    if (held.pending) return held.pending;
+    if (now() < held.nextReadAt) return held.value;
+  }
+  held?.abort?.abort();
+  const entry = { key, value: held?.key === key ? held.value : null, abort: new AbortController() };
+  cache.set(id, entry);
+  entry.pending = Promise.allSettled([held?.pending]).then(() => entry.abort.signal.aborted ? null
+    : usage.accountReader({ env, cwd: cwd(), now, signal: entry.abort.signal })).catch(() => null)
+    .then(value => {
+      if (entry.abort.signal.aborted) return null;
+      entry.nextReadAt = now() + usage.focusedInterval;
+      return entry.value = value;
+    }).finally(() => { entry.pending = null; });
+  return entry.pending;
+}
+
+function focusedReadKey(project, options, readers, eligible, cwd) {
+  const env = Object.entries(options.env || {}).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b));
+  const envDigest = createHmac('sha256', FOCUS_ENV_KEY).update(JSON.stringify(env)).digest('hex');
+  const homes = readers.map(({ manifest: { id }, usage }) => [id, usage.quotaHome({}, options.env)]).sort(([a], [b]) => a.localeCompare(b));
+  const cli = options.cli && typeof options.cli === 'object'
+    ? Object.entries(options.cli).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, v?.status ?? null]) : null;
+  return JSON.stringify([envDigest, cwd(), project.path ?? null, project.restore?.cwd ?? null, [...eligible].sort(), homes, cli]);
+}
+
 // The visible usage pane supplies the refresh signal. Share one recent reading per provider and CLI home across panes.
 function withFocusedAccountReaders(base, { cwd, seats = () => null, now = Date.now, registered, canRead = true }) {
   const focusedReaders = () => registered().filter(({ usage }) => usage?.focusedLimits);
@@ -47,25 +77,6 @@ function withFocusedAccountReaders(base, { cwd, seats = () => null, now = Date.n
     const saved = [project, ...(project.terminals ?? [])].flatMap(({ restore }) => restore?.threadId ? [restore.agent] : []);
     const selected = Object.values(seats(project.id) ?? {}).map(({ model }) => agentOfModel(model));
     return new Set([...(project.quotaAgents ?? []), ...saved, ...selected]);
-  }
-
-  async function load({ manifest: { id }, usage }, env) {
-    const key = usage.quotaHome({}, env), held = cache.get(id);
-    if (held && held.key === key && !held.abort.signal.aborted) {
-      if (held.pending) return held.pending;
-      if (now() < held.nextReadAt) return held.value;
-    }
-    held?.abort?.abort();
-    const entry = { key, value: held?.key === key ? held.value : null, abort: new AbortController() };
-    cache.set(id, entry);
-    entry.pending = Promise.allSettled([held?.pending]).then(() => entry.abort.signal.aborted ? null
-      : usage.accountReader({ env, cwd: cwd(), now, signal: entry.abort.signal })).catch(() => null)
-      .then(value => {
-        if (entry.abort.signal.aborted) return null;
-        entry.nextReadAt = now() + usage.focusedInterval;
-        return entry.value = value;
-      }).finally(() => { entry.pending = null; });
-    return entry.pending;
   }
 
   return {
@@ -97,24 +108,33 @@ function withFocusedAccountReaders(base, { cwd, seats = () => null, now = Date.n
     async read(project, options) {
       const env = options.env;
       if (!canRead || !project || project.kind === 'ssh' || (env.AGENTRIX_DATA_DIR && env.AGENTRIX_TEST_AGENTS !== '1')) return base.read(project, options);
-      if (focus?.id !== project.id) focus = { id: project.id };
-      const current = focus, revision = current.revision = (current.revision ?? 0) + 1;
       const eligible = eligibleAgents(project);
       const readers = focusedReaders().filter(({ manifest }) => eligible.has(manifest.id));
+      const readKey = focusedReadKey(project, options, readers, eligible, cwd);
+      if (focus?.id === project.id && focus.pending && focus.readKey === readKey) {
+        if (typeof options.onCached === 'function') focus.onCached.add(options.onCached);
+        return focus.pending;
+      }
+      if (focus?.id !== project.id) focus = { id: project.id };
+      const current = focus, revision = current.revision = (current.revision ?? 0) + 1;
+      current.readKey = readKey;
+      const onCached = current.onCached = new Set(typeof options.onCached === 'function' ? [options.onCached] : []);
+      const notifyCached = () => { for (const fn of [...onCached]) fn(); };
       current.accounts = Object.fromEntries(readers.flatMap(({ manifest: { id }, usage }) => {
         const held = cache.get(id);
         return held?.value && held.key === usage.quotaHome({}, env) ? [[id, held.value]] : [];
       }));
-      const reading = readers.map(adapter => load(adapter, env).then(value => {
+      const reading = readers.map(adapter => loadFocusedAccount(cache, adapter, env, cwd, now).then(value => {
         if (focus !== current || current.revision !== revision) return;
         const id = adapter.manifest.id;
         if (value) current.accounts[id] = value;
         else delete current.accounts[id];
-        options.onCached?.();
+        notifyCached();
       }));
-      const [original] = await Promise.all([base.read(project, options), Promise.allSettled(reading)]);
-      if (focus !== current || current.revision !== revision || !original) return original;
-      return { ...original, ...current.accounts };
+      const pending = current.pending = Promise.all([base.read(project, { ...options, onCached: notifyCached }), Promise.allSettled(reading)])
+        .then(([original]) => focus !== current || current.revision !== revision || !original ? original : { ...original, ...current.accounts })
+        .finally(() => { if (current.pending === pending) { current.pending = null; current.readKey = null; } });
+      return pending;
     },
   };
 }

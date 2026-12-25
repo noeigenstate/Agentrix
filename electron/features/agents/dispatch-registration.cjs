@@ -92,7 +92,8 @@ async function resolveRemoteRegistration({ sessions, store, callsOf, wait = ms =
   const role = members.find(member => member.id === (slot.baseSeat ?? slot.seat));
   const choice = role && team.effective?.[role.id];
   if (!choice || typeof choice.model !== 'string' || agentOfModel(choice.model) !== registration.agent
-    || call.requested?.model !== choice.model) return refuse('dispatch.off_team');
+    || choice.unavailable || call.requested?.model !== choice.model
+    || call.requested.effort && choice.effort && call.requested.effort !== choice.effort) return refuse('dispatch.off_team');
   let readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || readOnlyRole(role);
   // Falling back to an enabled seat must never lift the declared specialty's restrictions.
   const [preferred] = launchCandidates(spelling);

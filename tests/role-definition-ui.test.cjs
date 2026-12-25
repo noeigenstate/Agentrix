@@ -266,6 +266,40 @@ test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep t
   assert.equal(handle.saves.at(-1)[1].fast, 'ultrafast');
 });
 
+const run = (model, effort, fast) => ({ name: 'Planner', definition: { description: 'Plan', access: 'read' }, enabled: true, model, effort, fast });
+const select = (handle, label) => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en[label]);
+const gpt = { model: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', family: 'codex', efforts: ['low', 'high', 'xhigh'], fast: true, rank: 3, available: true };
+
+test('the editor shows a model saved without a depth, and a chosen depth the model’s list lacks', t => {
+  assert.equal(select(editor(t, { initial: run('opus') }), '强度').props.value, 'high');
+  const handle = editor(t, { initial: run('gemini-4-neon', 'xhigh'), catalog: [...catalog, { ...gpt, model: 'gemini-4-neon', family: 'agy', efforts: ['low', 'high'] }] });
+  assert.equal(select(handle, '模型').props.value, 'gemini-4-neon');
+  assert.deepEqual([select(handle, '强度').props.value, select(handle, '强度').props.options.map(option => option.value)], ['xhigh', ['low', 'high', 'xhigh']]);
+  assert.ok(view(handle).attr('data-role-effort-note'));
+});
+
+test('the editor follows the dialog’s model rules: one row per release, a new GPT choice starts fast, going back restores a choice', t => {
+  const rows = [...catalog, { ...catalog[0], model: 'claude-opus-5-5', label: 'Opus 5.5' }, gpt];
+  const handle = editor(t, { catalog: rows, initial: run('opus', 'max', false) });
+  const values = select(handle, '模型').props.options.map(option => option.value);
+  assert.ok(values.includes('claude-opus-5-5') && !values.includes('opus'));
+  assert.equal(select(handle, '模型').props.value, 'claude-opus-5-5');
+  select(handle, '模型').props.onChange('gpt-6.2-sol');
+  assert.equal(view(handle).attr('type', 'checkbox').props.checked, true);
+  select(handle, '模型').props.onChange('claude-opus-5-5');
+  assert.equal(select(handle, '强度').props.value, 'max');
+  save(handle).props.onClick();
+  assert.equal(handle.saves[0][1].ultracode, undefined);
+});
+
+test('a copy of a role that runs its own model keeps that model and depth', () => {
+  const { copyRole } = compile('RoleEditor.tsx', React);
+  const from = { ...roles().find(role => role.id === 'designer'), id: 'x-one', source: 'custom', from: 'designer', name: 'One', definition: REVIEWER };
+  const models = { ...team.defaults, 'x-one': { model: 'gemini-4-neon', effort: 'xhigh' } };
+  assert.partialDeepStrictEqual(copyRole('x-two', { from, roles: roles(), models }), { from: 'designer', model: 'gemini-4-neon', effort: 'xhigh' });
+  assert.equal(copyRole('x-two', { from, roles: roles(), models: { ...models, 'x-one': models.designer } }).model, undefined, 'an inherited model stays inherited');
+});
+
 test('a wrong or taken ID opens 高级 and is named there', t => {
   const handle = editor(t, { taken: ['x-role-2'] });
   fillValid(handle);

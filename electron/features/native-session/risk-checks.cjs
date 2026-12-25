@@ -1,13 +1,22 @@
 // Only the desktop changes this private conversation record. A synchronous read and atomic replacement keep simultaneous
 // handbacks and waivers together. The signed run list proves origin at handback, before a read result can age out of it.
+const fs = require('node:fs');
 const path = require('node:path');
 const { readJson, writeJson } = require('./storage.cjs');
 const { roleConversation, readLeadRolesSync, readLeadTurn, completedLeadTurn } = require('../agents/lead-runs.cjs');
 const { baseSeatId } = require('../routing/seat-rules.mjs');
 
+const CHANNEL_ID = /^[a-f\d]{64}$/;
+const LAST_ROUND_LIMIT = 256;
 const pending = risk => !risk.reason && !risk.checkedBy;
 const outstanding = round => !round.warned && round.risks.some(pending);
 const prompt = id => `[Agentrix] Risk check ${id}: high-risk changes reported. Start a check role from the team's fresh seats or call waive_check with runIds and a reason.`;
+function hasFile(session, name) {
+  if (!session?.bootstrapFile || !CHANNEL_ID.test(session.roleDeliveryId)) return false;
+  const file = path.join(path.dirname(path.dirname(session.bootstrapFile)), 'role-delivery', session.roleDeliveryId, name);
+  return !!fs.lstatSync(file, { throwIfNoEntry: false });
+}
+const hasRiskFile = session => hasFile(session, 'risk-checks.json');
 
 // Once the changes covered by the warning are settled, later handbacks can ask for their own check.
 function settle(round) {
@@ -59,7 +68,13 @@ function receipt(file, roundId, id) {
 }
 
 function createRiskChecks(deps, running) {
-  const now = deps.now ?? Date.now;
+  const now = deps.now ?? Date.now, lastRounds = new Map();
+  function rememberRound(id, round) {
+    if (!id || !round) return;
+    lastRounds.delete(id);
+    lastRounds.set(id, round);
+    if (lastRounds.size > LAST_ROUND_LIMIT) lastRounds.delete(lastRounds.keys().next().value);
+  }
   function open(session, project) {
     if (!session?.nativeStructured || !session.bootstrapFile || session.nativeSpec?.leadScopePending || project?.kind !== 'local' || deps.quitting
       || deps.sessions.get(session.terminalId) !== session || !deps.routing?.seatsInfo(project.id)?.conductor) return;
@@ -83,7 +98,7 @@ function createRiskChecks(deps, running) {
     if (!checking && !risky) return;
     const { state } = ctx;
     // An automatic turn after restart has no in-memory owner. The signed launches survive an interrupted turn.
-    state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? run.leadTurn ?? event.id;
+    state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? lastRounds.get(s.roleDeliveryId) ?? run.leadTurn ?? event.id;
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
     if (recordEnd(state.rounds, id, event.id, start, event.endedAt ?? run.endedAt ?? now(), checking, risky)) writeJson(ctx.file, state);
@@ -93,7 +108,7 @@ function createRiskChecks(deps, running) {
   // A later member of the same batch may have checked an earlier one. Read what is still due just before sending.
   function lines(s, project, ends) {
     const ids = ends.filter(end => end.riskReceipt).map(end => end.event.id);
-    if (!ids.length) return [];
+    if (!ids.length || !hasRiskFile(s)) return [];
     try {
       const rounds = open(s, project)?.state.rounds ?? [];
       return ids.filter(id => rounds.some(round => !round.warned && round.risks.some(risk => risk.id === id && pending(risk)))).map(prompt);
@@ -101,7 +116,7 @@ function createRiskChecks(deps, running) {
   }
 
   function waiveCheck(session, project, { runIds, reason }) {
-    const ctx = session?.cliActive ? open(session, project) : null;
+    const ctx = session?.cliActive && hasRiskFile(session) ? open(session, project) : null;
     const selected = new Set(runIds), rows = [];
     for (const round of ctx?.state.rounds ?? []) {
       for (const risk of round.risks) if (selected.has(risk.id)) rows.push({ round, risk });
@@ -142,6 +157,7 @@ function createRiskChecks(deps, running) {
   }
 
   function resume(s, project) {
+    if (!hasRiskFile(s)) return;
     const ctx = open(s, project);
     const waiting = ctx?.state.rounds.filter(outstanding) ?? [];
     if (!waiting.length || running(s.terminalId) || readLeadTurn(s.bootstrapFile)) return;
@@ -152,8 +168,16 @@ function createRiskChecks(deps, running) {
   function turnEnded(spec, turnId) {
     const turn = completedLeadTurn(spec, turnId);
     const s = deps.sessions.get(spec.terminalId), project = deps.store?.findTerminal?.(spec.terminalId)?.project;
-    if (!s || s.nativeRuntimeSessionId !== spec.runtimeSessionId) return;
-    const ctx = turn && open(s, project);
+    if (!turn || !s || s.nativeRuntimeSessionId !== spec.runtimeSessionId) return;
+    // A conversation that never started a role writes nothing: its owner round is kept in memory until the first one.
+    if (!hasRiskFile(s) && !hasFile(s, 'runs.json')) {
+      if (turn.ownerRound && s.nativeStructured && project?.kind === 'local' && !s.nativeSpec?.leadScopePending
+        && !deps.quitting && deps.routing?.seatsInfo(project.id)?.conductor) {
+        rememberRound(s.roleDeliveryId, turn.ownerRound);
+      }
+      return;
+    }
+    const ctx = open(s, project);
     if (!ctx) return;
     const { state } = ctx;
     if (turn.ownerRound && state.current !== turn.ownerRound) {

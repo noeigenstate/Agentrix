@@ -6,6 +6,7 @@ const { readRuntimeDiagnostics } = require('./diagnostics.cjs');
 const { nextPath } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
 const { createModeChanges } = require('./mode-change.cjs');
+const { IDLE_PARK_MS, createIdleParker, hasHandoffDraft, isParkCapableRuntime, runtimeParkable } = require('./idle-park.cjs');
 const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = require('./room-snapshot.cjs');
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
@@ -47,9 +48,14 @@ const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, s
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
 const acceptedInput = status => ['queued', 'delivered', 'consumed'].includes(status);
-const routeOptions = ({ model = null, effort = null, fast } = {}) => ({ model, effort, fast: fast ?? false });
+// Only a seat that can have Ultracode names it (a Claude lead's); a missing one is off.
+const routeOptions = ({ model = null, effort = null, fast, ultracode } = {}) => ({ model, effort, fast: fast ?? false,
+  ...(ultracode !== undefined && { ultracode }) });
 const sameRoute = (left, right) => (left.model ?? null) === (right.model ?? null) && (left.effort ?? null) === (right.effort ?? null)
-  && (left.fast ?? false) === (right.fast ?? false);
+  && (left.fast ?? false) === (right.fast ?? false) && (left.ultracode ?? false) === (right.ultracode ?? false);
+// Whether a report from the CLI is about this seat. A seat that names no model or depth takes the CLI's own, and some CLIs have no speed.
+const aboutRoute = (declared, target) => !!declared && ['model', 'effort'].every(key => target[key] == null || declared[key] === target[key])
+  && (declared.fast == null || declared.fast === (target.fast ?? false));
 const asSession = record => ({ identity: record, record, path: record.nativePolicy.path,
   spec: { ...record.spec, providerSessionId: record.providerSessionId ?? record.spec.providerSessionId ?? null } });
 // Resolves when the record's running turn or its session ends, and after `ms` in any case: a provider that never confirms a
@@ -90,6 +96,9 @@ function inputStatus(previous, next, live = false) {
   return after > before || live && after === before ? next : previous;
 }
 function recordInputStatus(record, clientMessageId, status) {
+  const prior = record.inputs.get(clientMessageId);
+  if (prior === 'queued' && status !== 'queued') record.queuedCount = Math.max(0, (record.queuedCount || 0) - 1);
+  else if (prior !== 'queued' && status === 'queued') record.queuedCount = (record.queuedCount || 0) + 1;
   record.inputs.set(clientMessageId, status);
   if (record.inputs.size <= MAX_INPUT_RECEIPTS) return;
   for (const [id, value] of record.inputs) {
@@ -238,16 +247,40 @@ function reconnectFailureReason(error, spec, nativePolicy, isSsh, attempts, fall
   return detail ? `SSH 自动重连失败（已重试 ${attempts} 次）：${detail}`
     : `SSH 连接已断开，自动重连 ${attempts} 次均失败，请检查网络或服务器后重试。`;
 }
-function createCoalescedStream(spec, onEvent, now) {
-  const stream = createEventStream({ ...spec, [ROUTER_MANAGED]: false }, onEvent, now);
-  let pending = null, timer = null, providerId = spec.providerSessionId || null, turnId = null, coalescing = true;
-
-  function clearTimer() {
-    if (timer) { clearTimeout(timer); timer = null; }
+// One shared coalescing timer flushes every streaming session together instead of arming one timer per session.
+function createDeltaScheduler(delayMs) {
+  const queue = new Set();
+  let timer = null;
+  function tick() {
+    timer = null;
+    const ready = [...queue];
+    queue.clear();
+    for (const flush of ready) flush();
   }
+  return {
+    schedule(flush) {
+      queue.add(flush);
+      if (timer) return;
+      timer = setTimeout(tick, delayMs);
+      timer.unref?.();
+    },
+    cancel(flush) {
+      queue.delete(flush);
+      if (!queue.size && timer) { clearTimeout(timer); timer = null; }
+    },
+    clear() {
+      queue.clear();
+      if (timer) { clearTimeout(timer); timer = null; }
+    },
+  };
+}
+
+function createCoalescedStream(spec, onEvent, now, scheduler) {
+  const stream = createEventStream({ ...spec, [ROUTER_MANAGED]: false }, onEvent, now);
+  let pending = null, providerId = spec.providerSessionId || null, turnId = null, coalescing = true;
 
   function flush() {
-    clearTimer();
+    scheduler.cancel(flush);
     if (!pending) return null;
     const batch = pending;
     pending = null;
@@ -283,8 +316,7 @@ function createCoalescedStream(spec, onEvent, now) {
           itemId, payload, chunks: [payload.text], length: payload.text.length,
           providerId, turnId, occurredAtMs: options.occurredAtMs ?? null,
         };
-        timer = setTimeout(flush, DELTA_COALESCE_MS);
-        timer.unref?.();
+        scheduler.schedule(flush);
         return null;
       }
     }
@@ -307,7 +339,7 @@ function createCoalescedStream(spec, onEvent, now) {
     runtimeSessionId: stream.runtimeSessionId,
     publish, flush,
     drain() { coalescing = false; return flush(); },
-    discard() { coalescing = false; clearTimer(); pending = null; },
+    discard() { coalescing = false; scheduler.cancel(flush); pending = null; },
     historyEvent: stream.historyEvent,
     provider(id) { providerId = id; if (!pending) stream.provider(id); },
     turn(id) { turnId = id; if (!pending) stream.turn(id); },
@@ -325,10 +357,15 @@ function createRouter({
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, observeSubagents = null,
   settleStart = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
-  diagnosticLog = null, switchOptions = {}, reconnectOptions = {}, ...providers
+  isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
+  onForgetProject = null, onClose = null,
+  diagnosticLog = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
 }) {
   const reconnectDelays = Array.isArray(reconnectOptions.delays) && reconnectOptions.delays.length ? reconnectOptions.delays : DEFAULT_SSH_RECONNECT_DELAYS;
   const reconnectStableMs = Number.isFinite(reconnectOptions.stableMs) ? reconnectOptions.stableMs : DEFAULT_SSH_RECONNECT_STABLE_MS;
+  const idleParkMs = Number.isFinite(parkOptions.idleMs) ? parkOptions.idleMs : IDLE_PARK_MS.idle;
+  const startupRestoredParkMs = Number.isFinite(parkOptions.startupRestoredMs) ? parkOptions.startupRestoredMs : IDLE_PARK_MS.startupRestored;
+  const parkSweepMs = Number.isFinite(parkOptions.sweepMs) ? parkOptions.sweepMs : IDLE_PARK_MS.sweep;
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
@@ -383,10 +420,160 @@ function createRouter({
     return kept?.agent === agent ? kept : null;
   }
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
-  const projectLimits = new Map(), historyReads = new Map();
-  let closed = false;
+  const projectLimits = new Map(), historyReads = new Map(), draftPanes = new Set();
+  let closed = false, focusedId = null;
   const ended = new Set(['stopped', 'failed', 'disconnected']);
-  const eventStream = spec => createCoalescedStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now);
+  const isParked = record => record?.runtime?.parked === true;
+  const isCardFocused = id => focusedId === id || isFocused(id) === true;
+  const hasCardDraft = (id, record) => draftPanes.has(id) || hasDraft(id) === true
+    || hasHandoffDraft(record?.handoff) || hasHandoffDraft(switches.handoff(id));
+  function isParkCandidate(id, record) {
+    if (closed || !record || sessions.get(id) !== record) return false;
+    if (record.disposed || record.stopping || record.releasing || record.retiring || record.staged) return false;
+    if (record.spec.owner === 'dispatch' || record.spec.kind === 'ssh' || remoteNative(record.spec)) return false;
+    if (!isParkCapableRuntime(record.runtime) || isParked(record) || record.parking || record.waking) return false;
+    return !ended.has(record.lastState) && !ended.has(runtimeStatus(record).state);
+  }
+  function canParkRecord(id, record) {
+    if (!isParkCandidate(id, record)) return false;
+    if (startingPane(id) || reconnectingPane(id) || closing.has(id) || conversations.has(id)) return false;
+    const status = runtimeStatus(record);
+    if (record.turnActive || (record.lastState && record.lastState !== 'idle') || status.state !== 'idle') return false;
+    if (status.requests?.length || record.openRequests?.size) return false;
+    if ((record.ownerSends || 0) > 0 || (record.queuedCount || 0) > 0 || (record.activeSends || 0) > 0) return false;
+    if (modeChanges.state(record) || record.modeFlight || hasPendingMode(id)) return false;
+    if (!settledPhase(id) || record.routing || record.routingTarget || pendingRoute(id)
+      || leadCandidates.has(record) || restoredPanes.has(id) || switches.recovering(id)) return false;
+    if (hasOpenDispatch(id) || hasWaitingRoomMail(id) || isCardFocused(id) || hasCardDraft(id, record)) return false;
+    return runtimeParkable(record.runtime);
+  }
+  const parkDueAt = record => record.turnActive || record.idleSince == null ? null
+    : record.idleSince + (record.restoredUntouched ? startupRestoredParkMs : idleParkMs);
+  async function parkRecord(id, record) {
+    if (!canParkRecord(id, record)) return false;
+    let parked = false;
+    const task = (async () => {
+      try { parked = await record.runtime.park() === true; }
+      catch (error) { recordDiagnostic('park_failed', record, { error }); parked = false; }
+    })().finally(() => {
+      if (record.parking === task) record.parking = null;
+      parker.sync();
+    });
+    record.parking = task;
+    await task;
+    if (parked) record.wakeFailure = null;
+    return parked;
+  }
+  const parker = createIdleParker({
+    entries: () => sessions.entries(), isCandidate: isParkCandidate, canPark: canParkRecord,
+    park: parkRecord, dueAt: parkDueAt, now, sweepMs: parkSweepMs,
+  });
+  function touchRecord(record, { clearRestored = true, idle = !record?.turnActive } = {}) {
+    if (!record) return;
+    if (clearRestored) record.restoredUntouched = false;
+    record.idleSince = idle ? now() : null;
+    parker.sync();
+  }
+  const interrupted = () => Object.assign(new Error('本轮已中断。'), { code: 'interrupted' });
+  // A session whose wake failed stays released: its reason is told once, by the runtime or else here, and the owner's next order
+  // tries again. One that cannot go on is disconnected and waits for Reconnect.
+  function failWake(record, error) {
+    const id = record.spec.terminalId, told = error?.message || 'wake_failed';
+    // A provider's numeric code says nothing to the owner: its start failure has a code of its own.
+    const code = typeof error?.code === 'number' ? record.nativePolicy.startupCode || 'wake_failed' : error?.code || 'wake_failed';
+    const reason = record.nativePolicy.startupMessage?.(error, record.spec) || told;
+    // A bare code (rpc_timeout) is no reason for the owner.
+    const message = /^[a-z][\w.-]*$/i.test(reason) ? '没有启动成功。' : reason;
+    const failure = record.wakeFailure = Object.assign(new Error(message), { code, cause: error });
+    record.wakeFailures++;
+    if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return failure;
+    recordDiagnostic('wake_failed', record, { error, reason });
+    if (isParked(record)) {
+      if (!record.wakeTold) record.stream.publish('error', { code, message, retryable: true, willRetry: false, stage: 'startup' });
+    } else if (!ended.has(record.lastState)) {
+      record.lastState = 'disconnected';
+      record.stream.provider(providerId(record));
+      record.stream.publish('session.state', { state: 'disconnected', reason });
+    }
+    return failure;
+  }
+  function wakeRecord(record) {
+    if (!record || closed || record.disposed || record.stopping || record.releasing) return Promise.resolve(false);
+    if (record.waking) return record.waking;
+    if (!record.parking && !isParked(record)) return Promise.resolve(false);
+    const { stops } = record;
+    record.wakeTold = false;
+    const task = (async () => {
+      if (record.parking) await record.parking.catch(() => {});
+      const id = record.spec.terminalId;
+      if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
+      if (!isParked(record) || typeof record.runtime.wake !== 'function') return false;
+      if (record.stops !== stops) throw interrupted();
+      try { await record.runtime.wake(); }
+      catch (error) { throw error?.code === 'interrupted' ? error : failWake(record, error); }
+      if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
+      const status = runtimeStatus(record);
+      if (ended.has(record.lastState) || ended.has(status.state)) {
+        throw failWake(record, Object.assign(new Error(status.reason || 'wake_failed'), { code: 'wake_failed' }));
+      }
+      // Notices do not wake a session whose wake failed: they are held, and go now.
+      if (record.wakeFailure) flushHeld(record);
+      record.wakeFailure = null;
+      record.restoredUntouched = false;
+      record.idleSince = now();
+      return true;
+    })().finally(() => {
+      if (record.waking === task) record.waking = null;
+      parker.sync();
+    });
+    record.waking = task;
+    return task;
+  }
+  // An order that waits for a wake is lost to a stop, or to a failed wake, that came after the order did.
+  const arrival = ({ stops, wakeFailures }) => ({ stops, wakeFailures });
+  function assertWanted(record, arrived) {
+    if (record.stops !== arrived.stops) throw interrupted();
+    if (isParked(record) && record.wakeFailure && record.wakeFailures !== arrived.wakeFailures) throw record.wakeFailure;
+  }
+  async function wakeFor(record, arrived) {
+    assertWanted(record, arrived);
+    try { await wakeRecord(record); }
+    catch (error) {
+      assertWanted(record, arrived);
+      if (error.code !== 'interrupted') throw error;
+      // The stop came before this order, which had only joined the wake it ended.
+      await wakeRecord(record);
+    }
+    assertWanted(record, arrived);
+  }
+  function warm(id) {
+    if (closed) return Promise.resolve(false);
+    const record = sessions.get(id);
+    if (!record || record.disposed || record.stopping || record.releasing) return Promise.resolve(false);
+    if (!record.parking && !isParked(record) && !record.waking) {
+      if (!ended.has(record.lastState) && !ended.has(runtimeStatus(record).state)) touchRecord(record);
+      return Promise.resolve(false);
+    }
+    return wakeRecord(record).catch(() => false);
+  }
+  function focusChanged(id) {
+    const next = typeof id === 'string' && id ? id : null;
+    focusedId = next;
+    const record = next ? sessions.get(next) : null;
+    if (record && !record.disposed && !record.stopping && !record.releasing) {
+      record.restoredUntouched = false;
+      if (record.parking || isParked(record) || record.waking) void warm(next);
+    }
+    parker.sync();
+  }
+  function draftChanged(id, active) {
+    if (typeof id !== 'string' || !id) return;
+    if (active) draftPanes.add(id);
+    else draftPanes.delete(id);
+    parker.sync();
+  }
+  const deltaScheduler = createDeltaScheduler(DELTA_COALESCE_MS);
+  const eventStream = spec => createCoalescedStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now, deltaScheduler);
   function lookupHistory(id, agent, list, env) {
     if (closed) return Promise.reject(new Error('session_closed'));
     const key = JSON.stringify([id, agent, list]);
@@ -417,6 +604,7 @@ function createRouter({
     if (event.type === 'path.changed') record.lastPathReason = event.payload?.reason ?? null;
     else if (event.type === 'request.opened' && event.payload?.requestId) (record.openRequests ??= new Set()).add(event.payload.requestId);
     else if (event.type === 'request.resolved' && event.payload?.requestId) record.openRequests?.delete(event.payload.requestId);
+    else if (event.type === 'error' && event.payload?.stage === 'startup') record.wakeTold = true;
   }
   function current(id, runtimeSessionId) {
     if (closed) throw new Error('session_closed');
@@ -441,7 +629,8 @@ function createRouter({
   }
   function makeRecord(spec, staged = false, onStageLost) {
     const { nativePolicy } = nativeAdapterOf(spec.agent);
-    const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [], roomStartedAt: now() };
+    const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [], roomStartedAt: now(),
+      stops: 0, wakeFailures: 0 };
     record.stream = eventStream(spec);
     attachRuntime(record, onStageLost);
     return record;
@@ -480,12 +669,15 @@ function createRouter({
     saveSession(record.spec.terminalId, { agent: record.spec.agent, providerSessionId, ...(record.nativePolicy.historyList && { cwd: record.spec.cwd }) });
     observeRoom(record);
   }
-  function opened(record, startup, resume) {
+  function opened(record, startup, resume, restoredUntouched = false) {
     const { spec, nativePolicy } = record;
     if (record.providerSessionId === undefined) record.providerSessionId = startup?.providerSessionId ?? spec.providerSessionId;
     if (record.providerSessionId && (nativePolicy.structuredHistory || remoteNative(spec) && resume)) rememberSession(record, record.providerSessionId);
     if (record.staged) { record.staged = false; flushBuffered(record); }
     record.roomReady = true;
+    record.restoredUntouched = restoredUntouched === true;
+    if (!record.turnActive && record.idleSince == null) record.idleSince = now();
+    parker.sync();
   }
   function rememberRuntimeEvent(spec, event) {
     try { observeNativeMemory?.(spec, event); } catch {}
@@ -530,10 +722,12 @@ function createRouter({
   function roomEvent(record, event) {
     if (!rooms || record.spec.owner !== 'gui') return;
     if (!event.replay && event.type === 'routing.updated') record.roomModel = modelOf(event) ?? record.roomModel;
-    if (record.roomModel && event.itemId && !event.replay && ['item.upsert', 'item.delta'].includes(event.type)) {
+    if (record.roomModel && event.itemId && !event.replay && (event.type === 'item.upsert' || event.type === 'item.delta')) {
       const models = record.roomModels ||= new Map();
-      models.set(event.itemId, record.roomModel);
-      if (models.size > SNAPSHOT_ENTRIES) models.delete(models.keys().next().value);
+      if (models.get(event.itemId) !== record.roomModel) {
+        models.set(event.itemId, record.roomModel);
+        if (models.size > SNAPSHOT_ENTRIES) models.delete(models.keys().next().value);
+      }
     }
     observeRoom(record);
   }
@@ -554,12 +748,27 @@ function createRouter({
     if (closed || record.releasing || record.retiring || busy.has(id) || reconnecting.has(id)) return false;
     if (record.spec.owner === 'dispatch') return false;
     const isSsh = remoteNative(record.spec);
-    if (!isSsh && (!record.nativePolicy.historyList || !providerId(record))) return false;
+    if (!isSsh) {
+      if (!record.nativePolicy.historyList || !providerId(record)) return false;
+    }
     if (record.reconnectedAt != null && (!isSsh || now() - record.reconnectedAt < reconnectStableMs)) return false;
     if (previousState !== 'idle' || record.turnActive || record.lastTurnStatus === 'unknown') return false;
-    if (record.ownerSends || [...record.inputs.values()].includes('queued') || runtimeStatus(record).requests?.length) return false;
+    if (record.ownerSends || (record.queuedCount || 0) > 0 || runtimeStatus(record).requests?.length) return false;
     const switchPhase = switches.state(id)?.phase;
     return !switchPhase || switchPhase === 'stable';
+  }
+  const neededNow = (id, record) => remoteNative(record.spec) || isCardFocused(id) || hasOpenDispatch(id) || hasWaitingRoomMail(id)
+    || hasCardDraft(id, record);
+  // A local pane nobody needed when its process ended stays down. The first notice for it is that need: a role's end can still be on
+  // its way when the process goes, and no longer counts as an open role. A lead whose seat moved to another CLI waits for the owner.
+  function reconnectForNotice(id, record) {
+    const event = record.leftDown;
+    if (!event || !canAutoReconnectIdle(id, record, 'idle')) return false;
+    const target = leadTarget(asSession(record));
+    if (target && target.agent !== record.spec.agent) return false;
+    record.leftDown = null;
+    reconnectIdle(id, record, event);
+    return true;
   }
   async function prepareRemoteResume(id, record, startup) {
     const { spec, nativePolicy, runtime } = record;
@@ -788,13 +997,9 @@ function createRouter({
       if (event.type === 'turn.completed') return { ...event, payload: { ...event.payload, status: 'interrupted' } };
     }
     if (event.type === 'routing.updated') {
-      // An acknowledgement from a superseded settings write is not an observation of the new seat.
-      if (record.routingTarget) return;
-      const confirmed = record.confirmedRoute, { effective, observed } = event.payload;
-      if (confirmed && Object.keys(confirmed).some(key => {
-        const value = effective?.[key] ?? observed?.[key];
-        return value != null && value !== confirmed[key];
-      })) return;
+      // A report about a superseded seat says nothing of this one. One about this seat is told, above all where it differs.
+      const seat = record.routingTarget ?? record.confirmedRoute;
+      if (seat && !aboutRoute(event.payload.declared, seat)) return;
     }
     return event;
   }
@@ -844,17 +1049,22 @@ function createRouter({
       saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
     }
     if (event.type === 'turn.started') {
-      if (!event.replay) record.liveTurnId = event.turnId;
+      if (!event.replay) { record.liveTurnId = event.turnId; record.restoredUntouched = false; record.idleSince = null; }
       record.turnActive = true; record.lastTurnStatus = null; record.confirmedRoute = null;
     }
     if (event.type === 'turn.completed') {
       record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
-      if (!event.replay && event.payload.status === 'completed') record.reconnectedAt = null;
+      if (!event.replay) {
+        record.restoredUntouched = false;
+        record.idleSince = now();
+        if (event.payload.status === 'completed') record.reconnectedAt = null;
+      }
     }
     if (event.type === 'session.state' && ended.has(event.payload.state) && switches.failed(id, spec.runtimeSessionId)) return;
     if (event.type === 'session.state') {
       const previousState = record.lastState;
       record.lastState = event.payload.state;
+      if (event.payload.state === 'idle' && !record.turnActive && record.idleSince == null) record.idleSince = now();
       // A turn the saved API key refused is carried on, once the session is idle, with the sign-in it now runs on: the owner
       // asked once. A lead switch decides for its own sessions, and a session the owner stopped stays stopped.
       if (event.payload.state === 'idle' && !event.replay && record.runtime.leftKey?.() && !record.ownerStopped && settledPhase(id)) {
@@ -862,7 +1072,10 @@ function createRouter({
       }
       if (ended.has(event.payload.state)) settleTurnEnds(record);
       if (event.payload.state === 'disconnected') {
-        if (canAutoReconnectIdle(id, record, previousState)) { reconnectIdle(id, record, event); return; }
+        if (canAutoReconnectIdle(id, record, previousState)) {
+          if (neededNow(id, record)) { reconnectIdle(id, record, event); return; }
+          record.leftDown = event;
+        }
         recordDiagnostic('disconnected', record, { code: event.payload.reason, reason: event.payload.reason });
       }
     }
@@ -871,7 +1084,7 @@ function createRouter({
     }
     if (nativePolicy.rememberModelOptions && !event.replay && event.type === 'routing.updated' && event.providerSessionId) {
       rememberSession(record, event.providerSessionId);
-      const { model, effort } = event.payload.effective;
+      const { model = null, effort = null } = event.payload.declared ?? {};
       saveModelOptions(id, { model, effort });
     }
     if (event.type === 'limits.updated') {
@@ -879,12 +1092,16 @@ function createRouter({
       limits[agent] = retainLimits(limits[agent], event.payload); projectLimits.set(spec.projectId, limits);
       if (spec.kind !== 'ssh') agents[agent].limits = limits[agent];
     }
-    if (!event.replay && (event.type === 'limits.updated' || event.type === 'usage.updated')) reconcile();
+    if (!event.replay && event.type === 'limits.updated' && nativePolicy.select && !unsubscribeAvailability) reconcile();
+    if (!event.replay && event.type === 'routing.updated') record.toldRoute = event.payload;
     trackStreamMeta(record, event);
     if (event.type === 'input.receipt' && !receiveInput(record, event)) return;
     record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
     record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
-    if (!event.replay && event.type !== 'item.delta') { switches.observe(id); modeChanges.observe(record); }
+    if (!event.replay && event.type !== 'item.delta') {
+      switches.observe(id); modeChanges.observe(record);
+      if (['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'input.receipt'].includes(event.type)) parker.sync();
+    }
   }
   function releaseLock(record) {
     if (record.lock) occupied.delete(record.lock);
@@ -906,9 +1123,37 @@ function createRouter({
     });
     return record.runtimeClose = closing;
   }
+  function clearTransientRecord(record) {
+    record.buffered.length = 0;
+    record.pendingInternals?.clear();
+    record.internalTurns?.clear();
+    record.automaticInputs?.clear();
+    record.leadInputs?.clear();
+    record.openRequests?.clear();
+    record.cancelledRequests?.clear();
+    record.ownerInputs?.clear();
+    record.lastOwnerInput = null;
+  }
+  // A process that would not close can still report: what tells its late events apart goes only once nothing listens to it.
+  function releaseRecord(record) {
+    if (!record || record.receive) return;
+    clearTransientRecord(record);
+    record.roomInputs?.clear();
+    record.roomModels?.clear();
+    record.internalInputs?.clear();
+    record.internalItems?.clear();
+    record.inputs.clear();
+    record.queuedCount = 0;
+    record.handoff = null;
+    record.notices?.clear();
+    record.historyCursors?.clear();
+    record.historyCursorByValue?.clear();
+    record.stream.discard();
+  }
   async function closeRecord(record, forReuse = false) {
     record.releasing = true;
     if (!forReuse) record.disposed = true;
+    parker.sync();
     if (closed) record.stream.discard();
     else { record.stream.drain(); emit.flush?.(); }
     for (const id of record.notices?.keys() ?? []) settleNotice(record, id, 'unknown');
@@ -923,6 +1168,7 @@ function createRouter({
         releaseLock(record);
       }).then(() => {
         record.receive = null;
+        clearTransientRecord(record);
         record.closeSettled = true;
       }, error => {
         if (record.closing === closing) record.closing = null;
@@ -1167,7 +1413,8 @@ function createRouter({
   async function stopSource(record) {
     ownerStop(record);
     record.switchStop = true;
-    if (record.retiring) return retireForSwitch(record);
+    if (record.parking) await record.parking.catch(() => {});
+    if (record.retiring || record.waking) return retireForSwitch(record);
     if (record.interrupting) return record.interrupting;
     const { runtime, stream } = record, { state, requests } = runtimeStatus(record);
     const pending = record.openRequests?.size ? [...record.openRequests] : [];
@@ -1176,7 +1423,7 @@ function createRouter({
       (record.cancelledRequests ??= new Set()).add(requestId);
       stream.publish('request.resolved', { requestId, resolution: 'cancelled', reason: null });
     }
-    if (!record.turnActive && state === 'idle' && !requests?.length && !pending.length && !record.ownerSends && ![...record.inputs.values()].includes('queued')) return;
+    if (!record.turnActive && state === 'idle' && !requests?.length && !pending.length && !record.ownerSends && !(record.queuedCount > 0)) return;
     record.interrupting = (async () => {
       try {
         const interrupted = runtime.interrupt({ keepQueue: false });
@@ -1345,7 +1592,7 @@ function createRouter({
       }
       if (superseded()) { await closeRecord(record).catch(() => {}); throw new Error('session_closed'); }
       if (revision(id) !== run.version) return await redirectOpening(id, run, record);
-      opened(record, startup, resume);
+      opened(record, startup, resume, automatic && !isCardFocused(id));
       record.announced = false;
       failedStarts.delete(id);
       if (!requestedResume) commitExplicitNewConversation(previous, priorRoom, record);
@@ -1378,10 +1625,11 @@ function createRouter({
     })
       .map(asSession);
   }
-  function carryHistory(source, target, inputs) {
+  function carryHistory(source, record) {
+    const target = record.stream;
     for (const event of source?.snapshot().events || []) {
       if (!['item.upsert', 'input.receipt', 'usage.updated', 'plan.updated', 'turn.diff'].includes(event.type)) continue;
-      if (event.type === 'input.receipt') inputs?.set(event.payload.clientMessageId, event.payload.status);
+      if (event.type === 'input.receipt') recordInputStatus(record, event.payload.clientMessageId, event.payload.status);
       target.turn(event.turnId);
       target.publish(event.type, event.payload, { itemId: event.itemId, replay: true, occurredAtMs: event.occurredAtMs ?? event.receivedAtMs, silent: true });
     }
@@ -1422,7 +1670,8 @@ function createRouter({
     // The user may have saved a new seat for the previous thread before warmup began.
     if (transition.crossProvider && restoring) {
       const seat = leadTarget(session);
-      if (seat?.agent === spec.agent) Object.assign(spec, { model: seat.model ?? null, effort: seat.effort ?? null, fast: seat.fast ?? false });
+      if (seat?.agent === spec.agent) Object.assign(spec, { model: seat.model ?? null, effort: seat.effort ?? null, fast: seat.fast ?? false,
+        ultracode: seat.ultracode === true });
     }
     try {
       return await stageNative({ session, target, spec, handoff, currentChange, restoring, transition, previousStream });
@@ -1575,14 +1824,17 @@ function createRouter({
       record.handoff = handoff;
       record.staged = false;
       record.roomReady = true;
-      if (previousStream) carryHistory(previousStream, record.stream, record.inputs);
+      record.restoredUntouched = false;
+      if (!record.turnActive && record.idleSince == null) record.idleSince = now();
+      if (previousStream) carryHistory(previousStream, record);
       flushBuffered(record);
       observeRoom(record);
       bindHost(record, crossProvider && !restoring);
       delete spec.switchStaged;
       publishPath(record, { previous: wirePath(session.path), selected: wirePath(target.path), reason: null });
       pathChanged(spec.agent, target.path, null); changed();
-      if (old && !old.retiring) await closeRecord(old);
+      if (old && !old.retiring) await closeRecord(old); if (old) releaseRecord(old);
+      parker.sync();
     } };
   }
   function leadTarget(session) {
@@ -1607,7 +1859,7 @@ function createRouter({
     const background = record.runtime.activity?.() || { known: true, count: 0 };
     const snapshot = runtimeStatus(record);
     return { state: snapshot.state, background, providerSessionId: record.providerSessionId,
-      pending: !!snapshot.requests?.length || !!record.ownerSends || [...record.inputs.values()].includes('queued') };
+      pending: !!snapshot.requests?.length || !!record.ownerSends || (record.queuedCount || 0) > 0 };
   }
   async function inspectTarget(session, target, signal) {
     const adapter = nativeAdapterOf(target.agent);
@@ -1626,6 +1878,10 @@ function createRouter({
       if (canFlushRecord(id, record) && state.outcome !== 'stopped' && switches.state(id)?.changeId === state.changeId) return settleLeadSwitch?.(id, state);
     });
   }
+  function flushHeld(record) {
+    const id = record.spec.terminalId;
+    Promise.resolve().then(() => canFlushRecord(id, record) && settledPhase(id) && settleLeadSwitch?.(id)).catch(roomError);
+  }
   function acceptLeadInput(record, ownerMessage, clearInterrupted = true) {
     const { terminalId: id, runtimeSessionId } = record.spec;
     if (record.switchStop || record.releasing || sessions.get(id) !== record) return;
@@ -1638,7 +1894,7 @@ function createRouter({
     switches.input(id, runtimeSessionId);
     // A command may have no turn, and a message's turn can end before its send returns.
     if (waiting) settleSwitch(record, switches.state(id)).catch(roomError);
-    else if (resumed) Promise.resolve().then(() => canFlushRecord(id, record) && settledPhase(id) && settleLeadSwitch?.(id)).catch(roomError);
+    else if (resumed) flushHeld(record);
     if (ownerMessage) {
       record.handoff = null;
       onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId });
@@ -1679,7 +1935,10 @@ function createRouter({
         recordDiagnostic('switch_failed', session.record, { code: state.cause ?? 'unknown', reason, diagnostics: {} });
       }
       if (state.phase !== 'stable') modeChanges.observe(session.record);
-      else if (!switches.awaitingLeadInput(session.spec.terminalId, session.spec.runtimeSessionId)) return settleSwitch(session.record, state);
+      else {
+        parker.sync();
+        if (!switches.awaitingLeadInput(session.spec.terminalId, session.spec.runtimeSessionId)) return settleSwitch(session.record, state);
+      }
     },
     async retire(session, reason, recovery) {
       const message = recovery ? reason : 'API 路径已不可用，会话已停止；未发送的内容已保留。';
@@ -1758,7 +2017,15 @@ function createRouter({
     if (spec.launchModelOptions) spec.launchModelOptions = { model: target.model, effort: target.effort };
     routingApplied?.(spec);
     if (record.nativePolicy.rememberModelOptions && providerId(record)) saveModelOptions(spec.terminalId, { model: target.model, effort: target.effort });
-    const payload = { declared: target, effective: target, observed: { model: null, effort: null, fast: null }, reason: null };
+    // The CLI's own report stands. Without one, only what it last reported and still fits the seat is known.
+    const told = record.toldRoute;
+    if (aboutRoute(told?.declared, target)) return;
+    const { model, effort, fast } = target, declared = { model, effort, fast };
+    const effective = Object.fromEntries(Object.keys(declared).map(key => {
+      const value = told?.observed?.[key] ?? told?.effective?.[key] ?? null;
+      return [key, target[key] == null || value === target[key] ? value : null];
+    }));
+    const payload = record.toldRoute = { declared, effective, observed: { model: null, effort: null, fast: null }, reason: null };
     const event = record.stream.publish('routing.updated', payload);
     rememberRuntimeEvent(spec, event);
     roomEvent(record, event);
@@ -1845,10 +2112,14 @@ function createRouter({
         delete record.routing;
         delete record.routingTarget;
       }
+      parker.sync();
     }
   }
   // Agentrix's own word to a session to go on with the work it was at: shown and remembered as no message of the owner's.
   async function carryOn(record) {
+    if (record.parking || isParked(record) || record.waking) await wakeFor(record, arrival(record));
+    record.restoredUntouched = false;
+    record.idleSince = now();
     const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
     rememberRuntimeInput(record.spec, message, 'system');
     (record.automaticInputs ||= new Set()).add(message.clientMessageId);
@@ -1919,16 +2190,67 @@ function createRouter({
     }
     const state = runtimeStatus(record).state;
     if (record.lastState === 'disconnected' || state === 'disconnected') {
-      if (automatic) return { status: 'rejected', reason: 'disconnected' };
+      if (automatic) return { status: 'rejected', reason: reconnectForNotice(id, record) ? 'reconnecting' : 'disconnected' };
       throw new Error(record.spec.kind === 'ssh'
         ? 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。'
         : '会话已断开，消息尚未发送。请先重新连接后再发。');
     }
     return null;
   }
+  async function ensureAwakeForSend(id, record, message, { automatic, observation, before, arrived }) {
+    const rejectOrUnsent = (reason, error) => {
+      if (closed || record.disposed || record.stopping || sessions.get(id) !== record) {
+        if (automatic) return { status: 'rejected', reason: 'session_closed' };
+        throw new Error('session_closed');
+      }
+      if (observation) throw error || new Error('会话已断开，消息尚未发送。请先重新连接后再发。');
+      if (automatic) return { status: 'rejected', reason };
+      return unsent(record, message, reason);
+    };
+    const duplicate = () => record.inputs.has(message.clientMessageId)
+      ? { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) } : null;
+    const blocked = () => {
+      if (closed || record.disposed || record.stopping || sessions.get(id) !== record) return rejectOrUnsent('session_closed');
+      const seen = duplicate();
+      if (seen) return seen;
+      if (!settledPhase(id) || record.retiring || before !== revision(id)) {
+        if (observation) throw new Error('会话正在切换，请稍后重试。');
+        return automatic ? { status: 'rejected', reason: 'switch_in_progress' } : unsent(record, message, 'switch_in_progress');
+      }
+      if (record.wakeFailure && (record.lastState === 'disconnected' || runtimeStatus(record).state === 'disconnected')) {
+        return rejectOrUnsent(record.wakeFailure.code || 'wake_failed', record.wakeFailure);
+      }
+      if (ended.has(record.lastState) || ended.has(runtimeStatus(record).state)) return rejectOrUnsent('disconnected');
+      return null;
+    };
+    const early = blocked();
+    if (early) return early;
+    // Once a wake has failed only the owner's order, or a warm-up, tries again.
+    if (automatic && isParked(record) && !record.waking && record.wakeFailure) return rejectOrUnsent(record.wakeFailure.code);
+    try { await wakeFor(record, arrived); }
+    catch (error) {
+      // A model or depth change that ended the wake is the reason, not the end it caused.
+      if (!record.retiring || error.code === 'interrupted') return rejectOrUnsent(error.code || 'wake_failed', error);
+    }
+    return blocked();
+  }
+  // Orders that come while a session is released or wakes reach its runtime one after another, as they came.
+  function serializeWakeOrder(record) {
+    if (!record.parking && !isParked(record) && !record.waking && !record.wakeOrder) return null;
+    const previous = record.wakeOrder, slot = Promise.withResolvers();
+    record.wakeOrder = slot.promise;
+    return {
+      wait: previous,
+      release() {
+        slot.resolve();
+        if (record.wakeOrder === slot.promise) record.wakeOrder = null;
+      },
+    };
+  }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
   const policyChanged = () => { for (const record of sessions.values()) record.runtime.policyChanged?.(); };
-  return { start, startupBlocked, setStartupBlocked,
+  return { start, startupBlocked, setStartupBlocked, warm, focusChanged, draftChanged,
+    isParked: id => isParked(sessions.get(id)),
     pendingStarts: () => [...starting.values()].map(run => run.spec).filter(spec => spec?.owner === 'gui'),
     routingPending: id => !!pendingRoute(id),
     history(id, { agent, list = false } = {}) { return lookupHistory(id, agent, list); },
@@ -1962,9 +2284,11 @@ function createRouter({
       if (routingPatch(patch)) throw routingOwned();
       const permissions = support(adapterOf(record.spec.agent).manifest, 'permissionChoice').ok;
       if (!permissions && patch.permissions !== undefined) throw new Error('此会话不支持切换权限。');
+      if (record.parking) await record.parking.catch(() => {});
       const result = await record.runtime.runOptions(patch);
       current(id, runtimeSessionId);
       if (permissions && result.permissions !== undefined) record.spec.permissions = result.permissions;
+      if (!isParked(record)) touchRecord(record);
       return result;
     },
     applyRouting,
@@ -1976,22 +2300,44 @@ function createRouter({
     async applyMode(id, leaving = false) {
       const record = sessions.get(id);
       if (!record) return false;
+      if (record.parking) await record.parking.catch(() => {});
+      if (sessions.get(id) !== record || record.disposed || record.stopping) return false;
       const stopped = await modeChanges.apply(record, leaving);
       if (record.routing) await record.routing.catch(() => {});
+      parker.sync();
       return stopped;
     },
     async shell(id, runtimeSessionId, clientMessageId, command) {
-      const record = current(id, runtimeSessionId);
-      requireStable(record);
+      const record = current(id, runtimeSessionId), { trackShellInput } = record.nativePolicy;
+      const requireReady = () => { requireStable(record); if (trackShellInput) requireStarted(record); };
+      requireReady();
       if (!record.runtime.shell) throw new Error('此会话不支持运行命令。');
-      if (record.nativePolicy.trackShellInput) {
-        requireStarted(record);
-        record.ownerInput = true; record.ownerStopped = false; record.switchStop = false;
+      const arrived = arrival(record), ordered = serializeWakeOrder(record);
+      record.activeSends = (record.activeSends || 0) + 1;
+      try {
+        if (ordered) {
+          await ordered.wait;
+          // Claude runs a command without its CLI: only a wake already under way is waited for.
+          if (trackShellInput || record.waking) await wakeFor(record, arrived);
+          else await record.parking?.catch(() => {});
+          assertWanted(record, arrived);
+          current(id, runtimeSessionId);
+          requireReady();
+        }
+        if (trackShellInput) { record.ownerInput = true; record.ownerStopped = false; record.switchStop = false; }
+        touchRecord(record);
+        const running = record.runtime.shell(clientMessageId, command);
+        // The runtime has the command now, and says itself what it takes while that runs.
+        ordered?.release();
+        const result = await running;
+        current(id, runtimeSessionId);
+        if (trackShellInput) acceptLeadInput(record, false, false);
+        return result;
+      } finally {
+        record.activeSends--;
+        ordered?.release();
+        touchRecord(record);
       }
-      const result = await record.runtime.shell(clientMessageId, command);
-      current(id, runtimeSessionId);
-      if (record.nativePolicy.trackShellInput) acceptLeadInput(record, false, false);
-      return result;
     },
     newConversation: async function newConversation(id, runtimeSessionId, reroute) {
       const previous = current(id, runtimeSessionId), phase = switches.state(id)?.phase;
@@ -2041,12 +2387,15 @@ function createRouter({
         commitRoom(captured, spec, transition, next);
         next.staged = false;
         next.roomReady = true;
+        next.restoredUntouched = false;
+        if (!next.turnActive && next.idleSince == null) next.idleSince = now();
         flushBuffered(next);
         observeRoom(next);
         bindHost(next, true);
         const selected = wirePath(path);
         publishPath(next, { previous: selected, selected, reason: null });
-        if (!reroute) await closeBeforeReuse(next, previous);
+        if (!reroute) await closeBeforeReuse(next, previous); releaseRecord(previous);
+        parker.sync();
       } catch (error) {
         // Binding needs the new record in the pane. Until the old runtime starts closing it can still take the pane back.
         try {
@@ -2089,21 +2438,21 @@ function createRouter({
       if (automatic && startingPane(id)) return { status: 'rejected', reason: 'starting' };
       if (automatic && reconnectingPane(id)) return { status: 'rejected', reason: 'reconnecting' };
       if (starting.has(id)) await starting.get(id).promise;
-      const record = current(id, runtimeSessionId), { nativePolicy } = record;
+      const record = current(id, runtimeSessionId), { nativePolicy } = record, arrived = arrival(record);
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
+      const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
+      if (record.inputs.has(message.clientMessageId)) return { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) };
+      if (!automatic && !observation && record.wakeFailure
+        && (record.lastState === 'disconnected' || runtimeStatus(record).state === 'disconnected')) {
+        return unsent(record, message, record.retiring ? 'switch_in_progress' : record.wakeFailure.code || 'wake_failed');
+      }
       const refused = rejectInactiveSend(id, record, automatic);
       if (refused) return refused;
-      // A read-only popup query is not the owner's message: it keeps their stop and input flags, leaves no item in the conversation and, mid-switch, says so
-      // instead of leaving an unsent bubble behind.
-      const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
       const switchState = switches.state(id), phase = switchState?.phase;
-      const submission = !observation && !automatic;
-      if (record.inputs.has(message.clientMessageId)) return { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) };
-      const ownerMessage = source === 'owner' && !observation;
+      const submission = !observation && !automatic, ownerMessage = source === 'owner' && !observation;
       if (phase && phase !== 'stable' || record.retiring || before !== revision(id)) {
         if (observation) throw new Error('会话正在切换，请稍后重试。');
-        if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
-        return unsent(record, message, 'switch_in_progress');
+        return automatic ? { status: 'rejected', reason: 'switch_in_progress' } : unsent(record, message, 'switch_in_progress');
       }
       if (automatic && (ended.has(record.lastState) || ended.has(runtimeStatus(record).state))) return { status: 'rejected', reason: 'session_closed' };
       if (nativePolicy.select) {
@@ -2111,52 +2460,68 @@ function createRouter({
         if (selected.path !== nativePolicy.path) {
           reconcile();
           if (observation) throw new Error(nativePolicy.observationUnavailable);
-          if (automatic) return { status: 'rejected', reason: selected.reason || 'api_unavailable' };
-          return unsent(record, message, selected.reason || 'api_unavailable');
+          return automatic ? { status: 'rejected', reason: selected.reason || 'api_unavailable' } : unsent(record, message, selected.reason || 'api_unavailable');
         }
       }
-      if (submission) record.ownerInput = true;
-      if (!observation) record.switchStop = false;
-      if (automatic) { (record.automaticInputs ||= new Set()).add(message.clientMessageId); rememberInternal(record, message); }
-      else if (submission) record.ownerStopped = false;
-      // Only these submissions can end a new lead's or owner-interrupted session's wait on acceptance.
-      const waiting = submission && (switches.awaitingLeadInput(id, runtimeSessionId) || !!record.ownerInterrupted);
-      if (waiting) (record.leadInputs ||= new Map()).set(message.clientMessageId, ownerMessage);
-      if (ownerMessage) record.ownerSends = (record.ownerSends || 0) + 1;
+      record.activeSends = (record.activeSends || 0) + 1;
+      const ordered = serializeWakeOrder(record);
+      let countedOwner = false;
       try {
+        if (ordered) {
+          if (ordered.wait) await ordered.wait;
+          const early = await ensureAwakeForSend(id, record, message, { automatic, observation, before, arrived });
+          if (early) return early;
+        }
+        record.restoredUntouched = false;
+        if (!record.turnActive) record.idleSince = now();
+        if (submission) record.ownerInput = true;
+        if (!observation) record.switchStop = false;
+        if (automatic) { (record.automaticInputs ||= new Set()).add(message.clientMessageId); rememberInternal(record, message); }
+        else if (submission) record.ownerStopped = false;
+        const waiting = submission && (switches.awaitingLeadInput(id, runtimeSessionId) || !!record.ownerInterrupted);
+        if (waiting) (record.leadInputs ||= new Map()).set(message.clientMessageId, ownerMessage);
+        if (ownerMessage) { record.ownerSends = (record.ownerSends || 0) + 1; countedOwner = true; }
         if (rooms && ownerMessage) rememberRoomInput(record, message);
-        // Kept before the send: a provider can start the turn before its send returns.
         if (ownerMessage && record.spec.bootstrapFile) rememberOwnerInput(record, message);
         if (!observation) rememberRuntimeInput(record.spec, message, source);
         const sending = ownerMessage && !/^\s*[!/]/.test(message.text) ? sendWithRoomNote(record, message)
           : record.runtime.send(automatic ? { ...message, internal: true } : message);
-        // A stop can return a queued message before this await resumes. It changes the next lookup, not this send's reply.
         const atSend = record.inputs.get(message.clientMessageId);
         const receipt = await sending;
         if (submission) return submissionResult(record, message, receipt, atSend, ownerMessage, waiting);
+        if (automatic && receipt.status === 'queued') recordInputStatus(record, message.clientMessageId, 'queued');
         if (automatic && receipt.status === 'rejected') clearPendingInternal(record, message.clientMessageId);
         return !automatic && receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId)
           ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
       }
       catch (error) {
-        // A throw is not proof of refusal. Keep the id for a later receipt and bound it like any other unknown input.
-        if (waiting && !record.inputs.has(message.clientMessageId)) recordInputStatus(record, message.clientMessageId, 'unknown');
+        if (!automatic && !observation && !record.inputs.has(message.clientMessageId)
+          && (switches.awaitingLeadInput(id, runtimeSessionId) || !!record.ownerInterrupted)) recordInputStatus(record, message.clientMessageId, 'unknown');
         if (automatic) clearPendingInternal(record, message.clientMessageId);
         throw error;
       } finally {
-        if (ownerMessage) { record.ownerSends--; switches.observe(id); }
+        if (countedOwner) { record.ownerSends--; switches.observe(id); }
+        record.activeSends = Math.max(0, (record.activeSends || 0) - 1);
+        ordered?.release();
+        parker.sync();
       }
     },
     interrupt(id, runtimeSessionId, options) {
       const record = current(id, runtimeSessionId);
       ownerStop(record);
+      // The orders held for a wake go back with a plain stop, and go on with one of the reply alone.
+      if (options?.keepQueue !== true) record.stops++;
       // Only a stop while it opens, reconnects or switches keeps the notices held for that; a round stopped later is woken by a member's end as before.
       if (startingPane(id) || reconnectingPane(id) || !settledPhase(id)) record.ownerInterrupted = true;
       if (record.announced && starting.has(id)) return stopOpening(record);
       return record.runtime.interrupt(options);
     },
     answer(id, runtimeSessionId, requestId, answer) {
-      if (answer.mode) return modeChanges.answer(current(id, runtimeSessionId), answer.mode);
+      if (answer.mode) {
+        const record = current(id, runtimeSessionId);
+        touchRecord(record);
+        return modeChanges.answer(record, answer.mode);
+      }
       if (answer.switch || answer.handoff) {
         resolveSpec(id, sessions.get(id)?.spec.agent || defaultNativeAgent, false, true);
         if (answer.handoff) {
@@ -2168,6 +2533,7 @@ function createRouter({
       }
       const record = current(id, runtimeSessionId);
       if (!settledPhase(id) || record.retiring || record.cancelledRequests?.has(requestId)) return { accepted: false };
+      touchRecord(record);
       return record.runtime.answer(requestId, answer);
     },
     async stop(id, runtimeSessionId) {
@@ -2329,6 +2695,7 @@ function createRouter({
         emptySegments.delete(id);
         redirecting.delete(id);
         finishingReconnect.delete(id);
+        draftPanes.delete(id);
       }
       restoredPanes.delete(id);
       const reads = [];
@@ -2346,28 +2713,34 @@ function createRouter({
         switchCleanup = switches.forget(id);
       }
       const record = sessions.get(id); sessions.delete(id);
+      parker.sync();
       const resuming = record?.resuming;
       const prior = closing.get(id);
       const recordClose = record ? closeRecord(record) : null;
-      if (!ownDispose) conversations.get(id)?.abort.abort();
-      const conversationClose = !ownDispose && conversations.has(id) ? closeRecord(conversations.get(id)) : null;
+      const conversation = !ownDispose ? conversations.get(id) : null;
+      if (conversation) conversation.abort.abort();
+      const conversationClose = conversation ? closeRecord(conversation) : null;
       const task = (async () => {
         try {
           await Promise.allSettled([prior, switchCleanup, record?.stopTask, pendingReconnect?.cancel(), recordClose, conversationClose]);
           // The switch task can time out. Removing the pane still waits for the actual process exit.
           if (resuming) await (resuming.closing ?? closeRecord(resuming)).catch(() => {});
+          let lingering = null;
           if (!ownDispose) {
-            const lingering = sessions.get(id);
-            if (lingering && (forgotten.get(id) || 0) === gen) {
+            const found = sessions.get(id);
+            if (found && (forgotten.get(id) || 0) === gen) {
+              lingering = found;
               sessions.delete(id);
               await closeRecord(lingering).catch(() => {});
             }
           }
+          releaseRecord(record); releaseRecord(conversation); releaseRecord(resuming); releaseRecord(lingering);
           if (recordClose) await recordClose;
           if (switchError) throw switchError;
         } finally {
           await Promise.allSettled(reads);
           if (closing.get(id) === task) closing.delete(id);
+          if (!ownDispose && !closing.has(id) && !starting.has(id) && forgotten.get(id) === gen) forgotten.delete(id);
         }
       })();
       closing.set(id, task);
@@ -2375,10 +2748,14 @@ function createRouter({
     },
     forgetProject(projectId) {
       projectLimits.delete(projectId);
+      onForgetProject?.(projectId);
     },
     async close() {
       closed = true; unsubscribeAvailability?.();
-      for (const record of [...sessions.values(), ...conversations.values()]) record.stream.discard();
+      parker.clear(); draftPanes.clear(); focusedId = null;
+      deltaScheduler.clear();
+      const allRecords = [...sessions.values(), ...conversations.values()];
+      for (const record of allRecords) record.stream.discard();
       emit.close?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       for (const run of [...starting.values()]) run.release(true);
@@ -2387,13 +2764,15 @@ function createRouter({
       await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
       modeChanges.close();
       await switches.close();
-      await Promise.allSettled([...sessions.values(), ...conversations.values()].map(record => closeRecord(record))
+      await Promise.allSettled(allRecords.map(record => closeRecord(record))
         .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));
+      for (const record of allRecords) releaseRecord(record);
       sessions.clear(); closing.clear(); occupied.clear(); projectLimits.clear(); emptySegments.clear(); forgotten.clear(); failedStarts.clear();
-      redirecting.clear(); finishingReconnect.clear();
+      redirecting.clear(); finishingReconnect.clear(); routes.clear(); restoredPanes.clear(); conversations.clear(); historyReads.clear();
+      onClose?.();
     },
     providerSessionId: id => providerId(sessions.get(id)),
     has: id => sessions.has(id),
   };
 }
-module.exports = { createRouter };
+module.exports = { createRouter, IDLE_PARK_MS };

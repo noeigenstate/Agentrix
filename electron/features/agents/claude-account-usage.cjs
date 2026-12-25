@@ -180,6 +180,40 @@ function keychainCredential(service, signal, execute) {
   });
 }
 
+const credmanFlagCache = new Map();
+const CREDMAN_RACY_NS = 2_000_000_000n;
+
+async function readWindowsCredmanFlag(file, readFile, signal) {
+  if (readFile !== fs.readFile) {
+    const state = await readJson(file, readFile, signal, MAX_STATE_FILE);
+    return state === null ? null : state?.cachedGrowthBookFeatures?.tengu_windows_credman === true;
+  }
+  const key = path.resolve(file).toLowerCase();
+  let info = null;
+  try { info = await fs.stat(file, { bigint: true }); }
+  catch (error) {
+    credmanFlagCache.delete(key);
+    return ['ENOENT', 'ENOTDIR'].includes(error?.code) ? false : null;
+  }
+  if (info.size > BigInt(MAX_STATE_FILE)) return null;
+  const sig = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  const cached = credmanFlagCache.get(key);
+  if (cached?.sig === sig) return cached.value;
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  const state = await readJson(file, readFile, signal, MAX_STATE_FILE);
+  if (state === null) return null;
+  const value = state?.cachedGrowthBookFeatures?.tengu_windows_credman === true;
+  let after = null;
+  try { after = await fs.stat(file, { bigint: true }); } catch {}
+  const afterSig = after ? `${after.dev}:${after.ino}:${after.size}:${after.mtimeNs}:${after.ctimeNs}` : '';
+  if (after && afterSig === sig && after.mtimeNs < nowNs - CREDMAN_RACY_NS && after.ctimeNs < nowNs - CREDMAN_RACY_NS) {
+    credmanFlagCache.delete(key);
+    credmanFlagCache.set(key, { sig: afterSig, value });
+    if (credmanFlagCache.size > 16) credmanFlagCache.delete(credmanFlagCache.keys().next().value);
+  }
+  return value;
+}
+
 async function credentialsFrom({ env, home, platform, readFile, execute, nativeRead, signal }) {
   const config = (env.CLAUDE_CONFIG_DIR || path.join(home, '.claude')).normalize('NFC');
   const secure = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
@@ -188,10 +222,14 @@ async function credentialsFrom({ env, home, platform, readFile, execute, nativeR
   if (platform === 'win32' && !windowsSecure) {
     const legacy = await readJson(path.join(config, '.config.json'), readFile, signal);
     if (signal.aborted) return null;
-    const state = legacy === undefined
-      ? await readJson(path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json'), readFile, signal, MAX_STATE_FILE) : legacy;
-    if (state === null) return null;
-    windowsSecure = state?.cachedGrowthBookFeatures?.tengu_windows_credman === true;
+    if (legacy !== undefined) {
+      if (legacy === null) return null;
+      windowsSecure = legacy?.cachedGrowthBookFeatures?.tengu_windows_credman === true;
+    } else {
+      const flag = await readWindowsCredmanFlag(path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json'), readFile, signal);
+      if (flag === null) return null;
+      windowsSecure = flag;
+    }
   }
   if (signal.aborted) return null;
   if (platform === 'darwin' || windowsSecure) {

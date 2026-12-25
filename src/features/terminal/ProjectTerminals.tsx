@@ -131,6 +131,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
           <NativePathNote terminalId={id} switchState={switchState} sessionId={nativeRuntimeSessionId} />
           {sessionId ? <TerminalPane id={id} sessionId={sessionId}
             fontSize={fontSize} focused={focused && selected === id && !agentStarting}
+            shown={projectVisible && visibleIds.has(id)}
             onError={onError} onOpenLink={(_id, target) => openLink(target)} remote={project.kind === 'ssh'} />
             : native ? <NativeSessionView terminalId={id} projectId={project.id} autoFocus={focused && selected === id} paused={paused}
               switchState={switchState} handoff={handoff}

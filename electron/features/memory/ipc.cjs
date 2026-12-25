@@ -7,7 +7,7 @@ const { isMainThread, parentPort, Worker, workerData } = require('node:worker_th
 const { retryFileOperation } = require('../../file-retry.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const { standaloneReceiptDirectory } = require('../../session-files.cjs');
-const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
+const { syncNewCommits, syncGitHubCi, readHeadStateFromFiles, gitHeadKey } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads on a shared read-only connection beside the writer's (`createReadConnections`).
 const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'lead-role-result', 'used-seats']);
@@ -396,6 +396,7 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
   }
   async function close(capMs) {
     controlLocations.clear();
+    pendingSync.clear();
     if (!worker) return;
     const thread = worker;
     let timeout;
@@ -412,7 +413,25 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
   const record = (project, cwd, data, folder) => void openProjectMemory(project, 'write', data, cwd, folder).then(result => {
     if (result.reason && !result.available && !result.spooled) warnIfOpen(result);
   }, warnIfOpen);
-  const sync = (project, cwd) => { if (project?.kind === 'local') void openProjectMemory(project, 'git', null, cwd).catch(() => {}); };
+  const pendingSync = new Map();
+  const sync = (project, cwd) => {
+    if (project?.kind !== 'local' || !(cwd || project.path) || closing) return;
+    const key = `${project.id ?? ''}\0${path.resolve(cwd || project.path)}`;
+    const active = pendingSync.get(key);
+    if (active) { active.again = { project, cwd }; return; }
+    const state = { projectId: project.id, again: null };
+    pendingSync.set(key, state);
+    const run = (target, dir) => {
+      void openProjectMemory(target, 'git', null, dir).catch(() => {}).finally(() => {
+        if (pendingSync.get(key) !== state) return;
+        const next = !closing && state.again;
+        state.again = null;
+        if (next) run(next.project, next.cwd);
+        else pendingSync.delete(key);
+      });
+    };
+    run(project, cwd);
+  };
   const recordGrade = (grade, project, session) => record(project, session.agentCwd || session.nativeSpec?.cwd || project.path, { entries: [{
     id: 'grade:' + createHash('sha256').update(JSON.stringify([session.nativeRuntimeSessionId || session.sessionId, grade.terminalId, grade.submission, grade.outcome, grade.note]))
       .digest('hex'),
@@ -446,6 +465,8 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
   // databases released, or 0 when nothing was open.
   function releaseProject(project) {
     forgetControlLocation(project);
+    // A held-back sync would open the project again; a sync asked for after this starts anew.
+    for (const [key, state] of pendingSync) if (state.projectId === project?.id) pendingSync.delete(key);
     if (!project || closing || !worker) return Promise.resolve(0);
     return request('release', null, memoryScope(project)).catch(() => 0);
   }
@@ -531,11 +552,12 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     if (scope.projectId == null || user.scope.projectId != null || !!user.scope.remote !== !!scope.remote) return false;
     return scope.remote ? sameOrWithinRemote(scope.folder, key) : isWithinLocal(scope.cwd, key);
   }
+  const leavesWith = (scope, user) => projectKey(user.scope) === projectKey(scope) || unnamedWithin(scope, projectKey(user.scope), user);
   function detach(scope) {
-    const paths = [], key = projectKey(scope);
+    const paths = [];
     for (const [dbPath, state] of active) {
-      let left = state.users.delete(key);
-      for (const [other, user] of state.users) if (unnamedWithin(scope, other, user)) left = state.users.delete(other) || left;
+      let left = false;
+      for (const [key, user] of state.users) if (leavesWith(scope, user)) left = state.users.delete(key);
       if (left && !state.users.size) paths.push([dbPath, state]);
     }
     locations.forgetScope(scope);
@@ -687,7 +709,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, detach, forget };
+  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, leavesWith, detach, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -852,15 +874,26 @@ function matchesLegacySources(previous, stamp, detachedFiles) {
 
 function createGitSync(backups) {
   const jobs = new Map();
-  return function gitSync(db, scope, writer) {
-    if (!jobs.has(scope.cwd)) {
-      const job = syncNewCommits(db, scope.cwd, { writer }).then(result => {
+  const repoKey = (scope, location) => {
+    const raw = path.resolve(location?.gitRoot ?? scope.cwd);
+    return process.platform === 'win32' ? raw.toLowerCase() : raw;
+  };
+  return function gitSync(db, scope, writer, location) {
+    const key = repoKey(scope, location);
+    let entry = jobs.get(key);
+    if (!entry) {
+      const roots = new Set([scope.cwd]);
+      const clear = () => { if (jobs.get(key) === entry) jobs.delete(key); };
+      const job = syncNewCommits(db, scope.cwd, { writer, roots, onSynced: clear }).then(result => {
         if (result.added) backups.markDirty(db.dbPath);
         return result;
-      }).finally(() => jobs.delete(scope.cwd));
-      jobs.set(scope.cwd, job);
+      }).finally(clear);
+      entry = { job, roots };
+      jobs.set(key, entry);
+    } else {
+      entry.roots.add(scope.cwd);
     }
-    return jobs.get(scope.cwd);
+    return entry.job;
   };
 }
 
@@ -1014,9 +1047,10 @@ function createReadConnections(storage) {
     return null;
   }
   return {
-    read(dbPath, use) {
+    has: dbPath => open.has(dbPath),
+    read(dbPath, use, { keep = true } = {}) {
       const db = current(dbPath) ?? storage.openMemoryDb(dbPath, { readOnly: true, waitForLock: false });
-      if (db.available && db.fileIdentity && !open.has(dbPath)) open.set(dbPath, db);
+      if (keep && db.available && db.fileIdentity && !open.has(dbPath)) open.set(dbPath, db);
       const shared = open.get(dbPath) === db;
       try { return use(db); }
       catch (error) { if (shared) drop(dbPath); throw error; }
@@ -1153,6 +1187,56 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     retry.sync();
   }
 
+  // Avoids opening a writable DB, backup watch, or idle timer when a git sync arrives for an idle, already-synced project.
+  async function tryIdleGitSkip(scope) {
+    const location = resolver.locate(scope, false);
+    if (!location) return unavailable('git');
+    if (!location.isGit) return { added: 0, head: null };
+    if (dbs.has(location.dbPath) || fs.existsSync(storage.recoveryMarkerOf(location.dbPath))) return null;
+    const spoolDir = spoolDirectory(scope, location);
+    if (queue.queued(spoolDir)) return null;
+    const state = await readHeadStateFromFiles(scope.cwd);
+    if (!state) return null;
+    const legacy = imports.sources(scope, location);
+    // A folder that cannot be listed leaves the work to the full sync, as an unreadable archive does.
+    const [archiveInfo, teamFiles, detachedFiles] = await Promise.all([
+      stat(legacy.archiveFile, { bigint: true }).catch(error => error.code === 'ENOENT' ? null : false),
+      modules.listLegacyFiles(legacy.teamDir), modules.listDetachedFiles(legacy.teamDir),
+    ]).catch(() => [false]);
+    if (archiveInfo === false || teamFiles.length) return null;
+    if (!fs.existsSync(location.dbPath)) {
+      return !state.head && !archiveInfo && !detachedFiles.length ? { added: 0, head: null } : null;
+    }
+    const fileStamp = archiveInfo && [archiveInfo.ino, archiveInfo.size, archiveInfo.mtimeNs, archiveInfo.ctimeNs].map(String);
+    const archiveStamp = [LEGACY_IMPORT_VERSION, legacy.archiveRoot, fileStamp];
+    const legacyKey = 'desktop.legacy:' + path.basename(legacy.archiveFile);
+    const headKey = gitHeadKey(scope.cwd, state.branch);
+    try {
+      return reads.read(location.dbPath, db => {
+        if (!db.available) return null;
+        if (state.head && db.prepare('SELECT value FROM meta WHERE key = ?').get(headKey)?.value !== state.head) return null;
+        if (db.prepare('SELECT 1 FROM runs WHERE ended_at IS NULL LIMIT 1').get()) return null;
+        if (archiveInfo || detachedFiles.length) {
+          const previous = db.prepare('SELECT value FROM meta WHERE key = ?').get(legacyKey)?.value;
+          if (!matchesLegacySources(previous, archiveStamp, detachedFiles)) return null;
+        }
+        return { added: 0, head: state.head };
+      }, { keep: false });
+    } catch { return null; }
+  }
+
+  // A sync waits for files before it opens the project, so a release finds it here: it waits for the sync, and a sync
+  // released before it opened the project leaves it closed.
+  const syncs = new Set();
+  async function syncGit(op, data, scope) {
+    const done = Promise.withResolvers(), sync = { scope, released: false, done: done.promise };
+    syncs.add(sync);
+    try {
+      const skipped = await tryIdleGitSkip(scope);
+      return skipped ?? (sync.released ? unavailable(op) : await execute(op, data, scope));
+    } finally { syncs.delete(sync); done.resolve(); }
+  }
+
   async function execute(op, data, scope) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
@@ -1226,7 +1310,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (op === 'git') {
       await legacy;
       if (!location.isGit) return { added: 0, head: null };
-      const result = await gitSync(db, scope, writer);
+      const result = await gitSync(db, scope, writer, location);
       if (result.added) idle.track(db.dbPath, { written: true });
       return result;
     }
@@ -1258,8 +1342,9 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       retry.sync();
       return recovering(op);
     }
+    const ephemeral = op === 'used-seats' && !dbs.has(location.dbPath) && !reads.has(location.dbPath);
     const read = db => {
-      if (db.available) resolver.remember(scope, location);
+      if (db.available && !ephemeral) resolver.remember(scope, location);
       if (op === 'lead-role-result') return db.available && !scope.remote ? createMemoryReader(db).leadRoleResult(data) : null;
       if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
       if (op === 'used-seats') {
@@ -1278,7 +1363,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
         // The reader can also mark an open connection corrupt when an individual query fails.
         if (db.reason === 'memory_db_corrupt') recover();
         return result;
-      });
+      }, { keep: !ephemeral });
     } catch (error) {
       if (!storage.isCorruption(error)) throw error;
       recover();
@@ -1319,7 +1404,10 @@ function createMemoryOperations(userData, modules, report, options = {}) {
   }
 
   async function release(scope) {
+    const syncing = [...syncs].filter(sync => resolver.leavesWith(scope, sync));
+    for (const sync of syncing) sync.released = true;
     const jobs = resolver.detach(scope).map(([dbPath, state]) => state.releasing ??= drain(dbPath, state));
+    await Promise.all(syncing.map(sync => sync.done));
     return (await Promise.all(jobs)).filter(Boolean).length;
   }
 
@@ -1338,7 +1426,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     idle.beginRequest();
     try {
       if (directReads.has(op)) return directRead(op, data, scope);
-      try { return await execute(op, data, scope); }
+      try { return await (op === 'git' ? syncGit : execute)(op, data, scope); }
       finally { retry.sync(); }
     } finally { idle.endRequest(); }
   };

@@ -10,8 +10,10 @@ function themedProjectImage(image) {
   if (typeof image !== 'string' || !image.startsWith('data:image/svg+xml;')) return image;
   const hit = svgCache.get(image);
   if (hit !== undefined) {
-    svgCache.delete(image);
-    svgCache.set(image, hit);
+    if (svgCache.size >= SVG_CACHE_LIMIT) {
+      svgCache.delete(image);
+      svgCache.set(image, hit);
+    }
     return hit;
   }
   const normalized = projectSvgInk(image);
@@ -67,13 +69,168 @@ function snapshotJson(raw) {
   return copy;
 }
 
+function diffObject(prev, next, skipKey = null) {
+  const a = normalizeJson(prev), b = normalizeJson(next);
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return null;
+  const nextSnap = {}, fields = {}, removedFields = [];
+  let changed = false, hasFields = false;
+  for (const key of Object.keys(b)) {
+    if (key === skipKey) continue;
+    const bv = b[key];
+    if (bv === undefined) continue;
+    if (Object.hasOwn(a, key) && a[key] !== undefined && sameJson(a[key], bv)) {
+      nextSnap[key] = a[key];
+    } else {
+      const snap = snapshotJson(bv);
+      nextSnap[key] = fields[key] = snap;
+      changed = hasFields = true;
+    }
+  }
+  for (const key of Object.keys(a)) {
+    if (key === skipKey || a[key] === undefined) continue;
+    if (!Object.hasOwn(b, key) || b[key] === undefined) {
+      removedFields.push(key);
+      changed = true;
+    }
+  }
+  return {
+    changed, nextSnap,
+    fields: hasFields ? fields : undefined,
+    removedFields: removedFields.length ? removedFields : undefined,
+  };
+}
+
+function indexById(list) {
+  if (!Array.isArray(list)) return null;
+  const map = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const item = normalizeJson(list[i]);
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.id !== 'string' || !item.id || map.has(item.id)) return null;
+    map.set(item.id, item);
+  }
+  return map;
+}
+
+function diffListById(prevList, nextList, diffItem) {
+  const prevMap = indexById(prevList), nextMap = indexById(nextList);
+  if (!prevMap || !nextMap) return null;
+  const nextSnap = [], patchItems = {}, order = [];
+  let orderChanged = prevList.length !== nextList.length, itemsChanged = false, i = 0;
+  for (const [id, item] of nextMap) {
+    order.push(id);
+    if (!orderChanged && prevList[i]?.id !== id) orderChanged = true;
+    i++;
+    const prior = prevMap.get(id);
+    const diff = prior ? diffItem(prior, item) : null;
+    if (!diff) {
+      const snap = snapshotJson(item);
+      nextSnap.push(snap);
+      patchItems[id] = snap;
+      itemsChanged = true;
+    } else if (diff.changed) {
+      nextSnap.push(diff.nextSnap);
+      patchItems[id] = diff.patch;
+      itemsChanged = true;
+    } else {
+      nextSnap.push(prior);
+    }
+  }
+  return {
+    changed: orderChanged || itemsChanged,
+    order: orderChanged ? order : undefined,
+    items: itemsChanged ? patchItems : undefined,
+    nextSnap,
+  };
+}
+
+function diffTerminal(prev, next) {
+  const diff = diffObject(prev, next);
+  if (!diff) return null;
+  if (!diff.changed) return { changed: false, nextSnap: prev };
+  return {
+    changed: true, nextSnap: diff.nextSnap,
+    patch: { __terminalPatch: 1, ...(diff.fields && { fields: diff.fields }), ...(diff.removedFields && { removedFields: diff.removedFields }) },
+  };
+}
+
+function diffProject(prev, next) {
+  const obj = diffObject(prev, next, 'terminals');
+  if (!obj) return null;
+  const termDiff = diffListById(prev.terminals, next.terminals, diffTerminal);
+  if (!termDiff) {
+    if (sameJson(prev.terminals, next.terminals)) {
+      obj.nextSnap.terminals = prev.terminals;
+    } else {
+      const snap = snapshotJson(next.terminals);
+      obj.nextSnap.terminals = snap;
+      obj.fields = { ...(obj.fields || {}), terminals: snap };
+      obj.changed = true;
+    }
+    if (!obj.changed) return { changed: false, nextSnap: prev };
+    return {
+      changed: true, nextSnap: obj.nextSnap,
+      patch: { __projectPatch: 1, ...(obj.fields && { fields: obj.fields }), ...(obj.removedFields && { removedFields: obj.removedFields }) },
+    };
+  }
+  obj.nextSnap.terminals = termDiff.nextSnap;
+  if (!obj.changed && !termDiff.changed) return { changed: false, nextSnap: prev };
+  return {
+    changed: true, nextSnap: obj.nextSnap,
+    patch: {
+      __projectPatch: 1,
+      ...(obj.fields && { fields: obj.fields }),
+      ...(obj.removedFields && { removedFields: obj.removedFields }),
+      ...(termDiff.order && { terminalsOrder: termDiff.order }),
+      ...(termDiff.items && { terminals: termDiff.items }),
+    },
+  };
+}
+
+function diffWorkspace(prev, next, base, seq) {
+  const obj = diffObject(prev, next, 'projects');
+  const projDiff = obj ? diffListById(prev.projects, next.projects, diffProject) : null;
+  if (!obj || !projDiff) {
+    if (sameJson(prev, next)) return { changed: false };
+    return { changed: true, full: true, nextState: snapshotJson(next) };
+  }
+  obj.nextSnap.projects = projDiff.nextSnap;
+  if (!obj.changed && !projDiff.changed) return { changed: false };
+  return {
+    changed: true, full: false, nextState: obj.nextSnap,
+    patch: {
+      __workspacePatch: 1, base, seq,
+      ...(obj.fields && { fields: obj.fields }),
+      ...(obj.removedFields && { removedFields: obj.removedFields }),
+      ...(projDiff.order && { order: projDiff.order }),
+      ...(projDiff.items && { projects: projDiff.items }),
+    },
+  };
+}
+
+function sendWorkspaceState(send, delta, state, prev, nextSeq) {
+  if (!delta) {
+    if (prev.hasSent && sameJson(prev.state, state)) return null;
+    if (send('workspace:changed', state) === false) return null;
+    return { state: snapshotJson(state), seq: prev.seq };
+  }
+  if (!prev.hasSent) {
+    if (send('workspace:changed', state, nextSeq) === false) return null;
+    return { state: snapshotJson(state), seq: nextSeq };
+  }
+  const diff = diffWorkspace(prev.state, state, prev.seq, nextSeq);
+  if (!diff.changed) return null;
+  if (send('workspace:changed', diff.full ? state : diff.patch, nextSeq) === false) return null;
+  return { state: diff.nextState, seq: nextSeq };
+}
+
 // Coalesces bursty workspace broadcasts into one frame update, skips identical payloads, and runs watcher sync only on project list changes.
 function createStateBroadcaster({
   send, publicState, syncWatchers, syncWindows, updateIndicators, checkLeadStates, projectKey,
-  report = () => {}, isQuitting = () => false, now = monotonicNow, scheduleDelayMs = 700, coalesceMs = 16,
+  report = () => {}, isQuitting = () => false, now = monotonicNow, scheduleDelayMs = 700, coalesceMs = 16, delta = false,
 }) {
   let queued = false, trailingTimer = null, stateTimer = null;
-  let lastFlushAt = null, hasSentState = false, lastSentState = null, lastProjectKey;
+  let lastFlushAt = null, lastProjectKey, seq = 0;
+  const sent = { hasSent: false, state: null, seq: null };
   function clearTimers() {
     clearTimeout(stateTimer); stateTimer = null;
     clearTimeout(trailingTimer); trailingTimer = null;
@@ -97,11 +254,12 @@ function createStateBroadcaster({
     });
     if (updateIndicators) safe(updateIndicators);
     safe(() => {
-      const state = publicState();
-      if (hasSentState && sameJson(lastSentState, state)) return;
-      if (send('workspace:changed', state) === false) return;
-      lastSentState = snapshotJson(state);
-      hasSentState = true;
+      const next = sendWorkspaceState(send, delta, publicState(), sent, seq + 1);
+      if (!next) return;
+      if (delta) seq = next.seq;
+      sent.state = next.state;
+      sent.seq = next.seq;
+      sent.hasSent = true;
       lastFlushAt = now();
     });
   }
@@ -123,15 +281,8 @@ function createStateBroadcaster({
     stateTimer = setTimeout(() => { stateTimer = null; flush(); }, scheduleDelayMs);
     stateTimer.unref?.();
   }
-  function reset() {
-    hasSentState = false;
-    lastSentState = null;
-    lastFlushAt = null;
-  }
-  function dispose() {
-    queued = false;
-    clearTimers();
-  }
+  function reset() { sent.hasSent = false; sent.state = null; sent.seq = null; lastFlushAt = null; }
+  function dispose() { queued = false; clearTimers(); sent.state = null; }
   return { broadcast, scheduleState, flush, reset, dispose };
 }
 
@@ -177,12 +328,13 @@ function createPublicState(host) {
     return {
       projects: store.projects.map(p => {
         const opened = terminalIds(p);
+        const openedIndex = opened.length > 1 ? new Map(opened.map((tid, idx) => [tid, idx + 1])) : null;
         const extras = p.terminals?.length ? new Map(p.terminals.map(item => [item.id, item])) : null;
         const terminals = shownTerminalIds(p).map(id => {
           const s = sessions.get(id);
           const extra = id === p.id ? null : extras?.get(id);
           const record = id === p.id ? p : extra;
-          return { id, title: t('终端 {n}', { n: opened.indexOf(id) + 1 }),
+          return { id, title: t('终端 {n}', { n: openedIndex ? openedIndex.get(id) ?? 0 : (opened[0] === id ? 1 : 0) }),
           shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
             ...(extra?.ownerShell === true ? { ownerShell: true } : {}),
@@ -195,7 +347,8 @@ function createPublicState(host) {
             // The service its model is reached through, the context it fills and the tokens it took, for the activity pane.
             agentUsage: terminalUsage(s, dispatchedOnly),
             codexActivity: s?.completionWork?.reading ? 'working' : s?.codexActivity || 'unknown',
-            needsInput: s?.needsInput?.message || null, awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
+            // An open question or permission request of its conversation holds the round until the owner answers; its words are in the conversation.
+            needsInput: s?.needsInput?.message || (s?.cliActive && s.nativeState === 'waiting' ? '' : null), awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
             mainTurn: s?.cliActive ? s.completionWork?.mainTurn(s.activitySnapshot) || null : null,
             lastCompletedAt: s?.lastCompletedAt || null, error: s?.error || (s?.nativeStructured ? null : startupErrors.get(id) || null),
             // The step a working agent is on, for the card's one-line status; the full list is sent separately.

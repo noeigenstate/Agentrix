@@ -5,8 +5,8 @@ import { ALIAS, modelShort } from './format';
 
 export type Shape = 'circle' | 'square' | 'diamond' | 'triangle' | 'inverted' | 'hexagon';
 export const SHAPES: readonly Shape[] = ['circle', 'square', 'diamond', 'triangle', 'inverted', 'hexagon'];
-// The page's categorical palette (--m-0..5 in dashboard.css). The models told apart since the first dashboard keep their slot;
-// any other model takes the next free one, and past six the colour repeats with another shape, so a (colour, shape) pair stays unique.
+// The page's categorical palette (--m-0..5 in dashboard.css). The models told apart since the first dashboard keep their slot; any other model takes
+// a colour nobody has, and only past six does a colour repeat, with another shape, so a (colour, shape) pair stays unique.
 export const PALETTE = 6;
 const KNOWN = ['opus', 'sonnet', 'sol', 'terra', 'haiku', 'luna'];
 
@@ -19,20 +19,25 @@ export const UNREPORTED = 'unreported';
 export const NEUTRAL: Look = { slot: -1, colour: -1, shape: 'circle', neutral: true };
 
 // One look per model for the whole page: every chart and table reads the same map. An alias ("sonnet") takes the look of the full id
-// of the same model when the page has one, so one model never shows as two.
-export function modelLooks(models: Iterable<string>) {
-  const looks = new Map<string, Look>(), taken = new Set<number>(), all = [...new Set(models)].sort();
-  let next = KNOWN.length;
-  const fresh = (model: string) => {
-    const known = KNOWN.indexOf(modelShort(model).toLowerCase()), slot = known >= 0 && !taken.has(known) ? known : next++;
-    taken.add(slot);
-    return lookOf(slot);
-  };
-  for (const model of all.filter(model => model !== UNREPORTED && !ALIAS.test(model))) looks.set(model, fresh(model));
-  for (const alias of all.filter(model => ALIAS.test(model))) {
-    const twin = all.find(model => model !== alias && !ALIAS.test(model) && modelShort(model) === modelShort(alias));
-    looks.set(alias, twin ? looks.get(twin)! : fresh(alias));
+// of the same model when the page has one, so one model never shows as two. `kept` holds the looks given before: a filter repaints no model.
+export function modelLooks(models: Iterable<string>, kept: ReadonlyMap<string, Look> = new Map()) {
+  const all = [...new Set([...kept.keys(), ...models])].sort();
+  const twinOf = (alias: string) => all.find(model => model !== alias && !ALIAS.test(model) && modelShort(model) === modelShort(alias));
+  const looks = new Map([...kept].filter(([model]) => !ALIAS.test(model) || !twinOf(model))), taken = new Set([...looks.values()].map(look => look.slot));
+  const place = (model: string, slot: number) => { taken.add(slot); looks.set(model, lookOf(slot)); };
+  const twins = all.filter(model => ALIAS.test(model) && twinOf(model)), fresh = all.filter(model => model !== UNREPORTED && !looks.has(model) && !twins.includes(model));
+  for (const model of fresh) {
+    const known = KNOWN.indexOf(modelShort(model).toLowerCase());
+    if (known >= 0 && !taken.has(known)) place(model, known);
   }
+  // From the palette's end: its first colours belong to the models met most, which a later filter may still bring.
+  for (const model of fresh.filter(model => !looks.has(model))) {
+    let slot = PALETTE - 1;
+    while (slot >= 0 && taken.has(slot)) slot--;
+    if (slot < 0) for (slot = PALETTE; taken.has(slot);) slot++;
+    place(model, slot);
+  }
+  for (const alias of twins) looks.set(alias, looks.get(twinOf(alias)!)!);
   if (all.includes(UNREPORTED)) looks.set(UNREPORTED, NEUTRAL);
   return looks;
 }

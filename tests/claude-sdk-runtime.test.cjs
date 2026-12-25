@@ -432,7 +432,7 @@ test('the effort Claude Code applied to a turn is told as observed; before one i
   await f.session.send({ clientMessageId: 'first', text: 'test' });
   await idle;
   const routing = () => f.events.findLast(event => event.type === 'routing.updated').payload;
-  assert.deepEqual([routing().observed.effort, routing().effective.effort], [null, f.spec.effort ?? null]);
+  assert.deepEqual([routing().declared.effort, routing().observed.effort, routing().effective.effort], ['high', null, null]);
   const { Stop, PreToolUse } = f.fake.calls[0].options.hooks;
   await Stop[0].hooks[0]({ hook_event_name: 'Stop', agent_id: 'sub-agent', effort: { level: 'low' } });
   assert.equal(routing().observed.effort, null, 'a sub-agent’s effort is not the session’s');

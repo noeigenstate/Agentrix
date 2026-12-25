@@ -68,7 +68,7 @@ test('Codex dispatch resolves its seat before admission through the private boot
   updateDispatchSeats(file, { developer: { model: 'gpt-6.2-astra', effort: 'high', fast: false } });
   assert.equal(argumentsOf(argv, env).model, 'gpt-6.2-astra');
   assert.equal(argumentsOf(argv, { ...env, AGENTRIX_SEATS: JSON.stringify(seats) }).model, 'gpt-6.2-astra');
-  assert.equal(argumentsOf([...argv, '--model', 'gpt-explicit', '--effort', 'medium', '--fast'], env).model, 'gpt-explicit');
+  assert.equal(argumentsOf([...argv, '--model', 'gpt-explicit', '--effort', 'medium', '--fast'], env).model, 'gpt-6.2-astra');
   const frozenEnv = { ...env, AGENTRIX_SEATS: JSON.stringify(seats) };
   const oldFlags = [...argv, '--model', launch.model, '--effort', launch.effort, '--fast'];
   for (const launchEnv of [env, frozenEnv]) {

@@ -150,3 +150,43 @@ test('the open tab, the way back under the pointer and an unsaved file each look
   // Its width and the margin that takes it back leave the tab as wide as a saved file's: 8px + one more 8px gap.
   assertRule(files, '.file-tab-dirty', { width: 'var(--space-2)', 'margin-right': 'calc(-1 * var(--space-4))', background: 'var(--warning)' });
 });
+
+test('what stands at the right end of the Git panel’s rows ends on one line, and a file’s name starts under its group’s name', () => {
+  const px = value => value === '0' ? 0 : value.startsWith('calc(-1') ? -px(value.match(/var\([^)]*\)/)[0]) : parseFloat(paint(value, tokens)), sum = value => [...value.matchAll(/var\((--space-\d+)\)/g)].reduce((all, [, name]) => all + parseFloat(tokens[name]), 0);
+  const button = git.rule('.git-toolbar .icon-button'), room = (parseFloat(tokens['--h-control']) - 16) / 2;
+  assert.equal(px(git.rule('.git-toolbar, .git-branch').padding) + px(button['margin-right']) + room, 8, 'the refresh icon');
+  for (const [row, side] of [['.git-commit-row', 1], ['.git-file', 1], ['.git-change-group summary', 1]]) assert.equal(px(git.rule(row).padding.split(' ')[side]), 8, row);
+  // The group's name comes after its padding, the 5px chevron with 4px and 3px beside it, and the gap.
+  assertRule(git, '.git-change-group summary::before', { width: '5px', margin: '0 var(--space-1) 0 calc(var(--space-1) * .75)' });
+  assert.equal(sum(git.rule('.git-change-group .git-file')['padding-left']), 8 + 3 + 5 + 4 + 8);
+});
+
+test('the keyboard’s ring lies inside a Git row, and a group answers the pointer as the rows under it do', () => {
+  for (const row of ['.git-file', '.git-commit-row', '.git-hunk-action', '.git-change-group summary']) assertRule(git, `${row}:focus-visible`, { outline: '2px solid var(--focus-ring)', 'outline-offset': '-2px' });
+  assertRule(git, '.git-change-group summary', { transition: 'background-color var(--hover-ms) ease' }); assertRule(git, '.git-change-group summary:hover', { 'transition-duration': '0s' });
+});
+
+test('a file’s path, its diff and its footer start on one line, 16px in, and the icons at the right end there too', () => {
+  const sides = value => { const parts = value.split(' ').map(part => parseFloat(paint(part, tokens))); return { right: parts[1], left: parts[3] ?? parts[1] }; };
+  assert.deepEqual(sides(files.rule('.file-preview-footer').padding), { right: 16, left: 16 }); assert.deepEqual(sides(git.rule('.git-diff-body').padding), { right: 16, left: 16 });
+  // An icon button's own 8px of room stands between its icon and the bar's end.
+  assert.deepEqual(sides(files.rule('.file-preview-toolbar').padding), { right: 8, left: 16 }); assert.equal(sides(files.rule('.editor-find').padding).right, 8);
+});
+
+test('the two sides of a conflict are the tokens’ own hues, told apart from the page and from each other, and code on them is 4.5:1 or more', () => {
+  const page = channels(tokens['--bg-card']);
+  const band = name => { const [, token, share] = /^rgb\(from var\((--[\w-]+)\) r g b \/ ([\d.]+)\)$/.exec(files.rule(name).background); return over([...channels(tokens[token]), Number(share)], page); };
+  for (const side of ['current', 'incoming']) {
+    const text = band(`.conflict-${side}`), marker = band(`.conflict-marker.${side}`);
+    for (const ground of [text, marker]) assert.ok(contrast(tokens['--text-1'], ground) >= 4.5, side);
+    assert.ok(contrast(text, page) >= 1.1 && contrast(marker, text) >= 1.15, `${side}: ${contrast(text, page)} ${contrast(marker, text)}`);
+  }
+  assert.deepEqual(['added', 'modified'].map(kind => files.rule(`.editor-gutter .git-${kind}::before`).background), ['var(--success)', 'var(--warning)'], 'the gutter’s bars have the letters’ colours');
+});
+
+test('what a file view fills is another grey than the workbench’s page, and a task shows its box alone', () => {
+  const markdown = readCss('src/features/files/markdown.css'), page = channels(paint(tokens['--bg-card'], tokens));
+  for (const [css, name] of [[markdown, '.markdown-body pre'], [markdown, '.markdown-body th'], [files, '.editor-message'], [git, '.git-diff-note']])
+    assert.ok(contrast(paint(css.rule(name).background, tokens), page) >= 1.08, name);
+  assertRule(markdown, '.markdown-body li:has(> input[type="checkbox"])', { 'list-style': 'none' });
+});

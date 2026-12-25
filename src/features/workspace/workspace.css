@@ -78,18 +78,20 @@
 .project-switch-index { flex: none; padding: 2px 5px; border-radius: 8px; font-variant-numeric: tabular-nums; }
 
 /* The header reads in three steps: the name in the primary ink, then a state that wants something in its soft tag, and the number, the branch or host and a state at rest in greys. */
-.panel-header { position: relative; z-index: 2; display: flex; flex: 0 0 var(--panel-header-height); align-items: center; gap: 8px; height: var(--panel-header-height); padding: 0 8px 0 12px; border-radius: 16px 16px 0 0; background: transparent; }
+.panel-header { --tag-ground: var(--bg-card); position: relative; z-index: 2; display: flex; flex: 0 0 var(--panel-header-height); align-items: center; gap: 8px;
+  height: var(--panel-header-height); padding: 0 8px 0 12px; border-radius: 16px 16px 0 0; background: transparent; }
 .focus-mode .panel-header { padding: 0 12px 0 16px; border-radius: 0; }
 .app-shell:not(.focus-mode) .panel-header, .app-shell:not(.focus-mode) .panel-name { cursor: grab; touch-action: none; user-select: none; }
-/* A press shows on the whole header, but not one on a button in it: that button answers for itself. The tertiary grey is 4.1:1 on that fill, so it takes the next one (themes.css). */
+/* The header lights one step under the pointer and one more when pressed, so its buttons and tags still stand out on it. A card lifted by it is let go of that light.
+   A press on a button in it shows on that button alone. */
 .app-shell:not(.focus-mode) .panel-header { transition: background-color var(--hover-ms) ease; }
-.app-shell:not(.focus-mode) .panel-header:hover { background: var(--bg-hover); transition-duration: 0s; }
-.app-shell:not(.focus-mode) .panel-header:active:not(:has(button:not(.panel-name):active)) { background: var(--bg-selected); --text-3: var(--text-2); }
-/* A step above the hovered header. */
+.app-shell:not(.focus-mode) .panel-header:hover { --tag-ground: var(--bg-input); background: var(--tag-ground); transition-duration: 0s; }
+.app-shell:not(.focus-mode) .project-panel:not(.drag-source) > .panel-header:active:not(:has(button:not(.panel-name):active)) { background: var(--bg-hover); }
+/* Two steps above the hovered header, one above the pressed. */
 .app-shell:not(.focus-mode) .panel-header:hover .panel-name small { color: var(--text-2); background: var(--bg-selected); }
 .panel-index { display: inline-grid; place-items: center; min-width: 24px; height: 20px; font: var(--fw-regular) var(--fs-meta) var(--font-mono);
   font-variant-numeric: tabular-nums; color: var(--text-3); }
-.panel-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; text-align: left; color: var(--text-1); }
+.panel-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; font-size: 14px; font-weight: 600; text-align: left; color: var(--text-1); }
 /* A long name gives way first, down to its first letters; only then does its branch or host tag shrink. Shrunk alike, the name's long basis took the tag's room. */
 .panel-name > span { flex: 0 1000 auto; min-width: 2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-name small { display: block; flex: 0 1 auto; min-width: 0; max-width: 140px; padding: 0 8px; border-radius: 999px; overflow: hidden; text-overflow: ellipsis;
@@ -102,23 +104,23 @@
 .panel-menu-anchor { position: relative; }
 .session-label { display: flex; align-items: center; gap: 5px; font: 400 11px var(--font-mono); letter-spacing: .3px; color: var(--text-3); }
 .ssh-project-label { max-width: 130px; }
-/* The state tag: a soft tag in its colour while it wants something or runs, plain grey words with a coloured dot at rest; the dot says the same by shape. Its tint is mixed into the
-   card's colour, not laid over it: the hovered header would show through and pull the words under 4.5:1. */
+/* The state tag: a soft tag in its colour while it wants something or runs, plain grey words with a coloured dot at rest; the dot says the same by shape. Its tint is mixed into
+   --tag-ground, the header's colour at rest or hovered, so it stands the same step over both and its words stay at 4.5:1. */
 .status-badge { display: flex; align-items: center; gap: 6px; height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
   font-size: var(--fs-meta); font-weight: var(--fw-regular); white-space: nowrap; color: var(--text-2); }
 .status-button { border: 0; background: transparent; font: inherit; font-size: var(--fs-meta);
   transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
-.status-button:hover { transition-duration: 0s, 0s, var(--press-ms); }
+.status-button:hover { --tag-mix: 18%; transition-duration: 0s, 0s, var(--press-ms); }
 .status-button:active:not(:disabled) { scale: .97; transition-duration: 0s; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.status-badge.is-working { color: var(--running); background: color-mix(in srgb, var(--running) var(--tag-mix), var(--bg-card)); }
+.status-badge.is-working { color: var(--running); background: color-mix(in srgb, var(--running) var(--tag-mix), var(--tag-ground)); }
 .status-badge.is-complete .status-dot { color: var(--success); }
-.status-badge.is-review { color: var(--success-text); background: color-mix(in srgb, var(--success) var(--tag-mix), var(--bg-card)); }
+.status-badge.is-review { color: var(--success-text); background: color-mix(in srgb, var(--success) var(--tag-mix), var(--tag-ground)); }
 .status-badge.is-review .status-dot { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
-.status-badge.is-error { color: var(--danger-text); background: color-mix(in srgb, var(--danger) var(--tag-mix), var(--bg-card)); }
+.status-badge.is-error { color: var(--danger-text); background: color-mix(in srgb, var(--danger) var(--tag-mix), var(--tag-ground)); }
 /* Something waits on the owner (a decision, a member's question): the soft tag the member list draws (.soft-tag, styles.css) in the warning colour, with the card's full dot. */
 .status-badge.is-decide { height: var(--h-tag); font-size: var(--fs-meta); font-weight: var(--fw-regular); color: var(--warning);
-  background: color-mix(in srgb, var(--warning) var(--tag-mix), var(--bg-card)); }
+  background: color-mix(in srgb, var(--warning) var(--tag-mix), var(--tag-ground)); }
 .status-badge.is-error .status-dot { border-radius: 2px; }
 @container (max-width: 460px) { .panel-meta, .panel-action > span { display: none; } }
 @container (max-width: 380px) { .panel-name small { display: none; } .panel-header { gap: 4px; padding-left: 8px; } }
@@ -149,17 +151,18 @@
   background: linear-gradient(to right, var(--bg-titlebar), transparent) left / var(--space-2) 100% no-repeat var(--bg-aside); }
 .activity-pane { top: var(--pane-top); bottom: 0; display: flex; flex-direction: column; min-height: 0; }
 .project-panel.has-activity::before { content: ''; top: 0; height: var(--pane-top); }
-/* In focus with the pane open, the pane rises to the header's row: its first line (the 「运行方式与额度」 title) is centred on the 「···」 button (panel pad + 10px padding + half its 20px
-   line = the 40px header's middle), and the header's state tag is not shown there. The 「···」 glyph's ink (its 20px icon has 6px of box and 3.4px of ink margin to the 32px button) ends on the
+/* In focus with the pane open, the pane rises to the header's row: its first line (the 「运行方式与额度」 title) is centred on the 「···」 button and on the sidebar's first line (panel pad +
+   6px padding + half its 20px line = the middle of the 40px header, raised 4px; files.css's .explorer-title stands there),
+   and the header's state tag is not shown there. The 「···」 glyph's ink (its 20px icon has 6px of box and 3.4px of ink margin to the 32px button) ends on the
    pane's right text edge, the button overhanging into the gutter; the pane's first line stops 36px short of that edge so it never runs under the button. The header lets clicks through
    to the pane's top except on its own controls. The name stops short of the strip. Where the pane is hidden by CSS (the rule below) the tag and cluster stay at the header's right. */
 @media (min-width: 1001px) {
-  .focus-mode .project-panel.has-activity .panel-header { padding-right: 0; pointer-events: none; }
+  .focus-mode .project-panel.has-activity .panel-header { margin: -4px 0 4px; padding-right: 0; pointer-events: none; }
   .focus-mode .project-panel.has-activity .panel-header > * { pointer-events: auto; }
   .focus-mode .project-panel.has-activity .panel-header > .status-badge { display: none; }
   .focus-mode .project-panel.has-activity .panel-menu-anchor { margin-right: calc(6.6px - var(--panel-pad)); }
   .focus-mode .project-panel.has-activity .panel-name { flex: 0 1 auto; max-width: calc(100% - var(--activity-width) + 8px); margin-right: auto; }
-  .focus-mode .project-panel.has-activity .activity-pane { top: var(--panel-pad); padding-top: 10px; --activity-head-end: 36px; }
+  .focus-mode .project-panel.has-activity .activity-pane { top: var(--panel-pad); padding-top: 6px; --activity-head-end: 36px; }
   .focus-mode .project-panel.has-activity::before { height: var(--panel-pad); }
 }
 /* Between the explorer and the pane a 1024px window leaves the conversation 500px: its side margins (37px each) give way there, so its words and code get 50px more. */
@@ -245,7 +248,7 @@
   transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; will-change: transform;
 }
 .agentrix.is-reordering .project-panel.drag-source::after { box-shadow: inset 0 0 0 1px var(--edge-clear), var(--shadow-dialog); }
-.agentrix.is-reordering .drag-source .panel-name { opacity: 1; }
+.agentrix.is-reordering .drag-source .panel-name { opacity: 1; outline: none; }
 .agentrix.is-reordering .project-panel.drop-target { outline: 2px solid var(--text-1); outline-offset: 2px; }
 .terminal-grid.is-reordering .terminal-split.drag-source {
   position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
@@ -255,8 +258,13 @@
 }
 .terminal-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--edge-clear); background: var(--bg-sidebar); pointer-events: none; }
 .terminal-grid.is-reordering .terminal-split.drop-target { outline: 2px solid var(--text-1); outline-offset: -2px; }
-.reorder-hint { position: fixed; z-index: 110; top: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 40px); padding: var(--space-2) var(--space-4);
+/* The hint stands in the title bar, on the line of its tabs, where it covers no card's name or state: in its middle, and in a narrow window, where the middle is
+   over the tabs, 8px before the window buttons (three of 42px). In full screen the bar is away, and a search fills it: the hint stands at the foot. */
+.reorder-hint { position: fixed; z-index: 110; top: 4px; left: 50%; display: flex; align-items: center; height: var(--h-control); transform: translateX(-50%);
+  max-width: calc(100vw - 40px); padding: 0 var(--space-4); white-space: nowrap;
   border: 1px solid var(--hairline); border-radius: var(--radius-panel); pointer-events: none; font-size: var(--fs-ui); color: var(--text-1); background: var(--bg-menu); }
+@media (max-width: 1000px) { .reorder-hint { left: auto; right: 134px; transform: none; } }
+:is(.app-shell.titlebar-auto, .titlebar:has(.search-input) ~ .workspace-layout) .reorder-hint { top: auto; right: auto; bottom: var(--space-4); left: 50%; transform: translateX(-50%); }
 .reorder-hint { animation: reorder-hint-in var(--motion-enter) var(--ease-out); }
 @keyframes reorder-hint-in { from { opacity: 0; } }
 .reorder-hint span { margin-left: var(--space-4); font-size: var(--fs-meta); color: var(--text-3); }

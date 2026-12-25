@@ -13,20 +13,24 @@ test('seat validation rejects unsafe and oversized model ids and keeps dispatch 
 });
 
 test('effort and fast follow capabilities and orchestrator takes each native provider', () => {
-  rejected(seat('gpt-6.1-sol', 'max'), 'invalid-effort');
-  rejected(seat('sonnet', 'ultra'), 'invalid-effort');
+  for (const [model, depth] of [['gpt-6.1-sol', 'max'], ['gemini-4-neon', 'minimal'], ['sonnet', 'ultra']]) {
+    assert.equal(cleanSeat(seat(model, depth)).effort, depth, 'no list has ruled the depth out');
+    assert.throws(() => cleanSeat(seat(model, depth), 'developer', [{ model, efforts: ['high'] }]), { code: 'invalid-effort' });
+    assert.equal(cleanSeat(seat(model, depth), 'developer', [{ model, efforts: ['high'], listed: false }]).effort, depth, 'the list lacks the model');
+  }
+  rejected(seat('gpt-6.1-sol', 'very high'), 'invalid-effort');
   assert.throws(() => cleanSeat(seat('claude-sonnet-5-5', 'high', true), 'designer',
     [{ model: 'claude-sonnet-5-5', efforts: ['high'], fast: false }]), error => error.code === 'fast-not-allowed');
-  assert.throws(() => cleanSeat(seat('claude-next', 'high', true)), error => error.code === 'fast-not-allowed');
+  assert.equal(cleanSeat(seat('claude-next', 'high', true)).fast, true, 'the speed of a model no list names is unknown, not refused');
   rejected(seat('gpt-next', 'high', 'true'), 'fast-not-allowed');
   for (const model of ['gpt-6.1-sol', 'opus', 'gemini-3.8-flash']) assert.deepEqual(cleanSeat(seat(model), 'orchestrator'), seat(model));
   assert.equal(cleanSeat(seat('opus', 'max')).effort, 'max');
-  rejected(seat('gpt-next', 'xhigh', true), 'fast-not-allowed');
+  assert.throws(() => cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', [{ model: 'gpt-next', efforts: ['xhigh'], fast: false }]), { code: 'fast-not-allowed' });
   assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', [{ model: 'gpt-next', efforts: ['xhigh'], fast: true }]).fast, true);
   assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', null, true).fast, true);
 });
 
-test('stored seats defer ultrafast validation only where the adapter supports that tier', () => {
+test('ultrafast is kept or refused, never lowered: a stored choice stays as chosen', () => {
   const rows = [
     { model: 'gpt-6.2-sol', fast: true, ultrafast: true },
     { model: 'gpt-6.1-sol', fast: true },
@@ -34,13 +38,13 @@ test('stored seats defer ultrafast validation only where the adapter supports th
     { model: 'opus', fast: true, ultrafast: true },
     { model: 'gemini-3.8-flash', fast: false, ultrafast: true },
   ].map(row => ({ ...row, efforts: ['high'] }));
-  const stored = ['ultrafast', 'ultrafast', 'ultrafast', false, false];
-  const resolved = ['ultrafast', true, false, true, false];
   for (const [index, { model }] of rows.entries()) {
     const choice = seat(model, 'high', 'ultrafast');
-    assert.equal(cleanSeat(choice, 'developer', undefined, true).fast, stored[index], model);
-    assert.equal(cleanSeat(choice, 'developer', rows).fast, resolved[index], model);
+    assert.equal(cleanSeat(choice, 'developer', undefined, true).fast, 'ultrafast', model);
+    if (index === 0) assert.equal(cleanSeat(choice, 'developer', rows).fast, 'ultrafast');
+    else assert.throws(() => cleanSeat(choice, 'developer', rows), { code: 'fast-not-allowed' }, model);
   }
+  assert.deepEqual(cleanSeat(seat('opus', 'high', true), 'developer', catalog(both)), seat('opus', 'high', true), 'no list has named its speed yet');
 });
 
 test('normalization drops unknown seats and fields without mutating its input', () => {

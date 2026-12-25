@@ -19,6 +19,9 @@ test('Claude SDK keeps the launch seat effort and fast, and model rows retain ca
   const session = createClaudeSession(spec, () => {}, { loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-executable',
     credentials: { status: () => ({ saved: true }), read: () => 'synthetic-injected-key' }, usage: {} });
   t.after(() => session.close()); await session.start();
+  await assert.rejects(session.models(), { code: 'no_active_query' });
+  assert.equal(fake.calls.length, 0, 'models() never starts a CLI when no query is active');
+  await session.send({ clientMessageId: 's1', text: '/status' });
   const rows = await session.models();
   assert.deepEqual(rows, [{ value: 'claude-opus-6-0', alias: 'opus', displayName: 'Opus', description: 'Synthetic', efforts: ['high', 'adaptive'], fast: true }]);
   assert.equal(JSON.parse(fs.readFileSync(fake.calls[0].options.settings, 'utf8')).fastMode, true);

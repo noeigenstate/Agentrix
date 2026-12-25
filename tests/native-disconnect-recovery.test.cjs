@@ -139,19 +139,29 @@ test('unexpected disconnect and startup failure keep restore flags and threadId;
   assert.equal(stopCase.restore.threadId, CONV_ID, 'explicit stop keeps threadId');
 });
 
-test('idle agy disconnect auto-reconnects once with the same conversation and never loops on a second disconnect', async t => {
+test('idle unfocused local agy disconnect does not respawn at once; when needed it auto-reconnects once and never loops', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-idle-reconn-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const logFile = path.join(dir, 'logs', 'native-session.log');
+  const idle = fakeAgyFixture(t, { savedId: CONV_ID, logFile });
+
+  await idle.router.start('t', { agent: 'agy', resume: true });
+  assert.equal(idle.created.length, 1);
+  idle.created[0].disconnect('process_exited', { exitCode: 137, signal: 'SIGKILL', stderr: 'Authorization: Bearer secret-token-12345\nfatal crash' });
+  await idle.router.settled();
+  assert.equal(idle.created.length, 1, 'unfocused idle local agy does not auto-respawn immediately');
+  assert.equal(idle.router.snapshot('t').state, 'disconnected');
+  assert.equal(idle.restore.terminal, true);
+  assert.equal(idle.restore.threadId, CONV_ID);
+
+  // When focused / needed, an idle local agy disconnect auto-reconnects once and never loops on a second disconnect.
   const f = fakeAgyFixture(t, { savedId: CONV_ID, logFile });
-
   const first = await f.router.start('t', { agent: 'agy', resume: true });
-  assert.equal(f.created.length, 1);
-
+  f.router.focusChanged('t');
   f.created[0].disconnect('process_exited', { exitCode: 137, signal: 'SIGKILL', stderr: 'Authorization: Bearer secret-token-12345\nfatal crash' });
   await f.router.settled();
 
-  assert.equal(f.created.length, 2, 'idle disconnect triggers exactly one automatic reconnect');
+  assert.equal(f.created.length, 2, 'needed idle disconnect triggers exactly one automatic reconnect');
   assert.equal(f.created[1].mode, 'resume');
   assert.equal(f.created[1].spec.providerSessionId, CONV_ID);
   assert.notEqual(f.router.snapshot('t').runtimeSessionId, first.runtimeSessionId);
@@ -168,10 +178,10 @@ test('idle agy disconnect auto-reconnects once with the same conversation and ne
   assert.equal(f.restore.terminal, true);
   assert.equal(f.restore.threadId, CONV_ID);
 
-  // Diagnostic log captured both disconnects with redacted stderr.
-  await waitFor(() => fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').trim().split('\n').length >= 2, 'disconnect diagnostic logs');
+  // Diagnostic log captured disconnects with redacted stderr.
+  await waitFor(() => fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').trim().split('\n').length >= 3, 'disconnect diagnostic logs');
   const lines = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.equal(lines[0].event, 'disconnected');
   assert.equal(lines[0].exitCode, 137);
   assert.equal(lines[0].signal, 'SIGKILL');
@@ -197,6 +207,7 @@ test('failed idle reconnect and mid-turn disconnect preserve conversation identi
   registerIpc({ handle: (name, fn) => handles1.set(name, fn), router: f1.router });
 
   await f1.router.start('t', { agent: 'agy', resume: true });
+  f1.router.focusChanged('t');
   f1.created[0].disconnect('process_exited', { exitCode: 1 });
   await f1.router.settled();
 

@@ -69,7 +69,13 @@ const ownerWords = remote => !remote;
 const sshCatalogAgents = adapters().filter(({ manifest }) => modelSeats.hasRemoteCatalog(manifest)).map(({ manifest }) => manifest.id);
 // CLIs whose models an SSH project offers when the server's own CLI passes its check (Claude Code: this computer's list of models).
 const sshCheckedAgents = adapters().filter(({ manifest }) => manifest.models.sshCheck).map(({ manifest }) => manifest.id);
-const remoteFailure = error => ({ ok: false, reason: String(error?.message || error).slice(0, 300) });
+// The codes that say a server's CLI is missing or too old, and those of one that is there and asks for a sign-in.
+const CLI_ABSENT = /_cli_(?:required|outdated)$|^unsupported_\w+_version$/, SIGNED_OUT = /_auth_required$/;
+// A failed look at a server's CLI. Any other failure, a lost link above all, says nothing of the CLI: what was `known` holds.
+function remoteFailure(error, known) {
+  const code = String(error?.code ?? ''), signedOut = error?.category === 'auth' || SIGNED_OUT.test(code);
+  return { ok: false, reason: String(error?.message || error).slice(0, 300), absent: CLI_ABSENT.test(code) || !signedOut && known?.absent === true };
+}
 
 const canonical = file => {
   const resolved = path.resolve(file);
@@ -148,68 +154,89 @@ function migrateOptions(file, report) {
   }
 }
 
-const WATCHED_ROUTING_POLL_MS = 30_000;
 const FALLBACK_ROUTING_POLL_MS = 2_000;
+const WATCHED_ROUTING_POLL_MS = 30_000;
 const ROUTING_WATCH_DEBOUNCE_MS = 25;
+const RENDERED_TOUCH_MS = 24 * 60 * 60 * 1000;
+const SEATS_CACHE_LIMIT = 64;
+const SEATS_RACY_NS = 2_000_000_000n;
 
-function watchRoutingRoot(root, onChange) {
-  let stopped = false, pollTimer = null, soonTimer = null, pending = null, queued = null;
-  let fsWatcher = null, watchedFolder = null, last = '';
-  const schedule = () => {
-    clearTimeout(pollTimer);
-    pollTimer = null;
-    if (stopped) return;
-    pollTimer = setTimeout(poll, fsWatcher ? WATCHED_ROUTING_POLL_MS : FALLBACK_ROUTING_POLL_MS);
-    pollTimer.unref?.();
+function isRelevantWatchName(filename, watchingRoot, root) {
+  if (!filename) return true;
+  const raw = String(filename);
+  if (path.isAbsolute(raw)) return true;
+  // A watcher may name a file by its path below the watched folder.
+  const names = (process.platform === 'win32' ? raw.toLowerCase() : raw).split(/[\\/]+/).filter(Boolean);
+  const base = process.platform === 'win32' ? path.basename(root).toLowerCase() : path.basename(root);
+  return names.includes('.agentrix') || names.at(-1) === 'routing.json' || watchingRoot && names.length === 1 && names[0] === base;
+}
+
+// One timer for all its roots, however many projects are open. A poll only stats .agentrix and routing.json.
+function createRoutingPoller(ms) {
+  const callbacks = new Set();
+  let timer = null;
+  const sync = () => {
+    if (!callbacks.size) { clearTimeout(timer); timer = null; return; }
+    if (timer) return;
+    timer = setTimeout(() => { timer = null; for (const fn of [...callbacks]) fn(); sync(); }, ms);
+    timer.unref?.();
   };
-  const closeWatcher = () => {
-    fsWatcher?.close();
-    fsWatcher = null;
-    watchedFolder = null;
+  return {
+    add(fn) { callbacks.add(fn); sync(); },
+    delete(fn) { callbacks.delete(fn); sync(); },
+    clear() { callbacks.clear(); sync(); },
   };
+}
+
+// `pollers.fallback` reads a root fs.watch could not attach to; `pollers.watched` finds the change whose event was lost.
+function watchRoutingRoot(root, onChange, initial, pollers) {
+  let stopped = false, soonTimer = null, pending = null, queued = null;
+  let fsWatcher = null, watchedFolder = null, last = initial ? JSON.stringify(initial) : '';
+  const closeWatcher = () => { fsWatcher?.close(); fsWatcher = null; watchedFolder = null; };
+  const pollBy = kind => {
+    for (const [name, poller] of Object.entries(pollers)) if (name === kind) poller.add(poll); else poller.delete(poll);
+  };
+  // True when it attached a new watcher.
   const follow = folder => {
-    if (stopped || !folder) { closeWatcher(); return; }
-    if (folder === watchedFolder && fsWatcher) return;
+    if (stopped || !folder) { closeWatcher(); if (!stopped) pollBy('fallback'); return false; }
+    if (folder === watchedFolder && fsWatcher) { pollBy('watched'); return false; }
     closeWatcher();
     let target = folder;
     try { target = fs.realpathSync.native(folder); } catch {}
+    const watchingRoot = canonical(folder) === canonical(root);
     try {
-      const handle = fs.watch(target, { persistent: false, recursive: false }, () => {
-        if (stopped || soonTimer) return;
+      const handle = fs.watch(target, { persistent: false, recursive: false }, (_type, filename) => {
+        if (stopped || soonTimer || !isRelevantWatchName(filename, watchingRoot, root)) return;
         soonTimer = setTimeout(() => { soonTimer = null; void poll(); }, ROUTING_WATCH_DEBOUNCE_MS);
         soonTimer.unref?.();
       });
       handle.on?.('error', () => {
         if (fsWatcher !== handle) return;
         closeWatcher();
-        if (!stopped && !pending) schedule();
+        if (!stopped && !pending) pollBy('fallback');
       });
       fsWatcher = handle;
       watchedFolder = folder;
-    } catch { closeWatcher(); }
+      pollBy('watched');
+      return true;
+    } catch { closeWatcher(); pollBy('fallback'); return false; }
+  };
+  const look = async () => {
+    if (stopped) return null;
+    const state = routingWatch(root), snapshot = JSON.stringify(state);
+    if (snapshot !== last) { last = snapshot; onChange(state); }
+    return state;
   };
   const poll = () => {
     if (stopped) return Promise.resolve(null);
     if (pending) return queued ||= pending.then(() => { queued = null; return poll(); });
-    clearTimeout(pollTimer);
-    pollTimer = null;
-    let folder = null;
-    pending = Promise.resolve().then(() => routingWatch(root)).then(state => {
-      if (stopped || !state) return null;
-      folder = state.folder;
-      const snapshot = JSON.stringify(state);
-      if (snapshot !== last) { last = snapshot; onChange(state); }
-      return state;
-    }).catch(() => null).finally(() => {
-      pending = null;
-      if (stopped) return;
-      follow(folder);
-      schedule();
-    });
+    // What changed between a look and its new watcher sent no event: look again.
+    const settle = state => !stopped && follow(state?.folder) ? look().then(settle) : state;
+    pending = Promise.resolve().then(look).then(settle).catch(() => { follow(null); return null; }).finally(() => { pending = null; });
     return pending;
   };
-  void poll();
-  return { poll, stop() { stopped = true; clearTimeout(pollTimer); clearTimeout(soonTimer); closeWatcher(); } };
+  if (!initial || follow(initial.folder)) void poll();
+  return { poll, stop() { stopped = true; pollBy(null); clearTimeout(soonTimer); closeWatcher(); } };
 }
 
 class RoutingStore {
@@ -222,14 +249,17 @@ class RoutingStore {
     this.options = options ?? {};
     this.optionsReadable = options !== null;
     this.routingWatchers = new Map();
+    this.routingPollers = { fallback: createRoutingPoller(FALLBACK_ROUTING_POLL_MS), watched: createRoutingPoller(WATCHED_ROUTING_POLL_MS) };
     this.routingSeen = new Set();
     this.routingReviews = new Map();
     this.routingSeedTried = new Set();
     this.launches = new Map();
+    this.renderedSnapshots = new Map();
+    this.seatsCache = new Map();
     this.localLeads = new Map();
     this.remoteCatalogs = new WeakMap();
     this.readRemoteModels = readRemoteModels;
-    // Per SSH project, each checked CLI's last answer from its server: { ok } or { ok: false, reason }.
+    // Per SSH project, each checked CLI's last answer from its server: { ok } or { ok: false, reason, absent }.
     this.checkRemote = checkRemote; this.remoteChecks = new WeakMap();
     this.projectPaths = new Map();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
@@ -238,6 +268,7 @@ class RoutingStore {
       const text = fs.readFileSync(guideFile, 'utf8');
       this.entry = { ...guideMetadata(text, path.basename(guideFile, '.md')), path: guideFile, text };
     } catch (error) { report(error); }
+    this.agentStates = this.readAgentStates();
     this.migrateTeams();
     this.migrateRoutingV2();
     this.pruneProjects();
@@ -247,6 +278,8 @@ class RoutingStore {
 
   publish(savedProjectId) {
     this.launches.clear();
+    this.renderedSnapshots.clear();
+    this.seatsCache.clear();
     this.publishing = null;
     const projects = this.getProjects();
     const targetProjects = savedProjectId ? projects.filter(project => project.id === savedProjectId) : projects;
@@ -270,6 +303,21 @@ class RoutingStore {
     this.publishing = snapshots;
     try { this.changed(moves, savedProjectId)?.catch?.(this.report); }
     finally { this.publishing = null; }
+  }
+
+  readAgentStates() {
+    const agents = this.getAgents();
+    return Object.fromEntries(agentIds().map(id => [id, modelSeats.cliStateOf(agents, id)]));
+  }
+
+  // Main tells of every word about the CLIs, install progress included. Only a CLI that was installed, updated or removed is published.
+  agentsChanged() {
+    if (this.closed) return;
+    const states = this.readAgentStates(), changed = agentIds().filter(id => states[id] !== this.agentStates[id]);
+    if (!changed.length) return;
+    this.agentStates = states;
+    for (const id of changed) this.modelCatalog.forgetError(id);
+    try { this.publish(); } catch (error) { this.report(error); }
   }
 
   pruneRenderedGuides(now = this.now()) {
@@ -395,10 +443,13 @@ class RoutingStore {
     return sessionId ? liveSessionSnapshots.get(this.sessionKey(projectId, sessionId)) : null;
   }
 
+  // What a start of `agent` runs with. The seat's own CLI always gets the owner's choice, whatever the last look at that CLI
+  // said: the start looks for the program itself and says what is wrong.
   leadOptions(projectId, agent, { remote = false } = {}) {
     const info = this.seatsInfo(projectId);
-    if (!info || !remote || info.remoteRefusals[agent]) return info?.leads[agent] ?? null;
-    // The SSH shell resolves the CLI on its own host.
+    if (!info) return null;
+    const model = info.effective[info.lead]?.model;
+    if (!remote && !(model && agentOfModel(model) === agent)) return info.leads[agent] ?? null;
     return modelSeats.leadOptions(info.effective, agent, { ...info.installed, [agent]: true }, info.catalog, info.lead, info.routing.remote);
   }
 
@@ -408,12 +459,12 @@ class RoutingStore {
     return this.roleSeats(info?.effective, info, remote);
   }
 
-  roleSeats(map, info, remote) {
+  roleSeats(map, info, remote, onCard) {
     let folder;
     const seats = buildSeatSnapshot(map, info?.catalog, info?.roles, {
-      remote, lead: info?.lead,
+      remote, lead: info?.lead, issues: info?.issues,
       localCard: remote ? undefined : (key, text) => {
-        try { this.writeRendered(key, text); folder = this.renderedDir; }
+        try { const file = this.writeRendered(key, text); folder = this.renderedDir; onCard?.(key, text, file); }
         catch (error) { this.report(error); }
       },
     });
@@ -446,7 +497,7 @@ class RoutingStore {
           checks.delete(id);
           return rows;
         } catch (error) {
-          checks.set(id, remoteFailure(error));
+          checks.set(id, remoteFailure(error, checks.get(id)));
           throw error;
         }
       }]));
@@ -490,7 +541,7 @@ class RoutingStore {
     if (project?.kind !== 'ssh' || !this.checkRemote) return;
     const checks = this.serverChecks(project);
     const answers = await Promise.all(sshCheckedAgents.map(async agent => [agent, await this.checkRemote(project.id, agent)
-      .then(() => ({ ok: true }), remoteFailure)]));
+      .then(() => ({ ok: true }), error => remoteFailure(error, checks.get(agent)))]));
     const changed = answers.some(([agent, answer]) => JSON.stringify(checks.get(agent)) !== JSON.stringify(answer));
     for (const [agent, answer] of answers) checks.set(agent, answer);
     if (changed && this.getProjects().includes(project)) this.publish();
@@ -500,34 +551,57 @@ class RoutingStore {
     const entry = this.entry;
     if (!entry?.seats?.length) return null;
     const agents = this.getAgents(), installed = Object.fromEntries(agentIds().map(id => [id, !!agents[id]?.installed]));
+    const cliStates = Object.fromEntries(agentIds().map(id => [id, modelSeats.cliStateOf(agents, id)]));
     const remote = this.remoteCatalog(project), remoteRefusals = {};
     let rows = [...this.modelCatalog.rows(), ...this.getModels()], defaults;
-    const localCatalog = modelSeats.catalog(installed, rows);
-    const catalogAt = this.modelCatalog.timestamps(), catalogErrors = this.modelCatalog.errors();
+    const catalogAt = this.modelCatalog.timestamps(), catalogErrors = this.modelCatalog.errors(), catalogPending = this.modelCatalog.refreshing();
+    const localRefusals = Object.fromEntries(agentIds().flatMap(id => {
+      const label = adapterOf(id).manifest.label, error = catalogErrors[id];
+      if (cliStates[id] === 'unknown') return [[id, `${label} is still being checked.`]];
+      if (cliStates[id] === 'outdated' || error === 'cli_outdated') return [[id, `${label} is too old.`]];
+      if (cliStates[id] === 'incomplete') return [[id, `${label} installation is incomplete.`]];
+      if (error === 'auth_required') return [[id, `${label} is not signed in.`]];
+      if (error === 'cli_required') return [[id, `${label} is not installed.`]];
+      return [];
+    }));
+    const localCatalog = modelSeats.catalog(installed, rows, localRefusals);
+    // Which CLIs can lead and give defaults. Only a program known to be missing, too old or incomplete is ruled out: a failed read
+    // of its models or an old "not signed in" is told in the window and changes no seat.
+    const usable = { ...installed }, absent = Object.fromEntries(agentIds().map(id => [id, ['outdated', 'incomplete'].includes(cliStates[id])]));
     if (remote) {
-      const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps(), checks = this.serverChecks(project);
-      // Keep inherited seats until the first remote inventory supplies defaults of its own.
-      if (sshCatalogAgents.every(agent => timestamps[agent] === null && !errors[agent]) && !checks.size) {
+      const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps(), checks = this.serverChecks(project), pending = remote.refreshing();
+      // Keep inherited seats until the server's first answer supplies defaults of its own.
+      if (sshCatalogAgents.every(agent => timestamps[agent] === null) && ![...checks.values()].some(check => check.ok || check.absent)) {
         defaults = modelSeats.defaultsFor(installed, localCatalog, roleIds(entry));
       }
       rows = rows.filter(row => !sshCatalogAgents.includes(agentOfModel(row?.resolvedModel || row?.model || row?.value || ''))).concat(observed);
       for (const agent of sshCatalogAgents) {
-        installed[agent] = !errors[agent] && observed.some(row => row.family === agent && row.listed);
+        absent[agent] = checks.get(agent)?.absent === true;
+        const listed = observed.some(row => row.family === agent && row.listed);
+        usable[agent] = listed && !absent[agent];
+        installed[agent] = !errors[agent] && listed;
         if (!installed[agent] && (errors[agent] || timestamps[agent] !== null)) {
           remoteRefusals[agent] = checks.get(agent)?.reason || `远端 ${adapterOf(agent).manifest.label} 未返回可用模型。`;
         }
         catalogAt[agent] = timestamps[agent];
+        catalogPending[agent] = !!pending[agent];
         if (errors[agent]) catalogErrors[agent] = errors[agent]; else delete catalogErrors[agent];
+        cliStates[agent] = remoteRefusals[agent] ? 'refused' : installed[agent] ? 'ready' : timestamps[agent] === null ? 'unknown' : 'missing';
       }
       // A checked CLI is the server's to judge: available once its check passed, not judged before the first answer.
       for (const agent of sshCheckedAgents) {
         const check = checks.get(agent);
         installed[agent] = check ? check.ok : true;
+        absent[agent] = check?.absent === true;
+        usable[agent] = !absent[agent];
         if (check && !check.ok) remoteRefusals[agent] = check.reason;
+        cliStates[agent] = check && !check.ok ? 'refused' : 'ready';
+        // Reading this computer's own list says nothing about the server's sign-in.
+        delete catalogErrors[agent];
       }
     }
     const catalog = remote ? modelSeats.catalog(installed, rows, remoteRefusals) : localCatalog;
-    defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
+    defaults ??= modelSeats.defaultsFor(usable, catalog, roleIds(entry));
     const stored = isRecord(this.options.routing) ? { ...this.options.routing } : {};
     for (const field of ['local', 'trust']) {
       if (Object.hasOwn(stored, field) && !isRecord(stored[field])) stored[field] = {};
@@ -541,11 +615,13 @@ class RoutingStore {
       } catch { return null; }
     };
     const template = restore(stored.template);
-    return { entry, installed, catalog, catalogAt, catalogErrors, remoteRefusals, defaults, stored, restore,
-      template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template };
+    return { entry, agents, installed, usable, absent, cliStates, catalog, catalogAt, catalogErrors, catalogPending, remoteRefusals, defaults, stored, restore,
+      template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template,
+      // The template and an SSH project's settings have no file: a save names the stored version it started from by these.
+      savedDigests: { template: configDigest(stored.template ?? null), ...(remote && { project: configDigest(stored.local?.[project.id] ?? null) }) } };
   }
 
-  routingSelection(context, project, review = false) {
+  routingSelection(context, project, review = false, rawUsedSeats) {
     const { entry, catalog, defaults, restore, template } = context;
     let { stored } = context;
     if (project && project.kind !== 'ssh' && project.path) this.projectPaths.set(project.id, project.path);
@@ -568,7 +644,8 @@ class RoutingStore {
       source.notice = 'invalid-local';
     }
     if (!active && context.invalidTemplate && !source.notice) source.notice = 'invalid-template';
-    const usedSeats = project ? this.getUsedSeats(project).filter(id => movedToLibrary.has(id) && entry.library?.includes(id)) : [];
+    const rawUsed = rawUsedSeats !== undefined ? rawUsedSeats : project ? this.getUsedSeats(project) : [];
+    const usedSeats = project ? rawUsed.filter(id => movedToLibrary.has(id) && entry.library?.includes(id)) : [];
     const current = active ?? template, resolved = withHistoricalRoles(entry, current, defaults, usedSeats);
     if (review && file.config && source.state !== 'trusted') {
       source.review = this.routingReview(project, file, reason, resolved, context, usedSeats);
@@ -587,46 +664,88 @@ class RoutingStore {
     return structuredClone(review);
   }
 
-  seatsInfoWithContext(project, binding, review, context) {
+  seatsInfoWithContext(project, binding, review, context, rawUsedSeats) {
     if (!context) return null;
-    const { entry, installed, catalog, defaults, template } = context, lead = entry.seats[0];
-    const { config, source } = this.routingSelection(context, project, review);
+    const { entry, installed, usable, absent, catalog, defaults, template } = context, lead = entry.seats[0];
+    const { config, source } = this.routingSelection(context, project, review, rawUsedSeats);
     const activeConfig = config ?? template;
     const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
     const session = project && binding?.projectId === project.id ? binding : null;
     const snapshot = session && this.sessionSnapshot(session.projectId, session.sessionId);
     const roles = team.team.map(item => item.row);
     const remote = project?.kind === 'ssh';
-    const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog, remote, context.remoteRefusals);
+    const leadConfig = modelSeats.leadConfiguration(effective, lead, usable, catalog, remote, absent);
     const runningLead = currentLead(session?.confirmedLead, snapshot?.seatsMap?.[lead]);
     const applied = remote ? session?.appliedRouting : null;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: runningLead } : null;
+    const issues = modelSeats.seatIssues(effective, catalog, remote, {
+      installed, agents: context.agents, cliStates: context.cliStates, catalogAt: context.catalogAt,
+      catalogErrors: context.catalogErrors, catalogPending: context.catalogPending, remoteRefusals: context.remoteRefusals,
+    });
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
       ...leadConfig, defaults, template, config, routing: source, conductor: applied?.conductor ?? !!activeConfig.conductor,
-      effective, current, currentRoles: current ? applied?.roles ?? roles : null,
-      catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
-      catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, remoteRefusals: context.remoteRefusals };
+      effective, current, currentRoles: current ? applied?.roles ?? roles : null, savedDigests: context.savedDigests,
+      catalog, installed, cliStates: context.cliStates, issues,
+      catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, catalogPending: context.catalogPending, remoteRefusals: context.remoteRefusals };
+  }
+
+  seatsCacheStamp(project, usedSeats) {
+    const remote = project?.kind === 'ssh';
+    let watchSig = '';
+    if (project && !remote) {
+      const sig = routingWatch(project.path).signature;
+      if (sig) {
+        const parts = sig.split(':');
+        if (parts.length !== 5) return null;
+        try {
+          const cutoff = BigInt(Math.floor(this.now())) * 1_000_000n - SEATS_RACY_NS;
+          if (BigInt(parts[3]) >= cutoff || BigInt(parts[4]) >= cutoff) return null;
+        } catch { return null; }
+      }
+      watchSig = sig;
+    }
+    const agents = this.getAgents();
+    const agentSig = agentIds().map(id => [modelSeats.cliStateOf(agents, id), agents?.[id]?.installed ?? null]);
+    const remoteCatalog = remote ? this.remoteCatalog(project) : null;
+    const remoteSig = remote ? [remoteCatalog?.rows(), remoteCatalog?.timestamps(), remoteCatalog?.errors(), remoteCatalog?.refreshing(), [...this.serverChecks(project)]] : null;
+    return JSON.stringify([project?.id ?? null, project?.kind ?? null, project?.path ?? null, watchSig, agentSig,
+      this.modelCatalog.rows(), this.modelCatalog.timestamps(), this.modelCatalog.errors(), this.modelCatalog.refreshing(), this.getModels(), usedSeats, remoteSig]);
   }
 
   seatsInfo(projectId = null, terminalId = null, review = false) {
     if (!terminalId && !review && this.publishing?.has(projectId)) return this.publishing.get(projectId);
     const binding = terminalId ? this.seatSession(terminalId) : null;
     const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
+    if (!terminalId && !review) {
+      const usedSeats = project ? this.getUsedSeats(project) : null;
+      const stamp = this.seatsCacheStamp(project, usedSeats), cacheKey = project?.id ?? null;
+      const cached = stamp ? this.seatsCache.get(cacheKey) : null;
+      if (cached && cached.options === this.options && cached.stamp === stamp) return cached.value;
+      const value = this.seatsInfoWithContext(project, binding, review, this.routingContext(project), usedSeats ?? undefined);
+      if (stamp && value) {
+        this.seatsCache.delete(cacheKey);
+        this.seatsCache.set(cacheKey, { options: this.options, stamp, value });
+        if (this.seatsCache.size > SEATS_CACHE_LIMIT) this.seatsCache.delete(this.seatsCache.keys().next().value);
+      }
+      return value;
+    }
     return this.seatsInfoWithContext(project, binding, review, this.routingContext(project));
   }
 
   sessionRoles(projectId, sessionId) {
     const snapshot = this.sessionSnapshot(projectId, sessionId);
     if (snapshot && Object.hasOwn(snapshot, 'roles')) return structuredClone(snapshot.roles);
-    return this.seatsInfo(projectId)?.roles.sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
+    return this.seatsInfo(projectId)?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
   }
 
   applyRoutingOptions(routing) {
     const old = this.options, next = { ...routing };
     if (next.v2 === undefined) delete next.v2;
     this.options = { ...old, routing: next };
+    this.seatsCache.clear();
     const restore = () => {
       this.options = old;
+      this.seatsCache.clear();
       this.persistOptions();
     };
     if (!this.persistOptions()) { restore(); throw new Error('Routing options are unwritable.'); }
@@ -718,7 +837,7 @@ class RoutingStore {
   }
 
   checkSaveCeilings(team, config, context, { remote = false, checkSshGuide = false } = {}) {
-    const { entry, installed, catalog, remoteRefusals } = context, lead = entry.seats[0];
+    const { entry, installed, usable, catalog } = context, lead = entry.seats[0];
     for (const role of team.roles) {
       if (!role.enabled && role.source !== 'custom' && !Object.hasOwn(config.roles, role.id)) continue;
       const bytes = Math.max(
@@ -735,7 +854,7 @@ class RoutingStore {
       return routingFailure('too-large', { bytes: fileBytes, limit: ROUTING_MAX_BYTES,
         message: `Routing settings are too large (${mbText(fileBytes)}; limit 4 MB). Shorten role descriptions or remove some roles.` });
     }
-    const leadConfig = modelSeats.leadConfiguration(team.effective, lead, installed, catalog, remote, remoteRefusals);
+    const leadConfig = modelSeats.leadConfiguration(team.effective, lead, usable, catalog, remote);
     const seatBytes = maxSeatSnapshotBytes(team.effective, catalog, team.roles, {
       lead, leads: leadConfig.leads, roleDir: this.renderedDir, remote, includeRemote: checkSshGuide,
     });
@@ -765,9 +884,13 @@ class RoutingStore {
     const { entry, catalog, defaults, stored } = context;
     const current = scope === 'project' ? this.routingSelection(context, project) : null;
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
+    // A caller that knows no stored version (base null) keeps the plain save.
+    const versioned = typeof base === 'string', saved = result => versioned && result.ok ? { ...result, digest: configDigest(config) } : result;
+    if (versioned && (!current || project.kind === 'ssh') && context.savedDigests[scope] !== base) return routingFailure('file-changed');
     let config, team;
     try {
-      ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh' }));
+      ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh',
+        saved: (current?.config ?? context.template).roles }));
       // The dialog omits library roles set to their shipped default (disabled).
       for (const id of current?.usedSeats ?? []) {
         const role = config.roles[id];
@@ -789,13 +912,13 @@ class RoutingStore {
     if (scope === 'template') {
       const v2 = readV2Markers(stored);
       v2.template = configDigest(config);
-      return this.saveRoutingOptions(context, { template: config, v2: packV2Markers(v2) });
+      return saved(this.saveRoutingOptions(context, { template: config, v2: packV2Markers(v2) }));
     }
     if (project.kind === 'ssh') {
       const v2 = readV2Markers(stored);
       v2.local[project.id] = configDigest(config);
       // Saved for this project: its running lead moves to the seat's CLI at idle, as a local project's does.
-      return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) }, project.id);
+      return saved(this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) }, project.id));
     }
     return this.writeProjectRouting(context, project, config, base, true);
   }
@@ -860,6 +983,7 @@ class RoutingStore {
     for (let attempt = 0; ; attempt++) {
       const { stat, same } = inspect();
       if (same) {
+        if (this.now() - stat.mtimeMs < RENDERED_TOUCH_MS) return file;
         const now = new Date(this.now());
         try {
           if (process.platform === 'win32') fs.chmodSync(file, 0o600);
@@ -885,14 +1009,49 @@ class RoutingStore {
     return file;
   }
 
-  launchSnapshot(remote, seats, agent, weights, sessionLead) {
+  launchSnapshot(remote, seats, agent, weights, sessionLead, onCard) {
     const leadAgent = agent || seats?.leadAgent;
     const lead = seats?.leads[leadAgent];
     const seatsMap = seats ? { ...seats.effective, ...(lead && { [seats.lead]: lead }) } : null;
-    const agentSeats = this.roleSeats(seatsMap, seats, remote);
+    const agentSeats = this.roleSeats(seatsMap, seats, remote, onCard);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
     const guide = seats?.conductor && seatsMap ? this.renderedGuide(seats, seatsMap, sessionLead, remote, weights) : null;
     return { seatsMap, agentSeats, roles, guide, remote, conductor: seats?.conductor === true, configuredLead: seats?.leadAgent };
+  }
+
+  renderedFileState(file) {
+    const info = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!info?.isFile()) return null;
+    return { sig: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.mode}`, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs };
+  }
+
+  sharedLaunchSnapshot(projectId, remote, seats, agent, weights, sessionLead) {
+    const renderKey = digest(JSON.stringify([projectId, remote, agent, sessionLead, seats?.conductor === true, weights, seats?.effective, seats?.roles, seats?.catalog, seats?.issues]));
+    const cached = this.renderedSnapshots.get(renderKey);
+    if (cached) {
+      if (!remote && cached.files.length) {
+        const cutoff = BigInt(Math.floor(this.now())) * 1_000_000n - SEATS_RACY_NS;
+        for (const item of cached.files) {
+          const cur = this.renderedFileState(item.file);
+          if (!cur || !item.state || cur.sig !== item.state.sig || cur.mtimeNs >= cutoff || cur.ctimeNs >= cutoff) {
+            try { this.writeRendered(item.key, item.text); item.state = this.renderedFileState(item.file); }
+            catch (error) { this.report(error); }
+          }
+        }
+      }
+      this.renderedSnapshots.delete(renderKey);
+      this.renderedSnapshots.set(renderKey, cached);
+      return cached.snapshot;
+    }
+    const files = [];
+    const record = (key, text, file) => { if (file) files.push({ key, text, file, state: this.renderedFileState(file) }); };
+    const snapshot = this.launchSnapshot(remote, seats, agent, weights, sessionLead, remote ? undefined : record);
+    if (!remote && snapshot.guide && snapshot.guide.path !== this.entry?.path) {
+      record(digest(snapshot.guide.text).slice(0, 32), snapshot.guide.text, snapshot.guide.path);
+    }
+    this.renderedSnapshots.set(renderKey, { snapshot, files });
+    if (this.renderedSnapshots.size > MAX_LAUNCHES) this.renderedSnapshots.delete(this.renderedSnapshots.keys().next().value);
+    return snapshot;
   }
 
   launch(project, remote = false, sessionId = null, { agent = null, started = false, spec } = {}) {
@@ -902,9 +1061,9 @@ class RoutingStore {
     const seats = this.seatsInfo(project.id), conductor = seats?.conductor === true;
     const weights = conductor ? String(this.routingNote() || '').slice(0, 8192) : '';
     const sessionLead = guideLead(agent, spec);
-    const key = digest(JSON.stringify([project.id, remote, sessionId, agent, sessionLead, conductor, weights, seats?.effective, seats?.roles, seats?.catalog]));
+    const key = digest(JSON.stringify([project.id, remote, sessionId, agent, sessionLead, conductor, weights, seats?.effective, seats?.roles, seats?.catalog, seats?.issues]));
     const frozen = this.sessionSnapshot(project.id, sessionId);
-    const current = () => this.launchSnapshot(remote, seats, agent, weights, sessionLead);
+    const current = () => this.sharedLaunchSnapshot(project.id, remote, seats, agent, weights, sessionLead);
     const snapshot = frozen || this.launches.get(key)?.snapshot || current();
     // A live note can refer to a newer guide without replacing the conversation's original seats or its startup file.
     let guide = conductor ? snapshot.guide : null;
@@ -921,7 +1080,7 @@ class RoutingStore {
   remoteGuide(projectId, agent, spec) {
     const seats = this.seatsInfo(projectId);
     if (seats?.conductor !== true) return null;
-    return remoteGuide(this.launchSnapshot(true, seats, agent, String(this.routingNote() || '').slice(0, 8192), guideLead(agent, spec)).guide);
+    return remoteGuide(this.sharedLaunchSnapshot(projectId, true, seats, agent, String(this.routingNote() || '').slice(0, 8192), guideLead(agent, spec)).guide);
   }
 
   sessionKey(projectId, sessionId) {
@@ -988,7 +1147,7 @@ class RoutingStore {
       return this.launch(project, false, sessionId, { agent, started: true, spec }).guide?.path ?? null;
     }
     const weights = String(this.routingNote() || '').slice(0, 8192);
-    const guide = this.launchSnapshot(remote, full, agent, weights, guideLead(agent, spec)).guide;
+    const guide = this.sharedLaunchSnapshot(project.id, remote, full, agent, weights, guideLead(agent, spec)).guide;
     if (!guide) return null;
     if (remote) return `~/.local/state/agentrix/ssh-routing/${digest(guide.text)}/model-routing.md`;
     this.sessionSnapshot(project.id, sessionId)?.files.add(guide.path);
@@ -1023,7 +1182,8 @@ class RoutingStore {
       this.seedProjectRouting(project);
       // Publishing a seed can synchronously re-enter this scan and install the watcher.
       if (this.routingWatchers.has(root)) continue;
-      let signature = routingWatch(root).signature, timer;
+      const initial = routingWatch(root);
+      let signature = initial.signature, timer;
       const watcher = watchRoutingRoot(root, state => {
         if (signature === state.signature) return;
         signature = state.signature;
@@ -1033,7 +1193,7 @@ class RoutingStore {
           try { this.routingChanged(); } catch (error) { this.report(error); }
         }, 300);
         timer.unref?.();
-      });
+      }, initial, this.routingPollers);
       this.routingWatchers.set(root, {
         poll: watcher.poll,
         accept(next) { signature = next; clearTimeout(timer); },
@@ -1045,14 +1205,17 @@ class RoutingStore {
   syncWatchers() {
     if (this.closed) return;
     this.syncRoutingWatchers();
-    if (this.pruneProjects()) { this.launches.clear(); this.persistOptions(); }
+    if (this.pruneProjects()) { this.launches.clear(); this.renderedSnapshots.clear(); this.seatsCache.clear(); this.persistOptions(); }
   }
 
   close() {
     this.closed = true;
     this.launches.clear();
+    this.renderedSnapshots.clear();
+    this.seatsCache.clear();
     for (const watcher of this.routingWatchers.values()) watcher.stop();
     this.routingWatchers.clear();
+    for (const poller of Object.values(this.routingPollers)) poller.clear();
   }
 }
 

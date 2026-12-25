@@ -43,11 +43,21 @@ test('code, a diff and a quote in the owner’s own message read as they do in a
   for (const under of ['--bg-hover', '--bg-card', '--bg-app', '--soft', '--bg-input']) reads(color(bar, set), color(set[under], set), 3, `the quote's bar on ${under}`);
 });
 
-test('a pressed header keeps its number and its quiet words at 4.5:1, and a tag that waits on the owner reads the same on it', () => {
-  const pressed = workspace.rule('.app-shell:not(.focus-mode) .panel-header:active:not(:has(button:not(.panel-name):active))'), decide = workspace.rule('.status-badge.is-decide');
-  const set = { ...dark, '--text-3': dark[/--[\w-]+/.exec(pressed['--text-3'])[0]] }, ground = color(pressed.background, set);
-  for (const quiet of ['.panel-index', '.panel-meta', '.status-badge']) reads(color(workspace.rule(quiet).color, set), ground, 4.5, quiet);
-  reads(color(decide.color, set), color(decide.background, set, ground), 4.5, "a decision's tag");
+test('a hovered and a pressed header keep every word at 4.5:1, and each tag stands a step over the header it lies on', () => {
+  const header = '.app-shell:not(.focus-mode) .panel-header', hover = workspace.rule(`${header}:hover`), rest = workspace.rule('.panel-header');
+  const pressed = workspace.rule('.app-shell:not(.focus-mode) .project-panel:not(.drag-source) > .panel-header:active:not(:has(button:not(.panel-name):active))');
+  for (const [at, own] of [['rest', rest], ['hover', hover]]) {
+    const set = { ...dark, '--tag-ground': own['--tag-ground'] }, ground = color(own['--tag-ground'], set);
+    for (const state of ['working', 'review', 'error', 'decide']) {
+      const tag = workspace.rule(`.status-badge.is-${state}`), fill = color(tag.background, set, ground);
+      reads(color(tag.color, set), fill, 4.5, `${state} at ${at}`);
+      assert.ok(light(fill) > light(ground), `${state} at ${at} is lighter than the header`);
+      if (['review', 'decide'].includes(state)) reads(color(tag.color, set), color(tag.background, { ...set, ...workspace.rule('.status-button:hover') }, ground), 4.5, `${state} under the pointer`);
+    }
+  }
+  assert.equal(hover.background, 'var(--tag-ground)');
+  for (const own of [hover, pressed]) for (const quiet of ['.panel-index', '.panel-meta', '.status-badge'])
+    reads(color(workspace.rule(quiet).color, dark), color(own.background, { ...dark, '--tag-ground': hover['--tag-ground'] }), 4.5, quiet);
 });
 
 test('a card’s fades have a size for each of their layers, the lower ones as the conversation sets them, so the last is whole at the edge', () => {

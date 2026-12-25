@@ -208,3 +208,37 @@ test('the agy native meter keeps its own tokens, context and model identity', ()
   assert.equal(provider, 'Google Antigravity');
   assert.equal(model, 'agy:claude-opus-5-5');
 });
+
+test('agy usage skips --version while the executable file is unchanged and re-checks when it changes', async () => {
+  const { createAgyInspector, createVersionCache } = require('../electron/features/agy-acp/locator.cjs');
+  let realPath = '/opt/agy/1.5.20/agy', stat = { size: 4096, mtimeMs: 1000 }, version = '1.5.20';
+  const files = { realpathSync: Object.assign(() => realPath, { native: () => realPath }), statSync: () => stat };
+  const versionCache = createVersionCache();
+  const run = peer(reply, { version });
+  const base = { ...run.options, locate: () => '/usr/local/bin/agy', files, versionCache };
+
+  assert.equal(agyAccountLimits(await readAgyAccount(base)).state, 'ready');
+  assert.deepEqual(run.launches.map(l => l.args), [['--version'], ['-p', '/usage', '--output-format', 'json']]);
+
+  // Same file: second usage read runs only /usage, never --version.
+  assert.equal(agyAccountLimits(await readAgyAccount(base)).state, 'ready');
+  assert.deepEqual(run.launches.map(l => l.args), [['--version'], ['-p', '/usage', '--output-format', 'json'], ['-p', '/usage', '--output-format', 'json']]);
+
+  // Sharing the cache with createAgyInspector skips --version there too.
+  let inspectorProbes = 0;
+  const inspect = createAgyInspector({ locate: () => '/usr/local/bin/agy', files, cache: versionCache, probe: async () => { inspectorProbes++; return { stdout: '1.5.20' }; } });
+  assert.equal((await inspect({})).version, '1.5.20');
+  assert.equal(inspectorProbes, 0);
+
+  // Changing file mtime or size invalidates the cache and re-runs --version once.
+  stat = { size: 4096, mtimeMs: 2000 };
+  const upgraded = peer(reply, { version: '1.6.0' });
+  assert.equal(agyAccountLimits(await readAgyAccount({ ...upgraded.options, locate: () => '/usr/local/bin/agy', files, versionCache })).state, 'ready');
+  assert.deepEqual(upgraded.launches.map(l => l.args), [['--version'], ['-p', '/usage', '--output-format', 'json']]);
+
+  // Changing symlink realpath invalidates the cache; an old version is rejected and not bypassed.
+  realPath = '/opt/agy/1.5.17/agy';
+  const old = peer(reply, { version: '1.5.17' });
+  assert.equal(agyAccountLimits(await readAgyAccount({ ...old.options, locate: () => '/usr/local/bin/agy', files, versionCache })).state, 'unavailable');
+  assert.deepEqual(old.launches.map(l => l.args), [['--version']]);
+});

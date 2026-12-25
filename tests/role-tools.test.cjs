@@ -606,7 +606,7 @@ test('a read-only Claude reviewer runs with dontAsk as a review', async t => {
   assert.deepEqual(args.slice(args.indexOf('--permission'), args.indexOf('--permission') + 2), ['--permission', 'dontAsk']);
 });
 
-test('a Claude role reports the effort passed to the SDK broker when the run leaves it out', async t => {
+test('a Claude role shows the effort passed to the SDK broker as asked for and unverified when the run leaves it out', async t => {
   const { env, folder } = session(t, 'conductor', { reviewer: { model: 'sonnet', effort: 'medium' } });
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session'
     ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: folder, allow: [], readOnly: true } : null });
@@ -624,7 +624,8 @@ test('a Claude role reports the effort passed to the SDK broker when the run lea
     launch: () => assert.fail('a Claude role must not launch a CLI'),
   }) });
   const started = await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Read the diff', readOnly: true });
-  assert.match(started.started, /model claude-sonnet-5-5 effort medium fast off · routing ok ·/);
+  assert.match(started.started, /model claude-sonnet-5-5 effort medium \(requested\) fast off · routing unverified \(effort\) ·/);
+  assert.deepEqual([started.routing.effort, started.routing.requested.effort, started.routing.verdict], [null, 'medium', 'unverified']);
 });
 
 test('local and SSH launches keep the configured Codex seat and use the project folder by default', async t => {
@@ -1250,14 +1251,14 @@ test('start_role returns structured routing details and roles_status updates sou
 
   nextStart = () => startEvent('run-pending', 'claude', {
     model: 'unreported',
-    effort: 'medium',
+    effort: null,
     fast: null,
-    routing: { verdict: 'unverified', unverified: ['model', 'fast'], fallback: false },
+    routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false },
   });
   const pending = await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Inspect', readOnly: true });
   assert.deepEqual(pending.routing, {
     model: null,
-    effort: 'medium',
+    effort: null,
     fast: null,
     source: 'pending',
     requested: { model: 'sonnet', effort: 'medium', fast: false },

@@ -19,7 +19,7 @@ const agyOptions = require('./fixtures/agy-acp/model-options.json');
 const seatsLib = require('../src/features/agents/routing-seats.ts');
 const { paletteGroups, lineOf, shortLabel, menuPlacement, withInstalled, canonicalModel, sameModel, assignModel, assignCustom,
   rowFor, issuesOf, ageOf, swapSlots, setEffort, setFast, baselineFor,
-  startScope, fallbackFor, saveSeats } = seatsLib;
+  startScope, saveSeats } = seatsLib;
 const { firstRefusal } = seatsLib;
 
 const en = require('../electron/locales/en.json');
@@ -77,13 +77,19 @@ test('assigning and swapping keep the settings a model can use and drop the ones
   assert.deepEqual(swapSlots(map, 'architect', 'architect', catalog()), { ok: false, reason: 'same' });
 });
 
-test('an unavailable model cannot be placed and its seat shows the default it falls back to', () => {
+test('an unavailable model cannot be placed and never falls back to another provider', t => {
   const off = catalog({ 'gpt-6.2-sol': { available: false, reason: 'Codex is not installed.' } });
   assert.deepEqual(assignModel(clone(DEFAULTS), 'designer', 'gpt-6.2-sol', off), { ok: false, reason: 'unavailable' });
-  const info = seatsInfo({ catalog: off, defaults: { ...clone(DEFAULTS), developer: { model: 'opus', effort: 'high' } } });
-  const working = { ...clone(DEFAULTS), developer: { model: 'gpt-6.2-sol', effort: 'high', fast: true } };
-  assert.equal(fallbackFor(info, 'developer', working).model, 'opus', 'the seat’s default stands in');
-  assert.equal(fallbackFor(info, 'designer', working), null, 'an available model needs none');
+  assert.equal(seatsLib.fallbackFor, undefined, 'no fallback helper exists');
+  const info = seatsInfo({ catalog: off, installed: { claude: true, codex: false },
+    defaults: { ...clone(DEFAULTS), developer: { model: 'opus', effort: 'high' } },
+    project: { developer: { enabled: true, model: 'gpt-6.2-sol', effort: 'high', fast: true } } });
+  const tree = dialogHarness(t, info, { language: 'zh' }).render();
+  const card = byAttr(tree, 'data-seat', 'developer');
+  assert.match(textOf(byAttr(card, 'data-pick', 'developer')), /GPT-6\.2-Sol/);
+  const warn = find(card, node => node.props.className?.startsWith('seats-state'));
+  assert.ok(warn);
+  assert.doesNotMatch(textOf(warn) + ' ' + warn.props.title, /回退|实际使用|Opus/);
 });
 
 test('the applied project layer starts at built-in defaults and excludes template roles', () => {
@@ -100,8 +106,8 @@ test('routing saves send one scoped config and the on-disk base, and preserve st
   const calls = [], config = { roles: { architect: { model: 'sonnet', effort: 'low' } } };
   const api = { saveRouting: async (...args) => { calls.push(args); return { ok: true }; } };
   assert.deepEqual(await saveSeats(api, 'project', 'p1', config, 'original'), { ok: true });
-  assert.deepEqual(await saveSeats(api, 'template', 'p1', config, 'original'), { ok: true });
-  assert.deepEqual(calls, [['project', 'p1', config, 'original'], ['template', null, config, null]]);
+  assert.deepEqual(await saveSeats(api, 'template', 'p1', config, 'stored'), { ok: true });
+  assert.deepEqual(calls, [['project', 'p1', config, 'original'], ['template', null, config, 'stored']]);
   const error = { ok: false, code: 'file-changed', message: 'Changed' };
   const refused = await saveSeats({ saveRouting: async () => error }, 'project', 'p1', config, 'original');
   assert.deepEqual(refused, { ok: false, message: error.message, error });
@@ -184,7 +190,7 @@ const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
   'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'RetiredTag', 'ModelPalette', 'DialogMenu',
   'PaneSwitches', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
-  'ProviderMark', 'PathText',
+  'ProviderMark', 'PathText', 'ListNote',
 ]);
 const childrenOf = node => !inlineComponents.has(node.type?.name) ? node.props.children
   : inlineScope ? inlineScope(`${node.type.name}:${node.key}`, () => node.type(node.props)) : node.type(node.props);
@@ -424,7 +430,7 @@ test('a usage read answered after a newer one never replaces the newer numbers (
   const answers = [], listeners = {};
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const h = mount(t, 'ApiUsage.tsx', 'ApiUsage', { terminal: { id: 't1', sessionId: null, cliActive: false }, projectId: 'p-order' },
-    { '../native-session/native-store.ts': { useUsageRevision: () => 0 } });
+    { '../native-session/native-store.ts': { useUsageRevision: () => 0 }, '../../shared/seen.ts': require('../src/shared/seen.ts') });
   globalThis.document = { visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; }, removeEventListener() {} };
   globalThis.window = { agentrix: { nativeSession: { usage: () => new Promise(resolve => answers.push(resolve)) } } };
   const usage = () => find(h.render(), node => 'installations' in node.props && 'usage' in node.props).props.usage;
@@ -657,18 +663,35 @@ test('closing with an unsaved draft asks once, inline, before discarding', t => 
 
 test('a file-watch refresh does not replace a draft’s compare-and-swap digest', async t => {
   const info = seatsInfo({ project: { developer: { model: 'haiku', effort: 'low' } } });
-  const h = dialogHarness(t, info, { reply: { ok: false, code: 'file-changed', message: 'Changed' } });
+  const h = dialogHarness(t, info);
   byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
   h.deliver({ ...info, routing: source({ digest: 'fresh' }) });
   await settle();
-  assert.ok(byAttr(h.render(), 'data-reload-routing'), 'the watch warns about the conflict before the next save');
-  byAttr(h.render(), 'data-save').props.onClick();
-  await settle();
-  assert.deepEqual(h.calls, [['project', 'p1', { roles: {
-    developer: { model: 'haiku', effort: 'low' }, architect: { model: 'sonnet', effort: 'high' },
-  } }, 'at-open']]);
+  const save = byAttr(h.render(), 'data-save');
+  assert.equal(save.props.disabled, true);
+  save.props.onClick(); await settle();
+  assert.deepEqual(h.calls, []);
   assert.match(textOf(h.render()), /changed on disk/i);
+  byAttr(h.render(), 'data-reload-routing').props.onClick(); await settle();
+  byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
+  byAttr(h.render(), 'data-save').props.onClick(); await settle();
+  assert.equal(h.calls[0][3], 'fresh');
 });
+
+for (const [scope, start, routing] of [['template', null, {}], ['project', 'p1', { remote: true, digest: null }]]) {
+  test(`a stale ${scope} draft without a file cannot be saved until it is reloaded`, async t => {
+    const at = digest => seatsInfo({ project: start && {}, routing: source(routing), savedDigests: { [scope]: digest } });
+    const h = dialogHarness(t, at('at-open'), { dialog: { projectId: start } });
+    byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
+    assert.equal(byAttr(h.render(), 'data-save').props.disabled, false);
+    h.deliver(at('elsewhere')); await settle();
+    assert.equal(byAttr(h.render(), 'data-save').props.disabled, true);
+    byAttr(h.render(), 'data-reload-routing').props.onClick(); await settle();
+    byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
+    byAttr(h.render(), 'data-save').props.onClick(); await settle();
+    assert.deepEqual([h.calls[0][0], h.calls[0][3]], [scope, 'elsewhere']);
+  });
+}
 
 test('an unsupported effort and an unwritable file have distinct localized save messages', () => {
   const zh = compile('RoutingReview.tsx', {}, { language: 'zh' }).routingError;
@@ -1061,15 +1084,22 @@ test('刷新 says at once that it reads and keeps the old lists meanwhile, also 
 
 test('issues show on their seat until it is edited, a moved default is said, and a row that left the list is marked', t => {
   const rows = catalog({ sonnet: { listed: false } });
-  const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: false },
-    { slot: 'orchestrator', code: 'model-unlisted', substitute: 'opus' }, { slot: 'reviewer', code: 'fast-unsupported', substitute: true }];
+  const issues = [{ slot: 'designer', code: 'effort-unsupported', family: 'claude', model: 'sonnet', effort: 'max', efforts: ['low', 'high'] },
+    { slot: 'developer', code: 'fast-unsupported', substitute: false },
+    { slot: 'orchestrator', code: 'model-unlisted', family: 'claude', model: 'opus', substitute: 'opus' },
+    { slot: 'reviewer', code: 'fast-unsupported', substitute: true }];
+  const zh = dialogHarness(t, seatsInfo({ catalog: rows, issues }), { language: 'zh' });
+  const zhMarks = findAll(zh.render(), node => node.props.className?.startsWith('seats-state'));
+  assert.match(zhMarks[0].props.title, /不在当前列表.*保留你的选择/);
+  assert.match(zhMarks[1].props.title, /不支持当前强度.*低、高/);
+  assert.deepEqual(zhMarks.map(node => textOf(node)).slice(0, 2), ['不在最新列表', '强度不支持']);
   const h = dialogHarness(t, seatsInfo({ catalog: rows, issues, defaultsMoved: [{ seat: 'developer', from: 'gpt-6.2-sol', to: 'gpt-6.3-sol' }] }));
   let tree = h.render();
   const marks = findAll(tree, node => node.props.className?.startsWith('seats-state'));
-  assert.deepEqual(marks.map(node => node.props.title), [
-    'Adjusted: this model is not in the current list; it runs as opus', 'Adjusted: this model does not support the saved effort; it runs high', 'Adjusted: this model does not support fast mode, so it was turned off',
+  assert.deepEqual(marks.slice(2).map(node => node.props.title), [
+    'Adjusted: this model does not support fast mode, so it was turned off',
     'Adjusted: this model does not support ultrafast mode; it runs fast']);
-  assert.deepEqual(marks.map(node => textOf(node)), ['Adjusted · opus', 'Adjusted · high', 'Adjusted · fast off', 'Adjusted · fast instead'], 'ultrafast run as fast is said as such');
+  assert.deepEqual(marks.slice(2).map(node => textOf(node)), ['Adjusted · fast off', 'Adjusted · fast instead'], 'ultrafast run as fast is said as such');
   assert.equal(issuesOf(seatsInfo({ issues }), 'developer').length, 1);
   assert.match(textOf(byAttr(tree, 'data-moved')), /Defaults moved to Developer: GPT-6\.2-Sol → gpt-6\.3-sol/);
   assert.ok(findAll(tree, node => node.props['data-unlisted'] !== undefined).length >= 1, 'Sonnet is marked as no longer listed');
@@ -1318,13 +1348,13 @@ test('an agy orchestration mode saved for a seat is shown as unlisted and keeps 
   const model = 'gemini-pro-orchestrator', project = { architect: { model, effort: 'default' } };
   const models = seatModels.catalog(installed, [...catalog(), { model }, { model: 'gemini-4-carbon' }]);
   const issues = seatModels.seatIssues(project, models);
-  assert.deepEqual(issues, [{ slot: 'architect', code: 'model-unlisted', substitute: model }]);
+  assert.deepEqual(issues, [{ slot: 'architect', code: 'model-unlisted', family: 'agy', model, substitute: model }]);
   assert.deepEqual(seatModels.resolveSeat(project.architect, DEFAULTS.architect, installed, models), project.architect);
-  const h = dialogHarness(t, seatsInfo({ project, installed, catalog: models, issues }));
+  const h = dialogHarness(t, seatsInfo({ project, installed, catalog: models, issues }), { language: 'zh' });
   const seat = byAttr(h.render(), 'data-seat', 'architect');
   assert.match(textOf(byAttr(seat, 'data-pick', 'architect')), /gemini-pro-orchestrator/);
   const warning = find(seat, node => node.props.className?.startsWith('seats-state'));
-  assert.match(warning.props.title, /not in the current list; it runs as gemini-pro-orchestrator/);
+  assert.match(warning.props.title, /不在当前列表.*保留你的选择/);
   assert.equal(byAttr(openMenu(h, 'architect'), 'data-assign', model), undefined);
 });
 
@@ -1350,39 +1380,120 @@ test('Antigravity settings show the official instructions when missing and the v
   assert.match(textOf(agyRow()), /1\.5\.17.*too old.*1\.5\.18/i);
 });
 
-test('an installed agy with no available models explains the failure without an empty group or age tooltip', t => {
-  const h = dialogHarness(t, seatsInfo({ installed: { claude: true, agy: true, codex: true },
-    catalogErrors: { agy: 'auth_required' }, catalog: [...catalog(), row('gemini-3.8-flash', 'Gemini 3.8 Flash', 'agy', 3)] }));
+test('an installed agy whose models were never read explains the failure without an empty group or age tooltip', t => {
+  const h = dialogHarness(t, seatsInfo({ installed: { claude: true, agy: true, codex: true }, catalogErrors: { agy: 'auth_required' } }));
   const tree = h.render();
   assert.equal(byAttr(tree, 'data-group', 'agy'), undefined);
   assert.doesNotMatch(byAttr(tree, 'data-catalog-at').props.title, /agy/);
   assert.match(textOf(byAttr(byAttr(tree, 'id', 'seats-model-tray'), 'role', 'status')), /Sign in to Antigravity to load models/);
+  assert.match(textOf(byAttr(openMenu(h, 'architect'), 'data-picker-unread', 'agy')), /Sign in to Antigravity/, 'the role’s menu says it too');
 });
 
-test('the SSH model tray shows the host’s Antigravity models without a local installation', async t => {
-  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: false },
-    catalog: [...catalog(), row('gemini-local', 'Local model', 'agy', 3)] }));
-  const called = Promise.withResolvers();
-  window.agentrix.nativeSession = { remoteModels: async (...args) => {
-    called.resolve(args);
-    return { ok: true, value: [{ model: 'gemini-remote', label: 'Remote model', efforts: ['low'], defaultEffort: 'low', fast: false }] };
-  } };
-  assert.equal(byAttr(h.render(), 'data-chip', 'gemini-local'), undefined);
-  assert.deepEqual(await called.promise, ['t1', 'agy']);
-  await settle();
-  const tree = h.render(), chip = byAttr(tree, 'data-chip', 'gemini-remote');
-  assert.ok(chip);
+// A failed read as main sends it: on SSH the family is refused and not installed, here a signed-out one is refused by its row alone.
+function failedRead(family, model, { remote, error }) {
+  const all = { claude: true, codex: true, agy: true }, why = remote ? 'link down' : 'not signed in';
+  const refusals = remote || error === 'auth_required' ? { [family]: why } : {};
+  return { installed: remote ? { ...all, [family]: false } : all, catalogErrors: { [family]: error },
+    catalogAt: { claude: 1, codex: 1, agy: 1 }, catalog: seatModels.catalog(all, [...catalog(), { model, efforts: ['low', 'high'] }], refusals),
+    ...(remote && { routing: source({ remote: true }), remoteRefusals: refusals, cliStates: { claude: 'ready', codex: 'ready', agy: 'ready', [family]: 'refused' } }) };
+}
+for (const [family, model, typed] of [['claude', 'claude-opus-5-5', 'claude-opus-9'], ['codex', 'gpt-6.4-sol', 'gpt-7-sol'], ['agy', 'gemini-4-carbon', 'gemini-4-neon']]) {
+  for (const place of ['project', 'template', 'ssh']) for (const error of ['probe_failed', 'auth_required', 'no_models']) {
+    // Claude Code on a server has no list read of its own.
+    if (place === 'ssh' && family === 'claude') continue;
+    test(`${family} · ${place} · ${error}: the last known models stay pickable, the menu says so with a refresh, and a typed name is taken`, async t => {
+      const h = dialogHarness(t, seatsInfo(failedRead(family, model, { remote: place === 'ssh', error })),
+        { language: 'zh', dialog: place === 'template' ? { projectId: undefined, terminalId: undefined } : {} });
+      h.render();
+      await settle();
+      const menu = openMenu(h, 'architect'), note = byAttr(menu, 'data-list-note', family);
+      assert.match(textOf(note), /可能不是最新/);
+      byAttr(note, 'data-refresh-list').props.onClick();
+      assert.equal(h.refreshes.at(-1)[2], 'manual', 'the note’s button reads again');
+      assert.equal(byAttr(menu, 'data-assign', model).props.disabled, false);
+      byAttr(menu, 'data-assign', model).props.onClick();
+      assert.equal(find(openMenu(h, 'architect'), node => node.props['aria-checked'] === true && node.props['data-assign']).props['data-assign'], model);
+      byAttr(liveMenu(h), 'data-custom').props.onClick();
+      typeCustom(h, 'default'); applyCustom(h);
+      assert.ok(byAttr(liveMenu(h), 'data-custom-error'), 'a word that is no model name is still refused');
+      typeCustom(h, typed); applyCustom(h);
+      assert.equal(liveMenu(h), undefined, 'the typed name is taken');
+      byAttr(h.render(), 'data-save').props.onClick();
+      await settle();
+      assert.equal(h.calls[0][2].roles.architect.model, typed);
+    });
+  }
+}
+
+test('a program that is missing or too old keeps its models greyed, and its typed names are still taken', t => {
+  const info = seatsInfo({ installed: { claude: true, codex: true }, catalogErrors: { codex: 'cli_outdated' } });
+  const h = dialogHarness(t, info);
+  assert.equal(byAttr(openMenu(h, 'architect'), 'data-assign', 'gpt-6.2-sol').props.disabled, true);
+  const off = catalog({ 'gpt-6.2-sol': { available: false } });
+  assert.equal(assignCustom(clone(DEFAULTS), 'architect', 'gpt-6.2-sol', off).map.architect.model, 'gpt-6.2-sol');
+});
+
+test('the window and saving judge every depth alike, whatever the state of the list, and leave alone what a save does not change', () => {
+  const all = { claude: true, codex: true, agy: true };
+  const lists = [[], [{ model: 'gpt-6.4-sol', efforts: ['low', 'high'] }, { model: 'gemini-4-carbon', efforts: ['low', 'high'] }, { model: 'claude-opus-5-5', efforts: ['low', 'high'] }],
+    [{ model: 'gpt-6.4-sol', efforts: ['low'], listed: false }, { model: 'gemini-4-carbon' }]];
+  const main = (seat, rows, saved = null) => { try { seatModels.cleanSeat(seat, 'architect', rows, false, false, false, saved); return null; } catch (error) { return error.code; } };
+  for (const list of lists) for (const refused of [{}, { codex: 'link down', agy: 'link down', claude: 'link down' }]) {
+    const rows = seatModels.catalog(all, list, refused);
+    for (const model of ['gpt-6.4-sol', 'gpt-6.1-sol', 'gemini-4-carbon', 'gemini-4-neon', 'opus', 'claude-opus-5-5']) {
+      for (const effort of ['minimal', 'low', 'high', 'xhigh', 'max', 'ultra', 'Not a depth']) {
+        const seat = { model, effort }, where = JSON.stringify([seat, list.length, refused]);
+        assert.equal(firstRefusal({ architect: seat }, rows)?.code ?? null, main(seat, rows), where);
+        assert.equal(firstRefusal({ architect: seat }, rows, { architect: seat }), null, where);
+        assert.equal(main(seat, rows, seat), null, where);
+      }
+    }
+  }
+});
+
+test('a depth is refused only when a list that was read rules it out for that model, also after a later failed read', async t => {
+  const all = { claude: true, codex: true, agy: true }, depths = (h, slot) => findAll(byAttr(openMenu(h, slot), 'data-effort', slot),
+    node => node.props['data-pop-effort']).map(node => node.props['data-pop-effort']);
+  for (const [model, at, error] of [['gpt-6.1-sol', null, undefined], ['gpt-6.1-sol', null, 'probe_failed'], ['gemini-4-neon', null, 'probe_failed'], ['gpt-9', 1, undefined]]) {
+    const h = dialogHarness(t, seatsInfo({ installed: all, catalog: seatModels.catalog(all, model === 'gpt-9' ? catalog() : []), catalogAt: { claude: at, codex: at, agy: at },
+      catalogErrors: error && { codex: error, agy: error }, project: { architect: { model, effort: 'high' } } }));
+    const shown = depths(h, 'architect');
+    assert.deepEqual(['minimal', 'max', 'ultra'].filter(effort => !shown.includes(effort)), [], `${model}: nobody ruled these out`);
+    byAttr(liveMenu(h), 'data-pop-effort', 'max').props.onClick();
+    const save = byAttr(h.render(), 'data-save');
+    assert.equal(save.props.disabled, false);
+    save.props.onClick();
+    await settle();
+    assert.equal(h.calls[0][2].roles.architect.effort, 'max');
+  }
+  for (const error of [undefined, 'probe_failed', 'auth_required']) {
+    const info = failedRead('agy', 'gemini-4-carbon', { remote: false, error });
+    const h = dialogHarness(t, seatsInfo({ ...info, project: { architect: { model: 'gemini-4-carbon', effort: 'high' } } }));
+    assert.deepEqual(depths(h, 'architect'), ['low', 'high'], `${error}: what the list confirmed stands`);
+  }
+});
+
+test('the SSH model tray shows the list main read from the host and asks for no other', t => {
+  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: true },
+    catalog: [...catalog(), row('gemini-remote', 'Remote model', 'agy', 3, { available: true })] }));
+  let asked = 0;
+  window.agentrix.nativeSession = { remoteModels: async () => { asked++; return { ok: true, value: [] }; } };
+  const chip = byAttr(h.render(), 'data-chip', 'gemini-remote');
   assert.equal(chip.props['aria-disabled'], undefined);
-  assert.equal(byAttr(tree, 'data-chip', 'gemini-local'), undefined);
+  assert.equal(asked, 0);
+});
+
+test('every provider without models says why, Codex and Claude as well', t => {
+  const h = dialogHarness(t, seatsInfo({ catalogErrors: { codex: 'auth_required', claude: 'no_models' } }));
+  const reason = id => textOf(byAttr(h.render(), 'data-list-note', id));
+  assert.match(reason('codex'), /Codex/);
+  assert.match(reason('claude'), /Claude/);
+  assert.notEqual(reason('codex').replace('Codex', ''), reason('claude').replace('Claude', ''));
 });
 
 test('an SSH host whose Antigravity models cannot be read keeps the group in the orchestrator’s picker, saying why', async t => {
-  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: false } }));
-  const why = 'Sign in to the Google Antigravity CLI (agy) on the remote host first.', called = Promise.withResolvers();
-  window.agentrix.nativeSession = { remoteModels: async () => { called.resolve(); return { ok: false, error: why }; } };
-  h.render();
-  await called.promise;
-  await settle();
+  const why = 'Sign in to the Google Antigravity CLI (agy) on the remote host first.';
+  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: false }, remoteRefusals: { agy: why } }));
   const group = byAttr(openMenu(h, 'orchestrator'), 'data-picker-unread', 'agy');
   assert.equal(group.props['aria-label'], 'agy');
   assert.equal(textOf(byAttr(group, 'role', 'status')), why);
@@ -1574,13 +1685,28 @@ for (const concurrent of [true, false]) test(`a role opened during save uses the
   editor.save(id, { ...editor.initial, name: '改名' });
   const conflict = !!byAttr(h.render(), 'data-reload-routing');
   h.save();
-  const next = h.sent[1], result = write(next.config.roles, next.base);
-  assert.deepEqual([next.base, result.ok, file.readDisk().roles[id].definition.description], [written.digest, !concurrent, concurrent ? 'B' : 'old']);
+  assert.equal(h.sent.length, concurrent ? 1 : 2, 'a draft on another writer’s version waits for a reload');
+  if (!concurrent) assert.deepEqual([h.sent[1].base, write(h.sent[1].config.roles, h.sent[1].base).ok], [written.digest, true]);
+  assert.equal(file.readDisk().roles[id].definition.description, concurrent ? 'B' : 'old');
   assert.equal(conflict, concurrent);
 });
 
-test('undoing the last change releases the draft and the next edit includes intervening changes', async t => {
+test('going back to a model brings back its depth, speed and Ultracode', t => {
+  const lead = { model: 'opus', effort: 'max', fast: true, ultracode: true };
+  const h = heldSave(t, seatsInfo({ catalog: catalog({ opus: { fast: true } }), project: { orchestrator: lead } }));
+  h.pick('orchestrator', 'gpt-6.2-sol'); h.pick('orchestrator', 'opus');
+  h.pick('designer', 'haiku'); h.save();
+  assert.deepEqual(h.sent[0].config.roles.orchestrator, lead);
+});
+
+test('picking the model a role runs by default makes it the owner’s choice', t => {
   const h = heldSave(t, seatsInfo({ project: {} }));
+  h.pick('architect', 'haiku'); h.pick('architect', 'opus'); h.save();
+  assert.deepEqual(h.sent[0].config.roles.architect, DEFAULTS.architect);
+});
+
+test('undoing the last change releases the draft and the next edit includes intervening changes', async t => {
+  const h = heldSave(t, seatsInfo({ project: { architect: { model: 'opus', effort: 'high' } } }));
   h.pick('architect', 'haiku'); h.pick('architect', 'opus');
   const qa = { model: 'haiku', effort: 'high' };
   h.deliver(seatsInfo({ project: { qa }, routing: source({ digest: 'new' }) })); await settle();
@@ -2346,7 +2472,8 @@ test('drafts use the main process role defaults and preserve its library order',
   assert.deepEqual(roles.find(role => role.id === 'a11y'), { ...a11y, enabled: true });
   assert.deepEqual(seats.a11y, a11y.defaultSeat);
   assert.deepEqual(seats.frontend, seats.architect);
-  assert.deepEqual(seatsLib.cleanDraft(info, { ...config, roles: { ...config.roles, a11y: { enabled: true, fresh: false, ...seats.a11y } } }), config);
+  const picked = { ...config, roles: { ...config.roles, a11y: { fresh: false, ...seats.a11y } } };
+  assert.deepEqual(seatsLib.cleanDraft(info, { roles: { ...picked.roles, a11y: { enabled: true, ...picked.roles.a11y } } }), picked, 'a choice equal to the default stays');
 
   const h = dialogHarness(t, { ...info, config });
   const chart = h.render();

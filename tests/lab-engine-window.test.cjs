@@ -172,6 +172,11 @@ test('lab window throttles when hidden or minimized and resumes when shown or re
   own.emit('minimize');
   own.emit('restore');
   assert.deepEqual(own.webContents.throttling, [true, false, true, false]);
+  // On Windows a full-screen window minimized comes back with enter-full-screen in place of restore; going full screen alone changes nothing.
+  own.emit('enter-full-screen');
+  own.emit('minimize');
+  own.emit('enter-full-screen');
+  assert.deepEqual(own.webContents.throttling, [true, false, true, false, true, false]);
 });
 
 test('lab preload resolves to its own feature directory with both POSIX and Windows path rules', async () => {

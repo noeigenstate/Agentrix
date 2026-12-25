@@ -268,7 +268,8 @@ test('start_roles starts its valid roles together from one preface, staggers the
   // Every role reads the same preface; a role after the first of its CLI waits for the cache that one writes.
   assert.deepEqual(new Set(calls.map(call => call.shared)), new Set(['# Shared brief\n\nContract: GET /items returns JSON.']));
   assert.deepEqual(['First', 'Second', 'Codex'].map(title => flag(by(title), '--stagger-ms')), [null, '1200', null]);
-  assert.deepEqual(['First', 'Second', 'Codex'].map(title => flag(by(title), '--effort-cap')), [null, 'medium', 'low']);
+  // The retired `effort` of an older lead is not passed on: the helper takes the depth from the seat.
+  assert.ok(calls.every(call => !call.args.some(arg => arg.startsWith('--effort'))));
   // The shared text became the turn's, so a later start_role of the turn reads it too.
   await tools.start_role({ ...reader, title: 'Later', brief: 'More.' });
   assert.equal(by('Later').shared, '# Shared brief\n\nContract: GET /items returns JSON.');

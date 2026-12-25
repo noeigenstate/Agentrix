@@ -4,11 +4,11 @@ import type { RoleConfig, RoleDefinition, Seat, SeatMap, SeatModel, TeamRole } f
 import { currentLanguage, t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
-import { routingRoleName } from '../../shared/routing-command.ts';
+import { aliasTarget, modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import {
   checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS, validCustomRoleId,
 } from '../../../electron/features/routing/role-rules.mjs';
-import { assignModel, rowFor } from './routing-seats';
+import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameSeat, seatOf } from './routing-seats';
 import { escapeRoutingText, routingError } from './RoutingReview';
 import {
   ACCESS_TIERS, accessLabel, charCount, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
@@ -56,10 +56,14 @@ function copyName(from: TeamRole, id: string, roles: TeamRole[]) {
   }
 }
 
-// Copying takes the role's content once; `from` stays only as the model the copy inherits until it picks its own.
-export function copyRole(id: string, draft: { from: TeamRole; roles: TeamRole[] }): RoleConfig {
-  const { from } = draft, parent = from.source === 'custom' ? from.from : from.id;
-  return { ...(parent && { from: parent }), name: copyName(from, id, draft.roles), definition: roleDefinition(from), enabled: true };
+const runOf = (seat?: Seat) => seat && { model: seat.model, effort: seat.effort, ...(seat.fast !== undefined && { fast: seat.fast }) };
+
+// Copying takes the role's content once; `from` stays only as the model the copy inherits until it picks its own. A source that
+// runs another model than the copy would inherit passes it on.
+export function copyRole(id: string, draft: { from: TeamRole; roles: TeamRole[]; models?: SeatMap }): RoleConfig {
+  const { from, models = {} } = draft, parent = from.source === 'custom' ? from.from : from.id;
+  const own = models[from.id], run = own && !sameSeat(own, models[parent ?? 'developer']) ? runOf(own) : undefined;
+  return { ...(parent && { from: parent }), name: copyName(from, id, draft.roles), definition: roleDefinition(from), enabled: true, ...run };
 }
 
 // `stem` cut to fit, then `gap` and the first free number from `start`; nothing once the number leaves no room or the name is refused.
@@ -82,12 +86,11 @@ function spawnName(from: TeamRole, id: string, roles: TeamRole[]) {
   return numbered(stem, gap, Number(tail) + 1, free) ?? numbered(name, ' ', 2, free) ?? numbered(fallback, ' ', 2, free)!;
 }
 
-// One enabled copy of the role with its whole definition and the model it runs now; `seat` is that model.
+// One enabled copy of the role with its whole definition; `seat` is the model it passes on, without one the copy inherits.
 export function spawnRole(id: string, from: TeamRole, roles: TeamRole[], seat?: Seat & { fresh?: boolean }): RoleConfig {
   const parent = from.source === 'custom' ? from.from : from.id;
-  const run = seat && { model: seat.model, effort: seat.effort, ...(seat.fast !== undefined && { fast: seat.fast }) };
   return { ...(parent && { from: parent }), name: spawnName(from, id, roles), definition: roleDefinition(from), enabled: true,
-    ...run, fresh: seat?.fresh ?? from.fresh };
+    ...runOf(seat), fresh: seat?.fresh ?? from.fresh };
 }
 
 function nameIssue(text: string) {
@@ -168,26 +171,39 @@ function SharedRules() {
   </div>;
 }
 
-function RoleModel({ catalog, seat, inherited, update }: {
-  catalog: SeatModel[]; seat?: Seat; inherited?: Seat; update: (seat: Seat | undefined) => void;
-}) {
-  const selected = seat && rowFor(catalog, seat.model);
-  const options = [{ value: '', label: t('继承模型') + (inherited ? ` · ${inherited.model}` : '') },
-    ...(seat && !catalog.some(row => row.model === seat.model) ? [{ value: seat.model, label: seat.model }] : []),
-    ...catalog.map(row => ({ value: row.model, label: row.label, disabled: !row.available }))];
+// The model menu's rows, as the dialog's own: a listed release stands for the alias that runs it.
+function modelOptions(catalog: SeatModel[], shown?: string) {
+  const rows = catalog.filter(row => !aliasTarget(catalog, row.model));
+  return [...(shown && !rows.some(row => row.model === shown) ? [{ value: shown, label: modelLabel(catalog, shown) }] : []),
+    ...rows.map(row => ({ value: row.model, label: modelLabel(catalog, row.model), disabled: !row.available,
+      description: !row.available ? row.reason : row.listed === false ? t('不在最新列表') : undefined }))];
+}
+
+type RoleModelProps = { catalog: SeatModel[]; seat?: Seat; inherited?: Seat; kept: { current: Seat[] }; update: (seat: Seat | undefined) => void };
+function RoleModel({ catalog, seat, inherited, kept, update }: RoleModelProps) {
+  const selected = seat && rowFor(catalog, seat.model), shown = seat && (aliasTarget(catalog, seat.model) ?? seat.model);
+  const options = [{ value: '', label: t('继承模型') + (inherited ? ` · ${modelLabel(catalog, inherited.model)}` : '') }, ...modelOptions(catalog, shown)];
+  const change = (next: Seat | undefined) => { kept.current = keepSeat(kept.current, seat); update(next); };
   const choose = (model: string) => {
-    if (!model) { update(undefined); return; }
-    const prior = seat ?? inherited, result = assignModel(prior ? { role: prior } : {}, 'role', model, catalog);
-    if (result.ok) update({ ...result.map.role, fast: fastValue(isFast(prior?.fast) && result.map.role.fast) });
+    if (!model) { change(undefined); return; }
+    const prior = seat ?? inherited, result = assignModel(prior ? { role: prior } : {}, 'role', model, catalog, kept.current);
+    if (result.ok) change(result.map.role);
+    else if (result.reason === 'same') change(prior);
   };
-  return <div className="seats-role-model">
-    <Select label={t('模型')} value={seat?.model ?? ''} options={options} onChange={choose} />
-    {seat && selected && <>
-      <Select label={t('强度')} value={seat.effort} options={selected.efforts.map(effort => ({ value: effort, label: effortWord(effort, t) }))}
-        onChange={effort => update({ ...seat, effort })} />
-      <RoleFast seat={seat} row={selected} update={update} />
-    </>}
-  </div>;
+  // The chosen depth is listed even where the model's list lacks it, with the note that says so.
+  const efforts = seat ? allowedEffortsFor(seat.model, catalog) : [], missing = !!seat && !efforts.includes(seat.effort);
+  return <>
+    <div className="seats-role-model">
+      <Select label={t('模型')} value={shown ?? ''} options={options} onChange={choose} />
+      {seat && selected && <>
+        <Select label={t('强度')} value={seat.effort} onChange={effort => change({ ...seat, effort })}
+          options={[...efforts, ...(missing ? [seat.effort] : [])].map(effort => ({ value: effort, label: effortWord(effort, t) }))} />
+        <RoleFast seat={seat} row={selected} update={change} />
+      </>}
+    </div>
+    {seat && refusedEffort(seat, catalog) && <p className="seats-role-hint" role="status" data-role-effort-note>
+      {t('当前强度「{effort}」不被此模型支持，请改选上方强度或更换模型。', { effort: effortWord(seat.effort, t) })}</p>}
+  </>;
 }
 
 // A model with ultrafast picks off, fast or ultrafast from a list; any other keeps the one fast check box.
@@ -198,13 +214,15 @@ function RoleFast({ seat, row, update }: { seat: Seat; row: SeatModel; update: (
       onChange={next => update({ ...seat, fast: tiers.find(tier => String(tier) === next) ?? false })} />;
   }
   return <label className="seats-check">
-    <input type="checkbox" checked={isFast(value)} disabled={!row.fast} onChange={event => update({ ...seat, fast: event.target.checked })} />{t('快速')}
+    <input type="checkbox" checked={isFast(value)} disabled={!row.fast && !isFast(value)} onChange={event => update({ ...seat, fast: event.target.checked })} />{t('快速')}
   </label>;
 }
 
 type EditorProps = {
   id: string; initial: RoleConfig; existing?: TeamRole; roles: TeamRole[]; taken: string[];
   catalog: SeatModel[]; models: SeatMap; idLocked?: boolean; close: () => void; save: (id: string, value: RoleConfig) => void;
+  // What the dialog says about model lists that could not be read.
+  listNotes?: ReactNode;
 };
 type Shown = 'name' | 'description';
 type Form = {
@@ -250,8 +268,20 @@ function saveBlocker(value: Form['value'], changed: boolean, existing?: TeamRole
   if (existing && !changed) return t('还没有改动');
 }
 
+// The form after another source is picked. A name or a model the owner chose stays; what an earlier copy brought goes with it.
+function copiedForm(previous: Form, source: TeamRole | undefined, id: string, prior: TeamRole | undefined, { roles, models, catalog }: EditorProps): Form {
+  const { from, model, effort, fast, ultracode, ...kept } = previous.value;
+  const own = seatOf(previous.value, false, catalog);
+  const brought = prior && seatOf(copyRole(previous.id, { from: prior, roles, models }), false, catalog);
+  const run = own && !sameSeat(own, brought) ? runOf(own) : undefined;
+  if (!source) return { ...previous, source: '', value: { ...kept, ...run } };
+  const { name, definition, enabled, ...copied } = copyRole(id, { from: source, roles, models });
+  const keepName = !!kept.name?.trim() && (!prior || kept.name !== copyName(prior, previous.id, roles));
+  return { ...previous, id, source: source.id, value: { ...kept, ...copied, ...run, name: keepName ? kept.name : name, definition: definition!, fresh: source.fresh } };
+}
+
 function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null>) {
-  const { existing, idLocked, roles, taken, save } = props;
+  const { existing, idLocked, roles, taken, save } = props, kept = useRef<Seat[]>([]);
   const [form, setForm] = useState(() => startForm(props));
   const locked = !!existing && existing.source !== 'custom';
   const { errors, invalid, team } = useChecks(form, props);
@@ -259,15 +289,9 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
     setForm(previous => ({ ...previous, value, touched: field && !previous.touched.includes(field) ? [...previous.touched, field] : previous.touched }));
   const sources = roles.filter(role => !role.locked.includes('copy') && role.id !== existing?.id);
   const copyFrom = (sourceId: string) => setForm(previous => {
-    const source = sources.find(role => role.id === sourceId), { from, ...kept } = previous.value;
-    if (!source) return { ...previous, source: '', value: kept };
-    const base = source.source === 'custom' ? source.from ?? 'role' : source.id;
-    const id = idLocked || previous.editedId ? previous.id : nextRoleId(base, taken);
-    const copied = copyRole(id, { from: source, roles });
-    const prior = sources.find(role => role.id === previous.source);
-    const keepName = !!kept.name?.trim() && (!prior || kept.name !== copyName(prior, previous.id, roles));
-    return { ...previous, id, source: sourceId, value: { ...kept, ...(copied.from && { from: copied.from }),
-      name: keepName ? kept.name : copied.name, definition: copied.definition!, fresh: source.fresh } };
+    const source = sources.find(role => role.id === sourceId), prior = sources.find(role => role.id === previous.source);
+    const base = source?.source === 'custom' ? source.from ?? 'role' : source?.id ?? 'role';
+    return copiedForm(previous, source, !source || idLocked || previous.editedId ? previous.id : nextRoleId(base, taken), prior, props);
   });
   useEffect(() => {
     if (form.tried) fieldset.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -277,11 +301,11 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
   const submit = () => {
     if (locked || blocker) return;
     if (invalid || team) { setForm(previous => ({ ...previous, tried: previous.tried + 1, advanced: previous.advanced || !!errors.id })); return; }
-    const { duty, outputs, ...rest } = form.value;
+    const { duty, outputs, ultracode, ...rest } = form.value;
     save(form.id, { ...rest, name: normalizeRoleText('name', rest.name) ?? '', definition: normalizeDefinition(rest.definition) });
   };
   const shown = Object.fromEntries(Object.entries(errors).filter(([field]) => form.tried || form.touched.includes(field as Shown)));
-  return { form, setForm, setValue, locked, sources, errors: shown as typeof errors, team, changed, blocker, copyFrom, submit };
+  return { form, setForm, setValue, locked, sources, errors: shown as typeof errors, team, changed, blocker, copyFrom, submit, kept };
 }
 
 function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<HTMLDivElement | null>) {
@@ -316,17 +340,18 @@ function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<H
 function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; props: EditorProps }) {
   const { value } = editor.form, { catalog, models, roles, idLocked } = props;
   const parent = roles.find(role => role.id === value.from);
-  const seat = value.model && value.effort ? { model: value.model, effort: value.effort, fast: value.fast } : undefined;
+  const seat = seatOf(value, false, catalog);
   const updateSeat = (next: Seat | undefined) => {
-    const { model, effort, fast, ...rest } = value;
-    editor.setValue({ ...rest, ...next });
+    const { model, effort, fast, ultracode, ...rest } = value;
+    editor.setValue({ ...rest, ...runOf(next) });
   };
   return <section className="seats-role-section" aria-labelledby="role-section-run" data-role-section="run">
     <div className="seats-role-section-head">
       <h4 id="role-section-run">{t('运行设置')}</h4>
       <p className="seats-role-hint">{t('用哪个模型、是否加入团队、是否每次都用全新会话。')}</p>
     </div>
-    <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} update={updateSeat} />
+    <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} kept={editor.kept} update={updateSeat} />
+    {props.listNotes}
     <div className="seats-role-model">
       <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled
         onChange={event => editor.setValue({ ...value, enabled: event.target.checked })} />{t('启用')}</label>

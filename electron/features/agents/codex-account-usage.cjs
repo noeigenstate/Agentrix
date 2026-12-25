@@ -374,14 +374,46 @@ async function accountConfigScope({ codexHome, cwd, env = process.env }) {
   return null;
 }
 
+async function readRuntimeAttempt(binding, signal, timeoutMs) {
+  if (signal.aborted) return null;
+  const attempt = new AbortController(), stop = () => attempt.abort();
+  signal.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, timeoutMs); timer.unref?.();
+  binding.abort = attempt;
+  const aborted = new Promise((_, rej) => attempt.signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true }));
+  aborted.catch(() => {});
+  const run = fn => Promise.race([Promise.resolve().then(() => fn({ signal: attempt.signal })), aborted]);
+  try {
+    const account = binding.readAccount ? await run(binding.readAccount) : null;
+    if (attempt.signal.aborted) return null;
+    if (['none', 'api'].includes(account?.kind)) return { signedOut: account };
+    const limits = await run(binding.read);
+    if (attempt.signal.aborted || !limits || typeof limits !== 'object') return null;
+    const conn = limits.connection ?? limits.account ?? (account?.kind && account.kind !== 'unknown' ? account : null);
+    if (limits.account === null || ['none', 'api'].includes(conn?.kind) || ['none', 'api'].includes(limits.billingRoute)) {
+      return conn?.kind ? { signedOut: conn } : null;
+    }
+    const buckets = limits.limitsById || {}, bucket = buckets.codex ?? Object.values(buckets)[0] ?? {};
+    const rateLimits = Object.fromEntries(['primary', 'secondary'].map(k => [k, bucket[k]
+      ? { ...bucket[k], resetsAt: bucket[k].resetsAtMs == null ? null : bucket[k].resetsAtMs / 1000 } : null]));
+    for (const k of ['credits', 'spendControlReached', 'rateLimitReachedType']) if (limits[k] !== undefined) rateLimits[k] = limits[k];
+    const value = accountResult({ rateLimitResetCredits: limits.resetCredits, ordinaryUsageAllowed: limits.ordinaryUsageAllowed ?? null, rateLimits }, limits.observedAtMs);
+    if (value.resetQuery.state !== 'ready' && !value.limits?.length) return null;
+    const connection = conn?.kind ? conn : { kind: 'subscription', active: false, source: 'codex-app-server', observedAt: value.at ?? Date.now() };
+    return { value: { ...value, connection } };
+  } catch { return null; }
+  finally { clearTimeout(timer); signal.removeEventListener('abort', stop); if (binding.abort === attempt) binding.abort = null; }
+}
+
 class CodexAccountUsage {
   #projects = new Map();
   #projectQueue = [];
   #projectRunning = false;
   #disposed = false;
 
-  constructor({ read = readCodexAccount, scope = accountConfigScope, interval = 30000, consume = consumeCodexResetCredit, audit = () => {}, now = Date.now, resetStorage, resetClient } = {}) {
-    this.read = read; this.scope = scope; this.interval = interval; this.entries = new Map(); this.runtimes = new Map();
+  constructor({ read = readCodexAccount, scope = accountConfigScope, interval = 30000, runtimeTimeout = 8000,
+    consume = consumeCodexResetCredit, audit = () => {}, now = Date.now, resetStorage, resetClient } = {}) {
+    this.read = read; this.scope = scope; this.interval = interval; this.runtimeTimeout = runtimeTimeout; this.entries = new Map(); this.runtimes = new Map();
     this.consume = consume; this.audit = audit; this.now = now; this.resetStorage = resetStorage; this.resetClient = resetClient; this.resetPending = new Map(); this.resetAborts = new Set();
   }
   claimReset(accountId, limits) {
@@ -437,9 +469,18 @@ class CodexAccountUsage {
   attachRuntime(options, runtime) {
     const scope = this.scopeFor(options);
     if (scope.reason) return { dispose() {} };
-    const binding = { read: runtime.readLimits };
-    this.runtimes.set(scope.key, binding);
-    return { dispose: () => { if (this.runtimes.get(scope.key) === binding) this.runtimes.delete(scope.key); } };
+    // The newest conversation started with the current sign-in. Once it leaves, an older one may still hold another
+    // account, so none of them answers until a new conversation attaches.
+    const binding = { read: runtime.readLimits, readAccount: typeof runtime.readAccount === 'function' ? runtime.readAccount : null, runtime, abort: null };
+    let group = this.runtimes.get(scope.key);
+    if (!group) this.runtimes.set(scope.key, group = new Set());
+    group.add(binding);
+    return { dispose: () => {
+      const newest = [...group].at(-1) === binding;
+      group.delete(binding);
+      if (newest && this.runtimes.get(scope.key) === group) this.runtimes.delete(scope.key);
+      binding.abort?.abort();
+    } };
   }
   openProject(id, options) {
     if (this.#disposed) return Promise.resolve(null);
@@ -590,20 +631,19 @@ class CodexAccountUsage {
       if (abort.signal.aborted) return null;
       if (reason) return unavailable(reason);
       entry.lastReadAt = Date.now();
-      const native = this.runtimes.get(this.scopeFor(entry.options).key);
-      if (!native) return this.read({ ...entry.options, signal: abort.signal });
-      const limits = await native.read();
-      if (abort.signal.aborted) return null;
-      const buckets = limits.limitsById || {}, bucket = buckets.codex ?? Object.values(buckets)[0] ?? {};
-      return accountResult({ rateLimitResetCredits: limits.resetCredits,
-        ordinaryUsageAllowed: limits.ordinaryUsageAllowed ?? null,
-        rateLimits: {
-          ...Object.fromEntries(['primary', 'secondary'].map(name => [name, bucket[name] ? {
-            ...bucket[name], resetsAt: bucket[name].resetsAtMs == null ? null : bucket[name].resetsAtMs / 1000 } : null])),
-          ...(limits.credits !== undefined && { credits: limits.credits }),
-          ...(limits.spendControlReached !== undefined && { spendControlReached: limits.spendControlReached }),
-          ...(limits.rateLimitReachedType !== undefined && { rateLimitReachedType: limits.rateLimitReachedType }),
-        } }, limits.observedAtMs);
+      const { key } = this.scopeFor(entry.options), group = this.runtimes.get(key);
+      let signedOut = null;
+      for (const binding of group ? [...group].reverse() : []) {
+        if (this.runtimes.get(key) !== group || binding.runtime?.parked) break;
+        if (!group.has(binding)) continue;
+        const attempt = await readRuntimeAttempt(binding, abort.signal, this.runtimeTimeout);
+        if (abort.signal.aborted) return null;
+        if (attempt?.value) return attempt.value;
+        if (attempt?.signedOut?.observedAt != null) signedOut ??= attempt.signedOut;
+      }
+      const fallback = await this.read({ ...entry.options, signal: abort.signal });
+      return fallback && !fallback.connection && fallback.resetQuery?.state !== 'ready' && !fallback.limits?.length && signedOut
+        ? { ...fallback, connection: signedOut } : fallback;
     }).catch(() => ({ resets: null, resetQuery: { state: 'error', reason: 'query' } })).then(value => {
       if (entry.generation !== generation) return;
       entry.pending = false;

@@ -21,7 +21,8 @@ test('revealing a hidden cmd terminal keeps the wrapped prompt in the DOM viewpo
     ['react-dom', 'react-dom/cjs/react-dom.production.js'], ['react-dom/client', 'react-dom/cjs/react-dom-client.production.js'],
     ['scheduler', 'scheduler/cjs/scheduler.production.js'],
   ].map(([name, filename]) => [name, fs.readFileSync(path.join(root, 'node_modules', filename), 'utf8')]));
-  for (const name of ['TerminalPane', 'terminal-fit']) sources[name] = ts.transpileModule(fs.readFileSync(path.join(root, 'src/features/terminal', name + (name === 'TerminalPane' ? '.tsx' : '.ts')), 'utf8'), {
+  const compiled = [['TerminalPane'], ['terminal-fit'], ['terminal-shown', 'terminal-shown.ts']];
+  for (const [name, key = name] of compiled) sources[key] = ts.transpileModule(fs.readFileSync(path.join(root, 'src/features/terminal', name + (name === 'TerminalPane' ? '.tsx' : '.ts')), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const browser = await chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });

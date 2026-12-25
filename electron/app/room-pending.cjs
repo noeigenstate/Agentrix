@@ -668,6 +668,13 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
   }
   return {
     recordSend, stage, retryEarlier,
+    hasWaiting(terminalId) {
+      if (disposed || !records.size) return false;
+      for (const record of records.values()) {
+        if (!record.damaged && record.entry.roomId === terminalId && record.entry.deliveries.some(pendingDelivery)) return true;
+      }
+      return false;
+    },
     *waiting(room) {
       for (const [id, { projectId, entry, damaged }] of records) {
         if (!damaged && projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId) && entry.deliveries.some(pendingDelivery)) yield id;
@@ -686,6 +693,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     },
     async refreshRoom(projectId, terminalId) {
       await ready;
+      if (!records.size && !unverified.size && !markers.size) return;
       const tasks = refreshBatch([...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId));
       for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) tasks.push(refresh(id, projectId, terminalId));
       await finishBatch(tasks);
@@ -706,7 +714,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     // Checked once the caller has removed the pane. The app also forgets every pane as it quits: that mail stays for the next start.
     async forgetTerminal(terminalId) {
       await ready;
-      if (disposed) return;
+      if (disposed || !records.size) return;
       let primary;
       const mail = [...records].filter(([, record]) => record.entry.roomId === terminalId);
       await Promise.all(mail.map(([id]) => serialized(id, async () => {

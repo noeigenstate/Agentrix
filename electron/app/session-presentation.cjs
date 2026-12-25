@@ -102,7 +102,8 @@ function createRemoteRefresh(host, deliverMode) {
     };
     // Render and compare the guide only once the runtime knows its model. A newer save replaces a waiting write.
     const previous = waiting.get(remote), spec = s.nativeSpec;
-    if (!previous && (!lead || lead.model === spec?.model && lead.effort === spec?.effort && (lead.fast ?? false) === (spec?.fast ?? false))) return write();
+    if (!previous && (!lead || lead.model === spec?.model && lead.effort === spec?.effort && (lead.fast ?? false) === (spec?.fast ?? false)
+      && (lead.ultracode ?? false) === (spec?.ultracode ?? false))) return write();
     const next = (applied || previous).then(() => {
       if (waiting.get(remote) !== next) return;
       waiting.delete(remote);
@@ -216,7 +217,8 @@ function createSessionPresentation(host) {
       const historical = launch && selected && !nativeSessions.routingPending?.(s.terminalId) && launch.model === selected.model && launch.effort === selected.effort
         && (s.nativeSpec.fast ?? false) === (selected.fast ?? false) && (!state || state.phase === 'stable' && state.outcome !== 'failed');
       const lead = !historical && selected;
-      const applied = lead && nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false }).catch(report);
+      const applied = lead && nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false,
+        ...(adapterOf(s.agent)?.manifest?.models.ultracodeLead && { ultracode: lead.ultracode === true }) }).catch(report);
       if (reconnecting) continue;
       if (project.kind === 'ssh') {
         const update = refreshRemote(s, project, info, reconnected, lead, applied);

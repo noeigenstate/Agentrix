@@ -73,7 +73,9 @@ export function useLeadSwitch(terminal: ProjectTerminal | undefined, seats: Seat
   const entry = useNativeEntry(terminal?.id ?? '');
   // Until its routing is read the lead has no seat to be on its way to.
   if (!terminal?.cliActive || !seats) return null;
-  const agent = terminal.agent ?? 'codex', { seat, moved } = routedLead(seats, agent), settings = terminal.agentSettings;
+  const agent = terminal.agent ?? 'codex', settings = terminal.agentSettings;
+  const blockedLead = seats.leadAgent === null && Boolean(seats.effective?.[seats.lead]);
+  const { seat, moved } = blockedLead ? { seat: null, moved: null } : routedLead(seats, agent);
   const label = (model: string) => modelLabel(seats.catalog ?? [], model);
   const models = [settings?.model, terminal.agentUsage?.model].filter((model): model is string => !!model);
   const now: Values = { model: terminal.agentUsage?.model || settings?.model || null, effort: settings?.effort ?? null, fast: settings?.fast ?? null };

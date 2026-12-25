@@ -3,6 +3,7 @@
 // Transient (nothing is saved) and read-only.
 import { useSyncExternalStore } from 'react';
 import type { AgentCall, ProjectTerminal, SeatsInfo } from '../../shared/types';
+import { everySecond } from '../../shared/useNow.ts';
 
 export type SubagentSplit = { terminalId: string; callId: string };
 
@@ -61,15 +62,15 @@ export const recentChange = (recent: readonly RecentEntry[]) => recent.length ? 
 export const countRunning = (sources: readonly CallSource[]) => sources.reduce((sum, source) => sum + source.calls.reduce((inner, call) => inner + call.items.filter(item => item.state === 'running' || (item.state as RowState) === 'starting').length, 0), 0);
 
 // One clock for every card, read by the second and ticking while a card is on screen (the elapsed times move with it).
-let clock = 0, clockTimer: ReturnType<typeof setInterval> | undefined;
+let clock = 0, stopClock: (() => void) | undefined;
 const clockListeners = new Set<() => void>();
 const thisSecond = () => Math.floor(Date.now() / 1000) * 1000;
 export function subscribeClock(listener: () => void) {
-  if (!clockListeners.size) { clock = thisSecond(); clockTimer = setInterval(() => { clock = thisSecond(); clockListeners.forEach(notify => notify()); }, 1000); }
+  if (!clockListeners.size) { clock = thisSecond(); stopClock = everySecond(() => { clock = thisSecond(); clockListeners.forEach(notify => notify()); }); }
   clockListeners.add(listener);
-  return () => { clockListeners.delete(listener); if (!clockListeners.size) { clearInterval(clockTimer); clockTimer = undefined; } };
+  return () => { clockListeners.delete(listener); if (!clockListeners.size) { stopClock?.(); stopClock = undefined; } };
 }
-export const getClock = () => clockTimer ? clock : thisSecond();
+export const getClock = () => stopClock ? clock : thisSecond();
 const noSubscription = () => () => {};
 // `live` is whether anything on screen moves with the second (a running worker's time, a 再等等 timer); without it the card only re-reads the clock when it re-renders.
 export const useClock = (live = true) => useSyncExternalStore(live ? subscribeClock : noSubscription, getClock, getClock);

@@ -436,7 +436,8 @@ function searchMemoryFallback(memoryReader, task, keywords, repoIndex, prefixes,
 function resolveDirectTests(cwd, allow, repo, directTestsFor, peerAllow, mapTests, globalTests) {
   let fromLookup = [];
   if (typeof directTestsFor === 'function' && allow.length) {
-    const result = directTestsFor(cwd, allow, repo, { peerAllow });
+    const opts = directTestsFor === boundaries.directTestsFor ? { peerAllow, exactCount: false } : { peerAllow };
+    const result = directTestsFor(cwd, allow, repo, opts);
     if (Array.isArray(result?.tests)) fromLookup = result.tests.map(normPath);
   }
   return dedupe([...fromLookup, ...mapTests])

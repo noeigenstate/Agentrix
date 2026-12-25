@@ -5,142 +5,82 @@ const net = require('node:net');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID, createHmac, createHash, randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
-const { homedir, tmpdir, userInfo, constants: { signals } } = require('node:os');
+const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
 // Packaged and SSH helpers carry their runtime modules beside them.
 const bundled = module.agentrixRuntimeLayout === 'bundled';
 const runtime = path.join(__dirname, bundled || fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
-const { TokenRates } = require(path.join(runtime, 'features/agents/token-rate.cjs'));
-const { agentSettings } = require(path.join(runtime, 'features/agents/agent-settings.cjs'));
-const { rolloutFiles, sessionMeta, standaloneReceiptDirectory } = require(path.join(runtime, 'session-files.cjs'));
-const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
-const { imageMetadata, OversizedLine } = require(path.join(runtime, 'oversized-record.cjs'));
-const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { projectTeam, standaloneTeam, coordinationTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
-const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
-const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
-const { createCodexRuntime, runGuard } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
-const { roleEnvironment } = require(path.join(runtime, 'features/agent-projection/env.cjs'));
-const { fastFromTier } = require(path.join(runtime, 'features/codex-app-server/codex-rpc.cjs'));
-const { createAgyRuntime } = require(path.join(runtime, 'features/agy-acp/index.cjs'));
-const { startupMessage: agyStartupMessage } = require(path.join(runtime, 'features/agy-acp/messages.cjs'));
-const { connectDispatchControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
-const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtime/locator.cjs'));
-const { createLocator } = require(path.join(runtime, 'features/claude-runtime/locator.cjs'));
-const { workerOf, workerIds, agentOfModel, defaultWorkerRules, isReadOnly, word, count, workerRefusal, refusalHint } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
-const { isolatedRoot } = require(path.join(runtime, 'features/cli-adapters/worker-git.cjs'));
-const { validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
-const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
-  require(path.join(runtime, 'features/agents/call-seat.cjs'));
-const { reportRules, briefLanguage } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
+const isCarriedSshHelper = () => /^[a-f\d]{64}$/.test(path.basename(__dirname)) && (() => {
+  try { return path.dirname(__dirname) === fs.realpathSync.native(path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-dispatch')); }
+  catch { return false; }
+})();
+const isSshDispatch = env => env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper();
+const lstatSafe = file => fs.lstatSync(file, { throwIfNoEntry: false });
+const inside = (root, target) => { const r = path.relative(root, target); return !path.isAbsolute(r) && r !== '..' && !r.startsWith('..' + path.sep); };
+function compileCacheDir(env = process.env) {
+  if (bundled || env.NODE_DISABLE_COMPILE_CACHE === '1' || isSshDispatch(env)) return null;
+  if (env.NODE_COMPILE_CACHE) return env.NODE_COMPILE_CACHE;
+  const data = env.AGENTRIX_DATA_DIR, boot = env.AGENTRIX_BOOTSTRAP;
+  const root = data && path.isAbsolute(data) ? data
+    : boot && path.isAbsolute(boot) && /^runtime-[a-z\d]+$/i.test(path.basename(path.dirname(boot))) ? path.dirname(path.dirname(boot)) : null;
+  return root ? path.join(root, 'node-compile-cache') : null;
+}
+// path.relative ignores case on Windows, as its file system does.
+const sameFolder = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
+function ensureCompileCacheDir(dir) {
+  if (!dir) return null;
+  try {
+    const stat = lstatSafe(dir);
+    if (stat) return stat.isDirectory() && !stat.isSymbolicLink() ? dir : null;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  } catch { return null; }
+}
+if (!bundled && !process.env.NODE_COMPILE_CACHE && process.env.NODE_DISABLE_COMPILE_CACHE !== '1') {
+  const dir = ensureCompileCacheDir(compileCacheDir(process.env));
+  if (dir) try { require('node:module').enableCompileCache?.(dir); } catch {}
+}
+const lazy = (load, mod) => new Proxy({}, { get: (_, key) => (mod ??= load())[key] });
+const sessions = lazy(() => require(path.join(runtime, 'session-files.cjs')));
+const oversized = lazy(() => require(path.join(runtime, 'oversized-record.cjs')));
+const bounds = lazy(() => require(path.join(runtime, 'boundaries.cjs')));
+const teams = lazy(() => require(path.join(runtime, 'features/team/team.cjs')));
+const inboxes = lazy(() => require(path.join(runtime, 'features/team/inbox.cjs')));
+const routes = lazy(() => require(path.join(runtime, 'features/dashboard/records-routing.cjs')));
+const workers = lazy(() => require(path.join(runtime, 'features/cli-adapters/workers.cjs')));
+const events = lazy(() => require(path.join(runtime, 'features/agents/dispatch-events.cjs')));
+const seats = lazy(() => require(path.join(runtime, 'features/agents/call-seat.cjs')));
+const roleDef = lazy(() => require(path.join(runtime, 'features/agents/role-definition.cjs')));
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
-const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
-const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail, readHelperLogTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
+const fails = lazy(() => require(path.join(runtime, 'features/agents/start-failure.cjs')));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
-const { BOOTSTRAP_LIMIT, PIPE_WAKE_TIMEOUT_MS, eventSink, DetachedRuns } = require(outboxFile);
-const { processAlive, runLiveness } = require(path.join(runtime, 'features/team/run-liveness.cjs'));
+const outbox = lazy(() => require(outboxFile));
+const liveness = lazy(() => require(path.join(runtime, 'features/team/run-liveness.cjs')));
 const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
-const { withShims, terminalFacets, runtimeFiles: shimRuntimeFiles } = require(path.join(shimDirectory, 'intercept.cjs'));
+const shims = lazy(() => require(path.join(shimDirectory, 'intercept.cjs')));
+const runId = value => inboxes.runId(value);
+const workerOf = id => workers.workerOf(id);
+const diagnosticLine = (...args) => fails.diagnosticLine(...args);
 const dispatchCompanions = Object.freeze(['role-tools.cjs', 'role-artifacts.cjs']);
-const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-path.cjs', 'session-files.cjs', 'transcript-tail.cjs', 'transcript-window.cjs', 'completion-history.cjs',
-  'oversized-record.cjs', 'prompt-queue.cjs', 'features/agents/token-rate.cjs', 'features/agents/agent-settings.cjs', 'features/agents/agent-command.cjs',
-  'features/team/team.cjs', 'features/team/inbox.cjs', 'features/team/run-liveness.cjs', 'features/dashboard/records-routing.cjs',
-  'features/agents/dispatch-control.cjs', 'features/agents/dispatch-events.cjs', 'features/agents/dispatch-scope.cjs',
-  'features/agent-projection/own-agents.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
-  'features/agents/codex-account-usage.cjs', 'features/agents/usage-observation.cjs', 'features/codex-app-server/index.cjs', 'features/codex-app-server/codex-rpc.cjs',
-  'features/codex-app-server/events.cjs', 'features/codex-app-server/requests.cjs', 'features/codex-app-server/account.cjs', 'features/codex-app-server/compatibility.cjs', 'features/codex-app-server/environment.cjs', 'features/codex-app-server/status.cjs',
-  'features/agent-projection/env.cjs', 'features/agent-projection/codex.cjs', 'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',
-  'features/cli-adapters/workers.cjs', 'features/cli-adapters/worker-git.cjs', 'features/cli-adapters/manifests/worker.cjs',
-  'features/cli-adapters/process-kill.cjs', 'features/codex-app-server/process-guard.cjs',
-  'shared/reason.cjs', 'shared/reasons/claude.cjs', 'shared/reasons/dispatch.cjs', 'shared/reasons/codex.cjs',
-  'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs', 'shared/privacy-scrub.cjs',
-  'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
-  'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs',
-  'features/agy-acp/profile.cjs', 'features/agy-acp/messages.cjs'];
-const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
-const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
-const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
-const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
-  'features/memory/predicates.cjs', 'features/memory/path-scopes.cjs', 'features/memory/entry-shape.cjs', 'features/memory/team-entries.cjs',
-  'features/memory/team-evidence.cjs', 'features/memory/team-projection.cjs', 'features/cli-adapters/manifests/families.cjs',
-  'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+const runtimeFiles = () => require(path.join(runtime, 'features/cli-adapters/ssh-runtime.cjs')).runtimeFiles({ runtime, outboxFile, shims: shims.runtimeFiles() });
 
-function carriedEsm(cjsPath, mjsPath) {
-  const cjs = path.join(runtime, cjsPath);
-  if (fs.existsSync(cjs)) return fs.readFileSync(cjs, 'utf8');
-  const source = fs.readFileSync(path.join(runtime, mjsPath), 'utf8');
-  const projected = source.replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;');
-  if (projected === source) throw new Error(`Expected export block in ${path.basename(mjsPath)}`);
-  return projected;
-}
+const mem = lazy(() => require(path.join(runtime, 'features/agents/dispatch-memory.cjs')));
+const openDispatchMemory = (cwd, opts = {}) => isSshDispatch(opts.env ?? process.env) ? { available: false, reason: 'ssh_memory_on_desktop' } : mem.openDispatchMemory(cwd, opts);
+const readCodeFingerprint = (cwd, env = process.env, gitRoot, opts) => isSshDispatch(env) ? null : mem.readCodeFingerprint(cwd, gitRoot, opts);
+const startMemoryRun = ({ openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, ...input }) => mem.startMemoryRun({ ...input, openMemory, fingerprint });
+const createStepTracker = options => mem.createStepTracker(options);
 
-function runtimeFiles() {
-  const shared = {
-    ...Object.fromEntries(RUNTIME_FILES.map(file => [file, fs.readFileSync(path.join(runtime, file), 'utf8')])),
-    'features/agents/owner-mention.cjs': carriedEsm('features/agents/owner-mention.cjs', 'features/agents/owner-mention.mjs'),
-    'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
-    ...shimRuntimeFiles(),
-  };
-  // SSH leaves desktop memory, run steps and pane role ownership out.
-  const files = { ...shared };
-  for (const file of LOCAL_RUNTIME_FILES) {
-    Object.defineProperty(files, file, { enumerable: true, get: () => fs.readFileSync(path.join(runtime, file), 'utf8') });
-  }
-  Object.defineProperty(files, RUN_STEPS_CJS, { enumerable: true, get: () => carriedEsm(RUN_STEPS_CJS, RUN_STEPS_MJS) });
-  return Object.defineProperty(files, 'toJSON', { value: () => shared });
-}
-
-let loadedRunSteps;
-function loadRunSteps() {
-  if (loadedRunSteps) return loadedRunSteps;
-  const cjs = path.join(runtime, RUN_STEPS_CJS);
-  const steps = require(bundled || fs.existsSync(cjs) ? cjs : path.join(runtime, RUN_STEPS_MJS));
-  const { stepRedactor } = require(path.join(runtime, 'features/run-steps/redact.cjs'));
-  return loadedRunSteps = { ...steps, stepRedactor };
-}
-
-const loadDispatchMemory = () => require(path.join(runtime, DISPATCH_MEMORY_FILE));
-const isSshDispatch = env => env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper();
-
-function openDispatchMemory(cwd, options = {}) {
-  const { env = process.env } = options;
-  if (isSshDispatch(env)) return { available: false, reason: 'ssh_memory_on_desktop' };
-  return loadDispatchMemory().openDispatchMemory(cwd, options);
-}
-
-function readCodeFingerprint(cwd, env = process.env, gitRoot) {
-  return isSshDispatch(env) ? null : loadDispatchMemory().readCodeFingerprint(cwd, gitRoot);
-}
-
-function startMemoryRun({ openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, ...input }) {
-  return loadDispatchMemory().startMemoryRun({ ...input, openMemory, fingerprint });
-}
-
-function checkEvidenceAtHandback(binding, env, checks) {
-  const fingerprint = readCodeFingerprint(binding.cwd, env, binding.gitRoot);
-  return fingerprint ? { fingerprint, indexes: checks.map((_, index) => index) } : null;
-}
-
-const memoryAdmissionFailures = new Map([
-  ['memory.task_already_running', 'This task already has a running role.'],
-  ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet.'],
-  ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
-]);
-
-const PLAIN_REPLIES = reportRules('en');
-
-const START_TIMEOUT = 30000;
-const RATE_INTERVAL = 5000;
-const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
+const START_TIMEOUT = 30000, RATE_INTERVAL = 5000, STEP_INTERVAL = 500;
 const PINNED_SEATS = Symbol('pinned dispatch seats');
-const POLL_INTERVAL = 250, EXIT_SETTLE = 500;
-const HELPER_START_WINDOW = 120_000;
-const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500;
-const LIMIT = 4 * 1024 * 1024;
+// While a file is watched, one stat a second finds a change whose event was lost; only a changed file is read.
+const POLL_INTERVAL = 250, WATCH_FALLBACK_MS = 1000, EXIT_SETTLE = 500;
+const HELPER_START_WINDOW = 120_000, PRUNE_INTERVAL = 10 * 60_000;
+const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500, LIMIT = 4 * 1024 * 1024;
+const prunedAt = new Map();
 const roles = new Map([['执行', '执行'], ['调查', '调查'], ['审查', '审查'], ['exec', '执行'], ['investigate', '调查'], ['review', '审查']]);
-const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执行|调查|审查|exec|investigate|review>
+const USAGE = () => `Usage: node dispatch.cjs <${workers.workerIds().join('|')}> --role <执行|调查|审查|exec|investigate|review>
   --title <task> --model <model> --effort <effort> --cwd <dir> --brief <file> --out <file>
   [--seat <id>[/<specialty>]] the team role for this run, for example --seat x-mobile
                              uses the launch seat for omitted --model, --effort and --fast
@@ -149,12 +89,11 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   [--small]              shorten the brief for a lookup or an edit to one or two named files
   [--ledger <file>]       the task's shared context: given to the worker, its findings appended after
   [--shared <file>]       read first by every role of the lead's turn
-  [--effort-cap <low|medium|high>] lower the effort to this level, never raise it
   [--stagger-ms <0-2000>] a Claude role waits this long before its first request
   [--resume <session>]    continue that worker session (same context) instead of starting a new one
   [--task-id <uuid>]      dispatch an existing project task
   [--parent-task-id <uuid>] [--depends-on <uuid,uuid>] link tasks at admission
-  [--kind <${DISPATCH_TASK_KINDS.join('|')}>] task category for long-term evaluation
+  [--kind <${routes.DISPATCH_TASK_KINDS.join('|')}>] task category for long-term evaluation
   [--detach] [--run-id <uuid>] [--reserve-writer] survive the launching shell; collect with wait
   Codex: [--fast] [--image <file> ...] [--read-only]
   Antigravity: [--read-only] (requires a local Agentrix broker)
@@ -165,10 +104,19 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   node dispatch.cjs wait <run id> [<run id> ...] [--timeout <seconds>] [--cwd <dir>]
 `;
 
-function seatChoice(seats, seat) {
-  if (!seats || !validSeat(seat)) return null;
-  const id = launchSeat(seat, Object.keys(seats));
-  return id ? seats[id] : null;
+function watchFile(file, onChange, onError) {
+  try {
+    const w = fs.watch(process.platform === 'win32' ? fs.realpathSync.native(file) : file, onChange);
+    w.on('error', () => { w.close(); onError(); });
+    w.unref?.();
+    return w;
+  } catch { onError(); return null; }
+}
+
+function seatChoice(seatMap, seat) {
+  if (!seatMap || !events.validSeat(seat)) return null;
+  const id = seats.launchSeat(seat, Object.keys(seatMap));
+  return id ? seatMap[id] : null;
 }
 
 const ROLE_CARD_LIMIT = 262144, SSH_GUIDE_LIMIT = 4194304, PROMPT_CHAR_LIMIT = 262144;
@@ -224,7 +172,7 @@ function trimChars(text, max) {
 function materializeRoleCard(card, cardPath, guidePath) {
   if (!cardPath || !guidePath) return cardPath || '';
   const same = () => {
-    const info = fs.lstatSync(cardPath, { throwIfNoEntry: false });
+    const info = lstatSafe(cardPath);
     return info?.isFile() && info.size === Buffer.byteLength(card) && fs.readFileSync(cardPath, 'utf8') === card;
   };
   try {
@@ -250,13 +198,19 @@ function shortenRoleCard(card, maxChars, cardPath) {
   return room > 0 ? title + trimChars(body, room) + '…\n\n' + note + perms : title + note + perms;
 }
 
-function applySeatDefaults(options, env, pinnedLive, explicitFast) {
+const seatUnavailable = (seat, { model, effort, unavailable }) => `Seat ${seat} cannot start with ${model} at ${effort}: ${oneLine(unavailable)}`;
+
+// A named seat runs exactly as the owner set it, whatever model, depth or speed the caller names beside it.
+function applySeatDefaults(options, env, pinnedLive) {
   if (!options.seat) return;
-  const live = pinnedLive === undefined ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : pinnedLive;
-  const baseline = parseSeatMap(env.AGENTRIX_SEATS) ?? (pinnedLive === undefined ? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null);
-  const launch = seatChoice(baseline, options.seat);
-  const choice = live ? seatChoice(live, options.seat) : launch;
+  const live = pinnedLive === undefined ? seats.liveSeatMap(env.AGENTRIX_BOOTSTRAP) : pinnedLive;
+  const baseline = seats.parseSeatMap(env.AGENTRIX_SEATS) ?? (pinnedLive === undefined ? seats.launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null);
+  const choice = seatChoice(live ?? baseline, options.seat);
   if (!choice) return;
+  if (choice.unavailable) throw new Error(seatUnavailable(options.seat, choice));
+  // The owner chose the seat's provider too: no model of another one runs in its place.
+  const agent = workers.agentOfModel(choice.model);
+  if (agent !== options.agent) throw new Error(`[${options.seat}] uses ${agent}. Run the dispatch helper with ${agent}.`);
   const rawAccess = choice.access ?? (choice.tools ? (choice.tools.write === 'scoped' ? 'scoped' : 'read') : undefined);
   if (rawAccess !== undefined) {
     options.roleAccess = rawAccess === 'all' || rawAccess === 'scoped' ? rawAccess : 'read';
@@ -268,21 +222,8 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
     if (card.guidePath) options.roleCardGuidePath = card.guidePath;
   }
   options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast ?? false };
-  const agent = agentOfModel(choice.model);
-  if (agent !== options.agent) {
-    if (live && (!options.model || agentOfModel(options.model) !== options.agent || options.model === launch?.model)) {
-      throw new Error(`[${options.seat}] uses ${agent}. Run the dispatch helper with ${agent}.`);
-    }
-    return;
-  }
-  // A delivered routing table can still include flags copied from the launch configuration.
-  const stale = live && launch && (options.model == null || options.model === launch.model);
-  if (options.model == null || stale) options.model = choice.model;
-  if (options.effort == null || stale && options.effort === launch.effort) options.effort = choice.effort;
-  if ((!explicitFast || stale && launch.fast === true) && choice.fast !== undefined) {
-    options.fast = choice.fast;
-    options.fastFromSeat = true;
-  }
+  Object.assign(options, options.expectedSeat);
+  if (choice.fast !== undefined) options.fastFromSeat = true;
 }
 
 function waitOptions(flags) {
@@ -293,7 +234,7 @@ function waitOptions(flags) {
     if (!['--timeout', '--cwd'].includes(flag) || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
     seen.add(flag);
     const value = flags[++i];
-    if (!value || value.startsWith('--') || !validText(value)) throw new Error(`Expected a value for ${flag}`);
+    if (!value || value.startsWith('--') || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
     if (flag === '--cwd') options.cwd = value;
     else {
       if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 570) throw new Error('--timeout must be between 0 and 570 seconds');
@@ -315,7 +256,7 @@ function stopOptions([id, ...flags]) {
     seen.add(flag);
     if (flag === '--no-resume') { options.noResume = true; continue; }
     const value = flags[++i];
-    if (!value || value.startsWith('--') || !validText(value)) throw new Error(`Expected a value for ${flag}`);
+    if (!value || value.startsWith('--') || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
     options[flag === '--reason' ? 'reason' : 'cwd'] = value;
   }
   options.cwd = path.resolve(options.cwd);
@@ -334,7 +275,7 @@ function interveneOptions([id, ...flags]) {
     }
     const key = names[flag], value = flags[++i];
     if (!key || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
-    if (!value || value.startsWith('--') || /[\0\r\n]/.test(value) || !validText(value)) throw new Error(`Expected a value for ${flag}`);
+    if (!value || value.startsWith('--') || /[\0\r\n]/.test(value) || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
     seen.add(flag); options[key] = value;
   }
   for (const [flag, key] of Object.entries(names)) if (!options[key]) throw new Error(`Missing ${flag}`);
@@ -348,10 +289,6 @@ const roundtablesRemoved = 'Roundtables were removed. Run without --meeting, min
 const usesRoundtable = ([command, ...flags]) => command === 'minutes' || command === 'consolidate'
   || flags.some(flag => flag === '--meeting' || flag.startsWith('--meeting='));
 
-const EFFORT_RANK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-// --effort-cap only lowers the seat's effort, never raises it; an unknown cap or effort leaves it as it was.
-const cappedEffort = (effort, cap) => ['low', 'medium', 'high'].includes(cap) && EFFORT_RANK.indexOf(effort) > EFFORT_RANK.indexOf(cap) ? cap : effort;
-
 function validateSmallScope(readOnly, allow) {
   if (readOnly) return;
   if (!Array.isArray(allow) || !allow.length || allow.length > 2 || allow.some(file => typeof file !== 'string' || /[*?\[\]{}]/.test(file))) {
@@ -359,6 +296,8 @@ function validateSmallScope(readOnly, allow) {
   }
 }
 
+// Older callers may still pass these with a value. It changes nothing.
+const RETIRED_FLAGS = ['--skip-meeting', '--effort-cap'];
 function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) {
   if (usesRoundtable(argv)) throw new Error(roundtablesRemoved);
   const [agent, ...flags] = argv;
@@ -366,12 +305,12 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   if (agent === 'stop') return stopOptions(flags);
   if (agent === 'intervene') return interveneOptions(flags);
   const worker = workerOf(agent);
-  if (!worker) throw new Error(`Expected one of: ${workerIds().join(', ')}`);
+  if (!worker) throw new Error(`Expected one of: ${workers.workerIds().join(', ')}`);
   const options = { agent, images: [], allow: [], fast: false, readOnly: false };
   const keys = ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'shared', 'out', 'permission', 'ledger', 'resume', 'kind', 'seat'];
   const names = new Map(keys.map(key => [`--${key}`, key]));
   names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn').set('--run-id', 'runId')
-    .set('--stagger-ms', 'staggerMs').set('--effort-cap', 'effortCap');
+    .set('--stagger-ms', 'staggerMs');
   const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'],
     ['--to-owner', 'toOwner'], ['--no-auto-tests', 'noAutoTests'], ['--reserve-writer', 'reserveWriter']]);
   const seen = new Set();
@@ -381,10 +320,10 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
       if (seen.has(flag)) throw new Error(`Repeated option ${flag}`);
       seen.add(flag); options[switches.get(flag)] = true; continue;
     }
-    if (!names.has(flag) && !['--image', '--allow', '--skip-meeting'].includes(flag)) throw new Error(`Unknown option ${flag}`);
+    if (!names.has(flag) && !['--image', '--allow', ...RETIRED_FLAGS].includes(flag)) throw new Error(`Unknown option ${flag}`);
     const value = flags[++i];
     if (!value || value.startsWith('--') || /[\0\r\n]/.test(value)) throw new Error(`Expected one-line value for ${flag}`);
-    if (flag === '--skip-meeting') continue;
+    if (RETIRED_FLAGS.includes(flag)) continue;
     if (flag === '--image') options.images.push(value);
     else if (flag === '--allow') {
       const glob = value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
@@ -396,16 +335,14 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
       options[names.get(flag)] = value;
     }
   }
-  applySeatDefaults(options, env, seatSnapshot, seen.has('--fast'));
-  options.effort = cappedEffort(options.effort, options.effortCap);
-  delete options.effortCap;
+  applySeatDefaults(options, env, seatSnapshot);
   if (options.staggerMs !== undefined && !/^\d{1,4}$/.test(options.staggerMs)) throw new Error('Expected --stagger-ms 0 to 2000');
   if (options.staggerMs !== undefined) options.staggerMs = Math.min(2000, Number(options.staggerMs));
   for (const key of ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'out']) if (!options[key]) throw new Error('Missing --' + key);
   if (!roles.has(options.role)) throw new Error('Expected --role 执行, 调查, 审查, exec, investigate or review');
   options.role = roles.get(options.role);
-  if (options.kind && !DISPATCH_TASK_KINDS.includes(options.kind)) throw new Error(`Expected --kind ${DISPATCH_TASK_KINDS.join(', ')}`);
-  if (options.seat != null && !validSeat(options.seat)) throw new Error('Expected a lowercase seat id with an optional /specialty for --seat');
+  if (options.kind && !routes.DISPATCH_TASK_KINDS.includes(options.kind)) throw new Error(`Expected --kind ${routes.DISPATCH_TASK_KINDS.join(', ')}`);
+  if (options.seat != null && !events.validSeat(options.seat)) throw new Error('Expected a lowercase seat id with an optional /specialty for --seat');
   if (options.title.length > 1024 || options.model.length > 160 || options.effort.length > 32) throw new Error('Assignment is too long');
   // Each of these reaches a CLI as an option's value: none may start with a dash and become an option of its own.
   if (!/^[A-Za-z0-9][\w.:@+/[\]-]*$/.test(options.model)) throw new Error('Expected a model name for --model');
@@ -415,10 +352,10 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
     options.readOnly = true;
     options.allow = [];
     if (options.permission) options.permission = 'dontAsk';
-  } else if (options.roleAccess === 'all' && !isReadOnly(options) && !options.allow.length) {
+  } else if (options.roleAccess === 'all' && !workers.isReadOnly(options) && !options.allow.length) {
     options.allow = ['**'];
   }
-  if (options.roleAccess === 'scoped' && !isReadOnly(options) && options.role === roles.get('exec') && !options.allow.length) {
+  if (options.roleAccess === 'scoped' && !workers.isReadOnly(options) && options.role === roles.get('exec') && !options.allow.length) {
     throw new Error('This role requires --allow for its editable file scope.');
   }
   for (const key of ['taskId', 'parentTaskId']) if (options[key] !== undefined && !runId(options[key])) throw new Error('Expected a task UUID');
@@ -569,7 +506,7 @@ function codeStandardFiles(cwd) {
   const roots = ['skills', '.claude/skills', '.codex/skills'], base = 'code-standard';
   const skillIn = (root, name) => {
     const file = root + '/' + name + '/SKILL.md';
-    try { return fs.lstatSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() ? [file] : []; }
+    try { return lstatSafe(path.join(cwd, file))?.isFile() ? [file] : []; }
     catch { return []; }
   };
   const extensions = root => {
@@ -598,7 +535,7 @@ function inlineStandards(options, files) {
 
 function standingRules(options) {
   const files = codeStandardFiles(options.cwd);
-  const rules = workerOf(options.agent)?.rules ?? defaultWorkerRules;
+  const rules = workerOf(options.agent)?.rules ?? workers.defaultWorkerRules;
   return rules({ ...options, files, inline: inlineStandards(options, files) });
 }
 
@@ -638,7 +575,7 @@ const HANDING_BACK_SECTION = handingBack(true);
 const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
 const ownerWords = text => String(text ?? '')
   .replace(/(?:^|\r?\n\r?\n)Go on with the current task\.$/, '').replace(/(^|\r?\n\r?\n)The owner says: /g, '$1');
-const reportLanguage = (brief, roleCard) => briefLanguage(ownerWords(brief)) ?? briefLanguage(roleCard) ?? 'en';
+const reportLanguage = (brief, roleCard) => roleDef.briefLanguage(ownerWords(brief)) ?? roleDef.briefLanguage(roleCard) ?? 'en';
 
 const SNAPSHOT_FILE_BYTES = 2048, SNAPSHOT_BYTES = 8192;
 // Inline explicitly named scope files at launch.
@@ -671,19 +608,19 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
       + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : [])];
-  const rulesAt = fixed.push(reportRules(lang, options.roleCard, shared)) - 1;
+  const rulesAt = fixed.push(roleDef.reportRules(lang, options.roleCard, shared)) - 1;
   if (shared !== undefined) fixed.push(shared);
   const cardIndex = options.roleCard ? fixed.push(options.roleCard) - 1 : -1;
   const parts = [];
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
-  const smallReadOnly = options.small && isReadOnly(options);
+  const smallReadOnly = options.small && workers.isReadOnly(options);
   if (options.ledger) {
     let ledger = '';
     try { ledger = fs.readFileSync(options.ledger, 'utf8').trim(); } catch {}
     if (ledger) parts.push(`# Shared context for this task\n\n${ledger}`);
   }
   if (memoryContext) {
-    const locked = memoryContext.startsWith(loadDispatchMemory().LOCKED_CONTEXT);
+    const locked = memoryContext.startsWith(mem.LOCKED_CONTEXT);
     if (!options.roleCard || locked || Buffer.byteLength(memoryContext) <= contextBudget) parts.push(memoryContext);
   }
   else {
@@ -693,9 +630,9 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
-    const boundaries = boundariesFor(options.cwd, options.declaredAllow ?? options.allow, repo);
-    const inline = !options.small && boundaries.reduce((sum, { text }) => sum + Buffer.byteLength(text.trim()), 0) <= BOUNDARY_LIMIT;
-    for (const boundary of boundaries) {
+    const list = bounds.boundariesFor(options.cwd, options.declaredAllow ?? options.allow, repo);
+    const inline = !options.small && list.reduce((sum, { text }) => sum + Buffer.byteLength(text.trim()), 0) <= BOUNDARY_LIMIT;
+    for (const boundary of list) {
       const text = inline ? boundary.text.trim() : 'Read this file from the repository root before editing.';
       parts.push(`# Module boundary: ${boundary.file}\n\n${text}`);
     }
@@ -709,7 +646,7 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     const snapshots = allowedSnapshots(options.cwd, options.allow);
     if (snapshots) parts.push(snapshots);
   }
-  if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
+  if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
   let prefix = fixed.join('\n\n');
@@ -719,7 +656,7 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
       const cardPath = materializeRoleCard(options.roleCard, options.roleCardPath, options.roleCardGuidePath);
       const shorten = cut => shortenRoleCard(options.roleCard, Math.max(0, options.roleCard.length - cut), cardPath);
       fixed[cardIndex] = shorten(over);
-      const rules = reportRules(lang, fixed[cardIndex], shared);
+      const rules = roleDef.reportRules(lang, fixed[cardIndex], shared);
       if (rules !== fixed[rulesAt]) {
         fixed[cardIndex] = shorten(over + rules.length - fixed[rulesAt].length);
         fixed[rulesAt] = rules;
@@ -740,28 +677,37 @@ const fastLabel = fast => fast === 'ultrafast' ? fast : fast === null ? 'unrepor
 const routeText = ({ agent, model, effort, fast }) =>
   `${agent} model ${model} effort ${effort || 'unreported'} fast ${fastLabel(fast)}`;
 
-function effectiveModelMismatch(effective, declared, options) {
-  if (!effective?.model || !declared?.model) return false;
-  return workerOf(agentOfModel(declared.model))?.routingVerdict({ model: effective.model, effort: null, fast: null }, declared, options) === 'mismatch';
+// A setting no reply has shown yet is judged by what the program confirmed for it.
+function routeVerdict(actual, effective, declared, options) {
+  const route = { model: actual.model ?? effective?.model ?? null, effort: actual.effort ?? effective?.effort ?? null, fast: actual.fast };
+  // 'default' names no depth, so any reported one is right.
+  const anyDepth = declared.effort === 'default';
+  const judge = value => workerOf(workers.agentOfModel(declared.model)).routingVerdict(value, anyDepth ? { ...declared, effort: value.effort } : declared, options);
+  if (judge(route) === 'mismatch') return 'mismatch';
+  const verdict = judge(actual);
+  return verdict === 'ok' && actual.effort === null && !anyDepth ? 'unverified' : verdict;
 }
+
+// Claude's depth is set at launch: until its session reports one, the start line shows it as asked for.
+const startEffort = ({ agent, effort, routing }) => effort
+  || (workerOf(agent)?.pinEffort && routing?.declared?.effort ? routing.declared.effort + ' (requested)' : 'unreported');
 
 function startRouteText(event) {
   if (event.modelSource === 'configured' && event.effective?.model) {
-    const effort = event.effort || event.effective.effort || 'unreported';
+    const effort = event.effort || event.effective.effort || startEffort(event);
     const fast = event.fast ?? event.effective.fast ?? null;
     return `${event.agent} model ${event.effective.model} (configured, awaiting response) effort ${effort} fast ${fastLabel(fast)}`;
   }
   if (event.modelSource === 'pending' && event.routing?.declared?.model) {
-    const effort = event.effort || 'unreported';
-    return `${event.agent} model ${event.routing.declared.model} (requested, awaiting first reply) effort ${effort} fast ${fastLabel(event.fast)}`;
+    return `${event.agent} model ${event.routing.declared.model} (requested, awaiting first reply) effort ${startEffort(event)} fast ${fastLabel(event.fast)}`;
   }
-  return routeText(event);
+  return routeText({ ...event, effort: startEffort(event) });
 }
 
 function renderDispatchStart(event) {
   const { routing: { verdict: rawVerdict, declared, fallback, unverified }, pid, session } = event;
-  const verdict = rawVerdict === 'unverified' && event.modelSource === 'configured' && effectiveModelMismatch(event.effective, declared)
-    ? 'mismatch' : rawVerdict;
+  const verdict = rawVerdict === 'unverified' && event.modelSource === 'configured' && declared?.model
+    ? routeVerdict({ model: null, effort: null, fast: null }, event.effective, declared) : rawVerdict;
   const route = verdict === 'mismatch' ? `MISMATCH (declared ${declared.model} ${declared.effort} fast ${fastLabel(declared.fast)})` : verdict;
   const notes = unverified.length ? ` (${unverified.join(', ')}${verdict === 'unverified' ? '' : ' unverified'})` : '';
   const routedFallback = fallback && verdict === 'ok' ? ' · fallback' : '';
@@ -791,23 +737,34 @@ function scopeText({ state, count, files, unavailable }) {
   }
 }
 
-function gitState(cwd) {
+function gitState(cwd, gitRoot) {
   const read = args => {
-    try {
-      return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
-    }
+    try { return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); }
     catch { return null; }
   };
-  const branch = read(['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const commit = read(['rev-parse', '--verify', 'HEAD']);
-  const refs = read(['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(symref)', 'refs/heads', 'refs/tags', 'refs/remotes']);
-  return {
-    head: branch || commit ? { branch, commit } : null,
-    refs: refs === null ? null : new Map(refs.split(/\r?\n/).filter(Boolean).map(line => {
-      const [name, oid, target] = line.split('\0');
-      return [name, target || oid];
-    })),
-  };
+  const raw = read(['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(symref)', 'refs/heads', 'refs/tags', 'refs/remotes']);
+  const refs = raw === null ? null : new Map(raw.split(/\r?\n/).filter(Boolean).map(l => { const [n, o, t] = l.split('\0'); return [n, t || o]; }));
+  let head = null;
+  if (refs && !process.env.GIT_DIR && !process.env.GIT_WORK_TREE && !process.env.GIT_CEILING_DIRECTORIES) {
+    try {
+      let dir = gitRoot || fs.realpathSync.native(cwd);
+      while (!gitRoot && !lstatSafe(path.join(dir, '.git'))) { const p = path.dirname(dir); if (p === dir) { dir = null; break; } dir = p; }
+      const dot = dir && path.join(dir, '.git'), st = dot && fs.lstatSync(dot);
+      const ref = st?.isFile() && /^gitdir:\s*([^\r\n]+)/.exec(fs.readFileSync(dot, 'utf8'));
+      const gd = st?.isDirectory() ? dot : ref ? path.resolve(dir, ref[1].trim()) : null;
+      const text = gd ? fs.readFileSync(path.join(gd, 'HEAD'), 'utf8').trim() : '', sym = /^ref: refs\/heads\/([^\r\n]+)$/.exec(text);
+      if (sym && sym[1] !== '.invalid') {
+        // Where file names ignore case, HEAD may spell its branch differently from the listed ref: then Git resolves it.
+        const t = refs.get('refs/heads/' + sym[1]);
+        head = { branch: sym[1], commit: t && !t.startsWith('refs/') ? t : read(['rev-parse', '--verify', 'HEAD']) };
+      } else if (/^[a-f\d]{40,64}$/i.test(text)) head = { branch: null, commit: text };
+    } catch {}
+  }
+  if (!head) {
+    const branch = read(['symbolic-ref', '--quiet', '--short', 'HEAD']), commit = read(['rev-parse', '--verify', 'HEAD']);
+    head = branch || commit ? { branch, commit } : null;
+  }
+  return { head, refs };
 }
 
 function compareGit(start, end) {
@@ -960,12 +917,12 @@ function scopeReport(checking, changed, outOfScope, attributable, inGit) {
 }
 
 function findTeamForRun(cwd, id, env, { includeDetached = false } = {}) {
-  const { team, git } = coordinationTeam(cwd, { create: false, env });
+  const { team, git } = teams.coordinationTeam(cwd, { create: false, env });
   const has = candidate => Boolean(candidate && (candidate.live().some(entry => entry.id === id)
     || includeDetached && fs.existsSync(path.join(candidate.directory, 'detached', id + '.json'))));
   if (has(team)) return { team, git };
   if (git && env?.AGENTRIX_STANDALONE_TEAM_ROOT) {
-    const fallback = standaloneTeam(env.AGENTRIX_STANDALONE_TEAM_ROOT, cwd, false);
+    const fallback = teams.standaloneTeam(env.AGENTRIX_STANDALONE_TEAM_ROOT, cwd, false);
     if (has(fallback)) return { team: fallback, git: false };
   }
   return { team, git };
@@ -985,7 +942,7 @@ async function stopWorker(argv, emit, { env, labMeter }) {
     };
     if (await ended()) return 0;
     const notice = (code, detail) => emit(dispatchEvent('notice', options.id, { code, detail }));
-    const record = labMeter || isSshDispatch(env) ? undefined : fact => loadDispatchMemory().recordDetachedControl(options.cwd, env, notice, fact);
+    const record = labMeter || isSshDispatch(env) ? undefined : fact => mem.recordDetachedControl(options.cwd, env, notice, fact);
     try {
       await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
         ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
@@ -1015,13 +972,13 @@ async function readStdinText(stream = process.stdin, limit = 32768) {
 }
 
 function parseIntervenePayload(raw, jsonStdin) {
-  if (!jsonStdin) return raw !== null && validText(raw) ? { text: raw } : { error: 'invalid_text' };
+  if (!jsonStdin) return raw !== null && inboxes.validText(raw) ? { text: raw } : { error: 'invalid_text' };
   if (raw === null) return { error: 'invalid_text' };
   let parsed;
   try { parsed = JSON.parse(raw); } catch { return { error: 'invalid_json' }; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'invalid_json' };
   if (Object.keys(parsed).some(key => !['text', 'imageFiles', 'brokerImageRef'].includes(key))) return { error: 'invalid_request' };
-  if (!validText(parsed.text)) return { error: 'invalid_text' };
+  if (!inboxes.validText(parsed.text)) return { error: 'invalid_text' };
   const imageFiles = parsed.imageFiles === null ? undefined : parsed.imageFiles;
   const brokerImageRef = parsed.brokerImageRef === null ? undefined : parsed.brokerImageRef;
   return { text: parsed.text, imageFiles, brokerImageRef };
@@ -1029,10 +986,7 @@ function parseIntervenePayload(raw, jsonStdin) {
 
 function insideStandaloneRoot(root, cwd) {
   if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return false;
-  try {
-    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(cwd));
-    return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-  } catch { return false; }
+  try { return inside(fs.realpathSync(root), fs.realpathSync(cwd)); } catch { return false; }
 }
 
 async function interveneWorker(argv, emit, { env = process.env, stdin = process.stdin } = {}) {
@@ -1079,33 +1033,31 @@ async function interveneWorker(argv, emit, { env = process.env, stdin = process.
   }
 }
 
-// Claude's effort comes from launch. Other settings come from worker records; missing values stay unreported.
+// Settings come from worker records alone; missing values stay unreported, never the launch setting.
 class WorkerOutput {
-  constructor(agent, changed = () => {}, launchEffort = null) {
-    this.worker = workerOf(agent); this.changed = changed; this.meter = new TokenRates(agent);
-    this.launchEffort = launchEffort;
-    this.observedEffort = null;
-    this.model = null; this.effort = launchEffort; this.fast = null; this.sessionId = null; this.effective = null;
+  constructor(agent, changed = () => {}) {
+    this.agent = agent; this.worker = workerOf(agent); this.changed = changed; this._meter = null;
+    this.model = null; this.effort = null; this.fast = null; this.sessionId = null; this.effective = null;
     this.outputTokens = null; this.activeMs = null; this.failed = false; this.capacity = false; this.confirmed = false;
     this.stdoutUsage = null; this.rolloutUsage = null; this.reportedCostUsd = null;
     this.baseline = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
     this.resumed = false; this.lastCounters = {}; this.invalidCounters = new Set();
   }
+  get meter() { return this._meter ??= new (require(path.join(runtime, 'features/agents/token-rate.cjs')).TokenRates)(this.agent); }
   settings(value) {
-    const model = word(value.model);
+    const model = workers.word(value.model);
     if (model && model !== '<synthetic>') this.model = model;
-    const effort = word(value.perTurnEffort ?? value.reasoning_effort ?? value.reasoningEffort ?? value.effort ?? value.reasoning?.effort);
-    this.observedEffort = effort || this.observedEffort;
-    this.effort = this.launchEffort ?? (effort || this.effort);
+    const effort = workers.word(value.perTurnEffort ?? value.reasoning_effort ?? value.reasoningEffort ?? value.effort ?? value.reasoning?.effort);
+    this.effort = effort || this.effort;
     const tier = value.service_tier ?? value.serviceTier ?? value.speed ?? value.usage?.speed;
     if (typeof value.fast === 'boolean' || value.fast === 'ultrafast') this.fast = value.fast;
     else if (typeof value.fast_mode === 'boolean') this.fast = value.fast_mode;
     else if (['on', 'off'].includes(value.fast_mode_state)) this.fast = value.fast_mode_state === 'on';
-    else this.fast = fastFromTier(tier) ?? this.fast;
+    else if (tier != null) this.fast = require(path.join(runtime, 'features/codex-app-server/codex-rpc.cjs')).fastFromTier(tier) ?? this.fast;
   }
   nativeRouting({ observed, effective }) {
     if (effective && typeof effective === 'object') {
-      const model = word(effective.model), effort = word(effective.effort);
+      const model = workers.word(effective.model), effort = workers.word(effective.effort);
       const fast = typeof effective.fast === 'boolean' || effective.fast === 'ultrafast' ? effective.fast : null;
       const validModel = model && model !== '<synthetic>' ? model : null;
       this.effective = validModel || effort || fast !== null ? { model: validModel, effort, fast } : null;
@@ -1131,14 +1083,13 @@ class WorkerOutput {
   }
   rollout(record) {
     const payload = record.payload || {};
-    const settings = agentSettings({ model: this.model, effort: this.effort, fast: this.fast }, 'codex', record);
-    Object.assign(this, settings);
+    Object.assign(this, require(path.join(runtime, 'features/agents/agent-settings.cjs')).agentSettings({ model: this.model, effort: this.effort, fast: this.fast }, 'codex', record));
     if (record.type === 'session_meta' || record.type === 'turn_context') this.settings(payload);
     if (record.type === 'turn_context') this.confirmed = true;
     const totals = this.counters(record);
     if (totals) {
       const delta = key => {
-        const current = count(totals[key]), baseline = count(this.baseline?.[key]);
+        const current = workers.count(totals[key]), baseline = workers.count(this.baseline?.[key]);
         if (current !== null) {
           if (current < Math.max(this.lastCounters[key] ?? 0, baseline ?? 0)) this.invalidCounters.add(key);
           this.lastCounters[key] = current;
@@ -1183,72 +1134,109 @@ class WorkerOutput {
     if (!silent) this.changed();
   }
   routing() { return { model: this.model || 'unreported', effort: this.effort, fast: this.fast }; }
-  memoryRouting() { return { ...this.routing(), effort: this.launchEffort == null ? this.effort : this.observedEffort }; }
 }
 
 class CodexRollout {
-  constructor(home, output) { this.directory = path.join(home, 'sessions'); this.output = output; }
-  read() {
-    if (!this.pending) this.pending = this.update().catch(() => {}).finally(() => { this.pending = null; });
-    return this.pending;
+  constructor(home, output) {
+    this.directory = path.join(home, 'sessions'); this.output = output;
+    this.stamp = this.watcher = this.timer = this.boundId = null; this.watching = this.again = this.force = false; this.fullScanAt = 0;
+  }
+  read(options) {
+    if (options?.force) this.force = true;
+    // A forced read is one that began after the call: the read under way may have passed the last lines already.
+    if (this.pending) { this.again = true; return options?.force ? this.pending.then(() => this.pending) : this.pending; }
+    const opts = { ...options, force: Boolean(options?.force || this.force) };
+    this.force = false;
+    return this.pending = this.update(opts).catch(() => {}).finally(() => {
+      this.pending = null;
+      if (this.again) { this.again = false; void this.read(); }
+    });
+  }
+  close() { this.watching = false; this.watcher?.close(); this.watcher = null; clearInterval(this.timer); this.timer = null; }
+  poll(ms) { clearInterval(this.timer); this.timer = setInterval(() => void this.read({ periodic: true }), ms); this.timer.unref?.(); }
+  watch() {
+    this.watching = true;
+    if (!this.tail) { this.poll(POLL_INTERVAL); return; }
+    if (this.watcher) return;
+    this.watcher = watchFile(this.tail.filename, () => void this.read(), () => { this.watcher = null; });
+    this.poll(WATCH_FALLBACK_MS);
+  }
+  async fileStamp() {
+    if (!this.tail || this.tail.historyPending) return null;
+    const s = await fs.promises.stat(this.tail.filename, { bigint: true }).catch(() => null);
+    return s && this.tail.offset === Number(s.size) ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs ?? s.mtimeMs}` : null;
   }
   async prepare(id) {
     // Capture the old file boundary before launch. Old turns never prove this invocation started.
-    this.preparedId = id;
+    this.preparedId = this.boundId = id;
     this.output.resumed = true; this.output.baseline = null;
     for (const filename of await this.files(id)) {
-      if ((await sessionMeta(filename))?.id !== id) continue;
+      if ((await sessions.sessionMeta(filename))?.id !== id) continue;
       this.tail = this.reader(filename);
       await this.tail.read(record => { const totals = this.output.counters(record); if (totals) this.output.baseline = totals; });
+      this.stamp = await this.fileStamp();
       this.output.lastCounters = { ...this.output.baseline };
       this.output.meter.reset(true);
-      this.output.meter.counter = count(this.output.baseline?.output_tokens);
+      this.output.meter.counter = workers.count(this.output.baseline?.output_tokens);
       return;
     }
   }
   reader(filename) {
-    return new TranscriptTail(filename, { oversizedLine: OversizedLine, onReset: partial => {
+    return new (require(path.join(runtime, 'transcript-tail.cjs')).TranscriptTail)(filename, { oversizedLine: oversized.OversizedLine, onReset: partial => {
       this.output.meter.reset(partial); this.output.outputTokens = null; this.output.activeMs = null;
     } });
   }
-  async update() {
+  async update({ force = false, periodic = false } = {}) {
     const id = this.output.sessionId;
     if (!id) return;
-    if (this.preparedId && id !== this.preparedId) {
-      this.tail = null; this.preparedId = null;
-      this.output.baseline = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
-      this.output.resumed = false; this.output.lastCounters = {}; this.output.invalidCounters.clear();
-      this.output.rolloutUsage = null; this.output.stdoutUsage = null; this.output.outputTokens = null; this.output.activeMs = null;
-      this.output.model = null; this.output.effort = null; this.output.fast = null; this.output.effective = null; this.output.confirmed = false;
-      this.output.meter.reset();
+    if (this.preparedId && id !== this.preparedId || this.boundId && id !== this.boundId) {
+      this.watcher?.close(); this.watcher = this.tail = this.stamp = this.boundId = null;
+      if (this.preparedId && id !== this.preparedId) {
+        this.preparedId = null;
+        this.output.baseline = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+        this.output.resumed = false; this.output.lastCounters = {}; this.output.invalidCounters.clear();
+        this.output.rolloutUsage = null; this.output.stdoutUsage = null; this.output.outputTokens = null; this.output.activeMs = null;
+        this.output.model = null; this.output.effort = null; this.output.fast = null; this.output.effective = null; this.output.confirmed = false;
+        this.output.meter.reset();
+      }
+      if (this.watching) this.poll(POLL_INTERVAL);
     }
     if (!this.tail) {
-      for (const filename of await this.files(id)) {
-        if ((await sessionMeta(filename))?.id !== id) continue;
-        this.tail = this.reader(filename);
+      for (const filename of await this.files(id, periodic)) {
+        if ((await sessions.sessionMeta(filename))?.id !== id) continue;
+        this.tail = this.reader(filename); this.boundId = id;
+        if (this.watching) this.watch();
         break;
       }
     }
-    await this.tail?.read(record => this.output.rollout(record));
-    this.output.changed();
+    if (!this.tail) { if (!periodic) this.output.changed(); return; }
+    if (!force && this.stamp && this.stamp === await this.fileStamp()) return;
+    let records = 0;
+    await this.tail.read(record => { records++; this.output.rollout(record); });
+    this.stamp = await this.fileStamp();
+    if (records || force || !periodic) this.output.changed();
   }
   // Check today's and yesterday's rollout folders first, then fall back to the full listing.
-  async files(id) {
+  async files(id, periodic = false) {
     const suffix = `-${id}.jsonl`, found = [];
     for (const at of [Date.now(), Date.now() - 86400000]) {
       const day = new Date(at), pad = value => String(value).padStart(2, '0');
       const folder = path.join(this.directory, String(day.getFullYear()), pad(day.getMonth() + 1), pad(day.getDate()));
       try { for (const name of await fs.promises.readdir(folder)) if (name.startsWith('rollout-') && name.endsWith(suffix)) found.push(path.join(folder, name)); } catch {}
     }
-    return found.length ? found : (await rolloutFiles(this.directory)).filter(file => file.name.endsWith(suffix)).map(file => file.filename);
+    if (found.length) return found;
+    if (periodic && Date.now() - this.fullScanAt < 5000) return [];
+    this.fullScanAt = Date.now();
+    return (await sessions.rolloutFiles(this.directory)).filter(file => file.name.endsWith(suffix)).map(file => file.filename);
   }
 }
 
-const helperLocator = createCodexLocator({ probe: (_file, _args, _options, done) => { done(null, ''); } });
-const helperClaudeLocator = createLocator();
-const locateCodex = (env, locator = helperLocator) => locator.locate({ env,
-  prefer: Object.entries(env).find(([key]) => key.toUpperCase() === 'AGENTRIX_CODEX_EXECUTABLE')?.[1] || undefined }).then(found => found.file);
-const locateClaude = async env => (await helperClaudeLocator.locate({ env })).terminal?.file || null;
+let helperLocator, helperClaudeLocator;
+const locateCodex = (env, locator) => {
+  const found = locator ?? (helperLocator ??= require(path.join(runtime, 'features/codex-runtime/locator.cjs')).createCodexLocator({ probe: (_f, _a, _o, done) => done(null, '') }));
+  return found.locate({ env, prefer: Object.entries(env).find(([k]) => k.toUpperCase() === 'AGENTRIX_CODEX_EXECUTABLE')?.[1] || undefined }).then(r => r.file);
+};
+const locateClaude = async env => (await (helperClaudeLocator ??= require(path.join(runtime, 'features/claude-runtime/locator.cjs')).createLocator()).locate({ env })).terminal?.file || null;
 // Never resolve a bare Claude against the worker's shim-prefixed PATH.
 function executable(agent, args, _env, file) { return { file: file || agent, args }; }
 
@@ -1264,7 +1252,7 @@ function readWorkerOutput(child, log, output, onStderr = () => {}) {
       }
       json += line + '\n';
       if (json.length > LIMIT) { json = ''; return; }
-      try { const record = JSON.parse(json, imageMetadata); json = ''; output.record(record); } catch {}
+      try { const record = JSON.parse(json, oversized.imageMetadata); json = ''; output.record(record); } catch {}
     };
     const accept = data => {
       buffer += data;
@@ -1314,10 +1302,10 @@ function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
-function detachedRuns(cwd, create = false, team = coordinationTeam(cwd, { create }).team) {
-  if (team) return new DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
+function detachedRuns(cwd, create = false, team = teams.coordinationTeam(cwd, { create }).team) {
+  if (team) return new outbox.DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
-  return new DetachedRuns(standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
+  return new outbox.DetachedRuns(sessions.standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
 }
 
 function reportDetachedTiming(onTiming, { id, startedAt, confirmedAt, settled, endedAt, waiting, refused, needsDecision, routing }) {
@@ -1352,7 +1340,7 @@ function reportReceiptEnd(entry, emit) {
 
 function settleDetachedMemory(entry, reason, env, emit) {
   if (typeof entry?.cwd !== 'string' || !path.isAbsolute(entry.cwd) || entry.ended || legacyLine(entry, 'ended') || isSshDispatch(env)) return;
-  loadDispatchMemory().settleDetachedMemory(entry, reason, env, (code, detail) => emit(dispatchEvent('notice', entry.id, { code, detail })));
+  mem.settleDetachedMemory(entry, reason, env, (code, detail) => emit(dispatchEvent('notice', entry.id, { code, detail })));
 }
 
 function detachedLaunchState(current, emit, onTiming, store, continued) {
@@ -1384,13 +1372,13 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   const { id, helperPid } = entry;
   const registered = entry.admitted || entry.started || legacyLine(entry, 'started');
   const hasHelper = Number.isSafeInteger(helperPid) && helperPid > 0;
-  let live = store.board ? runLiveness(store.board, id, { missing: registered ? false : null })
+  let liveState = store.board ? liveness.runLiveness(store.board, id, { missing: registered ? false : null })
     : hasHelper ? await alive(helperPid, entry) : null;
-  if (live === null && !registered && hasHelper && store.board) live = await alive(helperPid, entry);
+  if (liveState === null && !registered && hasHelper && store.board) liveState = await alive(helperPid, entry);
   // An unbegun run ends when its helper dies or the start window expires (only fenced helpers stop on settled).
   const late = Date.now() - entry.createdAt > HELPER_START_WINDOW && (entry.fenced === true || !hasHelper);
-  const unbegun = !registered && (live === false || late);
-  if (!unbegun && live !== false || !observing()) return entry;
+  const unbegun = !registered && (liveState === false || late);
+  if (!unbegun && liveState !== false || !observing()) return entry;
   const latest = read(id, { fresh: true });
   if (!latest) return entry;
   if (store.isEnded(latest)) return { ...latest, legacy: latest.legacy, settled: true };
@@ -1398,18 +1386,18 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   const endedAt = Date.now();
   const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
   const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
-  const exit = live === false && !restarted && !(latest.started || legacyLine(latest, 'started') || latest.startFailed)
+  const exit = liveState === false && !restarted && !(latest.started || legacyLine(latest, 'started') || latest.startFailed)
     && helperExit('helper ended before confirmation', null, latest, store, env);
   const lostStart = exit && { ...exit.receipt, ...receiptEvent('startFailed', { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }) };
   if (unbegun && store.decide(id, 'settled')) {
-    const failure = lostStart?.startFailed ?? startFailed(id, live === false ? 'helper-exit' : 'timeout', live === false
+    const failure = lostStart?.startFailed ?? startFailed(id, liveState === false ? 'helper-exit' : 'timeout', liveState === false
       ? 'helper ended before confirmation' : `run not begun within ${HELPER_START_WINDOW / 1000} s`);
     const settled = await store.update(id, { settled: true, exitCode: 1, endedAt, ...lostStart, ...receiptEvent('startFailed', failure) }, { unlessEnded: true });
     // Its memory run ends as the launcher's own settlement ends it (startDetached).
-    if (settled?.startFailed === failure) settleDetachedMemory(latest, live === false ? 'lost' : 'unconfirmed', env, emit);
+    if (settled?.startFailed === failure) settleDetachedMemory(latest, liveState === false ? 'lost' : 'unconfirmed', env, emit);
     return settled ?? latest;
   }
-  if (live !== false) return entry;
+  if (liveState !== false) return entry;
   const reason = restarted ? 'restart-interrupted' : 'lost';
   const ended = detachedEnd(id, { reason, out: latest.out, detail: restarted ? '应用重启时中断' : 'The registered worker is gone.',
     warnings: [{ code: 'helper_lost' }] });
@@ -1453,7 +1441,7 @@ function endReason({ unconfirmed, stopped, spawnError, capacity, failed, code, o
 // What a role said last, as one scrubbed line within the receipt's detail limit: the reason a run without a handback shows.
 function lastWords(answer) {
   const text = answer.replace(/^(?:[ \t]*>)+/gm, '').replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/gm, '');
-  return stderrTail(text, { limit: 300 }) || 'no final text';
+  return fails.stderrTail(text, { limit: 300 }) || 'no final text';
 }
 
 async function reserveWriter(team, options, id) {
@@ -1470,7 +1458,7 @@ const releaseWriter = (team, id) => team?.locked(() => {
 
 // Scrubbed pre-admission helper exit message (<=300 chars) plus structured log fields.
 function helperExit(message, exit, entry, store, env) {
-  const tail = readHelperLogTail(entry?.helperLog ?? store.file(entry.id) + '.log', { env });
+  const tail = fails.readHelperLogTail(entry?.helperLog ?? store.file(entry.id) + '.log', { env });
   const code = Number.isInteger(exit?.code) ? exit.code : null, signal = typeof exit?.signal === 'string' ? exit.signal : null;
   const how = signal ? ` (signal ${signal})` : code !== null ? ` (exit ${code})` : '';
   const last = tail.at(-1);
@@ -1482,8 +1470,8 @@ function helperExit(message, exit, entry, store, env) {
 // A helper that died before its run began sent nothing; a caller gone at launch has its start and end sent here.
 function reportSilentStart(env, id, o, reason, exitCode) {
   if (!env.AGENTRIX_BOOTSTRAP) return;
-  const send = eventSink(env.AGENTRIX_BOOTSTRAP, () => {}, PIPE_WAKE_TIMEOUT_MS, !isSshDispatch(env)), at = Date.now(), none = { model: 'unreported', effort: null, fast: null };
-  send({ type: 'dispatch-start', id, helperPid: process.pid, agent: o.agent, role: o.role, title: o.title, kind: taskKind(o), seat: o.seat ?? null, cwd: o.cwd,
+  const send = outbox.eventSink(env.AGENTRIX_BOOTSTRAP, () => {}, outbox.PIPE_WAKE_TIMEOUT_MS, !isSshDispatch(env)), at = Date.now(), none = { model: 'unreported', effort: null, fast: null };
+  send({ type: 'dispatch-start', id, helperPid: process.pid, agent: o.agent, role: o.role, title: o.title, kind: routes.taskKind(o), seat: o.seat ?? null, cwd: o.cwd,
     brief: o.brief, out: o.out, log: o.out + '.log', requestedModel: o.model, sessionId: null, startedAt: at, ...none, unconfirmed: true,
     declared: { model: o.model, effort: o.effort, fast: o.fast }, ...(o.taskId && { taskId: o.taskId }) });
   send({ type: 'dispatch-end', id, ...none, exitCode, reason: 'unconfirmed', detail: oneLine(reason).slice(0, 300), inputTokens: null, cachedTokens: null,
@@ -1498,16 +1486,19 @@ async function settleUnbegun(store, read, id, changes) {
 
 async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming, signal,
   roleArtifacts, beforeLaunch, onLaunched, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
-  const seatSnapshot = argv.includes('--seat') ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
-  const launchSnapshot = argv.includes('--seat') ? parseSeatMap(env.AGENTRIX_SEATS) ?? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
-  env = { ...env, AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
+  const hasSeat = argv.includes('--seat');
+  const seatSnapshot = hasSeat ? seats.liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
+  const launchSnapshot = hasSeat ? seats.parseSeatMap(env.AGENTRIX_SEATS) ?? seats.launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
+  const cacheDir = !env.NODE_COMPILE_CACHE && ensureCompileCacheDir(compileCacheDir(env));
+  env = { ...env, ...(cacheDir && { NODE_COMPILE_CACHE: cacheDir }),
+    AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
   let id, options, file, helperLog, descriptor, team = null, reserved = false, created = false;
   try {
     options = argumentsOf(argv, env, seatSnapshot);
     id = options.runId || randomUUID();
     timeout ??= 60000;
-    const coord = coordinationTeam(options.cwd, { create: true, env });
-    if (options.reserveWriter && !(isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = coord.team;
+    const coord = teams.coordinationTeam(options.cwd, { create: true, env });
+    if (options.reserveWriter && !(workers.isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = coord.team;
     store ||= detachedRuns(options.cwd, true, coord.team);
     file = store.file(id);
     const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
@@ -1531,7 +1522,11 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
       reserved = true;
     }
     await beforeLaunch?.(id, options);
-    try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
+    const now = Date.now();
+    if (now - (prunedAt.get(store.directory) ?? 0) >= PRUNE_INTERVAL) {
+      prunedAt.set(store.directory, now);
+      try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
+    }
     descriptor = fs.openSync(helperLog, 'ax', 0o600);
   } catch (error) {
     if (reserved) await releaseWriter(team, id);
@@ -1578,7 +1573,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
       emit(event, line);
     }
     return current?.started || legacyLine(current, 'started') || current?.settled ? current : undefined;
-  }, timeout, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
+  }, timeout, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, files: new Set([id + '.json']), pollInterval: 0 });
   let failure, entry;
   try {
     entry = await Promise.race([observed, exited.then(result => { failure = result; return null; })]);
@@ -1640,11 +1635,11 @@ function stageLine(name, fields = {}) {
 async function runDetached(file, deps = {}) {
   // The helper's stderr is its helper.log: a start that hangs or fails shows the last stage it reached.
   const stage = (name, fields) => { try { (deps.helperLog ?? process.stderr).write(stageLine(name, fields)); } catch {} };
-  const store = new DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = await store.readNow(id);
+  const store = new outbox.DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = await store.readNow(id);
   stage('start', { agent: entry?.argv?.[0] });
   if (!entry || entry.helperPid || entry.settled || !Array.isArray(entry.argv) || entry.argv.includes('--detach')) throw new Error('Invalid detached launch');
   const env = { ...(deps.env || process.env) };
-  if (deps.pinnedSeats) Object.defineProperty(env, PINNED_SEATS, { value: parseSeatMap(env.AGENTRIX_DISPATCH_PINNED_SEATS) });
+  if (deps.pinnedSeats) Object.defineProperty(env, PINNED_SEATS, { value: seats.parseSeatMap(env.AGENTRIX_DISPATCH_PINNED_SEATS) });
   delete env.AGENTRIX_DISPATCH_PINNED_SEATS;
   const { roleArtifacts } = entry;
   const artifacts = roleArtifacts && require('./role-artifacts.cjs');
@@ -1728,13 +1723,13 @@ async function runDetached(file, deps = {}) {
         executionExited: executionExited && !processExitUnconfirmed,
         ...(needsDecision && { needsDecision }) });
     } finally {
-      try { detached.releaseTeam?.(); } finally { await new Promise(resolve => server.close(resolve)); }
+      try { detached.releaseTeam?.(); } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }); }
     }
   }
 }
 
 function helperAlive(pid, entry) {
-  if (!entry.lease) return processAlive(pid);
+  if (!entry.lease) return liveness.processAlive(pid);
   if (!Number.isInteger(entry.lease.port) || entry.lease.port < 1 || entry.lease.port > 65535 || !runId(entry.lease.token)) return false;
   return new Promise(resolve => {
     const socket = net.createConnection({ host: '127.0.0.1', port: entry.lease.port }); let text = '';
@@ -1746,7 +1741,7 @@ function helperAlive(pid, entry) {
   });
 }
 
-async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd, false, coordinationTeam(options.cwd, { env }).team), observe, onTiming,
+async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd, false, teams.coordinationTeam(options.cwd, { env }).team), observe, onTiming,
   alive = helperAlive, untilAny = false, signal, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const pending = new Set(options.ids); let unknown = false;
   let completed = false, observing = true;
@@ -1779,7 +1774,9 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
     return done() || hasResult ? true : undefined;
   };
   const ready = await check();
-  if (!ready && !signal?.aborted && options.timeout > 0) await (observe || store.observe.bind(store))(check, options.timeout * 1000, { signal });
+  if (!ready && !signal?.aborted && options.timeout > 0) {
+    await (observe || store.observe.bind(store))(check, options.timeout * 1000, { signal, files: new Set([...pending].map(id => id + '.json')), pollInterval: 2000 });
+  }
   observing = false;
   for (const id of pending) {
     const entry = read(id);
@@ -1795,10 +1792,18 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
   return done() ? (unknown ? 1 : 0) : 75;
 }
 
+// Windows sets 8 MB aside for each of the four file threads at their first use. A server that waits for calls starts two; its children keep their own number.
+function startFewFileThreads(env = process.env) {
+  if (process.platform !== 'win32' || env.UV_THREADPOOL_SIZE) return;
+  env.UV_THREADPOOL_SIZE = '2';
+  fs.stat(__filename, () => {});
+  delete env.UV_THREADPOOL_SIZE;
+}
 async function run(argv, deps = {}) {
   const { env = process.env, stdout = process.stdout, source = 'dispatch', launch = spawn, onTiming, untilAny, signal, roleArtifacts } = deps;
-  if (argv[0] === 'intercept') return require(path.join(shimDirectory, 'intercept.cjs')).intercept(argv.slice(1), { env });
-  if (argv[0] === 'guard-command') return runGuard(deps);
+  if (argv[0] === 'mcp' || argv[0] === 'mcp-role') startFewFileThreads();
+  if (argv[0] === 'intercept') return shims.intercept(argv.slice(1), { env });
+  if (argv[0] === 'guard-command') return require(path.join(runtime, 'features/codex-app-server/process-guard.cjs')).runGuard(deps);
   if (argv[0] === 'mcp') {
     const { serve, createRoleTools } = require('./role-tools.cjs');
     return serve({ roles: createRoleTools({ env, ssh: isSshDispatch(env), engine: run, cleanup: true }) }).then(() => 0);
@@ -1809,14 +1814,14 @@ async function run(argv, deps = {}) {
     const { serve, createRoleMemoryTools, createRoomRoleTools, callRoomRole } = require('./role-tools.cjs');
     const ssh = isSshDispatch(env);
     const binding = ssh ? null : await readRoleBinding(folder, runId).catch(() => null);
-    const unavailable = ssh ? null : loadDispatchMemory().roleMemoryUnavailable(env);
+    const unavailable = ssh ? null : mem.roleMemoryUnavailable(env);
     const memoryTools = createRoleMemoryTools({ binding, env, ssh, unavailable });
     const roomBinding = await readRoleRoomBinding(folder, runId).catch(() => null);
     const roomTools = createRoomRoleTools((name, input) => callRoomRole(roomBinding, name, input));
     const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools, ssh, agent: binding?.agent, cwd: binding?.cwd,
-      saveHandback: binding && (result => loadDispatchMemory().saveRoleHandback(binding, env, result)),
-      checkHandback: binding && (() => loadDispatchMemory().checkRoleHandback(binding, env)),
-      checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
+      saveHandback: binding && (result => mem.saveRoleHandback(binding, env, result)),
+      checkHandback: binding && (() => mem.checkRoleHandback(binding, env)),
+      checkEvidence: binding && (checks => ssh ? null : mem.checkEvidenceAtHandback(binding, checks)) });
     return serve({ name: ROLE_RESULT_SERVER, roles }).then(() => 0);
   }
   const { args, jsonl, error } = dispatchArguments(argv);
@@ -1828,8 +1833,9 @@ async function run(argv, deps = {}) {
   argv = args;
   if (roundtable) return fail(roundtablesRemoved);
   if (help) {
-    if (jsonl) emit(dispatchEvent('notice', randomUUID(), { code: 'usage', detail: USAGE }));
-    else stdout?.write(USAGE);
+    const usage = USAGE();
+    if (jsonl) emit(dispatchEvent('notice', randomUUID(), { code: 'usage', detail: usage }));
+    else stdout?.write(usage);
     return 0;
   }
   if (argv[0] === 'stop') return stopWorker(argv, emit, { env, labMeter: deps.labMeter });
@@ -1841,108 +1847,6 @@ async function run(argv, deps = {}) {
     } catch (error) { return fail(error.message); }
   }
   return runWorker(argv, deps, emit);
-}
-
-function areaResolver(cwd, repo) {
-  if (!repo?.files?.length) return undefined;
-  const rules = [];
-  for (const file of repo.files) {
-    if (path.posix.basename(file) !== 'BOUNDARY.md') continue;
-    try {
-      const owns = ownsOf(fs.readFileSync(path.join(repo.root, file), 'utf8'));
-      const dir = path.posix.dirname(file), name = dir === '.' ? null : path.posix.basename(dir);
-      if (name && owns.length) rules.push({ name, owns });
-    } catch {}
-  }
-  if (!rules.length) return undefined;
-  const root = path.resolve(repo.root || cwd);
-  return filePath => {
-    const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
-    const rel = path.relative(root, resolved).split(path.sep).join('/');
-    if (rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')) {
-      const hit = rules.find(rule => matches(rule.owns, rel));
-      if (hit) return hit.name;
-    }
-    return filePath.split(/[\\/]/).filter(Boolean).at(-2) || null;
-  };
-}
-
-function fitStep(step) {
-  if (Buffer.byteLength(JSON.stringify(step)) <= STEP_FRAME_BYTES) return step;
-  const items = [...step.items];
-  while (items.length && Buffer.byteLength(JSON.stringify({ ...step, items })) > STEP_FRAME_BYTES) items.pop();
-  return { ...step, items };
-}
-
-function stepChunks(steps, removed = []) {
-  const chunks = [];
-  let chunk, bytes = 0;
-  const add = (list, value) => {
-    const width = Buffer.byteLength(JSON.stringify(value)) + 1;
-    if (!chunk || chunk[list]?.length >= STEP_FRAME_LIMIT || bytes + width > STEP_FRAME_BYTES) {
-      chunks.push(chunk = { steps: [] }); bytes = 25; // {"steps":[],"removed":[]}
-    }
-    (chunk[list] ??= []).push(value); bytes += width;
-  };
-  for (const step of steps) add('steps', fitStep(step));
-  for (const id of removed) add('removed', id);
-  return chunks;
-}
-
-function createStepTracker({ id, cwd, repo, env = process.env, send, interval = STEP_INTERVAL, now = Date.now }) {
-  const { emptyFold, foldEvent, stepEvent, stepRedactor } = loadRunSteps();
-  const homes = [homedir(), env.HOME, env.USERPROFILE].filter(Boolean);
-  let username = '';
-  try { username = userInfo().username; } catch {}
-  const users = [env.USER, env.USERNAME, username].filter(Boolean);
-  const areaOf = areaResolver(cwd, repo);
-  const options = { redact: stepRedactor({ homes, users }), ...(areaOf && { areaOf }) };
-  let fold = emptyFold(), timer = null, closed = false;
-  const sent = new Map();
-  const sendDirty = () => {
-    clearTimeout(timer); timer = null;
-    const changed = [];
-    for (const step of fold.steps) {
-      const encoded = JSON.stringify(step);
-      if (sent.get(step.id) === encoded) continue;
-      sent.set(step.id, encoded);
-      changed.push(step);
-    }
-    const active = new Set(fold.steps.map(step => step.id)), removed = [];
-    for (const key of sent.keys()) if (!active.has(key)) { sent.delete(key); removed.push(key); }
-    for (const chunk of stepChunks(changed, removed)) send({ type: 'dispatch-steps', id, ...chunk, at: now() });
-  };
-  return {
-    accept(event) {
-      if (closed || event?.replay || event?.type !== 'item.upsert' || !event.payload) return;
-      const next = stepEvent(event);
-      if (!next) return;
-      if (!Number.isFinite(next.at)) next.at = now();
-      const folded = foldEvent(fold, next, options);
-      if (folded === fold) return;
-      fold = folded;
-      if (!timer) { timer = setTimeout(sendDirty, interval); timer.unref?.(); }
-    },
-    flush(at = now()) {
-      if (closed) return;
-      closed = true;
-      clearTimeout(timer); timer = null;
-      if (!fold.steps.length && !sent.size) return;
-      if (fold.steps.length) {
-        const endAt = Math.max(at, ...fold.steps.map(step => step.endedAt ?? step.at));
-        fold = foldEvent(fold, { type: 'run.end', at: endAt }, options);
-      }
-      sendDirty();
-    },
-    dispose() { closed = true; clearTimeout(timer); timer = null; },
-  };
-}
-
-function isCarriedSshHelper() {
-  if (!/^[a-f\d]{64}$/.test(path.basename(__dirname))) return false;
-  const state = path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-dispatch');
-  try { return path.dirname(__dirname) === fs.realpathSync.native(state); }
-  catch { return false; }
 }
 
 function codexActivity(report, currentTurn) {
@@ -1978,7 +1882,7 @@ function expandAutoTests(options, team, id, repo, readOnly) {
   }
   let peers = [];
   if (team) try { peers = team.live().filter(worker => worker.id !== id); } catch { peers = []; }
-  const { tests, skipped } = directTestsFor(options.cwd, declaredAllow, repo, { readOnly, peers });
+  const { tests, skipped } = bounds.directTestsFor(options.cwd, declaredAllow, repo, { readOnly, peers, exactCount: false });
   options.autoAllowedTests = tests;
   options.allow = [...new Set([...declaredAllow, ...tests])];
   return { autoAllowedTests: tests, autoTestsSkipped: skipped };
@@ -1986,26 +1890,27 @@ function expandAutoTests(options, team, id, repo, readOnly) {
 
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
   locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, rateInterval = RATE_INTERVAL,
-  stepInterval = STEP_INTERVAL, pipeWakeTimeout = PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
+  stepInterval = STEP_INTERVAL, pipeWakeTimeout = outbox.PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
   openMemory = openDispatchMemory, onMemoryTiming, accountReportTimers = globalThis }, emit) {
-  const id = detached?.id || randomUUID();
+  const id = detached?.id || randomUUID(), ssh = isSshDispatch(env);
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
   const stage = (name, fields) => detached?.stage?.(name, fields);
-  const send = labMeter ??eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
+  const send = labMeter ?? outbox.eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !ssh);
   // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
-  let workerEnv = roleEnvironment(env);
-  let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
+  let workerEnv = require(path.join(runtime, 'features/agent-projection/env.cjs')).roleEnvironment(env);
+  if (workerEnv.NODE_COMPILE_CACHE && sameFolder(workerEnv.NODE_COMPILE_CACHE, compileCacheDir({ ...env, NODE_COMPILE_CACHE: '' }))) delete workerEnv.NODE_COMPILE_CACHE;
+  let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, rateTimer, rateOrigin = 0, lastRate, sentRoute, endSent = false;
   let finalizing = false, endSignaled = false, logFailed = null;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain, failedDetail;
-  let workerStartedAt;
+  let workerStartedAt, gitRoot = null;
   let team = null, registered = false, teamFinished = false, autoAllowedTests = [], autoTestsSkipped = null;
-  let inbox = null, inboxTimer, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false, stoppedBy = null;
+  let inbox = null, inboxTimer, inboxWatch, inboxRetry, inboxQueued = false, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false, stoppedBy = null;
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed, brokerExited;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
-  let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
-  let recordRunFact = () => {}, stepTracker = null, checkObserver = null;
+  let memory, taskId, memoryRun, memorySeat, startCodeState, codeDigests, writeMemory = () => null, memorySettled = false, beforeGit;
+  let recordRunFact = () => {}, stepTracker = null, checkObserver = null, controlRetry = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
   // On a server the worker hangs up a lead's tree when its channel went away (remote-worker.py hang_up): the run says so.
   let hungUp = null;
@@ -2027,7 +1932,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let controlClient = null, activeRuntime = null, nativeTurn = null, settleNative, nativeRunning = false, nativeStartupFailure;
   let brokerDone = false, nativeState = null, wakeNative = null, nativeStartupCode = null, handedBackEarly = false;
   let continuedDeniedTurn = false;
-  let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
+  let bootstrap, controlOpening = false, ending = false;
   let controlFailure = 'bootstrap/missing_environment', lastControlFailure, lastControlNotice;
   let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason, nativeFail = null;
   const noteFail = v => {
@@ -2041,7 +1946,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const refused = [], refusedItems = new Set();
   const roleWarnings = new Set();
   function recordRefusal(refusal, itemId) {
-    if (refused.length >= REFUSAL_LIMIT || !validRefusal(refusal)) return;
+    if (refused.length >= events.REFUSAL_LIMIT || !events.validRefusal(refusal)) return;
     if (refusal.reason === 'provider_declined' && itemId && refusedItems.has(itemId)) return;
     if (itemId) refusedItems.add(itemId);
     refused.push({ action: refusal.action, reason: refusal.reason });
@@ -2052,7 +1957,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const stagedImageFiles = new Set(), stagedImageDirs = new Set();
   const deferredControlIds = [];
   let resumeControlIds = [], resumeInputId, resumeImages, resumeImageRefs;
-  const imageLimit = () => isSshDispatch(env) ? ROOM_IMAGE_LIMIT : 8;
+  const imageLimit = () => ssh ? ROOM_IMAGE_LIMIT : 8;
   const queuedImages = () => deferredControlIds.reduce((sum, cid) => sum + (controlImages.get(cid)?.length || 0), 0);
   const queuedImageRefs = () => deferredControlIds.reduce((sum, cid) => sum + (controlImageRefs.has(cid) ? 1 : 0), 0);
   const canQueueAttachments = cid => !(controlImages.get(cid)?.length && queuedImages() + controlImages.get(cid).length > imageLimit())
@@ -2137,7 +2042,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     const currentTaskId = knownTaskId();
     return { type: 'dispatch-start', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
       ...billing(),
-      kind: taskKind(options),
+      kind: routes.taskKind(options),
       seat: options.seat ?? null, cwd: options.cwd, brief: options.brief, out: options.out, log: options.out + '.log',
       requestedModel: options.model, sessionId: output.sessionId, startedAt: Date.now(),
       ...(currentTaskId && { taskId: currentTaskId }) };
@@ -2161,11 +2066,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   const reported = () => ({ agent: options.agent, ...(unconfirmed ? declared() : output.routing()) });
   const ended = ({ exitCode, reason, rate = null, scope = scopeReport(false), bookkeeping, restore,
-    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy, detail, audit }) => {
+    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy, detail, audit, afterGit }) => {
     if (endSignaled) return;
     const warnings = [restore, bookkeeping].filter(Boolean);
     const result = { source: resultSource, out: options.out };
-    const gitChange = beforeGit && compareGit(beforeGit, gitState(options.cwd));
+    const gitChange = beforeGit && compareGit(beforeGit, afterGit ?? gitState(options.cwd, gitRoot));
     endSignaled = true;
     signal('ended', { ...reported(), exitCode, reason, rate, scope, needsDecision, routing, result,
       refused: { count: refused.length, ...(refused.length && { first: refused[0] }) }, interventions, stops,
@@ -2175,20 +2080,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   let fastDowngradeNoticed = false;
   const fastDowngradeAllowed = () => Boolean(worker?.allowFastDowngrade);
-  const routeVerdict = () => {
-    const requested = declared(), verdictOptions = { allowFastDowngrade: fastDowngradeAllowed() };
-    const verdict = workerOf(agentOfModel(requested.model)).routingVerdict(output, requested, verdictOptions);
-    return verdict === 'unverified' && output.model === null && effectiveModelMismatch(output.effective, requested, verdictOptions) ? 'mismatch' : verdict;
-  };
-  const noticeFastDowngrade = (decision = routeVerdict()) => {
-    if (fastDowngradeNoticed || decision !== 'ok' || !fastDowngradeAllowed() || !fastDowngraded(output, declared())) return false;
+  const routeCheck = () => routeVerdict(output, output.effective, declared(), { allowFastDowngrade: fastDowngradeAllowed() });
+  const noticeFastDowngrade = (decision = routeCheck()) => {
+    if (fastDowngradeNoticed || decision === 'mismatch' || output.model === null || !fastDowngradeAllowed() || !routes.fastDowngraded(output, declared())) return false;
     fastDowngradeNoticed = true;
     const model = output.model || options.model;
     notice('fast_downgraded', options.fast === 'ultrafast' ? { model, fast: output.fast } : model);
     return true;
   };
   const roleRouting = () => worker.observedRouting || worker.pinEffort && output.model !== null
-    ? { ...output.routing(), verdict: routeVerdict() } : null;
+    ? { ...output.routing(), verdict: routeCheck() } : null;
   // Start is confirmed only by the worker's own records (session + Codex turn context); final checks after exit.
   const confirm = (final = false) => {
     if (segmentConfirmed || unconfirmed || spawnError || !child?.pid || !output.sessionId || !final && (exited || child.exitCode !== null)) return;
@@ -2198,16 +2099,18 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!activeRuntime) for (const messageId of resumeControlIds) recordReceipt(messageId, 'delivered');
     const actual = output.routing(), requested = declared(), modelSource = output.modelSource(), effective = output.effective;
     const unverified = Object.keys(requested).filter(key => output[key] === null);
-    const decision = routeVerdict(), mismatch = decision === 'mismatch';
-    const downgraded = decision === 'ok' && fastDowngradeAllowed() && fastDowngraded(output, requested);
-    const routing = { verdict: decision, unverified, fallback: downgraded, ...(mismatch || modelSource !== 'observed' ? { declared: requested } : {}) };
+    const decision = routeCheck(), mismatch = decision === 'mismatch';
+    const downgraded = !mismatch && output.model !== null && fastDowngradeAllowed() && routes.fastDowngraded(output, requested);
+    // A Claude role whose session has told no depth yet shows the one asked for beside it.
+    const asked = (mismatch || worker.pinEffort && decision === 'unverified' && actual.effort === null) && { declared: requested };
+    const routing = { verdict: decision, unverified, fallback: downgraded, ...(asked || modelSource !== 'observed' && { declared: requested }) };
     if (!started) {
       started = true;
-      const confirmedAt = Date.now(), currentTaskId = knownTaskId();
+      const confirmedAt = rateOrigin = Date.now(), currentTaskId = knownTaskId();
       stage('session_confirmed', { ms: confirmedAt - (workerStartedAt ?? confirmedAt) });
       recordMemoryConfirmation(confirmedAt);
       detached?.confirmed?.(workerStartedAt, confirmedAt, roleRouting());
-      sentRoute = actual; send({ ...assignment(), ...actual, ...(mismatch ? { declared: requested } : {}) });
+      sentRoute = actual; send({ ...assignment(), ...actual, ...asked });
       if (roomRole && !final) roomRole.ready = inbox?.readyRoom(roomRole.group, roomRole.seat).catch(() => notice('room_unavailable'));
       signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId,
         ...(effective && { effective }), modelSource,
@@ -2218,13 +2121,25 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       for (const fact of inputFacts.values()) send(fact);
       if (heldLimits !== undefined) { reportAccount(heldLimits); heldLimits = undefined; }
     }
-    if (final || rateTimer) return;
-    rateTimer = setInterval(() => {
-      const { outputTokens, activeMs } = usage(true);
-      if (outputTokens === null || !(activeMs > 0) || lastRate?.outputTokens === outputTokens && lastRate?.activeMs === activeMs) return;
-      lastRate = { outputTokens, activeMs };
+    if (final) return;
+    scheduleRate();
+  };
+  const nextRate = () => {
+    const r = usage(true);
+    return r.outputTokens !== null && r.activeMs > 0 && (lastRate?.outputTokens !== r.outputTokens || lastRate?.activeMs !== r.activeMs)
+      ? { outputTokens: r.outputTokens, activeMs: r.activeMs } : null;
+  };
+  const scheduleRate = () => {
+    if (!started || endSent || rateTimer || !nextRate()) return;
+    const wait = rateInterval - ((Date.now() - rateOrigin) % rateInterval);
+    rateTimer = setTimeout(() => {
+      rateTimer = null;
+      const next = !endSent && nextRate();
+      if (!next) return;
+      lastRate = next;
       send({ type: 'dispatch-rate', id, ...lastRate, ...(labMeter && output.usage()) });
-    }, rateInterval);
+    }, wait || rateInterval);
+    rateTimer.unref?.();
   };
   // Forward post-start model updates (app-server reroutes or late session model).
   const reroute = () => {
@@ -2242,10 +2157,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   function recordMemoryConfirmation(confirmedAt, final = false) {
     if (!memoryRun || memorySettled) return;
     memoryConfirmedAt ??= confirmedAt;
-    const { model, effort, fast } = output.memoryRouting();
+    const { model, effort, fast } = output.routing();
     // Keep the early dispatch receipt for adapters that confirm before reporting their first model.
     if (worker.confirmMemoryWithFirstModel && (memoryRoute || model === 'unreported' && !final)) return;
-    const evidence = { provider_session_id: output.sessionId, observed_model: model, effort, fast, routing_verdict: routeVerdict() };
+    const evidence = { provider_session_id: output.sessionId, observed_model: model, effort, fast, routing_verdict: routeCheck() };
     const serialized = JSON.stringify(evidence);
     if (!confirmedAt && memoryRoute === serialized) return;
     memoryRoute = serialized;
@@ -2256,8 +2171,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (started && !memoryRoute) recordMemoryConfirmation(undefined, true);
     memorySettled = true;
     const at = performance.now();
-    const payload = loadDispatchMemory().memoryFinalInput(id, taskId, { ...report, codeState, startCodeState, change, exitCode, measured: usage(),
-      route: output.memoryRouting(), verdict: routeVerdict(), sessionId: output.sessionId, refused, confirmed: started,
+    const payload = mem.memoryFinalInput(id, taskId, { ...report, codeState, startCodeState, change, exitCode, measured: usage(),
+      route: output.routing(), verdict: routeCheck(), sessionId: output.sessionId, refused, confirmed: started,
       observed: checkObserver?.checks() });
     writeMemory('finalizeRun', payload);
     onMemoryTiming?.({ phase: 'finalize', ms: performance.now() - at });
@@ -2293,9 +2208,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       pendingLimits = pendingAccount = null;
     }
   }
-  const changed = () => { confirm(); reroute(); };
+  const changed = () => { confirm(); reroute(); scheduleRate(); };
   const workerOutput = () => {
-    const segment = new WorkerOutput(options.agent, changed, worker.pinEffort ? options.effort : null);
+    const segment = new WorkerOutput(options.agent, changed);
     segment.onInput = cliInput;
     return segment;
   };
@@ -2372,19 +2287,29 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (messages.length > 0 || unreadControls.size > 0 || nativeRunning) return false;
     return !(brokerActive() && ['running', 'waiting'].includes(nativeState));
   };
-  const readInbox = (finish = false) => {
+  const readInbox = (finish = false, peek = false) => {
     if (!inbox) return Promise.resolve();
+    if (peek && inboxQueued) return inboxRead;
+    if (peek) inboxQueued = true;
     const task = inboxRead.then(async () => {
+      if (peek) inboxQueued = false;
       let controls;
       const shouldClose = finish && canCloseInbox() ? canCloseInbox : false;
+      if (peek && !shouldClose && inbox.file) {
+        try {
+          const s = fs.lstatSync(inbox.file, { bigint: true });
+          if (`${s.dev}:${s.ino}` === inbox.identity && Number(s.size) === inbox.offset) return;
+        } catch {}
+      }
       try { controls = await inbox.take(shouldClose); }
       catch (error) {
         // Polling failures must not interrupt the worker. Only an unreadable final empty check prevents closure.
         if (shouldClose) throw error;
+        if (!ending && !inboxRetry) { inboxRetry = setTimeout(() => { inboxRetry = null; void readInbox(false, true).catch(() => {}); }, POLL_INTERVAL); inboxRetry.unref?.(); }
         return;
       }
       for (const control of controls) {
-        const internal = !isSshDispatch(env) && control.text?.startsWith('[Agentrix] ');
+        const internal = !ssh && control.text?.startsWith('[Agentrix] ');
         if (internal) internalControls.add(control.id);
         if (control.room || internal) nonOwnerControls.add(control.id);
         if (ending) {
@@ -2452,7 +2377,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   const onInterrupt = () => stop('SIGINT'), onTerminate = () => stop('SIGTERM');
   const onHangup = () => {
-    if (isSshDispatch(env)) { hungUp ??= 'SSH 连接已断开，角色已在远端结束。'; stoppedBy ??= 'connection'; }
+    if (ssh) { hungUp ??= 'SSH 连接已断开，角色已在远端结束。'; stoppedBy ??= 'connection'; }
     stop('SIGHUP');
   };
   try {
@@ -2467,55 +2392,52 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     usesAppServer = launchPath === 'native';
     if (usesAppServer || needsBroker || sshRuntime) options.readOnly = roleReadOnly();
     output = workerOutput();
-    rollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), output);
-    if (needsBroker && isSshDispatch(env) && !worker.sshBroker) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
+    rollout = usesAppServer ? new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), output) : null;
+    if (needsBroker && ssh && !worker.sshBroker) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
     if (!['dispatch', 'intercepted'].includes(source)) throw new Error('Unknown dispatch source');
     process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); process.on('SIGHUP', onHangup);
-    const coord = coordinationTeam(options.cwd, { create: true, env });
+    const coord = teams.coordinationTeam(options.cwd, { create: true, env });
     team = coord.team;
     const teamIsGit = coord.git;
-    // Watch before registration so a short-lived peer still disables restoration.
-    let scopeRoot;
-    if (team && teamIsGit) try {
-      const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: options.cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      scopeRoot = fs.realpathSync.native(root);
-    } catch { scopeRestoreBlocked = true; }
+    const scoped = options.allow.length > 0;
+    const repo = teamIsGit && scoped ? bounds.repoFiles(options.cwd) : undefined;
+    gitRoot = repo?.root ?? null;
+    const restoreRoot = team && teamIsGit && scoped && !options.readOnly
+      ? require(path.join(runtime, 'features/cli-adapters/worker-git.cjs')).isolatedRoot(options.cwd, gitRoot) : null;
+    const blockScope = () => { scopeRestoreBlocked = true; boardWatch?.close(); boardWatch = null; };
     const checkPeer = name => {
-      if (name === id + '.json' || name === id + '.tmp') return;
+      if (scopeRestoreBlocked || name === id + '.json' || name === id + '.tmp') return;
       try {
-        const entry = readBoard(fs.readFileSync(path.join(team.board, name), 'utf8'));
+        const entry = inboxes.readBoard(fs.readFileSync(path.join(team.board, name), 'utf8'));
         if (typeof entry?.cwd !== 'string') throw new Error('invalid_board');
         try { process.kill(entry.pid, 0); } catch (error) { if (error.code === 'ESRCH') return; if (error.code !== 'EPERM') throw error; }
         // Native canonicalization expands Windows 8.3 names as well as junctions.
-        const relative = path.relative(scopeRoot, fs.realpathSync.native(entry.cwd));
-        if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) scopeRestoreBlocked = true;
-      } catch { scopeRestoreBlocked = true; }
+        if (inside(restoreRoot, fs.realpathSync.native(entry.cwd))) blockScope();
+      } catch { blockScope(); }
     };
     const checkBoard = () => {
-      if (!team || !teamIsGit) { scopeRestoreBlocked = true; return; }
+      if (!restoreRoot || scopeRestoreBlocked) return;
       try { for (const name of fs.readdirSync(team.board)) checkPeer(name); }
-      catch { scopeRestoreBlocked = true; }
+      catch { blockScope(); }
     };
-    if (team && teamIsGit) {
+    // Watch before registration so a short-lived peer still disables restoration in a linked worktree.
+    if (restoreRoot) {
       try {
         const board = fs.realpathSync.native(team.board), identity = fs.statSync(board, { bigint: true });
         boardWatch = fs.watch(board, (_event, name) => {
-          if (!name) { scopeRestoreBlocked = true; return; }
-          // FSEvents names directory metadata events after the watched directory itself.
-          // Re-scan that same inode instead of treating "board/board" as an unreadable peer.
+          if (!name) { blockScope(); return; }
           if (String(name) === path.basename(board)) {
             try {
               const current = fs.statSync(board, { bigint: true });
-              if (current.dev !== identity.dev || current.ino !== identity.ino) scopeRestoreBlocked = true;
+              if (current.dev !== identity.dev || current.ino !== identity.ino) blockScope();
               else checkBoard();
-            } catch { scopeRestoreBlocked = true; }
+            } catch { blockScope(); }
           } else checkPeer(String(name));
         });
-        boardWatch.on('error', () => { scopeRestoreBlocked = true; });
+        boardWatch.on('error', blockScope);
         checkBoard();
-      } catch { scopeRestoreBlocked = true; }
+      } catch { blockScope(); }
     }
-    const repo = teamIsGit && (options.allow.length > 0 || options.readOnly) ? repoFiles(options.cwd) : undefined;
     ({ autoAllowedTests, autoTestsSkipped } = expandAutoTests(options, team, id, repo, roleReadOnly()));
     if (team) {
       await team.locked(() => team.register(options, id));
@@ -2525,52 +2447,53 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     send({ type: 'dispatch-declared', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
       seat: options.seat ?? null, cwd: options.cwd, worktree: options.cwd, requested: declared(), source, parentId: null, resumed: !!options.resume,
       ...(options.expectedSeat && { expected: options.expectedSeat }),
-      kind: taskKind(options), at: Date.now(),
+      kind: routes.taskKind(options), at: Date.now(),
       // Over SSH, declare scope digest and toOwner for main's broker checks.
-      ...(isSshDispatch(env) && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex'),
+      ...(ssh && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex'),
         ...(options.toOwner && { toOwner: true }) }) });
-    workerEnv = withShims(workerEnv, { depth: 1 + (Number(env.AGENTRIX_DISPATCH_DEPTH) || 0), runId: id,
+    workerEnv = shims.withShims(workerEnv, { depth: 1 + (Number(env.AGENTRIX_DISPATCH_DEPTH) || 0), runId: id,
       proof: createHmac('sha256', send.bootstrap?.sessionKey || randomBytes(32)).update(`agentrix-run:${id}`).digest('hex') });
     if (team) {
-      inbox = new RunInbox(team, id); await inbox.open();
-      inboxTimer = setInterval(() => {
-        void readInbox().catch(() => {});
-        if (activeRuntime && usesAppServer && controlClient?.connected === false && Date.now() - controlAttemptAt >= 1000) void openControl();
-      }, POLL_INTERVAL);
+      inbox = new inboxes.RunInbox(team, id); await inbox.open();
+      inboxWatch = watchFile(inbox.file, () => void readInbox(false, true).catch(() => {}), () => { inboxWatch = null; });
+      inboxTimer = setInterval(() => void readInbox(false, true).catch(() => {}), WATCH_FALLBACK_MS); inboxTimer.unref?.();
     }
     if (killed) throw new Error('Dispatch interrupted before launch');
-    const scoped = options.allow.length > 0;
-    beforeGit = teamIsGit ? gitState(options.cwd) : null;
+    beforeGit = teamIsGit ? gitState(options.cwd, gitRoot) : null;
     const taskBrief = fs.readFileSync(options.brief);
     let memoryContext;
-    if (!labMeter && !isSshDispatch(env)) {
+    if (!labMeter && !ssh) {
       const at = performance.now();
       let spooled = false;
-      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, leadId: send.conversation,
+      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, leadId: send.conversation, repo,
         notice: (code, detail) => { spooled ||= code === 'memory_write_spooled'; notice(code, detail); } });
-      ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
+      ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState, codeDigests } = admitted);
       stage('createRun_done', { ms: performance.now() - at, spooled, codeState: Boolean(startCodeState) });
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
       // The helper watches the checks the role runs; what it saw is recorded at handback apart from what the role reports.
-      if (memoryRun && memory?.reader) checkObserver = loadDispatchMemory().createCheckObserver({
+      if (memoryRun && memory?.reader) checkObserver = mem.createCheckObserver({
         fingerprint: () => readCodeFingerprint(options.cwd, env, memory.gitRoot), watched: command => memory.reader.isConstraintCheck(command) });
     }
-    if (!isSshDispatch(env)) {
-      stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
+    if (!ssh) {
+      const stepRepo = repo ?? (teamIsGit ? () => bounds.repoFiles(options.cwd) : undefined);
+      stepTracker = createStepTracker({ id, cwd: options.cwd, repo: stepRepo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
     }
     // What the working tree held before the worker, so its own changes can be checked against --allow afterwards.
     const snapshotAt = performance.now();
-    if (teamIsGit && (scoped || options.readOnly)) before = snapshot(options.cwd, repo);
+    const headOf = g => g?.refs ? g.head?.commit ?? null : undefined;
+    if (teamIsGit && (scoped || options.readOnly)) {
+      before = bounds.snapshot(options.cwd, repo ?? (gitRoot || memory?.gitRoot ? { root: gitRoot ?? memory.gitRoot } : undefined), { head: headOf(beforeGit), digests: codeDigests });
+      gitRoot ??= before?.root ?? null;
+    }
     const checking = scoped || Boolean(before);
-    const restoreRoot = teamIsGit && scoped && !options.readOnly ? isolatedRoot(options.cwd) : null;
     const exclusiveScope = () => Boolean(restoreRoot && !scopeRestoreBlocked);
     const dirtyBytes = new Map();
     let capturedBytes = 0;
-    for (const { file } of (options.readOnly ? [] : before?.status ?? [])) {
+    if (exclusiveScope()) for (const { file } of before?.status ?? []) {
       try {
         const filename = path.join(before.root, file), stat = fs.lstatSync(filename);
-        const relative = path.relative(fs.realpathSync(before.root), fs.realpathSync(path.dirname(filename)));
-        if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) && stat.isFile() && stat.nlink === 1 && !stat.isSymbolicLink() && capturedBytes + stat.size <= 32 * 1024 * 1024) {
+        if (inside(fs.realpathSync(before.root), fs.realpathSync(path.dirname(filename)))
+          && stat.isFile() && stat.nlink === 1 && !stat.isSymbolicLink() && capturedBytes + stat.size <= 32 * 1024 * 1024) {
           dirtyBytes.set(file, fs.readFileSync(filename)); capturedBytes += stat.size;
         }
       } catch { /* A missing original is captured as absent by the scope snapshot. */ }
@@ -2581,18 +2504,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       let restored = 0, quarantine;
       const restoredNote = () => { scopeRestoreReport = { code: 'scope_restored', count: restored, quarantine }; };
       const preserveCurrent = (filename, file) => {
-        if (!fs.lstatSync(filename, { throwIfNoEntry: false })) return;
+        if (!lstatSafe(filename)) return;
         quarantine ||= path.join(team.directory, 'scope-quarantine', id);
         const destination = path.join(quarantine, file);
-        if (fs.lstatSync(destination, { throwIfNoEntry: false })) throw new Error('scope_backup_exists');
+        if (lstatSafe(destination)) throw new Error('scope_backup_exists');
         fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.renameSync(filename, destination);
         restoredNote();
       };
       for (const file of files) {
         const filename = path.resolve(before.root, file), relative = path.relative(before.root, filename);
-        if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || relative.split(path.sep).includes('.git')) throw new Error('scope_restore_path');
-        const parent = path.relative(fs.realpathSync(before.root), fs.realpathSync(path.dirname(filename)));
-        if (path.isAbsolute(parent) || parent === '..' || parent.startsWith('..' + path.sep)) throw new Error('scope_restore_path');
+        if (!inside(before.root, filename) || relative.split(path.sep).includes('.git')) throw new Error('scope_restore_path');
+        if (!inside(fs.realpathSync(before.root), fs.realpathSync(path.dirname(filename)))) throw new Error('scope_restore_path');
         const replace = contents => {
           const temporary = path.join(path.dirname(filename), `.dispatch-restore-${randomUUID()}`);
           try {
@@ -2620,16 +2542,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         restoredNote();
       }
     }
-    const inspectScope = () => {
-      const after = teamIsGit && checking ? snapshot(options.cwd, before) : null;
+    const inspectScope = head => {
+      const after = teamIsGit && checking ? bounds.snapshot(options.cwd, before, { head, digests: codeDigests, safeOnly: true }) : null;
       const own = after ? new Set([options.out, `${options.out}.log`, ...(options.readOnly ? [] : [options.ledger])].filter(Boolean)
         .map(file => path.relative(after.root, file).split(path.sep).join('/'))) : null;
-      const outbox = after && send.directory && path.relative(after.root, send.directory).split(path.sep).join('/');
-      const changed = (after && changedBetween(before, after)?.filter(file => !own.has(file) && !(outbox && file.startsWith(outbox + '/')))) ?? null;
-      return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
+      const outboxDir = after && send.directory && path.relative(after.root, send.directory).split(path.sep).join('/');
+      const changed = (after && bounds.changedBetween(before, after)?.filter(file => !own.has(file) && !(outboxDir && file.startsWith(outboxDir + '/')))) ?? null;
+      return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !bounds.matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    options.language = briefLanguage(ownerWords(taskBrief));
+    options.language = roleDef.briefLanguage(ownerWords(taskBrief));
     let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     let brief = joinBrief(sections);
     stage('prompt_built', { snapshotMs, dirty: before?.status?.length ?? 0, briefBytes: Buffer.byteLength(brief) });
@@ -2640,25 +2562,32 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     log.on('error', error => { if (!logFailed) notice('runtime_failed', 'log: ' + oneLine((logFailed = error).message)); });
     await detached?.admitted(Boolean(taskId));
     stage('admitted', { ok: true, memory: Boolean(taskId) });
+    const retryControl = () => {
+      if (!usesAppServer || ending || controlRetry || controlClient?.connected !== false) return;
+      controlRetry = setTimeout(() => { controlRetry = null; if (!ending && controlClient?.connected === false) void openControl(); }, 1000);
+      controlRetry.unref?.();
+    };
     async function openControl() {
       if (controlOpening || ending) return;
-      controlOpening = true; controlAttemptAt = Date.now();
+      controlOpening = true;
       try {
         if (!env.AGENTRIX_BOOTSTRAP) { controlFailure = 'bootstrap/missing_environment'; return; }
         send.refreshEndpoint?.();
-        if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
+        if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > outbox.BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
         bootstrap = send.bootstrap || JSON.parse(fs.readFileSync(env.AGENTRIX_BOOTSTRAP, 'utf8').replace(/^\uFEFF/, ''));
         // Over SSH only broker-backed models use main's control socket.
-        if (!bootstrap?.controlAddress || isSshDispatch(env) && !needsBroker) { controlFailure = 'bootstrap/missing_address'; return; }
+        if (!bootstrap?.controlAddress || ssh && !needsBroker) { controlFailure = 'bootstrap/missing_address'; return; }
         if (!bootstrap.controlCapability) { controlFailure = 'bootstrap/missing_capability'; return; }
         if (!bootstrap.sessionKey) { controlFailure = 'bootstrap/missing_session_key'; return; }
-        const client = await connectDispatchControl({ address: bootstrap.controlAddress, runId: id,
+        const client = await require(path.join(runtime, 'features/agents/dispatch-control.cjs')).connectDispatchControl({
+        address: bootstrap.controlAddress, runId: id,
         projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
         cwd: options.cwd, agent: options.agent, allow: options.allow,
         readOnly: options.readOnly,
-        timeout: isSshDispatch(env) ? 10000 : 5000,
+        timeout: ssh ? 10000 : 5000,
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
-        onEvent: event => acceptNative(event) });
+        onEvent: event => acceptNative(event),
+        onDisconnect: retryControl });
         if (ending) client.close(); else { controlClient = client; controlFailure = null; }
       } catch (error) {
         // Never print exception messages: filesystem/socket errors contain the bootstrap path.
@@ -2676,6 +2605,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           lastControlFailure = controlFailure;
           notice('codex_control_unavailable', `Agentrix control unavailable (${controlFailure || 'control/disconnected'})`);
         } else if (controlClient) lastControlFailure = null;
+        retryControl();
       }
     }
     if (sshRuntime) bootstrap = send.bootstrap;
@@ -2688,7 +2618,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       artifacts = require('./role-artifacts.cjs');
       if (!roleArtifacts) localArtifacts = await artifacts.createRoleArtifacts();
       roleFolder = (roleArtifacts ?? localArtifacts).folder;
-      roleServer = artifacts.roleResultServer(__filename, id, roleFolder, isSshDispatch(env));
+      roleServer = artifacts.roleResultServer(__filename, id, roleFolder, ssh);
       if (taskId && memory.dbPath) {
         const binding = { runId: id, taskId, agent: options.agent, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
         try { await artifacts.writeRoleBinding(roleFolder, binding); }
@@ -2696,12 +2626,13 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const seat = options.seat ?? memorySeat;
       const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
-      if ((inbox || runId(ownerMessageId)) && send.directory && validSeat(seat)) {
-        const { createRoomRoleHandler } = require('./role-tools.cjs');
-        const record = isSshDispatch(env) ? null : event => loadDispatchMemory().recordRoomMessage(memory, event,
+      if ((inbox || runId(ownerMessageId)) && send.directory && events.validSeat(seat)) {
+        const def = (name, description, properties, required = []) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } });
+        const { createRoomRoleHandler } = teams.roomToolCatalog(def, artifacts.validInput);
+        const record = ssh ? null : event => mem.recordRoomMessage(memory, event,
           { agent: options.agent, model: output.model }, notice);
         try {
-          roomRole = await openDispatchRoom({ env, bootstrap, team, runId: id, seat, emit: send, record, ownerMessageId, canReply,
+          roomRole = await teams.openDispatchRoom({ env, bootstrap, team, runId: id, seat, emit: send, record, ownerMessageId, canReply,
             createHandler: createRoomRoleHandler, earlyInputs: earlyRoomInputs, saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
         } catch { notice('room_unavailable'); }
       }
@@ -2711,9 +2642,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       let reason = 'approval_required';
       try {
         const intent = runtime.workerIntent(requestId);
-        if (intent) reason = options.readOnly ? 'read_only' : workerRefusal(options, intent);
+        if (intent) reason = options.readOnly ? 'read_only' : workers.workerRefusal(options, intent);
         if (reason) {
-          const action = deniedAction({ toolName: kind === 'command' ? 'Command' : 'File-change',
+          const action = fails.deniedAction({ toolName: kind === 'command' ? 'Command' : 'File-change',
             command: intent?.summary, paths: intent?.paths }, workerEnv);
           recordRefusal({ action, reason }, itemId);
         }
@@ -2724,7 +2655,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 
     function requestOpened({ itemId, payload: { requestId, kind, preview, questions } }) {
       const approval = kind === 'command' || kind === 'file-change';
-      const text = detached ? '' : approval ? (kind === 'command' && preview ? commandPhrase(preview).phrase : '')
+      const text = detached ? '' : approval ? (kind === 'command' && preview ? require(path.join(runtime, 'command-phrase.cjs')).commandPhrase(preview).phrase : '')
         : (preview || questions?.[0]?.question || '').slice(0, 160);
       signal('request', { requestId, resolution: { state: 'opened', kind, preview: text } });
       if (!approval) recordRefusal({ action: kind + ' request', reason: 'approval_required' }, itemId);
@@ -2843,9 +2774,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     finalize = async result => {
       finalizing = true;
-      const { after, changed, outOfScope: observedOutOfScope } = inspectScope();
+      const afterGit = beforeGit && gitState(options.cwd, gitRoot);
+      const { after, changed, outOfScope: observedOutOfScope } = inspectScope(headOf(afterGit));
       const change = memoryRun && exclusiveScope()
-        ? loadDispatchMemory().memoryChange(before, after, dirtyBytes, changed, options.allow, observedOutOfScope) : null;
+        ? mem.memoryChange(before, after, dirtyBytes, changed, options.allow, observedOutOfScope) : null;
       let attributable = false;
       const restore = () => {
         checkBoard();
@@ -2898,7 +2830,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const checks = roleResult ? artifacts.roleChecks(roleResult) : null;
       const header = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${options.title} · ${options.agent} ${route.model} · session ${resumeSession || output.sessionId || 'unreported'}`;
       const bookkeeping = await recordTeam({ answer: finalAnswer, findings, header });
-      if (!team) { try { recordFindings(options, findings ?? finalAnswer, header); } catch {} }
+      if (!team) { try { teams.recordFindings(options, findings ?? finalAnswer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, teamIsGit);
       const audit = changed && !options.readOnly ? changeAudit(before, after, changed, options) : null;
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
@@ -2914,9 +2846,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
         ...(endStoppedBy && { stoppedBy: endStoppedBy }), ...(detail && { detail }),
-        verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
+        verdict: routeCheck(), ...(needsDecision && { needsDecision: true }),
         ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
-        ...(isSshDispatch(env) && endAnswer(finalAnswer)),
+        ...(ssh && endAnswer(finalAnswer)),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}),
         ...(refused.length && { refused }), ...(refusal && { refusal }), ...(checks && reason !== 'permission' && { checks }),
@@ -2924,20 +2856,20 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       attributable ? null : changed));
       endSent = true;
       ended({ exitCode, reason, rate, scope, bookkeeping, restore: scopeRestoreReport, needsDecision, resultSource,
-        routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure, stoppedBy: endStoppedBy, detail, audit });
+        routing: worker.brokerMethod && !unconfirmed ? routeCheck() : null, treeStopFailure: stopFailure, stoppedBy: endStoppedBy, detail, audit, afterGit });
       await new Promise((resolve, reject) => {
         if (log.closed) return resolve();
         log.once('close', resolve); log.once('error', reject); log.end();
       });
       return exitCode;
     };
-    const sshRoomImages = isSshDispatch(env) && env.AGENTRIX_ROOM_IMAGES_FILE ? readSshRoomImages(env.AGENTRIX_ROOM_IMAGES_FILE) : null;
+    const sshRoomImages = ssh && env.AGENTRIX_ROOM_IMAGES_FILE ? readSshRoomImages(env.AGENTRIX_ROOM_IMAGES_FILE) : null;
     if (sshRoomImages) {
       stagedImageFiles.add(sshRoomImages.manifestFile);
       trackStagedImages(sshRoomImages.imageFiles, 'images');
     }
-    const roomImages = roleFolder && runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !isSshDispatch(env)
-      ? await loadDispatchMemory().roomImages(roleFolder) : undefined;
+    const roomImages = roleFolder && runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !ssh
+      ? await mem.roomImages(roleFolder) : undefined;
     let initialRoomImages = roomImages, initialImageRefs;
     if (sshRoomImages?.imageFiles) {
       if (!usesAppServer && !sshRuntime) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
@@ -2955,11 +2887,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();
-        const nextRollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), nextOutput);
+        const nextRollout = usesAppServer ? new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), nextOutput) : null;
         if (usesAppServer) await nextRollout.prepare(resumeSession);
         await readInbox();
         if (noResume || killed || spawnError) break;
-        completedUsage = usage(); output = nextOutput; rollout = nextRollout;
+        completedUsage = usage(); output = nextOutput; rollout?.close(); rollout = nextRollout;
         resumeControlIds = deferredControlIds.splice(0); resumeInputId = null;
         const pendingImages = resumeControlIds.flatMap(cid => controlImages.get(cid) || []);
         const pendingRefs = resumeControlIds.map(cid => controlImageRefs.get(cid)).filter(Boolean);
@@ -2970,7 +2902,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         drained = new Promise(resolve => { drain = resolve; });
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
-          ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
+          ? mem.dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
         const queued = messages.splice(0), ownerText = queued.filter((_, i) => !internalControls.has(resumeControlIds[i])).join('\n\n');
         const additions = queued.map((text, i) => nonOwnerControls.has(resumeControlIds[i]) ? text : `The owner says: ${text}`).join('\n\n');
         const resumed = options.language ? options : { ...options, language: reportLanguage(ownerText, options.roleCard) };
@@ -2999,7 +2931,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           const codex = resolveExecutable === executable ? await locate(env) : null;
           // A bare `codex` would find the shim folder again: no Codex outside it is a start failure.
           const found = async () => { if (resolveExecutable === executable && !codex) throw Object.assign(new Error('Codex was not found outside the Agentrix shim folder'), { code: 'ENOENT' }); return 'codex'; };
-          activeRuntime = createCodexRuntime({
+          activeRuntime = require(path.join(runtime, 'features/codex-app-server/index.cjs')).createCodexRuntime({
             accountKey: codexAccountKey || undefined, resolveExecutable: found, appServerArgs: commandOf(effective, Boolean(labMeter)),
             onTreeStopFailure: error => { if (stoppedOnRequest()) recordTreeStopFailure(error); },
             // The hook a role's thread runs before each command (process-guard.cjs); a read-only role asks no approval.
@@ -3033,7 +2965,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             if (pendingLimits === read) pendingLimits = null;
           });
           pendingLimits = read;
-          pollTimer = setInterval(() => { void rollout.read(); }, POLL_INTERVAL);
+          rollout.watch();
           const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
             images: resumeSession ? (resumeImages ?? options.images) : initialRoomImages ?? options.images });
           if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
@@ -3041,8 +2973,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         } else if (sshRuntime) {
           // The SSH installer puts each helper digest under the private ssh-dispatch state directory.
           const dataDir = path.dirname(__dirname);
-          const { notes, roleTools } = terminalFacets()[options.agent];
-          activeRuntime = createAgyRuntime({ dataDir, onTreeStopFailure: recordTreeStopFailure,
+          const { notes, roleTools } = shims.terminalFacets()[options.agent];
+          activeRuntime = require(path.join(runtime, 'features/agy-acp/index.cjs')).createAgyRuntime({ dataDir, onTreeStopFailure: recordTreeStopFailure,
             ...(resolveExecutable !== executable && { resolveExecutable: () => options.agent }),
             spawnProcess: (file, args, spawnOptions) => {
               const command = resolveExecutable(options.agent, args, spawnOptions.env, file);
@@ -3058,7 +2990,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           try { await activeRuntime[effective.resume ? 'resume' : 'start'](); }
           catch (error) {
             await activeRuntime.close(); activeRuntime = null;
-            throw Object.assign(new Error(agyStartupMessage(error, { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
+            throw Object.assign(new Error(require(path.join(runtime, 'features/agy-acp/messages.cjs')).startupMessage(error,
+              { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
           }
           child = { pid: activeRuntime.pid, exitCode: null };
           const segmentImages = resumeSession ? resumeImages : initialRoomImages;
@@ -3160,7 +3093,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
                 continuedDeniedTurn = true;
                 const denied = roleDenial, next = new Promise(resolve => { settleNative = resolve; });
-                const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). ${refusalHint(denied.reason)}Skip it and call finish_role with your result.`;
+                const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). ${workers.refusalHint(denied.reason)}Skip it and call finish_role with your result.`;
                 const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
                 if (receipt.status !== 'rejected') { result = await next; continue; }
               }
@@ -3185,7 +3118,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           if (!finishSent && brokerActive() && await finishBroker(allowContinuation)) continue;
           break;
         }
-        if (usesAppServer) { await rollout.pending; await rollout.read(); }
+        if (usesAppServer) { await rollout.pending; await rollout.read({ force: true }); }
         confirm(true);
         if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result, { mode: 0o600 });
         const remoteResult = await activeRuntime.finished;
@@ -3199,8 +3132,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
         if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
         // The end goes out first; the run's finally closes the interrupted Codex before the helper exits.
-        if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; clearInterval(pollTimer); break; }
-        await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; clearInterval(pollTimer);
+        if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; rollout?.close(); break; }
+        await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; rollout?.close();
         finishingCodex = null;
         if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
         if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
@@ -3241,12 +3174,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         else failed('session not reported within 30 s', null, 'timeout');
         stop('SIGTERM', false);
       }, startTimeout);
-      const segmentOutput = output, segmentDrain = drained, stderr = stderrCollector();
+      const segmentOutput = output, segmentDrain = drained, stderr = fails.stderrCollector();
       // The exit status and the last stderr lines are the only account of a CLI that ends before its session.
       const unconfirmedExit = (exitCode, signal) => output.capacity ? 'at capacity'
-        : startupDetail({ message: 'worker exited without a confirmed session' }, { stderr: stderr.text(), exitCode, signal });
+        : fails.startupDetail({ message: 'worker exited without a confirmed session' }, { stderr: stderr.text(), exitCode, signal });
       child.once('exit', (code, signal) => {
-        exited = true; clearTimeout(startTimer); clearInterval(pollTimer);
+        exited = true; clearTimeout(startTimer); rollout?.close();
         if (segmentConfirmed) return;
         // Drain remaining pipe output briefly before deciding unconfirmed exit.
         void Promise.race([segmentDrain, new Promise(resolve => setTimeout(resolve, EXIT_SETTLE))]).then(async () => {
@@ -3262,7 +3195,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       child.once('error', error => { spawnError = error; });
       result = await waitForWorkerClose(child);
       flushOutput();
-      clearInterval(pollTimer);
+      rollout?.close();
       confirm(true); drain();
       clearTimeout(startTimer); await treeStop;
       if (!started) {
@@ -3289,10 +3222,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     ending = true;
     roomRole?.close();
     if (inbox) { await inbox.close(); await readInbox(); }
-    clearInterval(inboxTimer); clearInterval(rateTimer);
+    inboxWatch?.close(); clearInterval(inboxTimer); clearTimeout(inboxRetry); clearTimeout(rateTimer); clearTimeout(controlRetry);
     return await finalize(result);
   } catch (error) {
-    const refusal = memoryAdmissionFailures.get(error.code);
+    const refusal = !ssh && mem.MEMORY_ADMISSION_FAILURES.get(error.code);
     if (refusal) {
       failed(refusal, 1, error.code);
       return 1;
@@ -3325,7 +3258,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...(detail && { detail }), ...usage(),
         ...(stopFailure && { treeStopFailure: stopFailure }),
         ...(endStoppedBy && { stoppedBy: endStoppedBy }),
-        verdict: routeVerdict(), ...(refused.length && { refused }), endedAt });
+        verdict: routeCheck(), ...(refused.length && { refused }), endedAt });
       endSent = true;
       ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure, stoppedBy: endStoppedBy, detail });
     }
@@ -3335,8 +3268,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     stepTracker?.dispose();
     roomRole?.close();
     boardWatch?.close();
-    clearTimeout(startTimer);
-    clearInterval(pollTimer); clearInterval(rateTimer); clearInterval(inboxTimer);
+    inboxWatch?.close();
+    rollout?.close();
+    clearTimeout(startTimer); clearTimeout(inboxRetry); clearTimeout(rateTimer); clearTimeout(controlRetry);
+    clearInterval(inboxTimer);
     await inboxRead; await treeStop;
     try { rejectDeferredControls(); } catch { notice('deferred_control_unavailable'); }
     clearTimeout(forceTimer);
@@ -3360,12 +3295,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, briefSections,
-  recordFindings, WorkerOutput, CodexRollout, workerInput,
+module.exports = { get PLAIN_REPLIES() { return roleDef.reportRules('en'); }, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, briefSections,
+  recordFindings: (...args) => teams.recordFindings(...args), WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
-  run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
-  openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };
+  run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, seatUnavailable, RATE_INTERVAL,
+  openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker, compileCacheDir };
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
     console.error('[dispatch] ' + oneLine(error.message));

@@ -9,9 +9,9 @@
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes     session.notice  code, path
 //                    (the last three become a line of the conversation: native-notices.ts)
-//   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
-//                    a faster tier was asked for (declared.fast) and Codex runs a slower one (effective.fast: fast, or normal); 'model_fallback': a resumed conversation's saved model or thinking level is
-//                    gone and it keeps its own, told by main's sentence in notice)
+//   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), declared (what the
+//                    owner chose), reason ('model_mismatch', 'effort_mismatch', 'fast_mismatch': another one runs; 'fast_unsupported': a slower tier than asked for runs;
+//                    'model_fallback': a resumed conversation's saved model or thinking level is gone and it keeps its own; one event for each), notice (main's sentence)
 // turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs); they, a reasoning
 // summary's delta and every other sign of work (ACTIVITY) count only as the turn under way still moving.
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
@@ -56,24 +56,27 @@ export type NativeModel = {
   compacting: boolean;
   // The model routing last said speaks (null until it says), which the items begun after it keep.
   model: string | null;
-  // The last notice that routing runs other than asked (null until one): the view tells it once per sequence. A live one of either kind; a replayed
-  // one only as main's fallback sentence while it is still the latest routing state with no turn after it (a snapshot taken right after a resume).
-  routingNotice: RoutingNotice | null;
+  // How what runs differs from the model and thinking level the owner chose, and from the speed (null: no known difference). The same difference
+  // reported again keeps the notice it has, so the view tells it once; a report that agrees, or another choice, ends it.
+  routingNotice: RoutingNotice | null; speedNotice: SpeedNotice | null;
   // How the session opened, as this model saw it from its first state: 'opening' while it starts, then whether main told of the CLI's global rules file
   // before it was ready ('rules') or not ('none'); null when its first state was not 'starting' (a snapshot's tail), so nothing is said of it.
   opening: 'opening' | 'rules' | 'none' | null;
   // The session's earlier events main keeps out of the snapshot's tail: whether there are any, the cursor that asks for the page before, and that ask.
   history: NativeHistory;
 };
-// Fast asked for and the normal tier in effect (the view's own words), or a resumed conversation's saved model or thinking level gone (main's sentence).
-export type RoutingNotice = { sequence: number } & ({ reason: 'fast_unsupported'; fast: FastMode } | { reason: 'model_fallback'; text: string });
+// A model and thinking level; null is one nobody reported, never the one asked for.
+type Route = { model: string | null; effort: string | null };
+// text: main's sentence, or the same one made here where main gave none; it is Chinese, as main's are, and the view translates it.
+export type RoutingNotice = { sequence: number; reason: 'model_mismatch' | 'effort_mismatch' | 'model_fallback'; text: string; asked: Route; runs: Route };
+export type SpeedNotice = { sequence: number; reason: 'fast_unsupported' | 'fast_mismatch'; asked: FastMode; fast: FastMode; text: string };
 export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loading: boolean; error: string | null };
 const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null,
   order: [], items: bottom(), requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, opening: null, history: NO_HISTORY,
+  limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, speedNotice: null, opening: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -191,12 +194,47 @@ function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payl
   };
 }
 
-// What a routing update tells the owner. A model fallback without main's sentence says nothing.
-function routingNotice(sequence: number, payload: Payload): RoutingNotice | null {
-  // The tier it runs instead, as main resolved it (resolveSeatFast): fast for ultrafast where only fast is offered, otherwise normal.
-  if (payload.reason === 'fast_unsupported') return { sequence, reason: 'fast_unsupported', fast: fastValue(object(payload.effective).fast as FastMode | null) };
-  const notice = text(payload.notice);
-  return payload.reason === 'model_fallback' && notice?.trim() ? { sequence, reason: 'model_fallback', text: notice.trim() } : null;
+// What runs is what was observed, else what is confirmed to be in effect.
+const running = (payload: Payload, key: string) => object(payload.observed)[key] ?? object(payload.effective)[key] ?? null;
+const difference = (asked: string, runs: string) => `设置的是 ${asked}，实际运行的是 ${runs}。`;
+const SPEEDS = new Map<FastMode, string>([[false, '普通模式'], [true, '快速模式'], ['ultrafast', '极速模式']]);
+const differs = (asked: Route, runs: Route, key: keyof Route) => !!asked[key] && !!runs[key] && asked[key] !== runs[key];
+
+// A difference said without main's sentence: the models where both are known, with the levels where those differ. Nothing is said of what nobody reported.
+function routeWords(asked: Route, runs: Route) {
+  const named = !!asked.model && !!runs.model, level = differs(asked, runs, 'effort');
+  const label = (route: Route) => [named && route.model, level && route.effort].filter(Boolean).join(' · ');
+  return level || differs(asked, runs, 'model') ? difference(label(asked), label(runs)) : null;
+}
+
+// Main tells one event for each difference of a report, and one without a reason when it found none. A runtime that reported only a part of the route
+// says nothing of the rest, so a difference stays until a report knows one of the parts that differed.
+function hearRoute(draft: NativeModel, sequence: number, payload: Payload) {
+  const { reason } = payload, declared = object(payload.declared), asked: Route = { model: text(declared.model), effort: text(declared.effort) };
+  const runs: Route = { model: text(running(payload, 'model')), effort: text(running(payload, 'effort')) }, told = draft.routingNotice;
+  if (reason === 'model_mismatch' || reason === 'effort_mismatch' || reason === 'model_fallback') {
+    const words = text(payload.notice)?.trim() || (reason === 'model_fallback' ? null : routeWords(asked, runs));
+    if (words && words !== told?.text) draft.routingNotice = { sequence, reason, text: words, asked, runs };
+    else if (!words && told?.reason === 'model_fallback') draft.routingNotice = null;
+    return;
+  }
+  if (!told) return;
+  const keys = ['model', 'effort'] as const, off = keys.filter(key => differs(told.asked, told.runs, key));
+  const chosenAnew = keys.some(key => told.asked[key] !== asked[key]);
+  // A difference of speed is told ahead of the others of its report, so by itself it says nothing of them, unless what runs is not what was told.
+  const over = reason === 'fast_unsupported' || reason === 'fast_mismatch' ? keys.some(key => differs(told.runs, runs, key))
+    : told.reason === 'model_fallback' || !off.length || off.some(key => runs[key] !== null);
+  if (chosenAnew || over) draft.routingNotice = null;
+}
+
+// The speed: a slower tier than asked for is told live only, as the short note it is; another one than asked for stands like a difference of the model.
+function hearSpeed(draft: NativeModel, sequence: number, payload: Payload, replay: boolean) {
+  const { reason } = payload, asked = fastValue(object(payload.declared).fast as FastMode | null), heard = running(payload, 'fast'), fast = fastValue(heard as FastMode | null);
+  const told = draft.speedNotice;
+  if (reason === 'fast_unsupported' || reason === 'fast_mismatch') {
+    if (replay && reason === 'fast_unsupported' || told?.reason === reason && told.asked === asked && told.fast === fast) return;
+    draft.speedNotice = { sequence, reason, asked, fast, text: difference(SPEEDS.get(asked)!, SPEEDS.get(fast)!) };
+  } else if (told && (told.asked !== asked || heard !== null && fast === asked)) draft.speedNotice = null;
 }
 
 function handle(draft: NativeModel, event: AgentEvent) {
@@ -243,11 +281,7 @@ function handle(draft: NativeModel, event: AgentEvent) {
     // The same reading as the usage meter's (electron/features/native-session/agent-usage.cjs): what was observed, else what is in effect.
     case 'routing.updated': {
       draft.model = text(object(payload.observed).model) ?? text(object(payload.effective).model) ?? draft.model;
-      // A resume's snapshot replays every event, the fallback main just told included: replayed, only that sentence counts, and only while it is the
-      // latest routing state. Fast running the normal tier is told live only. A later state without the sentence ends a fallback, never a fast notice.
-      const told = routingNotice(event.sequence, payload);
-      if (told && (!event.replay || told.reason === 'model_fallback')) draft.routingNotice = told;
-      else if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
+      hearRoute(draft, event.sequence, payload); hearSpeed(draft, event.sequence, payload, event.replay);
       break;
     }
     case 'context.compacting': draft.compacting = payload.active === true && !event.replay; break;

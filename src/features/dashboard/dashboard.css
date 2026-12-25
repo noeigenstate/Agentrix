@@ -30,7 +30,9 @@
 .dash .button[aria-pressed="true"] { border-color: var(--border-hover); color: var(--text-1); background: var(--bg-selected); }
 .dash .button[aria-pressed="true"]::after { content: ""; position: absolute; right: 12px; bottom: 3px; left: 12px; height: 2px; background: var(--select-bar); }
 .dash :is(.scroll, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.dash .scroll:focus-visible { outline-offset: -2px; }
+/* A table's words reach its region's edges: its ring stands clear of them, 8px inside the panel and round as it is. Round only while focused: words under a round clip
+   lose their sub-pixel edges from 150% scale. */
+.dash .scroll:focus-visible { outline-offset: 6px; border-radius: var(--radius-control); }
 
 .content { display: flex; flex-direction: column; gap: 16px; }
 .panel { min-width: 0; padding: 16px; border: 1px solid var(--bg-card); border-radius: var(--radius-panel); background: var(--bg-card); }
@@ -77,13 +79,17 @@
 .rel-caption + .rel-row { border-top: 0; }
 
 /* Tables: numbers right-aligned in tabular figures, text left; a wide table scrolls in its labelled region. */
-.scroll { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
+.scroll { overflow-x: auto; }
 .scroll.tall { max-height: 240px; overflow-y: auto; }
 .scroll.tall th { position: sticky; top: 0; z-index: 2; background: var(--bg-card); }
 .scroll-hint { margin-bottom: 8px; color: var(--text-2); font-size: 12px; }
 .dash table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .dash th, .dash td { padding: 8px 12px; vertical-align: middle; text-align: left; border-bottom: 1px solid var(--divider); }
 .dash th { color: var(--text-3); font-size: 12px; font-weight: 400; }
+/* The outer columns' words end on the panel's own edges, as its title and rows do. */
+.dash :is(th, td):first-child { padding-left: 0; }
+.dash :is(th, td):last-child { padding-right: 0; }
+.dash .scroll.tall :is(th, td):last-child { padding-right: 12px; }
 .dash tr:last-child > td { border-bottom: 0; }
 .dash .num { text-align: right; }
 table.narrow { min-width: 360px; }
@@ -121,7 +127,7 @@ details.data summary { display: inline-flex; align-items: center; height: 32px; 
 details.data summary::-webkit-details-marker { display: none; }
 details.data summary:hover { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }
 details.data[open] summary { border-color: var(--border-hover); background: var(--bg-selected); color: var(--text-1); }
-details.data .scroll { margin-top: 8px; }
+details.data .scroll { margin-top: 12px; }
 .tip { position: fixed; top: 0; left: 0; z-index: 60; box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: 8px;
   background: var(--bg-menu); box-shadow: var(--shadow-pop); color: var(--text-1); font-size: 12px; pointer-events: none; }
 

@@ -118,8 +118,10 @@ test('SSH Codex reads the remote catalog without a conversation and reports the 
       await runtime.start();
       await runtime.send({ clientMessageId: 'owner', text: 'Hello' });
       assert.deepEqual(messages(f).filter(msg => msg.method === 'thread/start').map(msg => msg.params.serviceTier), tiers);
-      assert.equal(messages(f).find(msg => msg.method === 'turn/start' && msg.params.threadId).params.serviceTier, tiers.at(-1));
-      assert.equal(updates.length, actual === 'ultrafast' ? 1 : 2);
+      // Every turn asks for the chosen speed first; only the remote's refusal lowers that one request.
+      assert.deepEqual(messages(f).filter(msg => msg.method === 'turn/start' && msg.params.threadId).map(msg => msg.params.serviceTier), tiers);
+      // A refused speed is told at the start, by the turn's settings notice and by the turn itself.
+      assert.equal(updates.length, actual === 'ultrafast' ? 1 : 3);
       for (const update of updates) {
         assert.equal(update.declared.fast, 'ultrafast');
         assert.equal(update.effective.fast, actual);

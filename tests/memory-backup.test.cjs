@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
+const { promisify } = require('node:util');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
 const { archiveWrite, openMemoryDb, SCHEMA_VERSION, spoolWrite } = require('../electron/features/memory/db.cjs');
@@ -912,5 +913,141 @@ test('older v5 backups missing incremental run and team-memory columns restore w
     writeRecords(file, records);
     fs.writeFileSync(filename, 'corrupted database');
     assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 1);
+  }
+});
+
+const generations = backupDir => ['memory-backup.jsonl', 'memory-backup.1.jsonl'].map(name => {
+  const file = path.join(backupDir, name);
+  return { file, text: fs.readFileSync(file, 'utf8'), ino: fs.statSync(file, { bigint: true }).ino };
+});
+const temporaries = backupDir => fs.readdirSync(backupDir).filter(name => name.includes('.tmp'));
+const askIds = db => db.prepare("SELECT id FROM timeline WHERE kind='owner_ask' ORDER BY id").all().map(row => row.id);
+
+test('an export keeps the previous backup as a link and writes only its own snapshot, and a refreshed one is a separate copy', async t => {
+  const { filename, backupDir } = location(t);
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db), copy = t.mock.method(fs.promises, 'copyFile');
+  timeline(writer, 'first', 'Older state');
+  const { file } = await exportBackupJsonl(db);
+  let kept = { text: fs.readFileSync(file, 'utf8'), ino: fs.statSync(file, { bigint: true }).ino };
+  for (const id of ['second', 'third']) {
+    timeline(writer, id, 'Newer state');
+    await exportBackupJsonl(db);
+    const [current, previous] = generations(backupDir);
+    assert.deepEqual([previous.text, previous.ino], [kept.text, kept.ino]);
+    assert.notEqual(current.ino, previous.ino);
+    kept = current;
+  }
+  assert.equal(copy.mock.callCount(), 0);
+  await exportBackupJsonl(db, backupDir, { refreshPrevious: true });
+  const [current, previous] = generations(backupDir);
+  assert.equal(previous.text, current.text);
+  assert.notEqual(previous.ino, current.ino);
+  assert.deepEqual(temporaries(backupDir), []);
+});
+
+test('where the backup folder refuses links the previous backup is copied', async t => {
+  const { filename, backupDir } = location(t);
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db);
+  timeline(writer, 'first', 'Older state');
+  await exportBackupJsonl(db);
+  for (const code of ['EPERM', 'ENOTSUP', 'EEXIST', 'EBUSY']) {
+    const kept = fs.readFileSync(path.join(backupDir, 'memory-backup.jsonl'), 'utf8');
+    const link = t.mock.method(fs.promises, 'link', async () => { throw Object.assign(new Error('No links here'), { code }); });
+    timeline(writer, code, 'Newer state');
+    await exportBackupJsonl(db);
+    link.mock.restore();
+    assert.equal(link.mock.callCount(), 1);
+    assert.equal(generations(backupDir)[1].text, kept);
+    assert.deepEqual(temporaries(backupDir), []);
+  }
+});
+
+// Kills the exporting process right before or after one file operation, named by the end of a path it takes.
+const CRASHING_EXPORT = `
+const fsp = require('node:fs/promises');
+const [dbModule, backupModule, filename, when, name, target] = process.argv.slice(1);
+const original = fsp[name];
+if (name === 'copyFile') fsp.link = async () => { throw Object.assign(new Error('No links here'), { code: 'EPERM' }); };
+fsp[name] = async (...args) => {
+  if (!args.slice(0, 2).some(value => String(value).endsWith(target))) return original(...args);
+  if (when === 'after') await original(...args);
+  process.kill(process.pid, 'SIGKILL');
+  return new Promise(() => {});
+};
+require(backupModule).exportBackupJsonl(require(dbModule).openMemoryDb(filename));`;
+const DB_MODULE = require.resolve('../electron/features/memory/db.cjs'), BACKUP_MODULE = require.resolve('../electron/features/memory/backup.cjs');
+
+for (const [when, name, target, moved] of [
+  ['after', 'open', '.tmp', 0],
+  ['before', 'link', '.previous', 0],
+  ['after', 'link', '.previous', 0],
+  ['after', 'copyFile', '.previous', 0],
+  ['after', 'rename', 'memory-backup.1.jsonl', 1],
+  ['after', 'rename', 'memory-backup.jsonl', 2],
+]) {
+  test(`an export killed ${when} ${name} of ${target} leaves a whole backup that restores, and the next export keeps it`, async t => {
+    const { filename, backupDir } = location(t);
+    using db = openMemoryDb(filename);
+    const writer = createMemoryWriter(db);
+    timeline(writer, 'a', 'Oldest state');
+    await exportBackupJsonl(db);
+    timeline(writer, 'b', 'Older state');
+    await exportBackupJsonl(db);
+    const [before, oldest] = generations(backupDir);
+    timeline(writer, 'c', 'Newer state');
+    const child = spawnSync(process.execPath, ['-e', CRASHING_EXPORT, DB_MODULE, BACKUP_MODULE, filename, when, name, target], { windowsHide: true, encoding: 'utf8' });
+    assert.ok(child.signal === 'SIGKILL' || child.status === 1, child.stderr);
+    assert.equal(child.stderr, '');
+
+    const [current, previous] = generations(backupDir);
+    assert.equal(previous.text, moved ? before.text : oldest.text);
+    if (moved < 2) assert.equal(current.text, before.text);
+    else assert.ok(current.text.includes('Newer state'));
+    assert.equal(temporaries(backupDir).length > 0, moved < 2);
+
+    const restored = path.join(path.dirname(filename), 'restored.db');
+    const rebuilt = await rebuildFromBackup(restored, backupDir);
+    assert.deepEqual([path.basename(rebuilt.usedBackup), rebuilt.invalidBackups], ['memory-backup.jsonl', 0]);
+    { using copy = openMemoryDb(restored); assert.deepEqual(askIds(copy), ['a', 'b', 'c']); }
+    assert.deepEqual(temporaries(backupDir), []);
+    assert.deepEqual(generations(backupDir).map(item => item.text), [current.text, previous.text]);
+
+    timeline(writer, 'd', 'Newest state');
+    await exportBackupJsonl(db);
+    const next = generations(backupDir);
+    assert.equal(next[1].text, current.text);
+    assert.notEqual(next[0].ino, next[1].ino);
+    assert.deepEqual(temporaries(backupDir), []);
+  });
+}
+
+test('two processes exporting at once leave two whole backups and no temporary file', async t => {
+  const { filename, backupDir } = location(t);
+  openMemoryDb(filename).close();
+  const program = `
+const [dbModule, writerModule, backupModule, filename, name] = process.argv.slice(1);
+const db = require(dbModule).openMemoryDb(filename), writer = require(writerModule).createMemoryWriter(db);
+(async () => {
+  for (let n = 0; n < 8; n++) {
+    writer.appendTimeline({ id: name + n, kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: name + n });
+    await require(backupModule).exportBackupJsonl(db);
+  }
+  db.close();
+})();`;
+  const writerModule = require.resolve('../electron/features/memory/write.cjs');
+  await Promise.all(['left', 'right'].map(name =>
+    promisify(execFile)(process.execPath, ['-e', program, DB_MODULE, writerModule, BACKUP_MODULE, filename, name], { windowsHide: true })));
+  const [current, previous] = generations(backupDir);
+  assert.notEqual(current.ino, previous.ino);
+  assert.deepEqual(temporaries(backupDir), []);
+  for (const { file } of [current, previous]) {
+    const restored = path.join(path.dirname(filename), path.basename(file) + '.db');
+    const rebuilt = await rebuildFromBackup(restored, backupDir);
+    assert.deepEqual([rebuilt.usedBackup, rebuilt.invalidBackups], [file, 0]);
+    using copy = openMemoryDb(restored);
+    assert.equal(askIds(copy).length, 16);
+    fs.rmSync(current.file, { force: true });
   }
 });

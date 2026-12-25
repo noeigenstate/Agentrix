@@ -4,7 +4,8 @@
 // Streamed and replayed events are folded a frame at a time, one frame for all terminals, so a burst of them renders once however many answer. An event that
 // changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
 // brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame. A session shown in one of the
-// overview's small cards is told of more words of a reply it already shows only once a CARD_PACE; all else it is told as any other (news).
+// overview's small cards, or in a card behind an opened project, is told of more words of a reply it already shows only once a CARD_PACE; all else it is told
+// as any other (news).
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
@@ -197,9 +198,11 @@ function flushAll() {
   try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
 }
 
-// How long (ms) an untold terminal still waits: only a small card with nothing but more words to tell does. A clock set back lets it go at once.
+// How long (ms) an untold terminal still waits: only a small card, or one behind an opened project, with nothing but more words to tell does. A card that is
+// opened reads the store in the commit that opens it, so it waits with none. A clock set back lets it go at once.
 function waitOf(terminalId: string) {
-  if (news.has(terminalId) || !views.get(terminalId)?.closest('.app-shell:not(.focus-mode) .project-slot')) return 0;
+  const view = views.get(terminalId), covered = () => view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none';
+  if (news.has(terminalId) || !view?.closest('.app-shell:not(.focus-mode) .project-slot') && !covered()) return 0;
   const left = (toldAt.get(terminalId) ?? 0) + CARD_PACE - Date.now();
   return left > CARD_PACE ? 0 : Math.max(0, left);
 }

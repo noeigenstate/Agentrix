@@ -222,11 +222,12 @@ function createHostInputs(deps) {
     const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true,
       ...nativePolicy.permissions?.(store.settings) };
-    const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
-    if (launchModelOptions && savedThread && providerSessionId === savedThread && saved.nativeModelOptions) {
+    // The owner's seat decides. What the conversation last ran with counts only where no seat names this CLI.
+    if (modelOptions && !lead && savedThread && providerSessionId === savedThread && saved.nativeModelOptions) {
       const { model, effort } = saved.nativeModelOptions;
       Object.assign(runOptions, { model, effort });
     }
+    const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
     // A launch is frozen for the session as the spec is made: a spec that fails to be made ends it again.
     try {
@@ -278,7 +279,7 @@ function createHostInputs(deps) {
     // A staged CLI has already taken its startup note and, on SSH, its own copy of the seats.
     const team = seats.roles && JSON.stringify([seats.conductor, seats.roles, seats.effective]);
     return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false,
-      ...(team && { team }) };
+      ...(seat?.ultracode === true && { ultracode: true }), ...(team && { team }) };
   }
 
   // An SSH lead moves to the server's CLI on the server's sign-in: this computer's CLIs and saved key are no fact of it.

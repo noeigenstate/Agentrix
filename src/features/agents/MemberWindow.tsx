@@ -12,13 +12,14 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { knownTime } from '../../shared/time.ts';
 import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
+import { modelName } from '../../shared/model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { baseSeatId, formatReplicaName, replicaOfSeat, roleName } from '../../shared/role-steps.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { effortWord, failureText } from './AgentCalls';
-import { agentOfModel, resolveSeatId } from './routing-seats.ts';
+import { agentOfModel, resolveSeatId, sameModel } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
@@ -125,16 +126,32 @@ function headStatus(member: Member | null, live: readonly CallRow[], waiting: bo
   return { mark, words };
 }
 
+// What a run says it runs, and how that differs from what was chosen for it (null: no known difference). Until it confirms its start main shows what was
+// asked for, which is said as unconfirmed; a thinking level that was chosen and never reported is said so.
+function runSettings({ call, item }: CallRow, info: SeatsInfo | null) {
+  const unconfirmed = item.state === 'starting' || item.notice === 'unconfirmed' || item.failure?.reason === 'unconfirmed';
+  const chosen = [item.expected, item.declared].filter(settings => !!settings), level = unconfirmed ? null : call.effort;
+  const unreported = !level && chosen.some(({ effort }) => effort && effort !== 'default') ? t('思考强度未报告') : null;
+  const words = [call.agent, callModelName({ model: call.model, modelUnconfirmed: call.modelUnconfirmed || unconfirmed }), effortWord(level) ?? unreported].filter(Boolean).join(' · ');
+  const actual = call.model;
+  if (unconfirmed || call.modelUnconfirmed || item.offTeam || !actual || actual === 'unreported') return { words, gap: null };
+  const levelOff = (effort: string | null) => !!effort && effort !== 'default' && !!level && effort !== level;
+  const asked = chosen.find(({ model, effort }) => !sameModel(info?.catalog ?? [], model, actual) || levelOff(effort));
+  if (!asked) return { words, gap: null };
+  const label = (model: string, effort: string | null) => [modelName(model), levelOff(asked.effort) && effortWord(effort)].filter(Boolean).join(' · ');
+  return { words, gap: t('设置的是 {requested}，实际运行的是 {current}。', { requested: label(asked.model, asked.effort), current: label(actual, level) }) };
+}
+
 function WindowHead({ id, name, seat, member, row, info, status: { mark, words }, moving, onMention, onClose }: {
   id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; status: ReturnType<typeof headStatus>; moving: boolean;
   onMention?: () => void; onClose: () => void;
 }) {
-  const model = row ? [row.call.agent, callModelName(row.call), effortWord(row.call.effort)].filter(Boolean).join(' · ') : seatModel(info, seat);
+  const { words: model, gap } = row ? runSettings(row, info) : { words: seatModel(info, seat), gap: null };
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
   return <header className="member-window-head">
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
       {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${HEAD_DOT[mark]}`} />}</span>
-    <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}</span>
+    <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}{gap && <small title={gap}>{gap}</small>}</span>
     <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}>
       {mark === 'awaiting' ? <span className="member-window-badge soft-tag">{words(0)}</span> : <Ticking live={moving}>{words}</Ticking>}</span>
     <span className="member-window-actions">

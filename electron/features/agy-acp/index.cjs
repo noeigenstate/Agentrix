@@ -7,7 +7,8 @@ const { TextDecoder } = require('node:util');
 const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
-const { createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
+const { createConnection, projectExtensions, initialize, openSession, configure, setConfig, effectiveOptions, routeGap, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
+const { refusalMessage } = require('./messages.cjs');
 const { listHistory } = require('./history.cjs');
 const { agyProfileDir } = require('./profile.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
@@ -136,6 +137,9 @@ class AgySession {
   disconnected = false;
   startup = new AbortController();
   routingChanges = [];
+  // What the last replies ran on, and the choices a resume could not apply (routeGap).
+  seen = {};
+  refused = new Set();
 
   constructor(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext }) {
     this.spec = { ...spec, agent: 'agy' };
@@ -185,12 +189,17 @@ class AgySession {
     else this.turns.update(params.update);
   };
 
-  model(actual, fallback = null) {
-    const { notice: _ignored, ...base } = this.routing;
-    this.routing = { ...base, observed: observedModel(actual, base.effective),
-      reason: fallback ? 'model_fallback' : actual ? null : 'model_unverified',
-      ...(fallback && { notice: fallback }) };
-    this.events.publish('routing.updated', this.routing);
+  // A difference stays told until a later reply or change shows the chosen value: a turn that names no model proves nothing.
+  model(actual) {
+    const { declared, effective } = this.routing, observed = observedModel(actual, effective, this.options);
+    for (const key of ['model', 'effort']) if (observed[key]) { this.seen[key] = observed[key]; this.refused.delete(key); }
+    const gap = routeGap(this.routing, this.seen, this.refused, this.options);
+    for (const reason of gap?.reasons ?? [actual ? null : 'model_unverified']) {
+      this.routing = { declared, effective, observed, reason, ...(gap && { notice: gap.notice }) };
+      this.events.publish('routing.updated', this.routing);
+    }
+    if (gap && gap.notice !== this.toldGap && this.spec.owner !== 'gui') this.events.publish('worker.notice', { text: gap.notice });
+    this.toldGap = gap?.notice;
   }
 
   reserve(profile, sessionId) {
@@ -250,14 +259,12 @@ class AgySession {
       this.sessionId = session.sessionId;
       if (!resumed) this.reserve(physicalProfile, this.sessionId);
       this.events.provider(this.sessionId);
-      let fallbackNotice = null;
-      this.options = await configure(this.connection, session, spec, { resumed, onFallback: text => { fallbackNotice = text; } });
+      this.options = await configure(this.connection, session, spec, { resumed, onFallback: kind => this.refused.add(kind) });
       this.checkOpen();
       this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs,
         cancelTimeoutMs: spec.cancelTimeoutMs, openTaskLog: () => openTaskLog(this.profile, this.sessionId) });
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
-      this.model(null, fallbackNotice);
-      if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });
+      this.model(null);
       if (!owner && startedOver) this.events.publish('worker.notice', { text: STARTED_OVER });
       if (this.historyContext) { this.events.context(this.historyContext, { immediate: true }); this.historyContext = null; }
       const activeExtensions = [local.extensions?.hooks && 'agy hooks', local.extensions?.mcp && 'MCP servers'].filter(Boolean);
@@ -274,7 +281,7 @@ class AgySession {
       try { await this.closeConnection(); } catch {}
       if (!this.closing) {
         const code = errorCode(error);
-        const message = ['agy_cli_outdated', 'agy_role_server_conflict'].includes(code) ? error.message : code;
+        const message = ['agy_cli_outdated', 'agy_role_server_conflict'].includes(code) ? error.message : refusalMessage(error) ?? code;
         this.events.publish('error', { code, message, stage: 'startup', retryable: false, willRetry: false });
         this.setState('failed', code);
       }
@@ -335,6 +342,7 @@ class AgySession {
     if ((!betweenTurns && (this.state !== 'idle' || this.routingChanges.length)) || this.configuring)
       throw errorWithCode('agy_session_busy', '请等待当前操作完成后再切换模型或强度。');
     const options = this.stagedOptions || this.options;
+    const asked = patch;
     if (this.stagedOptions && !patch.model) patch = { ...patch, model: this.routing.effective.model };
     const models = betweenTurns ? configChoices(options, 'model', modelKey) : this.modelOptions().models;
     if (patch.model !== undefined && !models.some(option => option.value === patch.model)) throw errorWithCode('agy_invalid_model');
@@ -351,11 +359,12 @@ class AgySession {
       if (patch.effort && patch.effort !== 'default' && effective.effort !== patch.effort) throw errorWithCode('agy_invalid_effort');
       this.checkOpen();
       if (pending === this.routingChanges.at(-1)) {
-        this.options = next;
-        this.stagedOptions = null;
-        this.routing = { declared: { ...effective, effort: patch.effort ?? effective.effort, fast: null }, effective };
-        this.model(null);
+        this.commitOptions(next, effective, asked);
       }
+    } catch (error) {
+      // A newer change goes on from the staged settings.
+      if (pending === this.routingChanges.at(-1)) await this.restoreOptions(error);
+      throw error;
     } finally {
       this.configuring = false;
       if (!betweenTurns && this.routingChanges.length) this.turns.pump();
@@ -363,9 +372,42 @@ class AgySession {
     return this.modelOptions();
   }
 
+  commitOptions(options, effective, asked) {
+    const { declared, effective: before } = this.routing;
+    if (asked.model || effective.model !== before.model) this.refused.clear();
+    if (asked.effort) this.refused.delete('effort');
+    // An earlier reply says nothing about a model or depth chosen since.
+    if (effective.model !== before.model) this.seen = {};
+    else if (effective.effort !== before.effort) delete this.seen.effort;
+    this.options = options;
+    this.stagedOptions = null;
+    this.routing = { effective, declared: { model: asked.model ?? declared.model ?? effective.model,
+      effort: asked.effort ?? (asked.model ? null : declared.effort), fast: null } };
+    this.model(null);
+  }
+
+  // A refused change holds in no part: the program goes back to the settings it had. Where it does not, those it is on are told
+  // and the staged ones stay, which keeps input back until a change holds.
+  async restoreOptions(error) {
+    if (this.closing || this.disconnected || !this.stagedOptions && !error.uncertain) return;
+    const { sessionId, connection: { rpc } } = this;
+    try {
+      for (const id of ['model', 'thought_level']) {
+        const value = config(this.options, id)?.currentValue;
+        if (value != null) this.stagedOptions = await setConfig(rpc, sessionId, id, value);
+      }
+      this.options = this.stagedOptions;
+      this.stagedOptions = null;
+    } catch (failure) {
+      this.options = this.stagedOptions = failure.configOptions ?? this.stagedOptions ?? this.options;
+      this.routing.effective = effectiveOptions(this.options);
+      this.model(null);
+    }
+  }
+
   matchesRouting({ model, effort }) {
-    const { declared, effective, observed } = this.routing;
-    if (model && observed?.model && observed.model !== model || effort && effort !== 'default' && observed?.effort && observed.effort !== effort) return false;
+    const { seen, routing: { declared, effective } } = this;
+    if (model && seen.model && seen.model !== model || effort && effort !== 'default' && seen.effort && seen.effort !== effort) return false;
     return (!model || model === effective.model) && (!effort || effort === effective.effort
       || effort === 'default' && (effective.effort == null || declared.effort === 'default'));
   }

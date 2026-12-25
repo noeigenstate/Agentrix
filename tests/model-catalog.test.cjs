@@ -116,7 +116,7 @@ test('foreground model refreshes finish while agy is pending and authentication 
   assert.deepEqual(catalog.rows().filter(row => row.family === 'agy').map(row => row.model), ['gemini-3.8-flash']);
 });
 
-test('newest numeric Sol defaults do not rewrite choices; rendering degrades unsupported settings visibly', () => {
+test('newest numeric Sol defaults do not rewrite choices; unsupported effort is preserved and reported, fast degrades visibly', () => {
   const models = seats.catalog({ codex: true, claude: true }, [
     { model: 'gpt-6.2-sol', efforts: ['medium'], defaultEffort: 'medium', fast: false },
     { model: 'gpt-6.10-sol', efforts: ['high'], fast: true }, { model: 'gpt-7.0-sol', listed: false },
@@ -125,7 +125,7 @@ test('newest numeric Sol defaults do not rewrite choices; rendering degrades uns
   const raw = { developer: { model: 'gpt-6.2-sol', effort: 'ultra', fast: true } };
   assert.deepEqual(seats.cleanStoredSeats(raw, ['developer']), raw);
   assert.equal(seats.seatIssues(raw, models).length, 2);
-  assert.deepEqual(seats.resolveSeat(raw.developer, null, { codex: true }, models), { model: 'gpt-6.2-sol', effort: 'medium', fast: false });
+  assert.deepEqual(seats.resolveSeat(raw.developer, null, { codex: true }, models), { model: 'gpt-6.2-sol', effort: 'ultra', fast: false });
   assert.equal(raw.developer.fast, true);
   const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
   const text = '<!-- agentrix:team -->\n| developer | Developer | Implementation | Code | Opus | Agent |\n<!-- /agentrix:team -->';
@@ -373,4 +373,33 @@ test('Codex ultrafast survives catalog caching and requires an advertised speed 
   assert.deepEqual(new ModelCatalog({ dataDir: dir }).rows().map(({ fast, ultrafast }) => [fast, ultrafast]),
     [[true, true], [true, undefined], [false, undefined]]);
   assert.equal(modelRow({ model: 'opus', additionalSpeedTiers: ['ultrafast'] }).ultrafast, undefined);
+});
+
+test('a row that only names the running model confirms no speed and no depths, also when an earlier release saved it', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-named-only-')), file = path.join(dataDir, 'seat-models.json');
+  t.after(() => fs.promises.rm(dataDir, { recursive: true, force: true }));
+  const model = 'claude-opus-5-5', seat = { model, effort: 'xhigh', fast: true };
+  const named = { value: model, displayName: model, description: '', efforts: [], fast: false };
+  const kept = catalog => {
+    const rows = seats.catalog({ claude: true }, catalog.rows());
+    assert.deepEqual(seats.resolveSeat(seat, null, { claude: true }, rows), seat);
+    assert.deepEqual(seats.seatIssues({ developer: seat }, rows), []);
+    return rows.find(row => row.model === model);
+  };
+  const catalog = new ModelCatalog({ dataDir, now: () => 1000 });
+  catalog.accept('claude', [named]);
+  assert.deepEqual([kept(catalog).fastReason, kept(catalog).effortsReason], ['unknown', 'unknown']);
+  catalog.accept('claude', [{ ...named, displayName: 'Opus 5.5', efforts: ['high', 'xhigh'], fast: true }]);
+  catalog.accept('claude', [named]);
+  const known = kept(new ModelCatalog({ dataDir, now: () => 1000 }));
+  assert.deepEqual([known.label, known.efforts, known.fast, known.effortsReason], ['Opus 5.5', ['high', 'xhigh'], true, undefined]);
+  // A real row without fast mode still says so.
+  catalog.accept('claude', [{ ...named, value: 'claude-haiku-4-5', displayName: 'Haiku' }]);
+  assert.equal(catalog.rows().find(row => row.model === 'claude-haiku-4-5').fastReason, 'unsupported');
+  const old = { model, label: model, family: 'claude', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], fast: false, fastReason: 'unsupported', listed: true };
+  fs.writeFileSync(file, JSON.stringify({ version: 1, claude: { at: 1000, rows: [old] } }));
+  const upgraded = new ModelCatalog({ dataDir, now: () => 1000 });
+  kept(upgraded);
+  upgraded.accept('claude', [named]);
+  kept(upgraded);
 });

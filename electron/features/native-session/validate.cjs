@@ -14,25 +14,52 @@ function validPreviousSession(value) {
 const eventTypes = new Set(['context.compacting', 'context.compacted', 'item.dropped', 'session.notice', 'switch.updated', 'mode.updated', 'session.state',
   'turn.started', 'turn.completed', 'item.upsert', 'item.delta', 'turn.diff', 'plan.updated', 'request.opened', 'request.resolved', 'input.receipt',
   'usage.updated', 'limits.updated', 'routing.updated', 'path.changed', 'error']);
+const deltaChannels = new Set(['text', 'output', 'reasoning-summary', 'plan']);
+const sessionStates = new Set(['starting', 'idle', 'running', 'waiting', 'stopping', 'stopped', 'disconnected', 'failed']);
+const turnOrigins = new Set(['user', 'automatic', 'resume']);
+const turnStatuses = new Set(['completed', 'failed', 'interrupted', 'unknown']);
+const receiptStatuses = new Set(['queued', 'delivered', 'consumed', 'rejected', 'unknown']);
+const nullableId = value => value === null || id(value);
+function validTokens(value) {
+  return nullableCount(value.input) && nullableCount(value.cachedInput) && nullableCount(value.cacheWrite)
+    && nullableCount(value.output) && nullableCount(value.reasoning);
+}
 function validEvent(event) {
-  if (!object(event) || event.schemaVersion !== 1 || !eventTypes.has(event.type) || !object(event.payload) ||
-    !['eventId', 'connectionEpoch', 'projectId', 'terminalId', 'runtimeSessionId'].every(key => id(event[key])) ||
-    !['providerSessionId', 'runId', 'turnId', 'itemId'].every(key => event[key] === null || id(event[key])) ||
-    !count(event.sequence) || !count(event.receivedAtMs) || !nullableCount(event.occurredAtMs) || typeof event.replay !== 'boolean') return false;
+  if (!object(event) || event.schemaVersion !== 1 || !eventTypes.has(event.type) || !object(event.payload)
+    || !id(event.eventId) || !id(event.connectionEpoch) || !id(event.projectId) || !id(event.terminalId) || !id(event.runtimeSessionId)
+    || !nullableId(event.providerSessionId) || !nullableId(event.runId) || !nullableId(event.turnId) || !nullableId(event.itemId)
+    || !count(event.sequence) || !count(event.receivedAtMs) || !nullableCount(event.occurredAtMs) || typeof event.replay !== 'boolean') return false;
   const transport = adapterOf(event.provider)?.nativePolicy?.transport;
   if (!transport || event.transport !== transport) return false;
   const value = event.payload;
+  if (event.type === 'item.delta') return deltaChannels.has(value.channel) && typeof value.text === 'string' && value.text.length <= 262144;
+  if (event.type === 'usage.updated') return validTokens(value) && nullableCount(value.contextWindow) && nullableCount(value.costUsdMicros)
+    && (value.costEstimated === null || typeof value.costEstimated === 'boolean')
+    && (value.contextTokens === undefined || nullableCount(value.contextTokens))
+    && (value.round == null || validTokens(value.round));
+  if (event.type === 'session.state') return sessionStates.has(value.state);
+  if (event.type === 'turn.started') return turnOrigins.has(value.origin) && nullableId(value.clientMessageId);
+  if (event.type === 'turn.completed') return turnStatuses.has(value.status)
+    && (value.durationMs === undefined || nullableCount(value.durationMs))
+    && (value.apiDurationMs === undefined || nullableCount(value.apiDurationMs))
+    && (value.costUsdMicros === undefined || nullableCount(value.costUsdMicros))
+    && (value.terminalReason == null || text(value.terminalReason, 160)) && (value.message == null || text(value.message, 2000))
+    && (value.tokens == null || validTokens(value.tokens));
+  if (event.type === 'input.receipt') return id(value.clientMessageId) && receiptStatuses.has(value.status);
+  if (event.type === 'request.opened' || event.type === 'request.resolved') return id(value.requestId);
   if (event.type === 'context.compacting') return exact(value, ['active']) && typeof value.active === 'boolean';
   if (event.type === 'context.compacted') return exact(value, ['trigger', 'preTokens', 'postTokens']) && ['auto', 'manual'].includes(value.trigger) && nullableCount(value.preTokens) && nullableCount(value.postTokens);
   if (event.type === 'item.dropped') return exact(value, ['reason', 'bytes']) && value.reason === 'too_large' && count(value.bytes);
   if (event.type === 'session.notice') return value.code === 'host_rules' ? exact(value, ['code', 'path']) && text(value.path, 4096)
-    : value.code === 'conversation_missing' ? exact(value, ['code']) : exact(value, ['code', 'reason']) && value.code === 'sign_in_route' && ['invalid_key', 'key_forbidden', 'credits_exhausted', 'account_limit'].includes(value.reason);
+    : value.code === 'conversation_missing' ? exact(value, ['code'])
+      : exact(value, ['code', 'reason']) && value.code === 'sign_in_route'
+        && ['invalid_key', 'key_forbidden', 'credits_exhausted', 'account_limit'].includes(value.reason);
   if (event.type === 'switch.updated') return count(value.changeId) && (value.revision === undefined || count(value.revision))
     && ['api', 'native', 'terminal'].includes(value.current)
     && ['api', 'native', 'terminal'].includes(value.target)
     && ['stable', 'waiting-turn', 'awaiting-choice', 'waiting-background', 'preparing', 'switching', 'rolling-back'].includes(value.phase)
     && object(value.background) && typeof value.background.known === 'boolean' && nullableCount(value.background.count)
-    && (value.requestId === null || id(value.requestId)) && (value.reason === null || text(value.reason))
+    && nullableId(value.requestId) && (value.reason === null || text(value.reason))
     && (value.outcome === undefined || ['switched', 'failed', 'restored', 'stopped'].includes(value.outcome))
     && (value.cause === undefined || text(value.cause, 200))
     && optionalAgent(value.fromAgent) && optionalAgent(value.toAgent) && validPreviousSession(value.previousSession)
@@ -40,21 +67,9 @@ function validEvent(event) {
     && (value.toEffort == null || text(value.toEffort, 200))
     && (value.toFast == null || typeof value.toFast === 'boolean' || value.toFast === 'ultrafast');
   if (event.type === 'mode.updated') return exact(value, ['changeId', 'requestId', 'phase', 'background', 'reason']) && count(value.changeId)
-    && (value.requestId === null || id(value.requestId)) && ['stable', 'awaiting-choice', 'waiting-background'].includes(value.phase)
+    && nullableId(value.requestId) && ['stable', 'awaiting-choice', 'waiting-background'].includes(value.phase)
     && object(value.background) && typeof value.background.known === 'boolean' && nullableCount(value.background.count)
     && [null, 'stop_unconfirmed'].includes(value.reason);
-  if (event.type === 'usage.updated') return ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning', 'contextWindow', 'costUsdMicros'].every(key => nullableCount(value[key])) && (value.costEstimated === null || typeof value.costEstimated === 'boolean')
-    && (value.contextTokens === undefined || nullableCount(value.contextTokens))
-    && (value.round == null || ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'].every(key => nullableCount(value.round[key])));
-  if (event.type === 'session.state') return ['starting', 'idle', 'running', 'waiting', 'stopping', 'stopped', 'disconnected', 'failed'].includes(value.state);
-  if (event.type === 'turn.started') return ['user', 'automatic', 'resume'].includes(value.origin) && (value.clientMessageId === null || id(value.clientMessageId));
-  if (event.type === 'turn.completed') return ['completed', 'failed', 'interrupted', 'unknown'].includes(value.status)
-    && ['durationMs', 'apiDurationMs', 'costUsdMicros'].every(key => value[key] === undefined || nullableCount(value[key]))
-    && (value.terminalReason == null || text(value.terminalReason, 160)) && (value.message == null || text(value.message, 2000))
-    && (value.tokens == null || ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'].every(key => nullableCount(value.tokens[key])));
-  if (event.type === 'input.receipt') return id(value.clientMessageId) && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(value.status);
-  if (event.type === 'item.delta') return ['text', 'output', 'reasoning-summary', 'plan'].includes(value.channel) && typeof value.text === 'string' && value.text.length <= 262144;
-  if (event.type === 'request.opened' || event.type === 'request.resolved') return id(value.requestId);
   return true;
 }
 function assert(value) { if (!value) throw new Error('无效的原生会话请求。'); }

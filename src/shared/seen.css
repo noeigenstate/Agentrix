@@ -1,0 +1,2 @@
+/* The window is hidden or minimized: nothing moves in it (seen.ts). A window only covered by others is not marked and keeps drawing. */
+:root[data-unseen] *, :root[data-unseen] *::before, :root[data-unseen] *::after, :root[data-unseen] *::backdrop { animation-play-state: paused !important; }

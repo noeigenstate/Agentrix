@@ -128,10 +128,12 @@ function someCommand(input, visit, depth = 0, { text = false, fresh: first = tru
 
 const gitMutationInCommand = input => someCommand(input, (program, args) => program === 'git' && gitMutation(args));
 
-function isolatedRoot(cwd) {
+function isolatedRoot(cwd, knownRoot) {
   try {
     const git = args => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
-    const root = fs.realpathSync.native(git(['rev-parse', '--show-toplevel']));
+    const root = fs.realpathSync.native(knownRoot || git(['rev-parse', '--show-toplevel']));
+    if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE && !process.env.GIT_COMMON_DIR
+      && fs.lstatSync(path.join(root, '.git'), { throwIfNoEntry: false })?.isDirectory()) return null;
     const main = fs.realpathSync.native(git(['worktree', 'list', '--porcelain', '-z']).split('\0')[0].slice('worktree '.length));
     return path.relative(root, main) ? root : null;
   } catch { return null; }

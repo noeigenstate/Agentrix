@@ -191,6 +191,23 @@ test('an SSH catalog exit preserves read-only process details from initializatio
   }
 });
 
+test('a failed check of a server’s Claude Code keeps the code that tells a missing program from a lost link', async t => {
+  const { deps } = fixture(t);
+  let failure, closed = 0;
+  Object.assign(deps, { randomUUID: () => 'id', findProject: () => ({ id: 'p', kind: 'ssh', path: '/srv/app', ssh: { host: 'host' } }), t: text => text,
+    prepareAskpass() {}, RemoteConnection: class {
+      ready = Promise.resolve({ cwd: '/srv/app', nativeAgent: 'claude' });
+      async request() { throw failure; }
+      close() { closed++; }
+    } });
+  const { remoteCheck } = deps.nativeRouterOptions(null, null, null);
+  for (const [code, message] of [['claude_cli_required', /远端未找到 Claude Code/], ['ssh_lost', /^link down$/]]) {
+    failure = Object.assign(new Error('link down'), { code });
+    await assert.rejects(remoteCheck('pane', 'claude'), { code, message });
+  }
+  assert.equal(closed, 2);
+});
+
 test('restore events reach the initialized host log with their stage and no conversation text', async t => {
   const { deps } = fixture(t), spec = { owner: 'gui', terminalId: 'pane', runtimeSessionId: 'runtime', agent: 'codex' };
   Object.assign(deps, createShellEvents(deps), { scheduleState() {}, applyActivity() {} });

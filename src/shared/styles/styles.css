@@ -202,7 +202,9 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 .notice-toast > svg { flex-shrink: 0; color: var(--text-2); }
 .error-toast > svg { color: var(--danger); }
 /* In the settings it waits out the dialog's opening: a scaled dialog holds its fixed children, so it would first be placed by the dialog, not the window. */
-.settings-dialog > .notice-toast { animation-delay: var(--motion-dialog); animation-fill-mode: backwards; }
+/* It stands in the dialog's own corner, 16px in (its size and 20px margin are in settings.css), not over the chat input behind it. */
+.settings-dialog > .notice-toast { animation-delay: var(--motion-dialog); animation-fill-mode: backwards;
+  right: calc(max(20px, (100vw - 1120px) / 2) + var(--space-4)); bottom: calc(max(20px, (100vh - 760px) / 2) + var(--space-4)); }
 .workspace-warning { display: flex; align-items: center; gap: 8px; padding: 8px 24px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
 .startup-message { display: flex; height: 100%; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--text-2); }
 .startup-message h1 { font-size: 21px; }

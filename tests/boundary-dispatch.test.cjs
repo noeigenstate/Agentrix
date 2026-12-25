@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
 const { briefOf, runtimeFiles, dispatchCompanions, PLAIN_REPLIES, TASK_HANDBACK } = require('../integration/dispatch.cjs');
+const sshRuntime = require('../electron/features/cli-adapters/ssh-runtime.cjs');
 const { ROLE_ANSWER_RULE, reportRules } = require('../electron/features/agents/role-definition.cjs');
 const { LOCKED_CONTEXT } = require('../electron/features/agents/dispatch-memory.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
@@ -67,7 +68,7 @@ test('local and SSH helpers keep every safety, scope, handback and language rule
   }
   const remote = require(remoteHelper);
   const task = Buffer.from('用户的任务。'), team = { context: () => [] };
-  assert.deepEqual(JSON.parse(JSON.stringify(remote.runtimeFiles())), carried);
+  assert.ok(!('features/cli-adapters/ssh-runtime.cjs' in carried), 'only this computer builds the map a server receives');
   assert.deepEqual(remote.openDispatchMemory(cwd, { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' } }), { available: false, reason: 'ssh_memory_on_desktop' });
   assert.equal(remote.PLAIN_REPLIES, PLAIN_REPLIES);
   const variants = { write: { allow: ['src/a.js'] }, read: { allow: [], readOnly: true }, smallWrite: { allow: ['src/a.js'], small: true },
@@ -135,6 +136,32 @@ test("the helper's runtime modules require only Node built-ins and each other", 
       } else assert.ok(name.startsWith('node:') || builtinModules.includes(name), `${file} requires ${name}, which plain Node beside the helper cannot load`);
     }
   }
+});
+
+// A server gets each module without its whole-line comments: the same code on the same lines.
+test('SSH receives the code of every shared module unchanged, each line where it was', () => {
+  const files = runtimeFiles(), carried = JSON.parse(JSON.stringify(files)), printer = ts.createPrinter({ removeComments: true });
+  const code = text => printer.printFile(ts.createSourceFile('module.cjs', text, ts.ScriptTarget.Latest));
+  const bytes = map => Object.keys(carried).reduce((sum, file) => sum + Buffer.byteLength(map[file]), 0);
+  for (const [file, text] of Object.entries(carried)) {
+    assert.equal(code(text), code(files[file]), file);
+    assert.equal(text.split('\n').length, files[file].split('\n').length, file);
+    if (file.startsWith('shims/')) assert.equal(text, files[file]);
+  }
+  assert.ok(bytes(carried) < bytes(files));
+});
+
+test('SSH receives a module whole when a line of one of its template strings begins like a comment', t => {
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-ssh-code-')), file = path.join(folder, 'outbox.cjs');
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const carried = text => {
+    fs.writeFileSync(file, text);
+    const files = sshRuntime.runtimeFiles({ runtime: path.join(root, 'electron'), outboxFile: file, shims: {} });
+    return JSON.parse(JSON.stringify(files))['dispatch-outbox.cjs'];
+  };
+  const nested = '// note\nmodule.exports = `a${[1].map(() => `\n  // kept \`${1}\n`)}`;\n';
+  assert.equal(carried(nested), nested);
+  assert.equal(carried("// a ` note\nmodule.exports = `a${\n  // gone\n  1}`;\n"), "\nmodule.exports = `a${\n\n  1}`;\n");
 });
 
 // The Lab's private bundle runs purely from memory with nothing on disk, so every carried module must load via memoryModules.
@@ -215,11 +242,13 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   const helpers = ['dispatch.cjs', ...dispatchCompanions].map(file => read(`integration/${file}`));
   const helper = helpers.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0);
   const crlfHelper = helpers.reduce((bytes, text) => bytes + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
-  assert.equal(carried['shared/stdio-rpc.cjs'], read('electron/shared/stdio-rpc.cjs'));
-  assert.equal(carried['features/agy-acp/index.cjs'], read('electron/features/agy-acp/index.cjs'));
-  assert.equal(carried['features/agy-acp/usage-reader.cjs'], read('electron/features/agy-acp/usage-reader.cjs'));
-  assert.equal(carried['features/agents/role-definition.cjs'], read('electron/features/agents/role-definition.cjs'));
-  assert.equal(carried['features/agents/owner-mention.cjs'],
+  const files = runtimeFiles();
+  for (const file of ['shared/stdio-rpc.cjs', 'features/agy-acp/index.cjs', 'features/agy-acp/usage-reader.cjs', 'features/agents/role-definition.cjs',
+    'features/team/run-liveness.cjs']) {
+    assert.ok(file in carried, file);
+    assert.equal(files[file], read(`electron/${file}`));
+  }
+  assert.equal(files['features/agents/owner-mention.cjs'],
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
@@ -227,7 +256,6 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   const crlfBytes = Object.values(carried).reduce((sum, text) => sum + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
   assert.ok(crlfBytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${crlfBytes} CRLF bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
   assert.ok(count === 67, `SSH carries ${count} runtime modules; expected 67`);
-  assert.equal(carried['features/team/run-liveness.cjs'], read('electron/features/team/run-liveness.cjs'));
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

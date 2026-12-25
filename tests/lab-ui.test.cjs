@@ -711,6 +711,23 @@ test('the lab stylesheet keeps the product scale and takes every colour from the
   assertRule(sheet, 'details.data summary', { height: '32px' });
 });
 
+test('a card’s edge under the pointer is weaker than a chosen card’s, and it and the delete button leave softly', () => {
+  const sheet = css();
+  assertRule(sheet, '.exp-card:hover', { 'border-color': 'var(--border)', 'transition-duration': '0s' });
+  assertRule(sheet, '.choice:hover:not(:disabled, [aria-pressed="true"])', { 'border-color': 'var(--border)' });
+  assertRule(sheet, '.choice[aria-pressed="true"]', { 'border-color': 'var(--border-hover)' });
+  assert.match(sheet.rule('.exp-card').transition, /border-color var\(--hover-ms\)/); assert.match(sheet.rule('.exp-card .card-delete').transition, /^opacity var\(--hover-ms\)/);
+});
+
+test('a ring’s track shows on a card at work, the wizard’s step is never faded, and tables line up with their panel', () => {
+  const sheet = css(), tokens = readCss('src/shared/styles/themes.css').rule(':root'), grey = value => parseInt(tokens[/--[\w-]+/.exec(value)[0]].slice(1, 3), 16);
+  const card = grey(sheet.rule('.panel, .exp-card, .arm-card, .conclusion').background), atWork = grey(sheet.rule('.running-card[data-active="true"]').background), track = grey(sheet.rule('.ring-track').stroke);
+  assert.ok(card < atWork && track - atWork >= 16, `${card} ${atWork} ${track}`);
+  assertRule(sheet, '.steps button:disabled', { opacity: '1', color: 'var(--text-3)' }); assertRule(sheet, '.steps li[aria-current="step"] button', { color: 'var(--text-1)' });
+  assertRule(sheet, '.lab td:first-child', { 'padding-left': '0' }); assertRule(sheet, '.lab td:last-child', { 'padding-right': '0' });
+  for (const name of ['.tile-row', '.lab td > .who']) assertRule(sheet, name, { display: 'flex' });
+});
+
 test('every scrolling region is labelled and focusable, and scrolling is only ever drawn through that one component', () => {
   const { ScrollRegion } = lab('Marks.tsx');
   assert.match(html(React.createElement(ScrollRegion, { label: '表' }, 'x')), /^<div class="scroll" role="region" aria-label="表" tabindex="0">x<\/div>$/);

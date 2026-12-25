@@ -3,8 +3,18 @@ const { CODEX_PERMISSIONS } = require('../../codex-permissions.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 const { canLead } = require('../cli-adapters/capabilities.mjs');
-function registerIpc({ handle, router, settings, claude, remoteModels }) {
+function registerIpc({ handle, listen, router, settings, claude, remoteModels }) {
   const binding = (terminalId, runtimeSessionId) => assert(id(terminalId) && id(runtimeSessionId));
+  if (listen) listen('native:warm', terminalId => { if (id(terminalId)) void router.warm?.(terminalId); });
+  // A native card's message box: whether it holds a draft and whether the owner is in it. The last box entered alone gives the focus up.
+  let entered = null;
+  handle('native:composer', (terminalId, state) => {
+    assert(id(terminalId) && exact(state, ['draft', 'focused']) && typeof state.draft === 'boolean' && typeof state.focused === 'boolean');
+    router.draftChanged(terminalId, state.draft);
+    if (state.focused === (entered === terminalId)) return;
+    entered = state.focused ? terminalId : null;
+    router.focusChanged(entered);
+  });
   handle('native:start', (terminalId, options) => {
     assert(id(terminalId) && exact(options, ['agent', 'resume']) && canLead(adapterOf(options.agent)?.manifest)
       && (options.resume === undefined || typeof options.resume === 'boolean'));

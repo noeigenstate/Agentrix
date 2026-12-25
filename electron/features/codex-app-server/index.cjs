@@ -8,7 +8,7 @@ const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, re
 const { createEvents, turnCompletion, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
-const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported } = require('./compatibility.cjs');
+const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, startupMessage } = require('./compatibility.cjs');
 const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/codex-account-usage.cjs');
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
@@ -28,6 +28,7 @@ const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your me
 let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
+const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
 
 // What the owner's own session may do without asking (Settings.codexPermissions, and /permissions for one session): what
 // thread/start is given. 'config' gives nothing, so the CLI's own configuration decides. The names are electron/codex-permissions.cjs's
@@ -131,7 +132,7 @@ function rejectSandbox(requested, applied, place, phase = 'start') {
 }
 // A failed /permissions request in the owner's words. One that reached Codex and was not answered may have been applied.
 function permissionsFailure(error, sent) {
-  if (error.code === 'sandbox_mismatch' || error.code === 'closed') return error;
+  if (['sandbox_mismatch', 'closed', 'stopped'].includes(error.code)) return error;
   // Config validation can use the same RPC code as an unsupported field. Keep the policy cause, never its raw words.
   if (/workspace-write|sandbox[_ ]mode/i.test(error.serverMessage || '')
     && /not allowed|not permitted|disallowed|forbidden/i.test(error.serverMessage || '')
@@ -140,7 +141,7 @@ function permissionsFailure(error, sent) {
       { code: 'permissions_policy_refused', cause: error });
   }
   const reason = error.code === 'rpc_timeout' ? sent ? 'Codex 没有及时确认权限更改，可能已经应用，请用 /status 查看。' : 'Codex 没有及时回应，本会话权限未更改。请稍后重试。'
-    : [-32600, -32601, -32602].includes(error.code) ? '这个版本的 Codex 不支持在会话中切换权限，本会话权限未更改。请升级 Codex 或新建会话。'
+    : !error.stage && [-32600, -32601, -32602].includes(error.code) ? '这个版本的 Codex 不支持在会话中切换权限，本会话权限未更改。请升级 Codex 或新建会话。'
       : Number.isInteger(error.code) ? 'Codex 拒绝了权限更改，本会话权限未更改。'
         : sent ? '与 Codex 的连接已断开，未能确认权限是否已更改。' : '与 Codex 的连接已断开，本会话权限未更改。';
   return Object.assign(new Error(reason), { code: 'permissions_failed', cause: error });
@@ -212,6 +213,17 @@ function lastError(stderr = '', hosts) {
 
 const occupied = new Map();
 const MAX_SCOPES = 64;
+const routingWord = value => typeof value === 'string' && value ? value : null;
+const sameRouting = (a, b) => !!a && !!b && a.model === b.model && a.effort === b.effort && a.fast === b.fast;
+function routingReasons(actual, declared) {
+  const reasons = [];
+  if (declared.fast != null && actual.fast != null && actual.fast !== declared.fast) {
+    reasons.push(fastDowngraded(actual, declared) ? 'fast_unsupported' : 'fast_mismatch');
+  }
+  if (declared.effort != null && actual.effort != null && actual.effort !== declared.effort) reasons.push('effort_mismatch');
+  if (declared.model != null && actual.model != null && actual.model !== declared.model) reasons.push('model_mismatch');
+  return reasons;
+}
 const inputFingerprint = (text, images) => createHash('sha256').update(JSON.stringify([text, images || []])).digest('hex');
 
 function echoFingerprint(parts) {
@@ -362,7 +374,6 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
     }),
     create(initialSpec, emit) {
       const spec = { ...initialSpec, runtimeSessionId: initialSpec.runtimeSessionId || randomUUID() };
-      let requestedFast = spec.fast;
       const render = (item, mode) => renderImage?.(item, spec, mode);
       // What a picture's later read and copy find reaches a session that is still open only.
       const settle = settleImage && (async (item, mode) => { const later = await settleImage(item, spec, mode); return closed ? null : later; });
@@ -372,9 +383,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let rpc, child, requests, state = 'stopped', stateReason = null, closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
-      let reconnecting = false, reopening = false, agentsOff = false, creatingThread = false;
-      let releasedThreadId = null;
-      let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
+      let reconnecting = false, reopening = false, silentReopen = false, agentsOff = false, creatingThread = false;
+      let parked = false, parking = null, waking = null, pendingSends = 0, pendingOptions = 0, pendingReads = 0;
+      // wakeStopped: a stop took the current wake back. wakeFailure: why the last wake that failed did.
+      let wakeStopped = false, wakeFailure = null;
+      let releasedThreadId = null, lastAccount = null, lastRouting = null, turnFastDowngrade = false, parkCheck = null;
+      const parkState = spec.owner === 'dispatch' || spec.kind === 'ssh' ? null : loadParkState().createParkState(spec);
+      const stoppingChildren = new WeakMap();
+      let skills = null, fallbackSkills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyPages = null;
       // Only history paging asks what this process ran itself, and a dispatched role never pages history.
@@ -397,9 +413,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let permissionProbe = null, probing = null, timedOutProbes = 0;
       // Whether this thread started with a writable sandbox Codex applied: on local Windows only such a thread has a Windows sandbox to run "ask" in.
       let startedWritable = false, legacyReadOnly = false;
+      // A resume opens the thread with the choice it has then: any but "ask" would take the Windows sandbox, and "ask" with it, away.
+      const resumeLosesAsk = mode => windowsLocal() && startedWritable && PERMISSIONS[mode].sandbox !== 'workspace-write';
       // Run options belong to a thread: a change made while the session starts waits until the thread exists (or the session closes).
       let threadKnown; const threadReady = new Promise(resolve => { threadKnown = resolve; });
       const connectionAbort = new AbortController();
+      const stopped = code => Object.assign(new Error(translate('本轮已中断。')), { code, uncertain: false });
       const assertOpen = () => { if (closed) throw Object.assign(new Error('session_closed'), { code: 'closed' }); };
       let executionSeen = false, resetting = null, resetRetry = null, lastReset = null;
       function clearResetRetry() {
@@ -449,6 +468,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
         // The acknowledgement still counts as delivery if the process exited in the same read.
         if (closed || state === 'disconnected') return;
+        parkCheck = null;
         live?.settled();
         if (finished.has(turn.id)) return;
         if (active && events.binding.turnId === turn.id) { live?.again(raw); return; }
@@ -459,17 +479,25 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (entry) entry.turnId = turn.id;
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
       }
-      function publishRouting(effective) {
-        const requested = requestedFast ?? spec.fast ?? null;
-        const downgraded = fastDowngraded(effective, { fast: requested });
-        if (downgraded) spec.fast = effective.fast;
-        events.publish('routing.updated', {
-          declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: requested },
-          effective, observed: { model: null, effort: null, fast: null }, reason: downgraded ? 'fast_unsupported' : null,
-        });
+      // Where the owner chose nothing, the thread goes on with what it opened with, whatever the configuration says by then.
+      let openedWith = {};
+      const seat = () => ({ model: spec.model ?? openedWith.model ?? null, effort: spec.effort ?? openedWith.effort ?? null, fast: spec.fast ?? openedWith.fast ?? null });
+      function chooseSeat(chosen) { Object.assign(spec, chosen); openedWith = {}; turnFastDowngrade = false; }
+      const declaredRouting = () => ({ model: spec.model ?? null, effort: spec.effort ?? null, fast: spec.fast ?? null });
+      function publishRouting(effective, defaultReason = null) {
+        const confirmed = {
+          model: routingWord(effective?.model), effort: routingWord(effective?.effort),
+          fast: typeof effective?.fast === 'boolean' || effective?.fast === 'ultrafast' ? effective.fast : null,
+        };
+        const declared = declaredRouting(), reasons = routingReasons(confirmed, declared);
+        lastRouting = confirmed;
+        const observed = { model: null, effort: null, fast: null };
+        for (const reason of reasons.length ? reasons : [defaultReason]) {
+          events.publish('routing.updated', { declared, effective: confirmed, observed, reason });
+        }
       }
       async function sendTurn(params) {
-        const requested = tierOfFast(spec.fast), generation = routingGeneration;
+        const { model, effort, fast } = seat(), requested = tierOfFast(fast), generation = routingGeneration;
         const starting = startingTurn = Promise.withResolvers();
         live?.starting(receipts.get(params.clientUserMessageId)?.echoFingerprint);
         try {
@@ -477,13 +505,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (generation !== routingGeneration) throw new Error('routing_changed');
             return rpc.request('turn/start', value);
           }, {
-            ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
+            ...params, model, effort, serviceTier: requested,
             // A policy here would replace the profile. Only the old read-only sandbox needs network access restored per turn.
             ...(legacyReadOnly && { sandboxPolicy: { type: 'readOnly', networkAccess: true } }),
           });
-          if (generation === routingGeneration && serviceTier !== requested && tierOfFast(spec.fast) === requested) {
+          if (generation === routingGeneration && (serviceTier !== requested || turnFastDowngrade)) {
+            turnFastDowngrade = serviceTier !== requested;
             threadResponse = { ...threadResponse, serviceTier };
-            publishRouting({ model: threadResponse.model ?? null, effort: threadResponse.reasoningEffort ?? null, fast: fastFromTier(serviceTier) });
+            publishRouting({ model: lastRouting?.model ?? null, effort: lastRouting?.effort ?? null, fast: fastFromTier(serviceTier) });
           }
           started(result.turn);
         } finally {
@@ -531,40 +560,52 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         settingsSeen?.(settings, threadId);
         if (routing && !updatingRoute) return;
-        const target = updatingRoute ?? spec;
         const { model, effort, serviceTier } = settings;
-        const fast = serviceTier === null && target.fast ? false : fastFromTier(serviceTier);
-        // A settings notice need not carry a turn id. After a switch, only the new seat can supply evidence.
-        if (routingGeneration && (target.model != null && model !== target.model || target.effort != null && effort !== target.effort)) return;
-        if (routingGeneration && fast != null && target.fast != null && fast !== target.fast
-          && (!(updatingRoute || turnId) || !fastDowngraded({ fast }, target))) return;
+        if (model === undefined && effort === undefined && serviceTier === undefined) return;
+        // serviceTier: null means the server did not state a tier; never treat null as fast refused.
+        const fast = fastFromTier(serviceTier);
         if (updatingRoute) {
-          // A repeated default can be a real downgrade. Keep the last matching notice until the reply.
-          target.report = { model, effort, serviceTier, fast };
+          // A repeated default can be a real downgrade. Keep the last notice until the reply.
+          updatingRoute.report = { model: routingWord(model), effort: routingWord(effort), serviceTier, fast };
           return;
         }
-        if (model == null && effort == null && serviceTier === undefined) return;
-        threadResponse = { ...threadResponse, model, reasoningEffort: effort, serviceTier };
-        publishRouting({ model: model ?? null, effort: effort ?? null, fast });
+        turnFastDowngrade = false;
+        const nextModel = model === undefined ? lastRouting?.model ?? null : routingWord(model);
+        const nextEffort = effort === undefined ? lastRouting?.effort ?? null : routingWord(effort);
+        const nextFast = serviceTier === undefined ? lastRouting?.fast ?? null : fast;
+        threadResponse = { ...threadResponse, ...(model !== undefined && { model: nextModel }),
+          ...(effort !== undefined && { reasoningEffort: nextEffort }), ...(serviceTier !== undefined && { serviceTier }) };
+        publishRouting({ model: nextModel, effort: nextEffort, fast: nextFast });
+      }
+      function handleEphemeralNotice(method, params) {
+        if (method === 'thread/started' && params.thread?.ephemeral === true && typeof params.thread.id === 'string') {
+          // A successful probe is already released once read; only a timed-out read abandons a late announcement.
+          if (probing) probing.add(params.thread.id);
+          else if (timedOutProbes && params.thread.id !== permissionProbe?.threadId) { --timedOutProbes; releaseThread(params.thread.id); }
+          return true;
+        }
+        return false;
       }
       function notification(method, params) {
         if (closed) return;
         if (method === 'codex/event/item_completed' && params.msg?.item?.kind === 'image_gen.generation') {
           method = 'item/completed'; params = { ...params, item: { ...params.msg.item, type: 'imageGeneration' } };
         }
-        if (method === 'thread/started' && params.thread?.ephemeral === true && typeof params.thread.id === 'string') {
-          // A successful probe may be announced after its reply. Only a timed-out read abandons a late announcement.
-          if (probing) probing.add(params.thread.id);
-          else if (timedOutProbes && params.thread.id !== permissionProbe?.target.thread.id) { --timedOutProbes; releaseThread(params.thread.id); }
+        if (handleEphemeralNotice(method, params)) return;
+        if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
+        parkState?.observe(method, params, [events.binding.providerSessionId, releasedThreadId]);
+        if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
+        if (method === 'model/rerouted') {
+          const model = routingWord(params.toModel);
+          threadResponse = { ...threadResponse, model };
+          publishRouting({ model, effort: lastRouting?.effort ?? null, fast: lastRouting?.fast ?? null },
+            spec.model == null ? routingWord(params.reason) : null);
           return;
         }
-        if (['thread/closed', 'thread/unsubscribed'].includes(method) && params.threadId === permissionProbe?.target.thread.id) permissionProbe = null;
-        if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
-        if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
         if (method.startsWith('item/')) live?.item(params);
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
           || ['thread/tokenUsage/updated', 'turn/plan/updated', 'turn/diff/updated'].includes(method))) executionSeen = true;
-        if (method === 'skills/changed') { ++skillsGeneration; skills = null; skillsRead = null; }
+        if (method === 'skills/changed') { ++skillsGeneration; skills = null; fallbackSkills = null; skillsRead = null; }
         if (method === 'turn/started') started(params.turn);
         else if (method === 'turn/completed') {
           const turn = params.turn, id = turnId(turn);
@@ -603,6 +644,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           lastReset = null;
           catalog = null;
           accountRead = null;
+          lastAccount = null;
           limitsRead = null;
           scopes.delete(spec.scopeId || spec.runtimeSessionId);
           events.publish('limits.updated', { scopeId: spec.scopeId || spec.runtimeSessionId, billingRoute: 'unknown', observedAtMs: now(), state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'codex-app-server' });
@@ -723,10 +765,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         spec.observeProtocol?.(message, method);
       }
       async function connectThread(executable, env, onStage, isReconnecting) {
+        if (silentReopen && wakeStopped) throw stopped('interrupted');
         child ||= spawnProcess(executable, appServerArgs, { cwd: wireCwd, env, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
         rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: observeMessage, onNotification: notification,
-          onDropped: bytes => events.publish('item.dropped', { reason: 'too_large', bytes }),
+          onDropped: bytes => { parkState?.hold('process_state'); events.publish('item.dropped', { reason: 'too_large', bytes }); },
           onRequest: message => routing || finished.has(message.params?.turnId) ? rpc.reject(message.id) : requests.open(message), onDisconnect: reason => {
             if (closed || isReconnecting()) return;
             permissionProbe = null; permissionEvidence = null; timedOutProbes = 0;
@@ -747,6 +790,32 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return compatibility;
       }
 
+      function stopCurrentChild(target) {
+        if (!target) return Promise.resolve();
+        if (stoppingChildren.has(target)) return stoppingChildren.get(target);
+        const task = Promise.resolve().then(() => stopChild(target, { onTreeStopFailure }))
+          .finally(() => { target.dispose?.(); if (child === target) child = null; });
+        stoppingChildren.set(target, task);
+        return task;
+      }
+      function resetProcessState() {
+        requests = null; permissionProbe = null; permissionEvidence = null; timedOutProbes = 0;
+        parkState?.reset(); finished.clear(); events.clearTimers(); events.forgetChildren();
+      }
+      function parseSkillMap(result) {
+        const next = new Map();
+        for (const entry of result?.data || []) {
+          if (typeof entry.cwd !== 'string' || (spec.kind === 'ssh' ? scopePathKey(entry.cwd) !== scopePathKey(wireCwd) : !sameDirectory(entry.cwd, wireCwd))) continue;
+          for (const skill of Array.isArray(entry.skills) ? entry.skills : []) {
+            if (next.size >= 300) break;
+            if (skill.enabled !== true || hostSkill(skill) || !/^[\w][\w:.-]{0,159}$/.test(skill.name || '') || next.has(skill.name)
+              || typeof skill.path !== 'string' || !path.isAbsolute(skill.path) || skill.path.length > 4096) continue;
+            next.set(skill.name, { name: skill.name, path: skill.path, description: String(skill.description || '').slice(0, 1024) });
+          }
+        }
+        return next;
+      }
+
       function acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv }) {
         if (typeof result?.thread?.id !== 'string' || resumed && result.thread.id !== threadId || result.cwd
           && (spec.kind === 'ssh' ? path.resolve(result.cwd) !== path.resolve(wireCwd) : !sameDirectory(result.cwd, wireCwd))) throw new Error('invalid_thread');
@@ -755,23 +824,26 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (spec.owner === 'dispatch' && result.approvalPolicy !== options.approvalPolicy) {
           throw Object.assign(new Error('Codex did not apply the worker approval policy.'), { code: 'approval_policy_mismatch' });
         }
+        if (silentReopen) loadParkState().assertHeldPermissions(options, result, threadResponse);
         startedWritable = options.sandbox === 'workspace-write';
         legacyReadOnly = spec.owner === 'dispatch' && options.sandbox === 'read-only';
         if (resuming && result.thread.status?.type === 'active') throw new Error('thread_in_use');
         assertOpen();
-        bind(result.thread.id); threadResponse = result;
+        parkState?.opened(result.thread);
+        bind(result.thread.id); threadResponse = result; turnFastDowngrade = false;
         permissionEvidence = [result.sandbox, result.approvalPolicy, result.approvalsReviewer];
-        const fallback = options.serviceTier !== tierOfFast(spec.fast) ? fastFromTier(options.serviceTier) : null;
-        const fast = result.serviceTier === null && spec.fast ? false : fastFromTier(result.serviceTier) ?? fallback;
-        spec.model ??= result.model ?? null;
-        spec.effort ??= result.reasoningEffort ?? null;
-        spec.fast ??= fast;
+        const fallback = options.serviceTier !== tierOfFast(seat().fast) ? fastFromTier(options.serviceTier) : null;
+        const fast = fastFromTier(result.serviceTier) ?? fallback;
         threadKnown();
-        publishRouting({ model: result.model ?? null, effort: result.reasoningEffort ?? null, fast });
+        const effective = { model: routingWord(result.model), effort: routingWord(result.reasoningEffort), fast };
+        openedWith = { model: openedWith.model ?? effective.model, effort: openedWith.effort ?? effective.effort, fast: openedWith.fast ?? fast };
+        if (!silentReopen || !sameRouting(lastRouting, effective) || routingReasons(effective, declaredRouting()).length > 0) {
+          publishRouting(effective);
+        }
       }
 
-      async function explainFailure(error, hosts) {
-        const stderr = await processDiagnostics(error, rpc, () => shutdown(error));
+      async function explainFailure(error, hosts, silent = false) {
+        const stderr = await processDiagnostics(error, rpc, () => silent ? stopCurrentChild(child) : shutdown(error));
         const { stage, method, exitCode, signal } = error;
         const ended = exitCode != null || signal != null;
         const code = error.code === 'write_failed' && ended ? 'process_exited' : error.code;
@@ -792,11 +864,22 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
         agentsOff = ownAgentsOff(spec);
         const instructions = spec.owner === 'dispatch' ? [context, ROLE_INSTRUCTIONS].filter(Boolean).join('\n\n') : context || '';
-        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, instructions, agentsOff);
+        let configRead = null;
+        const setupRpc = {
+          get closed() { return rpc.closed; },
+          request: async (method, params) => {
+            const value = await rpc.request(method, params);
+            if (method === 'config/read') configRead = value;
+            if (method === 'skills/list' && !skills) fallbackSkills = parseSkillMap(value);
+            return value;
+          },
+        };
+        const projected = codexThreadConfig(await readHostSetup(setupRpc, wireCwd), own, instructions, agentsOff);
+        parkState?.configured(configRead, projected.mcp_servers);
         assertOpen();
         const guarded = processGuard && spec.kind !== 'ssh' && await guardConfig(projected);
         assertOpen();
-        return { ...projected, ...guarded, ...(spec.effort && { model_reasoning_effort: spec.effort }) };
+        return { ...projected, ...guarded, ...(seat().effort && { model_reasoning_effort: seat().effort }) };
       }
 
       // Every thread on this computer, an owner's (lead or not) and a role's (a read-only one asks no approval), refuses stops by
@@ -851,26 +934,54 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return remote.hosts;
       }
 
+      async function handleOpenFailure(failure, stage, hosts, silent) {
+        const error = startupFailure(failure, stage), openedChild = child;
+        // The reason is only added: working it out must never replace the error or skip cleanup below.
+        try { if (!silent || !wakeStopped) await explainFailure(error, hosts, silent); } catch { }
+        if (error.code === -32601 || error.code === -32602) error.code = 'unsupported_codex_capabilities';
+        // Dispatch reports the specific probe's RPC classification. The router needs the reason to stop retrying.
+        if (spec.owner !== 'dispatch') error.category = refusalCategory(failure) || error.category;
+        if (silent) return failWake(error, openedChild);
+        try { await shutdown(error); } catch {}
+        throw error;
+      }
+      // The session stays parked as it was, for the next order to wake. Only a process that would not stop ends it: it may still hold the thread.
+      async function failWake(error, openedChild) {
+        let gone = error.code !== 'process_stop_timeout';
+        reconnecting = true;
+        rpc?.close();
+        try { await stopCurrentChild(openedChild); } catch { gone = false; }
+        reconnecting = false; rpc = null; resetProcessState();
+        // No order was written, so none can have run.
+        error.uncertain = false;
+        if (closed) throw error;
+        if (gone && wakeStopped) throw stopped('interrupted');
+        const code = typeof error.code === 'string' ? error.code : 'codex_start_failed';
+        events.publish('error', { code, message: translate(startupMessage(error, spec)),
+          retryable: !error.missingThread && error.code !== 'sandbox_mismatch', willRetry: false, stage: 'startup' });
+        if (!gone) { parked = false; setState('disconnected', 'process_stop_timeout'); }
+        throw error;
+      }
+
       async function open(resuming, override) {
         if (rpc || closed) throw new Error('session_already_started');
-        Object.assign(spec, override || {}); setState('starting'); origin = resuming ? 'resume' : 'user';
+        const silent = silentReopen;
+        Object.assign(spec, override || {});
+        if (!silent) setState('starting');
+        origin = resuming ? 'resume' : 'user';
         if (ownPermissions()) spec.permissions = permissionMode(spec.permissions);
         let stage = 'resolve_executable', hosts;
         try {
           if (spec.kind === 'ssh') { stage = 'ssh_connect'; hosts = await connectRemote(); }
           if (!path.isAbsolute(spec.cwd || '')) throw new Error('invalid_cwd');
-          // Windows sandbox roots must use one spelling of the same directory;
-          // an 8.3 cwd otherwise becomes an unenforceable split writable root.
           wireCwd = spec.kind === 'ssh' ? spec.cwd : expandShortPath(spec.cwd);
           const source = spec.env || process.env, env = workerEnvironment(source);
-          // The GUI planner's helpers must reach their authenticated project control channel.
-          // Dispatched workers still strip the bootstrap and cannot inherit the planner capability.
           if (spec.owner === 'gui' && typeof source.AGENTRIX_BOOTSTRAP === 'string') env.AGENTRIX_BOOTSTRAP = source.AGENTRIX_BOOTSTRAP;
           const executable = child ? 'codex' : await resolveExecutable(env);
           assertOpen();
           if (!executable) throw new Error('codex_cli_required');
           stage = 'spawn';
-          const connect = () => connectThread(executable, env, value => { stage = value; }, () => reconnecting);
+          const connect = () => connectThread(executable, env, value => { stage = value; }, () => reconnecting || silentReopen);
           let compatibility = await connect();
           assertOpen();
           stage = resuming ? 'thread_resume' : 'thread_start';
@@ -879,14 +990,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (spec.kind !== 'ssh') wireHome = physicalDirectory(spec.codexHome || spec.env?.CODEX_HOME || path.join(spec.env?.HOME || spec.env?.USERPROFILE || homedir(), '.codex'));
           assertOpen();
           if (resuming) bind(threadId);
-          const params = { cwd: wireCwd, model: spec.model ?? null, serviceTier: tierOfFast(spec.fast), ...threadPolicy(), approvalsReviewer: 'user' };
+          const params = { cwd: wireCwd, model: seat().model, serviceTier: tierOfFast(seat().fast), ...threadPolicy(), approvalsReviewer: 'user' };
           stage = 'host_setup';
           const config = await threadConfig(replaceContextCwd(spec.context, spec.cwd, wireCwd));
           stage = resuming ? 'thread_resume' : 'thread_start';
           let options, result, resumed = resuming;
           try { ({ options, result } = await requestThread(params, config, resuming && threadId)); }
           catch (error) {
-            if (!resuming || !spec.allowFreshResume || !error.missingThread) throw error;
+            // A woken session stays the same conversation or says why it cannot.
+            if (!resuming || silent || !spec.allowFreshResume || !error.missingThread) throw error;
             occupied.delete(lockKey); lockKey = null; events.binding.providerSessionId = null; resumed = false;
             stage = 'thread_start';
             ({ options, result } = await requestThread(params, config, null));
@@ -894,39 +1006,28 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           assertOpen();
           const retry = unelevated(options, result);
           if (retry) {
-            // A resumed thread is cached in its process. Retire the first read-only
-            // runtime before retrying the same thread so the request override is applied; a new read-only thread is let go.
             if (!resumed) {
-              releasedThreadId = result.thread?.id;
-              publishThread(null);
-              releaseThread(releasedThreadId);
+              releasedThreadId = result.thread?.id; publishThread(null); releaseThread(releasedThreadId);
             } else {
-              reconnecting = true; rpc.close(); await stopProcess(child); child.dispose?.(); child = null; reconnecting = false;
+              reconnecting = true; rpc.close(); await stopCurrentChild(child); reconnecting = false;
               assertOpen(); compatibility = await connect(); stage = 'thread_resume';
             }
             ({ options, result } = await requestThread(retry, config, resumed && threadId));
             assertOpen();
           }
           acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv: env.TMPDIR });
-          // Dispatch needs the resumed model context, not a copy of its historical output.
           if (resumed && spec.owner !== 'dispatch' && !reopening) { stage = 'history'; await getHistoryPages().replayHistory(); }
           assertOpen();
           if (rpc.closed) throw Object.assign(new Error('disconnected'), { code: 'disconnected' });
-          // No setting keeps a global rules file out: the session starts, and the owner is told it applies to every project.
           const rules = spec.owner === 'gui' && spec.kind !== 'ssh' && !reopening && hostRules(wireHome);
           if (rules) events.publish('session.notice', { code: 'host_rules', path: rules });
-          setState('idle');
-          void readLimits().catch(() => {});
+          // From here a lost process is a disconnect again, before anyone waiting for the wake goes on.
+          if (silent) parked = silentReopen = false;
+          else setState('idle');
+          if (!reopening) void readLimits().catch(() => {});
           return { providerSessionId: result.thread.id, runtimeSessionId: spec.runtimeSessionId, reason: compatibility.reason };
         } catch (failure) {
-          const error = startupFailure(failure, stage);
-          // The reason is only added: working it out must never replace the error or skip the close below.
-          try { await explainFailure(error, hosts); } catch { }
-          if (error.code === -32601 || error.code === -32602) error.code = 'unsupported_codex_capabilities';
-          // Dispatch reports the specific probe's RPC classification. The router needs the reason to stop retrying.
-          if (spec.owner !== 'dispatch') error.category = refusalCategory(failure) || error.category;
-          try { await shutdown(error); } catch {}
-          throw error;
+          return handleOpenFailure(failure, stage, hosts, silent);
         }
       }
       function inputReceipt(id, status, turnId = events.binding.turnId) {
@@ -981,6 +1082,48 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         clientMessageId = clientId; origin = 'user';
         await sendTurn(base);
       }
+      async function deliverMessage(input, { clientId, fingerprint, order, owned }) {
+        inputReceipt(clientId, 'queued');
+        const userInput = [...(input.text.trim() ? [{ type: 'text', text: input.text, text_elements: [] }] : []),
+          ...(input.images || []).map(value => value.startsWith('data:') ? { type: 'image', url: value } : { type: 'localImage', path: value })];
+        if (input.roomNote) userInput.push({ type: 'text', text: input.roomNote, text_elements: [] });
+        try {
+          await awake(order);
+          if (!active) await applyMode();
+          while (routing) await routing;
+          if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw Object.assign(new Error('session_unavailable'), { uncertain: false });
+          const command = owned && /^\/([\w][\w:.-]{0,159})(?:\s|$)/.exec(input.text.trim());
+          if (command) {
+            await commands();
+            const skill = skills?.get(command[1]);
+            if (skill) userInput.push({ type: 'skill', name: command[1], path: skill.path });
+          }
+          while (routing) await routing;
+          // A plain stop made since this send covers it: nothing is written, and the owner gets the input back unsent.
+          if (order.stops !== stops) throw stopped('stopped');
+          const steering = active, generation = routingGeneration;
+          const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
+          if (steering) entry.turnId = events.binding.turnId;
+          entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
+          live?.sent(clientId, entry.echoFingerprint, steering);
+          if (canReset) entry.input = userInput;
+          const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
+          let result, newTurn = !steering;
+          try {
+            if (steering) result = await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId });
+            else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
+          } catch (error) {
+            if (!steering) throw error;
+            await fallbackFromSteer(error, entry, clientId, userInput, base, generation, order.stops);
+            newTurn = true;
+          }
+          if (!newTurn && result?.turnId !== entry.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
+          // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
+          const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
+          inputReceipt(clientId, status);
+          return { clientMessageId: clientId, status };
+        } catch (error) { return failedInput(input, error); }
+      }
       function send(input) {
         const imageValid = value => inlineImage(value) || spec.owner === 'dispatch' && typeof value === 'string' && path.isAbsolute(value);
         if (!input || typeof input.clientMessageId !== 'string' || !/^[\w:.-]{1,160}$/.test(input.clientMessageId)
@@ -990,62 +1133,38 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const owned = spec.owner !== 'dispatch', name = owned ? commandName(input.text) : null;
         if (routingCommand(name)) return Promise.reject(routingOwned());
         if (['status', 'usage'].includes(name)) return observe(input, name);
-        const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId), stop = stops;
+        const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId), order = arrival();
         if (prior) return prior.fingerprint === fingerprint ? prior.promise : Promise.reject(new Error('message_id_conflict'));
         if (receipts.size >= 2000) {
           const oldest = [...receipts].find(([, entry]) => entry.settled && !entry.input && !turnEntries.has(entry));
           if (!oldest) return Promise.reject(new Error('input_limit'));
           receipts.delete(oldest[0]);
         }
+        const queuedWhileParked = parked || !!parking || !!waking;
+        ++pendingSends;
         const promise = sending.catch(() => {}).then(async () => {
+          if (parking) await parking.catch(() => {});
           await (routing || changingOptions);
-          // Whoever switched the mode, no turn starts on a thread opened for the other one.
-          if (!active) await applyMode();
-          while (routing) await routing;
-          if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
+          if (closed) throw new Error('session_unavailable');
           const clientId = input.clientMessageId;
           if (unsupported.has(name)) throw new Error(translate('原生模式暂不支持这个命令'));
           if (['permissions', 'new', 'clear'].includes(name)) throw new Error(translate('请使用原生输入框的命令菜单。'));
           if (['compact', 'review'].includes(name) || owned && input.text.trim().startsWith('!')) {
             if (input.images?.length) throw new Error(translate('命令不能附带图片。'));
+            await awake(order);
+            if (!active) await applyMode();
+            while (routing) await routing;
+            if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
+            if (order.stops !== stops) throw stopped('stopped');
             return localCommand(clientId, input.text.trim(), name);
           }
-          inputReceipt(clientId, 'queued');
-          const userInput = [...(input.text.trim() ? [{ type: 'text', text: input.text, text_elements: [] }] : []), ...(input.images || []).map(value => value.startsWith('data:') ? { type: 'image', url: value } : { type: 'localImage', path: value })];
-          if (input.roomNote) userInput.push({ type: 'text', text: input.roomNote, text_elements: [] });
-          try {
-            const command = owned && /^\/([\w][\w:.-]{0,159})(?:\s|$)/.exec(input.text.trim());
-            if (command) {
-              await commands();
-              const skill = skills?.get(command[1]);
-              if (skill) userInput.push({ type: 'skill', name: command[1], path: skill.path });
-            }
+          if (!parked && !waking && !queuedWhileParked) {
+            if (!active) await applyMode();
             while (routing) await routing;
-            // A plain stop made since this send covers it: nothing is written, and the owner gets the input back unsent.
-            if (stop !== stops) throw Object.assign(new Error('stopped'), { code: 'stopped' });
-            const steering = active, generation = routingGeneration;
-            const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
-            if (steering) entry.turnId = events.binding.turnId;
-            entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
-            live?.sent(clientId, entry.echoFingerprint, steering);
-            if (canReset) entry.input = userInput;
-            const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
-            let result, newTurn = !steering;
-            try {
-              if (steering) result = await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId });
-              else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
-            } catch (error) {
-              if (!steering) throw error;
-              await fallbackFromSteer(error, entry, clientId, userInput, base, generation, stop);
-              newTurn = true;
-            }
-            if (!newTurn && result?.turnId !== entry.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
-            // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
-            const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
-            inputReceipt(clientId, status);
-            return { clientMessageId: clientId, status };
-          } catch (error) { return failedInput(input, error); }
-        });
+            if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
+          }
+          return deliverMessage(input, { clientId, fingerprint, order, owned });
+        }).finally(() => { --pendingSends; });
         const entry = { fingerprint, promise, settled: false, roomNote: input.roomNote, ownerInput: owned && !input.internal };
         receipts.set(input.clientMessageId, entry);
         // A refused local control never reached the provider. It may be corrected
@@ -1056,10 +1175,17 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         });
         sending = promise; return promise;
       }
-      const optionsSnapshot = () => ({ model: spec.model ?? threadResponse?.model ?? null,
-        effort: spec.effort ?? threadResponse?.reasoningEffort ?? null, fast: spec.fast ?? false });
+      const optionsSnapshot = () => ({ model: lastRouting?.model ?? spec.model ?? null,
+        effort: lastRouting?.effort ?? spec.effort ?? null, fast: lastRouting?.fast ?? spec.fast ?? false });
       async function models() {
-        assertOpen(); if (!rpc) throw new Error('session_unavailable');
+        assertOpen();
+        if (parked || parking) {
+          if (catalog) return catalog.map(modelOption);
+          catalog = await readOnly(spec, {}, 'models', listModelRows);
+          assertOpen();
+          return catalog.map(modelOption);
+        }
+        if (!rpc) throw new Error('session_unavailable');
         catalog = await listModelRows(rpc, assertOpen);
         return catalog.map(modelOption);
       }
@@ -1086,7 +1212,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const params = { threadId, ...(model != null && { model }), ...(effort != null && { effort }),
           ...(fast !== undefined && { serviceTier: tierOfFast(fast) }) };
         const target = { model, effort, fast };
-        let serviceTier = params.serviceTier;
+        let serviceTier = params.serviceTier, unsupportedUpdate = false;
         try {
           if (Object.keys(params).length > 1) {
             const update = value => {
@@ -1104,88 +1230,115 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         } catch (error) {
           // Older servers accept the seat only on turn/start.
           if (error.uncertain || ![-32601, -32602].includes(error.code)) throw error;
+          unsupportedUpdate = true;
         } finally { updatingRoute = null; }
         assertOpen();
         if (generation !== routingGeneration) return optionsSnapshot();
-        requestedFast = fast;
-        Object.assign(spec, { model, effort, fast });
-        const applied = target.report ?? { model, effort, serviceTier, fast: fastFromTier(serviceTier) };
+        chooseSeat({ model, effort, fast });
+        if (unsupportedUpdate) {
+          threadResponse = { ...threadResponse, model: null, reasoningEffort: null, serviceTier: undefined };
+          publishRouting({ model: null, effort: null, fast: null });
+          return optionsSnapshot();
+        }
+        const applied = target.report ?? { model: routingWord(model), effort: routingWord(effort), serviceTier, fast: fastFromTier(serviceTier) };
         if (serviceTier !== params.serviceTier && applied.fast == null) Object.assign(applied, { serviceTier, fast: fastFromTier(serviceTier) });
         threadResponse = { ...threadResponse, model: applied.model, reasoningEffort: applied.effort, serviceTier: applied.serviceTier };
-        publishRouting({ model: applied.model ?? null, effort: applied.effort ?? null, fast: applied.fast });
+        publishRouting({ model: applied.model, effort: applied.effort, fast: applied.fast });
+        return optionsSnapshot();
+      }
+      // Without a process the seat is kept for the next one.
+      function keepSeat(chosen) {
+        const same = chosen.model === spec.model && chosen.effort === spec.effort && chosen.fast === spec.fast;
+        if (!same) chooseSeat(chosen);
+        if (parked && !same) {
+          threadResponse = { ...threadResponse, model: null, reasoningEffort: null, serviceTier: undefined };
+          publishRouting({ model: null, effort: null, fast: null });
+        }
         return optionsSnapshot();
       }
       async function applyRouting({ model, effort, fast }) {
         assertOpen();
-        if (state === 'stopped' && !rpc) {
-          requestedFast = fast;
-          Object.assign(spec, { model, effort, fast });
-          return optionsSnapshot();
+        if (parking) await parking.catch(() => {});
+        assertOpen();
+        // A resume under way was asked with the seat before this one: the new one is set on its thread once it is open.
+        if (parked && !waking || state === 'stopped' && !rpc) {
+          if (parked) ++routingGeneration;
+          return keepSeat({ model, effort, fast });
         }
-        if (!routing && threadResponse && model === spec.model && effort === spec.effort && fast === spec.fast && model === threadResponse.model
-          && effort === threadResponse.reasoningEffort && fast === fastFromTier(threadResponse.serviceTier)) return optionsSnapshot();
+        if (!routing && lastRouting && model === spec.model && effort === spec.effort && fast === spec.fast
+          && model === lastRouting.model && effort === lastRouting.effort && fast === lastRouting.fast) return optionsSnapshot();
         const generation = ++routingGeneration;
         clearResetRetry();
         const task = Promise.all([changingOptions, threadReady, stopForRouting()])
-          .then(() => updateRoute({ model, effort, fast }, generation))
+          .then(async () => {
+            while (waking) await waking.catch(() => {});
+            return parked && generation === routingGeneration ? keepSeat({ model, effort, fast }) : updateRoute({ model, effort, fast }, generation);
+          })
           .finally(() => { if (routing === task) routing = null; });
         routing = task;
         changingOptions = task.then(() => {}, () => {});
         return task;
       }
+      async function transitions() { while (parking || waking) await (parking || waking).catch(() => {}); }
       async function runOptions(patch) {
         if (!Object.keys(patch).length) { await changingOptions; assertOpen(); return { ...optionsSnapshot(), ...permissionsField() }; }
         if (routingPatch(patch)) throw routingOwned();
         if (!Object.hasOwn(patch, 'permissions') || Object.keys(patch).length > 1) throw new Error(translate('无效的运行选项。'));
-        const previous = changingOptions;
+        ++pendingOptions;
+        const previous = changingOptions, order = arrival();
         const task = previous.catch(() => {}).then(async () => {
-          await threadReady; assertOpen();
-          await changePermissions(patch.permissions);
+          await threadReady; await transitions(); assertOpen();
+          await changePermissions(patch.permissions, order);
           return { ...optionsSnapshot(), ...permissionsField() };
-        });
+        }).finally(() => { --pendingOptions; });
         changingOptions = task.then(() => {}, () => {}); return task;
       }
       // /permissions changes what this session's thread may do from its next turn (a turn already running keeps what it started with), never the
-      // Settings default. The target is what a new session with that choice would get, read from an ephemeral thread for the same home and request:
-      // the CLI's own configuration (writable roots, network, a managed policy) still applies, and a sandbox Codex will not apply is refused as it
-      // stops a start. On local Windows "ask" is taken only by a thread that started writable (decided at its start, never by the configuration
-      // read now): thread/settings/update carries no configuration, so another thread would report workspace-write without a Windows sandbox; the
-      // target is read as that start read it, with the unelevated retry. The change is applied only when thread/settings/updated reports the target
-      // with the user as the only approver; until then, or a deadline, it is not taken as done.
+      // Settings default. The target is read from an ephemeral thread for the same home and request and that probe thread is unsubscribed once
+      // read so no idle probe thread stays open; the extracted target is retained per home and request until another request, disconnect or park.
       async function permissionsTarget(request) {
         const key = JSON.stringify([wireHome || child?.remoteScope, request]);
         if (permissionProbe?.key === key) return permissionProbe.target;
-        if (permissionProbe) { await releaseThread(permissionProbe.target.thread.id); permissionProbe = null; }
         const announced = new Set(); probing = announced;
+        let threadId = null;
         try {
           let target = await rpc.request('thread/start', request);
           const retry = unelevated(request, target);
           if (retry) { announced.delete(target.thread?.id); await releaseThread(target.thread?.id); target = await rpc.request('thread/start', retry); }
           assertOpen();
           if (typeof target?.thread?.id !== 'string') throw Object.assign(new Error('invalid_thread'), { code: 'invalid_thread' });
-          permissionProbe = { key, target };
-          return target;
+          threadId = target.thread.id;
+          announced.delete(threadId);
+          await releaseThread(threadId);
+          permissionProbe = { key, threadId, target: { sandbox: target.sandbox, approvalPolicy: target.approvalPolicy,
+            activePermissionProfile: target.activePermissionProfile } };
+          return permissionProbe.target;
         } catch (error) {
           if (error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
           throw error;
         } finally {
           probing = null;
-          for (const threadId of announced) if (threadId !== permissionProbe?.target.thread.id) {
-            if (permissionProbe && timedOutProbes) --timedOutProbes;
-            releaseThread(threadId);
+          for (const id of announced) {
+            if (threadId && timedOutProbes) --timedOutProbes;
+            releaseThread(id);
           }
         }
       }
-      async function changePermissions(mode) {
+      async function changePermissions(mode, order) {
         if (!ownPermissions()) throw new Error(translate('这个会话不能更改权限。'));
         if (!Object.hasOwn(PERMISSIONS, mode)) throw new Error(translate('无效的权限选项。'));
         const request = { cwd: wireCwd, ephemeral: true, approvalsReviewer: 'user', ...PERMISSIONS[mode] };
         if (request.sandbox === 'workspace-write' && windowsLocal() && !startedWritable) assertSandbox(request.sandbox, null, place(), 'change');
+        // A resume names the policy of the other two. For 'config' it names none and Codex brings back what the thread last ran with: set it live,
+        // as a choice whose resume would lose "ask" is.
+        if (parked && mode !== 'config' && !resumeLosesAsk(mode)) { spec.permissions = mode; threadResponse = { ...threadResponse, sandbox: undefined, approvalPolicy: undefined }; return; }
         let target, sent = false, updating = false, waiting, timer;
         try {
+          await awake(order);
           target = await permissionsTarget(request);
           assertOpen();
-          assertSandbox(request.sandbox, target.sandbox, place(), 'change');
+          try { assertSandbox(request.sandbox, target.sandbox, place(), 'change'); }
+          catch (error) { permissionProbe = null; throw error; }
           const applied = () => JSON.stringify(permissionEvidence)
             === JSON.stringify([target.sandbox, target.approvalPolicy, 'user']);
           if (!applied()) {
@@ -1219,16 +1372,23 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // queue, so a message sent right after never waits for these reads. The answer travels in the return value only: neither the snapshot nor a
       // replay can show it again, and repeated queries never fill the input limit.
       async function observe(input, name) {
-        await changingOptions;
-        if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
-        if (input.images?.length) throw new Error(translate('命令不能附带图片。'));
-        if (input.text.trim().slice(name.length + 1).trim()) throw new Error(translate('这个命令不接受参数。'));
-        const values = await Promise.allSettled([readAccount(true), readLimits()]); assertOpen();
-        const [account, limits] = values.map(value => value.status === 'fulfilled' ? value.value : null);
-        const errors = values.flatMap((value, index) => value.status === 'rejected' ? [[['account/read', 'account/rateLimits/read'][index], value.reason]] : []);
-        const options = { ...optionsSnapshot(), fast: spec.fast ?? null, ...permissionsField() };
-        const local = { command: name, ...statusPanel({ options, thread: threadResponse || {}, cwd: wireCwd, usage: currentUsage, account, limits, errors }, translate) };
-        return { clientMessageId: input.clientMessageId, status: 'consumed', local };
+        const order = arrival();
+        ++pendingOptions;
+        try {
+          if (parking) await parking.catch(() => {});
+          await changingOptions;
+          await awake(order);
+          if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
+          if (input.images?.length) throw new Error(translate('命令不能附带图片。'));
+          if (input.text.trim().slice(name.length + 1).trim()) throw new Error(translate('这个命令不接受参数。'));
+          const values = await Promise.allSettled([readAccount(true), readLimits()]); assertOpen();
+          const [account, limits] = values.map(value => value.status === 'fulfilled' ? value.value : null);
+          const errors = values.flatMap((value, index) => value.status === 'rejected' ? [[['account/read', 'account/rateLimits/read'][index], value.reason]] : []);
+          const options = { model: lastRouting?.model ?? spec.model ?? null, effort: lastRouting?.effort ?? spec.effort ?? null,
+            fast: lastRouting?.fast ?? (threadResponse?.serviceTier === undefined ? spec.fast ?? null : null), ...permissionsField() };
+          const local = { command: name, ...statusPanel({ options, thread: threadResponse || {}, cwd: wireCwd, usage: currentUsage, account, limits, errors }, translate) };
+          return { clientMessageId: input.clientMessageId, status: 'consumed', local };
+        } finally { --pendingOptions; }
       }
       async function localCommand(id, text, name) {
         const argument = name ? text.slice(name.length + 1).trim() : text.slice(1).trim();
@@ -1262,28 +1422,118 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           throw Object.assign(new Error(translate('命令未能确认执行，请查看会话状态。')), { uncertain });
         } finally { live?.settled(); }
       }
+      function parkable() {
+        if (closed) return { ok: false, reason: 'closed' };
+        if (waking) return { ok: false, reason: 'waking' };
+        if (parking || parkCheck) return { ok: false, reason: 'parking' };
+        if (parked) return { ok: false, reason: 'already_parked' };
+        if (spec.kind === 'ssh' || spec.remote) return { ok: false, reason: 'remote' };
+        if (spec.owner === 'dispatch') return { ok: false, reason: 'dispatch' };
+        if (reconnecting || reopening) return { ok: false, reason: 'reopening' };
+        if (!rpc || rpc.closed || !child) return { ok: false, reason: 'not_started' };
+        if (!events.binding.providerSessionId) return { ok: false, reason: 'no_session_id' };
+        if (requests?.snapshot().length > 0) return { ok: false, reason: 'open_request' };
+        if (active || startingTurn || stoppingTurn || manualCommand || events.compacting()) return { ok: false, reason: 'turn_active' };
+        if (pendingSends > 0) return { ok: false, reason: 'input_queued' };
+        if (routing || updatingRoute || pendingOptions > 0 || probing) return { ok: false, reason: 'options_changing' };
+        if (pendingReads > 0) return { ok: false, reason: 'history_loading' };
+        if (resetting || resetRetry) return { ok: false, reason: 'reset_pending' };
+        if (state !== 'idle') return { ok: false, reason: 'not_idle' };
+        const work = events.activity();
+        if (!work.known || work.count > 0) return { ok: false, reason: 'background_activity' };
+        const held = threadResponse?.approvalPolicy, asked = threadPolicy().approvalPolicy;
+        if (!held || asked && asked !== held) return { ok: false, reason: 'permissions_unconfirmed' };
+        if (resumeLosesAsk(spec.permissions)) return { ok: false, reason: 'ask_not_restorable' };
+        return parkState.reason() ? { ok: false, reason: parkState.reason() } : { ok: true };
+      }
+      async function park() {
+        if (!parkable().ok) return false;
+        const currentChild = child, currentRpc = rpc, check = parkCheck = {};
+        const confirmed = await parkState.confirm(rpc.request, { cwd: wireCwd, threadId: events.binding.providerSessionId }).catch(() => false);
+        // A turn begun or a wake asked for meanwhile takes the check back.
+        if (parkCheck !== check) return false;
+        parkCheck = null;
+        if (!confirmed || rpc !== currentRpc || !parkable().ok) return false;
+        reconnecting = true;
+        if (skillsRead) ++skillsGeneration;
+        const task = (async () => {
+          try {
+            requests?.cancelAll();
+            currentRpc.close();
+            await stopCurrentChild(currentChild);
+            if (rpc === currentRpc) rpc = null;
+            resetProcessState();
+            if (!closed) parked = true;
+            return !closed;
+          } catch (error) {
+            if (rpc === currentRpc) rpc = null;
+            resetProcessState();
+            if (!closed) setState('disconnected', 'process_stop_timeout');
+            throw error;
+          } finally {
+            reconnecting = false;
+            if (parking === task) parking = null;
+          }
+        })();
+        parking = task;
+        return task;
+      }
+      async function wake() {
+        parkCheck = null;
+        const before = stops;
+        // A start a stop took back ends first: what came after the stop starts its own.
+        while (parking || waking && wakeStopped) await (parking || waking).catch(() => {});
+        if (closed || !parked) return;
+        if (before !== stops) throw stopped('interrupted');
+        if (waking) return waking;
+        const task = (async () => {
+          reopening = silentReopen = true; wakeStopped = false;
+          try { await open(true, { providerSessionId: events.binding.providerSessionId }); }
+          catch (error) { if (error.code !== 'interrupted') wakeFailure = error; throw error; }
+          finally {
+            reopening = silentReopen = false;
+            if (waking === task) waking = null;
+          }
+        })();
+        waking = task;
+        return task;
+      }
+      // What an order finds when it arrives. One that a stop took back since, or that waited for a start that failed, starts no process.
+      const arrival = () => ({ stops, wakeFailure });
+      async function awake(order) {
+        if (parking) await parking.catch(() => {});
+        if (!parked) return;
+        const assertWanted = () => { if (order.stops !== stops) throw stopped('stopped'); };
+        assertWanted();
+        if (order.wakeFailure !== wakeFailure) throw wakeFailure;
+        try { await wake(); } catch (error) { assertWanted(); throw error; }
+      }
+      // A read only this process can answer keeps it until the answer.
+      async function reading(read) {
+        ++pendingReads;
+        try { return await read(); } finally { --pendingReads; }
+      }
       // The owner switched this session's mode after its thread opened, in either direction: the app-server is retired and the same
       // thread resumed, which is the only moment Codex takes the own-agents limits. The history stays as the stream already holds
       // it, and messages sent meanwhile wait behind changingOptions. A turn still running is the caller's to stop first.
       function applyMode() {
+        ++pendingOptions;
         const task = changingOptions.catch(() => {}).then(async () => {
-          if (closed || !rpc || agentsOff === ownAgentsOff(spec) || spec.kind === 'ssh') return;
+          await transitions();
+          if (closed || parked || !rpc || agentsOff === ownAgentsOff(spec) || spec.kind === 'ssh') return;
           if (active) throw new Error('turn_active');
           reconnecting = reopening = true;
           try {
             requests?.cancelAll(); rpc.close();
             // A server that did not stop may still hold the thread: no second one opens it, and the session says it lost its connection.
-            try { await stopChild(child, { onTreeStopFailure }); }
+            try { await stopCurrentChild(child); }
             catch (error) { if (!closed) setState('disconnected', 'process_stop_timeout'); throw error; }
-            finally { child.dispose?.(); child = null; rpc = null; }
-            permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
-            finished.clear();
-            events.clearTimers();
-            events.forgetChildren();
+            finally { rpc = null; }
+            resetProcessState(); reconnecting = false;
             assertOpen();
             await open(true, { providerSessionId: events.binding.providerSessionId });
           } finally { reconnecting = reopening = false; }
-        });
+        }).finally(() => { --pendingOptions; });
         changingOptions = task.catch(() => {});
         return task;
       }
@@ -1296,18 +1546,20 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // A plain stop also covers the inputs sent before it that Codex has not answered: the turn an unanswered turn/start names is stopped
       // by that ID, and send refuses an input not yet written and a refused steer. keepQueue stops only the current turn.
       async function interrupt(options) {
-        if (closed || !rpc) return;
+        if (closed) return;
         if (options?.keepQueue !== true) {
           ++stops;
           clearResetRetry();
+          if (waking && parked) { wakeStopped = true; rpc?.close(); return; }
           if (!active && startingTurn) await startingTurn.promise;
         }
+        if (!rpc) return;
         return stopTurn();
       }
       // Only an explicit close publishes stopped: the pane consumes it as a request to forget automatic restore.
       async function shutdown(failure) {
         if (closed) return;
-        closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort();
+        closed = true; parked = false; threadKnown(); settingsSeen?.(); connectionAbort.abort();
         events.clearTimers();
         historyPages?.clear();
         live?.clear(); clearResetRetry();
@@ -1319,8 +1571,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {}
         }
         rpc?.close();
-        try { if (child) await stopChild(child, { onTreeStopFailure }); }
-        finally {
+        try {
+          if (child) await stopCurrentChild(child);
+          if (parking) await parking.catch(() => {});
+          if (waking) await waking.catch(() => {});
+          if (child) await stopCurrentChild(child);
+        } finally {
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
           if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
           try { child?.dispose?.(); child = null; } finally {
@@ -1332,6 +1588,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // The app-server's connection, which a failed mode switch leaves empty: then the session is unavailable, as for send().
       function connected() { if (!rpc) throw new Error('session_unavailable'); return rpc; }
       function readLimits() {
+        if (parked || parking) {
+          const cached = scopes.get(spec.scopeId || spec.runtimeSessionId);
+          return cached ? Promise.resolve(cached) : Promise.reject(new Error('session_unavailable'));
+        }
         if (limitsRead) return limitsRead;
         const generation = accountGeneration;
         const task = (async () => {
@@ -1342,40 +1602,44 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         limitsRead = task.finally(() => { if (generation === accountGeneration) limitsRead = null; }); return limitsRead;
       }
       function readAccount(strict = false) {
-        if (closed || !rpc) return Promise.resolve({ kind: 'none', source: null, observedAt: null });
+        if (closed) return Promise.resolve({ kind: 'none', source: null, observedAt: null });
+        if (parked || parking) return Promise.resolve(lastAccount || { kind: 'unknown', source: 'codex-app-server account/read', observedAt: null });
+        if (!rpc) return Promise.resolve({ kind: 'none', source: null, observedAt: null });
         if (accountRead) return strict ? accountRead : accountRead.catch(() => ({ kind: 'unknown', source: 'codex-app-server account/read', observedAt: null }));
         const generation = accountGeneration;
         const task = rpc.request('account/read', { refreshToken: false }).then(value => {
           if (closed || generation !== accountGeneration) return { kind: 'unknown', source: null, observedAt: null };
-          return accountConnection(value, now(), accountKey);
+          return lastAccount = accountConnection(value, now(), accountKey);
         });
         accountRead = task.finally(() => { if (generation === accountGeneration) accountRead = null; });
         return strict ? accountRead : accountRead.catch(() => ({ kind: 'unknown', source: 'codex-app-server account/read', observedAt: null }));
       }
+      async function planUsage() {
+        if (closed || parked || parking || !rpc) return null;
+        const [accountResult, limitsResult] = await Promise.allSettled([readAccount(true), readLimits()]);
+        if (closed) return null;
+        const account = accountResult.status === 'fulfilled' ? accountResult.value : null;
+        const limits = limitsResult.status === 'fulfilled' ? limitsResult.value : null;
+        if (account?.kind === 'none') return { account, limits: null };
+        return limits ? { account, limits } : null;
+      }
       async function commands() {
-        if (closed || !rpc) return [];
-        const list = () => {
+        if (closed) return [];
+        const list = (source = skills) => {
           const builtins = builtinCommands();
-          return [...builtins, ...[...(skills?.values() || [])].filter(skill => !routingCommand(skill.name) && !unsupported.has(skill.name) && !builtins.some(command => command.name === '/' + skill.name))
-            .map(skill => ({ name: '/' + skill.name, description: skill.description, source: 'skill', view: 'reading' }))];
+          const extra = [...(source?.values() || [])]
+            .filter(skill => !routingCommand(skill.name) && !unsupported.has(skill.name) && !builtins.some(command => command.name === '/' + skill.name))
+            .map(skill => ({ name: '/' + skill.name, description: skill.description, source: 'skill', view: 'reading' }));
+          return [...builtins, ...extra];
         };
+        if (parked || parking || waking) return list(skills ?? fallbackSkills);
+        if (!rpc) return [];
         if (skills && now() < skillsExpireAt) return list();
         if (skillsRead) return skillsRead;
         const generation = skillsGeneration;
         const task = rpc.request('skills/list', { cwds: [wireCwd], forceReload: false }).then(async result => {
           if (closed || generation !== skillsGeneration) return [];
-          const next = new Map();
-          for (const entry of result?.data || []) {
-            if (typeof entry.cwd !== 'string' || (spec.kind === 'ssh' ? scopePathKey(entry.cwd) !== scopePathKey(wireCwd) : !sameDirectory(entry.cwd, wireCwd))) continue;
-            if (closed || generation !== skillsGeneration) return [];
-            for (const skill of Array.isArray(entry.skills) ? entry.skills : []) {
-              if (next.size >= 300) break;
-              // The owner's own skills are off in every thread Agentrix starts (agent-projection).
-              if (skill.enabled !== true || hostSkill(skill) || !/^[\w][\w:.-]{0,159}$/.test(skill.name || '') || next.has(skill.name)
-                || typeof skill.path !== 'string' || !path.isAbsolute(skill.path) || skill.path.length > 4096) continue;
-              next.set(skill.name, { name: skill.name, path: skill.path, description: String(skill.description || '').slice(0, 1024) });
-            }
-          }
+          const next = parseSkillMap(result);
           if (closed || generation !== skillsGeneration) return [];
           skills = next; skillsExpireAt = now() + 30000;
           return list();
@@ -1386,13 +1650,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         skillsRead = task; return task;
       }
       return { start: override => open(false, override), resume: override => open(true, override), send, interrupt,
+        parkable, park, wake, get parked() { return parked; },
         // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs).
         bindHost: () => bindRemote?.(),
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
         status: () => ({ state, reason: stateReason, requests: requests?.snapshot() || [] }),
         snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close: () => shutdown(),
-        readLimits, readAccount, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
+        readLimits, readAccount, planUsage, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
         shell: async (id, command) => {
           try { await send({ clientMessageId: id, text: '!' + command }); return { exitCode: null }; }
           catch (error) {
@@ -1401,7 +1666,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           }
         },
         async canContinueInterrupted() {
-          if (closed || active || state !== 'idle') return false;
+          if (closed || parked || active || state !== 'idle') return false;
           try {
             const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
             return !closed && !active && state === 'idle' && Array.isArray(page.data) && ['inProgress', 'interrupted'].includes(page.data[0]?.status);
@@ -1411,14 +1676,16 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             throw error;
           }
         },
-        readUsage: async () => connected().request('account/usage/read', {}),
-        history: async cursor => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',
-          itemsView: 'full' }, OPEN_DEADLINE),
+        readUsage: () => reading(async () => connected().request('account/usage/read', {})),
+        history: cursor => reading(async () => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50,
+          sortDirection: 'desc', itemsView: 'full' }, OPEN_DEADLINE)),
         historyCursor: () => historyPages?.cursor() ?? null,
-        loadOlderHistory: options => {
-          if (closed || !rpc || !events.binding.providerSessionId) return Promise.reject(new Error('session_unavailable'));
+        loadOlderHistory: options => reading(async () => {
+          if (closed || !events.binding.providerSessionId) throw new Error('session_unavailable');
+          await awake(arrival());
+          if (closed || !rpc) throw new Error('session_unavailable');
           return getHistoryPages().loadOlderHistory(options);
-        },
+        }),
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };
     },

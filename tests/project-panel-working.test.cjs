@@ -51,7 +51,8 @@ test('the Orchestrator still in its own round keeps 正在处理 and its brand, 
   assert.notEqual(busy.icon, 'UsersThree', 'the Orchestrator keeps its own mark');
   assert.match(busy.badge.props.className, /is-working/);
   const waitingDialog = read(working([terminal('t1', { lead: 'waiting', items: [item('a', { seatName: '开发' })] })]));
-  assert.equal(waitingDialog.text, '正在处理', 'a dialog in its round is still the Orchestrator’s');
+  assert.equal(waitingDialog.text, '需要你决定', 'an open question holds the round until the owner answers');
+  assert.match(waitingDialog.badge.props.className, /is-decide/);
   const noSignal = read(working([terminal('t1', { mainTurn: 'working', items: [item('a', { seatName: '开发' })] })]));
   assert.equal(noSignal.text, '正在处理', 'its published main round decides');
 });

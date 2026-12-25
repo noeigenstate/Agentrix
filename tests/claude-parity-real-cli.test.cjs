@@ -70,7 +70,9 @@ test('real Claude SDK receives fast mode from the launch seat and refuses live c
   await assert.rejects(session.send({ clientMessageId: 'change-fast', text: '/fast off' }), { code: 'routing-owned' });
   assert.deepEqual(launches, []);
   assert.equal((await session.runOptions({})).fast, true);
-  await session.models();
+  await assert.rejects(session.models(), { code: 'no_active_query' });
+  assert.deepEqual(launches, []);
+  await session.send({ clientMessageId: 'status', text: '/status' });
   assert.deepEqual(launches, [seat]);
 });
 

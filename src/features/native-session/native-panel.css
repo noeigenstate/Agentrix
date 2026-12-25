@@ -112,6 +112,10 @@
 .native-toast-dismissible { width: max-content; max-width: calc(100% - 24px); }
 .native-toast-dismissible svg { color: var(--text-2); }
 
+/* The note that another model, thinking level or speed runs is a row between the conversation and the message box, as the pictures waiting there are (.reading-attachments). */
+.native-note > :is(svg, .icon-button) { flex: none; }
+.native-note > span { min-width: 0; overflow-wrap: anywhere; }
+
 /* A box that draws a shadow with its colour, or scrolls nothing, is no ground Chromium can vouch for, and words without one lose their sub-pixel edges.
    So each part of the panel has the panel's colour itself, rounds the corners it reaches, and the body has a sheet inside its own clip. */
 .native-panel-head, .native-panel-foot { background: var(--bg-menu); }

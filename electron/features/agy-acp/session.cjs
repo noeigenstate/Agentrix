@@ -13,6 +13,9 @@ const errorWithCode = (code, message = code) => Object.assign(new Error(message)
 const config = (options, id) => Array.isArray(options) ? options.find(option => option?.id === id) : undefined;
 const TRANSPORT = 'agy-acp';
 const modelKey = model => model ? workerModelKey(model, 'agy') : null;
+// One spelling for a depth, as in the model list. A connection remembers how the program spelled each depth in its last settings.
+const depthName = depth => typeof depth === 'string' ? depth.trim().toLowerCase() : '';
+const listedDepths = new WeakMap();
 const NOT_SESSION_MISSING = /\b(?:dir(?:ectory)?|folder|path|file|cwd|command|binary|executable|model)\b[\s\S]{0,20}\bnot found\b/i;
 const SESSION_NOT_FOUND = new RegExp([
   String.raw`\b(?:session|conversation|thread|chat|resource)\b[\s\S]{0,40}\b(?:not found|missing|does not exist|doesn't exist|no longer exists|deleted)\b`,
@@ -35,16 +38,45 @@ function isSessionNotFound(error) {
   return error.code === -32002 || SESSION_NOT_FOUND.test(text);
 }
 
-function fallbackNotice(fallback) {
-  if (!fallback) return null;
-  if (fallback.kind === 'model') {
-    return fallback.current
-      ? `原来的模型 ${fallback.requested} 已不可用，当前继续使用 ${fallback.current}。`
-      : `原来的模型 ${fallback.requested} 已不可用，已保留对话当前的模型。`;
+// The settings an answer names, with their depths by depthName. ACP lists a depth as { value } or by its bare name.
+function readSettings(peer, options) {
+  if (!Array.isArray(options)) return options;
+  const listed = new Map(), depths = new Map(), thinking = config(options, 'thought_level');
+  listedDepths.set(peer.rpc ?? peer, listed);
+  if (!thinking) return options;
+  for (const option of Array.isArray(thinking.options) ? thinking.options : []) {
+    const spelled = option?.value ?? option, value = depthName(spelled);
+    if (!value || depths.has(value) && spelled !== value) continue;
+    listed.set(value, spelled);
+    depths.set(value, { ...(typeof option === 'object' && option), value });
   }
-  return fallback.current
-    ? `原来的思考强度 ${fallback.requested} 已不可用，当前继续使用 ${fallback.current}。`
-    : `原来的思考强度 ${fallback.requested} 已不可用，已保留对话当前的思考强度。`;
+  const current = depthName(thinking.currentValue);
+  if (current && !listed.has(current)) listed.set(current, thinking.currentValue);
+  const row = { ...thinking, ...(current && { currentValue: current }), ...(Array.isArray(thinking.options) && { options: [...depths.values()] }) };
+  return options.map(option => option === thinking ? row : option);
+}
+
+const chosen = value => value && value !== 'default' ? value : null;
+
+// How the chosen model or depth differs from what the program confirmed or, once a reply showed it (`seen`), really ran.
+// `refused`: the choices a resume could not apply, which differ even when the program does not say what it kept.
+function routeGap({ declared, effective }, seen, refused, options) {
+  const requested = chosen(declared.model && localModel(declared.model)), effort = chosen(depthName(declared.effort));
+  const runs = { model: seen.model ?? effective.model, effort: seen.effort ?? effective.effort };
+  const model = refused.has('model') || !!requested && !!runs.model && runs.model !== modelKey(requested);
+  const depth = refused.has('effort') || !!effort && !!runs.effort && runs.effort !== effort;
+  if (!model && !depth) return null;
+  // Each difference has its own reason. A choice a resume could not apply is told last by the fallback, the one the window shows.
+  const reasons = [depth && 'effort_mismatch', model && 'model_mismatch', refused.size && 'model_fallback'].filter(Boolean);
+  const row = config(options, 'model'), named = key => row?.options?.find(item => modelKey(item?.value) === key)?.name || key;
+  const observed = model && seen.model || depth && seen.effort;
+  if (observed || model && depth) {
+    const label = (name, level) => [name && named(name), depth && level].filter(Boolean).join(' · ');
+    return { reasons, notice: `设置的是 ${label(requested && modelKey(requested), effort)}，实际运行的是 ${label(runs.model, runs.effort) || '未知'}。` };
+  }
+  const [what, wanted, current] = model ? ['模型', requested, runs.model && named(runs.model)]
+    : ['思考强度', effort, runs.effort && choiceLabel(config(options, 'thought_level'), runs.effort)];
+  return { reasons, notice: `原来的${what} ${wanted} 已不可用，${current ? `当前继续使用 ${current}` : `已保留对话当前的${what}`}。` };
 }
 
 // A broken Codex installation must not prevent agy from loading. If the tree helper itself cannot load,
@@ -147,46 +179,50 @@ async function openSession(connection, spec, resumed = false) {
   }
   const id = result?.sessionId ?? sessionId;
   if (!SESSION_ID.test(id) || resumed && id !== sessionId) throw errorWithCode('agy_invalid_session');
-  return { ...result, sessionId: id };
+  return { ...result, configOptions: readSettings(connection, result?.configOptions), sessionId: id };
 }
 
 async function setConfig(peer, sessionId, configId, value) {
   const send = peer.backendRequest ? peer.backendRequest : (method, params) => peer.request(method, params);
-  const response = await send('session/set_config_option', { sessionId, configId, value });
-  if (!Array.isArray(response?.configOptions) || config(response.configOptions, configId)?.currentValue !== value)
-    throw errorWithCode('agy_config_mismatch');
-  return response.configOptions;
+  const depth = configId === 'thought_level' && depthName(value);
+  const sent = depth && listedDepths.get(peer.rpc ?? peer)?.get(depth) || value;
+  const response = await send('session/set_config_option', { sessionId, configId, value: sent });
+  const options = Array.isArray(response?.configOptions) ? readSettings(peer, response.configOptions) : null;
+  // The settings a differing answer names are the ones the program is on now.
+  if (config(options, configId)?.currentValue !== (depth || value)) throw Object.assign(errorWithCode('agy_config_mismatch'), options && { configOptions: options });
+  return options;
 }
 
 async function configure(peer, session, spec, hooks = {}) {
   const { applied, resumed = false, onFallback } = typeof hooks === 'function' ? { applied: hooks } : hooks;
-  let options = session.configOptions, fallback = null;
+  let options = session.configOptions, refused = false;
   const select = async (id, value) => {
-    options = await setConfig(peer, session.sessionId, id, value);
+    try { options = await setConfig(peer, session.sessionId, id, value); }
+    catch (error) {
+      if (error.configOptions) applied?.(options = error.configOptions);
+      throw error;
+    }
     applied?.(options);
   };
   const applyChoice = async (id, value, kind) => {
     const option = config(options, id);
     if (option?.currentValue === value) return;
-    const note = () => {
-      const current = option?.currentValue ? choiceLabel(option, option.currentValue) : null;
-      fallback ||= { kind, requested: value, current };
-    };
-    if (resumed && !choiceAvailable(option, value)) { note(); return; }
+    const note = () => { refused = true; onFallback?.(kind); };
+    if (resumed && !choiceAvailable(option, value)) return note();
     try { await select(id, value); }
     catch (error) {
-      if (resumed && isConfigRejection(error)) { note(); return; }
+      if (resumed && isConfigRejection(error)) return note();
       throw error;
     }
   };
   const model = spec.model && localModel(spec.model);
   const previousModel = config(options, 'model')?.currentValue;
   if (model && model !== 'default') await applyChoice('model', model, 'model');
-  const effort = config(options, 'thought_level');
-  if (effort?.options?.length && spec.effort) {
-    if (spec.effort !== 'default' || choiceAvailable(effort, 'default')) await applyChoice('thought_level', spec.effort, 'effort');
+  const effort = config(options, 'thought_level'), depth = depthName(spec.effort);
+  if (effort?.options?.length && depth) {
+    if (depth !== 'default' || choiceAvailable(effort, 'default')) await applyChoice('thought_level', depth, 'effort');
     // With only concrete levels, selecting the model supplies its default. A change of model already did that.
-    else if ((resumed || applied) && !fallback && previousModel && (!model || model === previousModel))
+    else if ((resumed || applied) && !refused && previousModel && (!model || model === previousModel))
       await select('model', previousModel);
   }
   const mode = config(options, 'mode');
@@ -194,7 +230,6 @@ async function configure(peer, session, spec, hooks = {}) {
     await select('mode', 'default');
     if (config(options, 'mode')?.currentValue !== 'default') throw errorWithCode('agy_config_mismatch');
   }
-  if (fallback) onFallback?.(fallbackNotice(fallback), fallback);
   return options;
 }
 
@@ -204,6 +239,6 @@ function effectiveOptions(options) {
 }
 
 module.exports = {
-  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, isSessionNotFound, createConnection, projectExtensions,
-  initialize, openSession, setConfig, configure, effectiveOptions, stopLocalProcess,
+  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, depthName, isConfigRejection, isSessionNotFound, createConnection, projectExtensions,
+  initialize, openSession, setConfig, configure, effectiveOptions, routeGap, stopLocalProcess,
 };

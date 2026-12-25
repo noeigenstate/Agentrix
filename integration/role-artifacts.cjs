@@ -494,7 +494,7 @@ async function inspectRole(folder, now) {
   const identity = await fs.lstat(folder);
   if (!privateFolder(identity) || await fs.realpath(folder) !== folder) return null;
   const token = await readStamp(folder, MARKER, 36);
-  if (!token || !RUN_ID.test(token)) return null;
+  if (!RUN_ID.test(token)) return null;
   const stamp = await readStamp(folder, MARKER + '-ended', 53);
   const ended = stamp?.startsWith(token + ':') ? Number(stamp.slice(37)) : null;
   const settled = Number.isSafeInteger(ended) && ended > 0 && ended <= now;
@@ -502,20 +502,20 @@ async function inspectRole(folder, now) {
   return { folder, identity, ended: settled ? ended : null, read, orphan: !settled && await orphaned(folder, token, now) };
 }
 
-async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOLDERS, remove = fs.rm, onRemoved = () => {} } = {}) {
+async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOLDERS, remove = fs.rm, onRemoved } = {}) {
   try {
     for (const [folder, retryAt] of failed) if (retryAt <= now) failed.delete(folder);
-    const parent = await fs.realpath(root);
-    const roles = [];
+    const parent = await fs.realpath(root), roles = [];
     let scanned = 0;
     for await (const entry of await fs.opendir(parent)) {
+      if (!entry.name.startsWith(PREFIX)) continue;
       if (++scanned > MAX_SCAN) break;
-      if (!entry.isDirectory() || !NAME.test(entry.name)) continue;
-      const role = await inspectRole(path.join(parent, entry.name), now).catch(() => null);
+      const role = NAME.test(entry.name) && entry.isDirectory() && await inspectRole(path.join(parent, entry.name), now).catch(() => null);
       if (role) roles.push(role);
     }
     let excess = roles.length - maxFolders, removed = 0;
     roles.sort((a, b) => (a.ended ?? Infinity) - (b.ended ?? Infinity));
+    const sameRole = async (folder, id) => { const s = await fs.lstat(folder); return privateFolder(s) && sameFile(id, s); };
     for (const { folder, identity, ended, read, orphan } of roles) {
       if (removed >= MAX_REMOVALS) break;
       const days = orphan ? 30 : ended !== null && now - ended >= RETENTION ? 7 : null;
@@ -523,23 +523,20 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
       try {
         if (await fs.realpath(folder) !== folder) continue;
         const names = await fs.readdir(folder);
-        if (orphan && !(await inspectRole(folder, now))?.orphan) continue;
-        const current = await fs.lstat(folder);
-        if (!privateFolder(current) || !sameFile(identity, current)) continue;
+        if (orphan && !(await inspectRole(folder, now))?.orphan || !await sameRole(folder, identity)) continue;
         // Keep stamps if deleting a locked file fails.
         for (const name of names) {
-          if (name === MARKER || name.startsWith(MARKER + '-')) continue;
-          await remove(path.join(folder, name), { recursive: true, force: true });
+          if (name !== MARKER && !name.startsWith(MARKER + '-')) await remove(path.join(folder, name), { recursive: true, force: true });
         }
-        const final = await fs.lstat(folder);
-        if (!privateFolder(final) || !sameFile(identity, final)) continue;
+        if (!await sameRole(folder, identity)) continue;
         await fs.rm(folder, { recursive: true });
         excess--;
         removed++;
-        onRemoved(folder, days);
+        onRemoved?.(folder, days);
       } catch { failed.set(folder, now + RETRY_DELAY); }
     }
-  } catch { /* Missing temp root does not block MCP. */ }
+    return removed >= MAX_REMOVALS;
+  } catch { return false; }
 }
 
 module.exports = { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,

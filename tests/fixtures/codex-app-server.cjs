@@ -26,15 +26,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     return send({ id: request.id, error: { code: mode === 'missing-steer' && request.method === 'turn/steer' ? -32601 : -32600,
       message: 'Invalid request: missing field `threadId`' } });
   }
+  const refusesTier = params.serviceTier === 'ultrafast' && ['fast-only', 'standard-only'].includes(mode) || params.serviceTier === 'fast' && mode === 'standard-only';
+  if (refusesTier && ['thread/start', 'thread/resume', 'turn/start'].includes(request.method)) {
+    return send({ id: request.id, error: { code: -32602, message: 'Unsupported serviceTier ' + params.serviceTier } });
+  }
   let result = {};
   if (request.method === 'initialize') result = { userAgent: mode === 'unknown-version' ? 'codex/9.99.0' : 'codex/0.166.0' };
   else if (request.method === 'windowsSandbox/readiness') result = { status: 'ready' };
   else if (request.method === 'command/exec') result = { exitCode: 0, stdout: params.cwd };
   else if (request.method === 'thread/start' || request.method === 'thread/resume') {
-    if ((mode === 'fast-only' || mode === 'standard-only') && params.serviceTier === 'ultrafast'
-      || mode === 'standard-only' && params.serviceTier === 'fast') {
-      return send({ id: request.id, error: { code: -32602, message: 'Unsupported serviceTier ' + params.serviceTier } });
-    }
     if (mode === 'empty-thread' && request.method === 'thread/resume') return send({ id: request.id,
       error: { code: -32600, message: 'no rollout found for thread id ' + params.threadId } });
     threadId = params.threadId || threadId;

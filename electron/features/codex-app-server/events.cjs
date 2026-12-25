@@ -270,7 +270,10 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         return;
       }
       // Codex names a sub-agent's start and end by its thread; older builds named the same in the collab tool call.
-      if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string') children[item.kind === 'started' ? 'add' : 'delete'](item.agentThreadId);
+      // A message to a sub-agent (interacted) neither starts nor ends it.
+      if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string' && item.kind !== 'interacted') {
+        children[item.kind === 'started' ? 'add' : 'delete'](item.agentThreadId);
+      }
       if (item.type === 'collabAgentToolCall') for (const id of item.receiverThreadIds || []) {
         const status = item.agentsStates?.[id]?.status;
         if (item.tool === 'closeAgent' || ['completed', 'failed', 'shutdown', 'notFound'].includes(status)) children.delete(id);
@@ -297,7 +300,15 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     } else if (method === 'turn/diff/updated') publish('turn.diff', { diff: bounded(params.diff) });
     else if (method === 'turn/plan/updated') publish('plan.updated', { explanation: bounded(params.explanation), steps: (params.plan || []).map(x => ({ step: x.step, status: x.status === 'inProgress' ? 'in-progress' : x.status })) });
     else if (method === 'thread/tokenUsage/updated') { const usage = tokenUsage(params.tokenUsage, baseline); cumulative = usage; scheduleUsage(usage); }
-    else if (method === 'model/rerouted') publish('routing.updated', { declared: { model: null, effort: null, fast: null }, effective: { model: params.toModel ?? null, effort: null, fast: null }, observed: { model: null, effort: null, fast: null }, reason: params.reason ?? null });
+    else if (method === 'model/rerouted') {
+      const model = typeof params.toModel === 'string' && params.toModel ? params.toModel : null;
+      const mismatch = spec.model != null && model != null && model !== spec.model;
+      publish('routing.updated', {
+        declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: spec.fast ?? null },
+        effective: { model, effort: null, fast: null }, observed: { model: null, effort: null, fast: null },
+        reason: mismatch ? 'model_mismatch' : spec.model == null ? params.reason ?? null : null,
+      });
+    }
     else if (method === 'error') {
       let message = 'Codex 报告了错误';
       if (compacting) {
@@ -337,6 +348,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     },
     // The process that ran the sub-agents is gone, and they with it.
     forgetChildren() { children.clear(); },
+    compacting: () => compacting,
     activity: () => ({ known: true, count: children.size + activeTools.size }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
       events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload: materialize(payload) }))]

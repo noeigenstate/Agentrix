@@ -21,7 +21,7 @@ class DispatchOutbox {
   constructor({ directory, id, projectId, sessionKey, wake = () => {}, recover = false }) {
     if (!UUID_RE.test(id)) throw new Error('dispatch.invalid_event');
     Object.assign(this, { id, projectId, sessionKey, wake, recover });
-    this.directory = path.join(directory, id); this.seq = 0; this.ack = 0;
+    this.directory = path.join(directory, id); this.seq = 0; this.ack = 0; this.ackStamp = null;
     if (recover) this.replay = new Map();
     for (const folder of [directory, this.directory]) {
       fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -62,14 +62,18 @@ class DispatchOutbox {
     this.replay.set(name, JSON.stringify(dispatchFrame(event, { projectId: this.projectId, sessionKey: this.sessionKey, seq })));
   }
   acknowledged() {
+    if (this.ack >= this.seq) return this.ack;
     try {
-      const file = path.join(this.directory, 'ack.json'), stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) return this.ack;
+      const file = path.join(this.directory, 'ack.json'), stat = fs.lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384n) return this.ack;
+      const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (stamp === this.ackStamp) return this.ack;
       const ack = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (ack.type !== 'dispatch-ack' || ack.id !== this.id || ack.projectId !== this.projectId || ack.seq > this.seq || ack.seq < this.ack
         || !verifyDispatchFrame(ack, this.sessionKey)) return this.ack;
       for (let seq = this.ack + 1; seq <= ack.seq; seq++) fs.rmSync(path.join(this.directory, `${seq}.json`), { force: true });
       this.ack = Math.max(this.ack, ack.seq);
+      this.ackStamp = stamp;
       if (this.replay) {
         this.replay.set('ack.json', JSON.stringify(ack));
         for (const name of this.replay.keys()) if (parseInt(name) <= this.ack) this.replay.delete(name);
@@ -280,32 +284,46 @@ class DetachedRuns {
       if (!fs.existsSync(this.file(id))) { this.cache.delete(id); this.latest.delete(id); this.writes.delete(id); }
     }
   }
-  observe(check, timeout, { watch = fs.watch, schedule = setTimeout, cancel = clearTimeout, signal } = {}) {
+  observe(check, timeout, { watch = fs.watch, schedule = setTimeout, cancel = clearTimeout, signal, files = null, pollInterval = 1000 } = {}) {
     return new Promise((resolve, reject) => {
-      let watcher, timer, polling, settled = false, inspecting;
+      let watcher, timer, polling, settled = false, inspecting, seen, ticks = 0;
       const finish = (error, value) => {
         if (settled) return;
         settled = true; watcher?.close(); cancel(timer); clearInterval(polling); signal?.removeEventListener('abort', abort);
         if (error) reject(error); else resolve(value);
       };
+      // `files` are the receipts the check reads: a watch can lose a change and tell nothing, so their stats are compared once a second.
+      const stamp = () => {
+        try {
+          return [...files].map(name => fs.lstatSync(path.join(this.directory, name), { bigint: true, throwIfNoEntry: false }))
+            .map(stat => stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : '').join();
+        } catch { return null; }
+      };
       const inspect = () => {
         if (settled) return Promise.resolve();
         if (inspecting) return inspecting;
+        ticks = 0;
+        if (files) seen = stamp();
         inspecting = Promise.resolve().then(check).then(value => { if (value !== undefined) finish(null, value); }, error => finish(error))
           .finally(() => { inspecting = null; });
         return inspecting;
       };
+      const tick = () => {
+        const due = !watcher || !files || pollInterval > 0 && ++ticks * 1000 >= pollInterval;
+        if (due || stamp() !== seen) void inspect();
+      };
+      const poll = ms => { clearInterval(polling); polling = ms > 0 ? setInterval(tick, ms) : null; };
       const abort = () => finish(null, null);
       try {
         if (signal?.aborted) { finish(null, null); return; }
         signal?.addEventListener('abort', abort, { once: true });
         try {
           const watchDirectory = process.platform === 'win32' ? fs.realpathSync.native(this.directory) : this.directory;
-          watcher = watch(watchDirectory, inspect);
-          watcher.on('error', () => { watcher?.close(); watcher = undefined; });
+          watcher = watch(watchDirectory, (_event, name) => { if (!name || !files || files.has(String(name))) void inspect(); });
+          watcher.on('error', () => { watcher?.close(); watcher = undefined; if (!settled) poll(1000); });
         } catch {}
         timer = schedule(() => { void inspect().then(() => finish(null, null)); }, timeout);
-        polling = setInterval(inspect, 1000);
+        poll(watcher && !files ? pollInterval : 1000);
         inspect();
       } catch (error) { finish(error); }
     });

@@ -11,7 +11,7 @@ const { CompletionWork } = require('../electron/completion-work.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
 const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
-const { bindRoleConversation, readLeadHandback, isNoticeText, leadRunRegistry } = require('../electron/features/agents/lead-runs.cjs');
+const { bindRoleConversation, readLeadHandback, isNoticeText, leadRunRegistry, readLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createDispatchControl, requestControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
@@ -88,7 +88,7 @@ async function pane(t, readRoleReceipt) {
     await host.resumeRoleBatches(s, project);
   }
   await restart();
-  return { host, project, sent, shown, arms, restart, writeResult, get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
+  return { host, project, sent, shown, arms, restart, writeResult, saveState: value => write(file, value), get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
     begin: (source = 'system') => router.send('pane', s.nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'task' }, source),
     end(status = 'completed') { stream.publish('turn.completed', { status }); return sealing; },
     async launch(name = 'build', wakeAlone = true) {
@@ -543,6 +543,20 @@ test('a restart waits for the queued risk result to reach the lead before sendin
   assert.deepEqual([h.sent, h.state().rounds[0].wake], [[], undefined]);
   await h.finish(id); await h.begin(); await h.end(); await h.restart();
   assert.deepEqual([h.sent.map(notice), h.sent.every(text => text.includes(id)), h.shown], [[false, true], true, []]);
+});
+
+test('the owner round of a turn without roles survives a restart, also over the empty record of 1.7.2', async t => {
+  const h = await pane(t), rounds = [];
+  for (const legacy of [true, false]) {
+    if (legacy) h.saveState({ version: 1, rounds: [], current: randomUUID() });
+    else await h.launch();
+    await h.begin('owner');
+    rounds.push(readLeadTurn(h.s.bootstrapFile).ownerRound);
+    await h.end();
+    await h.restart();
+    assert.equal(h.state().current, rounds.at(-1), legacy ? 'an empty record' : 'a record with a role');
+  }
+  assert.notEqual(rounds[0], rounds[1]);
 });
 
 test('an automatic check after restart follows the newest signed owner round even before its handback arrives', async t => {

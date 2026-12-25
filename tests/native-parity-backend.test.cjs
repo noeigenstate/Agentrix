@@ -42,8 +42,9 @@ test('Claude refuses model controls without creating a query and resumes with it
     await assert.rejects(session.send({ clientMessageId: 'refused-' + i, text }), error => error.code === 'routing-owned');
   }
   assert.equal(f.fake.calls.length, 0);
-  assert.equal((await session.models())[0].value, 'fake-model');
+  await assert.rejects(session.models(), { code: 'no_active_query' });
   await session.send({ clientMessageId: 'one', text: 'first' }); await tick();
+  assert.equal((await session.models())[0].value, 'fake-model');
   const queries = f.fake.calls.length;
   f.resume(); await session.send({ clientMessageId: 'two', text: 'second' }); await tick();
   assert.equal(f.fake.calls.length, queries + 1);

@@ -76,6 +76,7 @@
     "tests/readme.test.cjs",
     "tests/reason-words.test.cjs",
     "tests/release-notes.test.cjs",
+    "tests/res-seen.test.cjs",
     "tests/select.test.cjs",
     "tests/self-format-guard.test.cjs",
     "tests/session-files.test.cjs",
@@ -553,7 +554,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "9042c950f578a7e9d4b11f84e8f6c39103bd5dc14144f902bf3d935751e9d1c3",
+      "digest": "edf3a1dce6e979f422e30ac80b7a1c0aa45b2ad3fdde7ef7234b1be9ebfdd31f",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -576,12 +577,14 @@
     },
     "electron/features/agents/dispatch-memory.cjs": {
       "targets": [
+        "electron/features/run-steps/run-steps.mjs",
+        "electron/features/run-steps/redact.cjs",
         "electron/features/memory/db.cjs",
         "electron/features/memory/write.cjs",
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "9111a0e1df5502280c1727ea55c60ae24cb6169520e584de036a9de58ee5c90b"
+      "digest": "d47b2d245fdadd55565d41700003d29cd82ee4354cb46058d0175e4072209617"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
@@ -653,8 +656,9 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "d3ce0f3675cfa0aeba050c3c7e70b65b78f50154ea1dc7b72e6cab59e11e78af",
+      "digest": "c53421700ac90f90935ee50cdf5b957eccf2318c478ad4eeffed408adfaa907d",
       "targets": [
+        "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
         "electron/session-files.cjs",
@@ -709,14 +713,14 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "c83575c55f51c1e26c590014cbfe86ebbac0af39b8d6b1dc923312a572af020d",
+      "digest": "739e08c5487a96b0ebc9e857b4db646ff66a684af5f5f9c6a92f644e409dd71a",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "e5aa17e67cba128ac6c467270ee3ca4799e6aff24a9aafdc6de68bbf53f452fa",
+      "digest": "ee5c463fbd2d118e3898b1e11a59c7a21910a3ab6e4a11cfa66e67dac39070ad",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs",
@@ -773,15 +777,16 @@
         "electron/features/agy-acp/session.cjs"
       ],
       "reason": "Loads the Antigravity session module for its process stop only when a usage read has to end its child, so reading usage does not load the session runtime.",
-      "digest": "a206e3a3423753dafecd6f0851663ffb6093a83d649402fa7b51affc47ffc5dc"
+      "digest": "179c8d5c6c730c23b9da8de4a6f72c5e2821a79ed891ffbd416332d5e62c6719"
     },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
+        "electron/features/codex-app-server/park-state.cjs",
         "electron/features/codex-app-server/history-pages.cjs",
         "electron/features/codex-app-server/live-turns.cjs"
       ],
       "reason": "Loads desktop history paging and the record of this process's own turns only for non-dispatch sessions, keeping both out of the SSH dispatch runtime.",
-      "digest": "87ae5e8878a5c6fd8fb1dd789775347262753ad8bf7592d56ac4c46d60a8541c"
+      "digest": "98d2d0324eac88abbfc8b6686821513f396508b76fdef48c2260c2b6bce92156"
     }
   },
   "unresolvedImports": {

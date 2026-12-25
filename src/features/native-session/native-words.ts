@@ -131,7 +131,7 @@ export function shortPath(path: string, max = 32) {
 const CODE = /^[a-z][a-z0-9_.-]*$/i;
 export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(reason));
 
-// The codes main gives only as what stopped a switch: errors its runtimes and connections raise, for which it writes no sentence of its own.
+// The codes main gives only as what stopped a switch or a send: errors its runtimes and connections raise, for which it writes no sentence of its own.
 const CAUSE_WORDS: Record<string, string> = {
   resume_unavailable: '上一段对话已无法继续', missing_resume_identity: '没有找到要接着聊的上一段对话', missing_thread: '没有找到要接着聊的上一段对话',
   invalid_thread: '没能接回原来那段对话', agy_invalid_session: '没能接回原来那段对话', thread_in_use: '这段对话正在其他终端运行，请先在那边关闭再试。',
@@ -155,15 +155,16 @@ const CAUSE_WORDS: Record<string, string> = {
   agy_profile_required: 'Google Antigravity CLI（agy）的数据文件夹不可用', agy_invalid_project: 'Google Antigravity CLI（agy）的数据文件夹不可用',
   agy_invalid_projection: 'Google Antigravity CLI（agy）的数据文件夹不可用',
 };
-// What stopped a switch is always told: a code we do not know (a bare number a provider answered included) reads as an unknown problem, never as the code.
-const knownCause = (cause: string) => (Object.hasOwn(CAUSE_WORDS, cause) ? t(CAUSE_WORDS[cause]) : /^-?\d+$/.test(cause) ? null : reasonWords(cause));
+// A cause in words, null for a code we do not know (a bare number a provider answered included).
+export const knownCause = (cause: string) => (Object.hasOwn(CAUSE_WORDS, cause) ? t(CAUSE_WORDS[cause]) : /^-?\d+$/.test(cause) ? null : reasonWords(cause));
+// What stopped a switch is always told: a code we do not know reads as an unknown problem, never as the code.
 const causeWords = (cause: string | null | undefined) => (cause ? knownCause(cause) ?? t('未能识别的问题') : null);
 
 // Why main did not take a message, null when it did: the error of a call that failed, or the reason of one it answered with a rejected receipt.
 export function refusalWords(result: Result<unknown>): string | null {
-  if (!result.ok) return reasonWords(result.error) ?? (/^[a-z]+(?:_[a-z0-9]+)+$/.test(result.error) ? t('未能识别的问题') : result.error);
+  if (!result.ok) return reasonWords(result.error) ?? (/^[a-z]+(?:_[a-z0-9]+)+$/.test(result.error) ? causeWords(result.error) : result.error);
   const receipt = result.value as Partial<Receipt> | null | undefined;
-  return receipt?.status === 'rejected' ? reasonWords(receipt.reason) ?? t('未送达') : null;
+  return receipt?.status === 'rejected' ? (receipt.reason ? knownCause(receipt.reason) : null) ?? t('未送达') : null;
 }
 
 // What main's status of a message says outright of the one it went to, the lead's receipt and a role's delivery alike. One that is queued, waits for somebody

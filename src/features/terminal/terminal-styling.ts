@@ -1,5 +1,6 @@
 import type { IDecoration, IDisposable, IMarker, Terminal } from '@xterm/xterm';
 import { terminalDecorationColors } from './terminal-theme.ts';
+import { onShownChange } from './terminal-shown.ts';
 
 // A light touch of the reading view inside the real terminal. Claude Code and Codex print Markdown already
 // rendered: no "##", no backticks are left, only attributes. So the visible rows are read for those:
@@ -9,12 +10,13 @@ import { terminalDecorationColors } from './terminal-theme.ts';
 // The rows are read again a moment after output settles or the view scrolls, and the marks are redrawn
 // from what the rows say then, so a redrawn screen never keeps a stale mark. A working agent redraws its
 // screen ten times a second while the marks stay the same; then nothing is redrawn. A row is read only
-// as far as it can still be marked: one plain character settles most rows.
+// as far as it can still be marked: one plain character settles most rows. A terminal off screen is not read: what came
+// meanwhile is read once as it shows again, before that draw.
 const BULLETS = new Set(['•', '●']);
 
 export function styleTerminal(terminal: Terminal): IDisposable {
   let marks: { marker: IMarker; decoration?: IDecoration }[] = [];
-  let timer = 0, disposed = false, drawn = '';
+  let timer = 0, disposed = false, drawn = '', shown = true, unread = false;
   const clear = () => { for (const mark of marks) { mark.decoration?.dispose(); mark.marker.dispose(); } marks = []; drawn = ''; };
   const mark = (row: number, options: { x: number; width: number; foregroundColor: string }) => {
     const buffer = terminal.buffer.active;
@@ -24,8 +26,8 @@ export function styleTerminal(terminal: Terminal): IDisposable {
     marks.push({ marker, decoration });
   };
   const scan = () => {
-    timer = 0;
-    if (disposed) return;
+    timer = 0; unread = !shown;
+    if (disposed || !shown) return;
     try { draw(); } catch { /* Decorations are an experimental xterm API; without them the terminal is simply unstyled. */ }
   };
   const draw = () => {
@@ -62,8 +64,12 @@ export function styleTerminal(terminal: Terminal): IDisposable {
     for (const item of wanted) mark(item.row, item);
     drawn = signature;
   };
-  const later = () => { if (!timer && !disposed) timer = window.setTimeout(scan, 160); };
+  const later = () => {
+    if (!shown) unread = true;
+    else if (!timer && !disposed) timer = window.setTimeout(scan, 160);
+  };
+  const watch = onShownChange(terminal, next => { shown = next; if (next && unread) { clearTimeout(timer); scan(); } });
   const subscriptions = [terminal.onWriteParsed(later), terminal.onScroll(later), terminal.onResize(later)];
   later();
-  return { dispose() { disposed = true; clearTimeout(timer); subscriptions.forEach(item => item.dispose()); clear(); } };
+  return { dispose() { disposed = true; watch?.dispose(); clearTimeout(timer); subscriptions.forEach(item => item.dispose()); clear(); } };
 }

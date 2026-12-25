@@ -207,6 +207,10 @@ test('every model keeps one colour and one shape for the whole page, whichever m
     [[0, 'circle'], [1, 'square'], [2, 'diamond'], [3, 'triangle'], [4, 'inverted'], [5, 'hexagon']], 'the six models told apart so far keep the slots they always had');
   assert.deepEqual(m.modelLooks(['gpt-6.1-sol']).get('gpt-6.1-sol'), all.get('gpt-6.1-sol'), 'a filter that leaves fewer models does not repaint the others');
   assert.equal(m.PALETTE, 6); assert.equal(new Set(m.SHAPES).size, 6);
+  // A range that brings more models, then one that leaves fewer: what was shown keeps its look.
+  const first = m.modelLooks(['zeta', 'claude-opus-5-6']), more = m.modelLooks(['alpha', 'zeta', 'claude-opus-5-5', 'claude-opus-5-6'], first), fewer = m.modelLooks(['zeta'], more);
+  for (const id of ['zeta', 'claude-opus-5-6']) assert.deepEqual([more.get(id), fewer.get(id)], [first.get(id), first.get(id)], id);
+  assert.equal(new Set([...more.values()].map(look => look.colour)).size, 4);
 });
 
 test('an alias is the same model as its full id, and what the records do not name is grey outside the palette', () => {
@@ -218,11 +222,14 @@ test('an alias is the same model as its full id, and what the records do not nam
   assert.deepEqual(m.modelLooks(['unreported', 'claude-opus-5-5']).get('claude-opus-5-5').slot, 0, 'it takes no palette slot from a model');
 });
 
-test('a model past the six takes a free slot, and no two models share both colour and shape', () => {
+test('a model beside the six takes a colour nobody has, one past the palette a new pair, and no two share both colour and shape', () => {
   const m = dashboard('chart-math.ts');
   const looks = m.modelLooks(['zeta', 'alpha', 'gpt-6.1-sol', 'claude-opus-5-5', 'claude-opus-5-6']);
   assert.deepEqual([looks.get('gpt-6.1-sol').slot, looks.get('claude-opus-5-5').slot], [2, 0]);
-  assert.deepEqual(['alpha', 'claude-opus-5-6', 'zeta'].map(id => looks.get(id).slot), [6, 7, 8], 'the second Opus and models the page never met follow in name order');
+  assert.deepEqual(['alpha', 'claude-opus-5-6', 'zeta'].map(id => looks.get(id).slot), [5, 4, 3], 'the second Opus and models the page never met take the free colours in name order');
+  assert.equal(new Set([...looks.values()].map(look => look.colour)).size, 5, 'five models, five colours');
+  const many = m.modelLooks(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'claude-opus-5-5']);
+  assert.deepEqual(['claude-opus-5-5', 'e', 'f', 'g'].map(id => many.get(id).slot), [0, 1, 6, 7], 'a colour repeats only once all six are taken');
   const pairs = new Set([...looks.values()].map(look => `${look.colour}/${look.shape}`));
   assert.equal(pairs.size, looks.size);
   assert.equal(new Set(Array.from({ length: 36 }, (_, slot) => { const look = m.lookOf(slot); return `${look.colour}/${look.shape}`; })).size, 36, 'colour repeats past six, but with another shape');
@@ -399,6 +406,16 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   assert.match(css.rule(':is(.swatch, .seg).unfinished').background, /^repeating-linear-gradient\(135deg, var\(--text-3\)/, 'unfinished is hatched');
   assertRule(css, 'details.data summary', { height: '32px' }, 'the data-table toggle is a 32px control');
   assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
+});
+
+test('a focused table’s ring stands clear of its words inside the panel, and its bar is the app’s own, clear of the last column', () => {
+  const css = readCss('src/features/dashboard/dashboard.css'), px = value => parseFloat(value), ring = css.rule('.dash .scroll:focus-visible');
+  const reach = px(ring['outline-offset']) + px(css.rule('.dash :is(.scroll, summary):focus-visible').outline);
+  assert.equal(ring['border-radius'], 'var(--radius-control)');
+  assert.ok(px(ring['outline-offset']) >= 4, 'off the words');
+  for (const room of [css.rule('.panel').padding, css.rule('.panel h2')['margin-bottom'], css.rule('details.data .scroll')['margin-top']]) assert.ok(px(room) > reach, room);
+  for (const key of ['scrollbar-width', 'scrollbar-color', 'border-radius']) assert.equal(css.rule('.scroll')[key], undefined, key);
+  assertRule(css, '.dash .scroll.tall :is(th, td):last-child', { 'padding-right': '12px' });
 });
 
 test('the model colours hold 3:1 on the card', () => {

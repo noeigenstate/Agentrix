@@ -988,15 +988,15 @@ test('Codex thread/start downgrades silent default fallback and retries once on 
     return { session, starts, turns, events };
   };
 
-  // Silent fallback: server answers serviceTier: 'default' on thread/start.
+  // Silent fallback: server answers serviceTier: 'default' on thread/start, while chosen fast stays stored for the next turn.
   const silent = await runCase({ returnTier: 'default' });
   await silent.session.start();
   const silentRouting = silent.events.find(event => event.type === 'routing.updated').payload;
   assert.deepEqual([silentRouting.declared.fast, silentRouting.effective.fast, silentRouting.reason], [true, false, 'fast_unsupported']);
   await silent.session.send({ clientMessageId: 'm1', text: 'hello' });
-  assert.deepEqual(silent.turns, ['default']);
+  assert.deepEqual(silent.turns, ['fast']);
 
-  // RPC -32600 / -32602 serviceTier rejection retries once with 'default' and never exposes raw server text.
+  // RPC -32600 / -32602 serviceTier rejection retries once with 'default', never exposes raw server text, and retries chosen fast next turn.
   for (const [code, message] of [[-32600, 'Invalid request: unknown variant `fast` secret'], [-32602, 'Unsupported serviceTier fast for model']]) {
     const retried = await runCase({ rejectCode: code, rejectMessage: message });
     await retried.session.start();
@@ -1005,7 +1005,7 @@ test('Codex thread/start downgrades silent default fallback and retries once on 
     assert.deepEqual([routing.declared.fast, routing.effective.fast, routing.reason], [true, false, 'fast_unsupported']);
     assert.equal(JSON.stringify(retried.events).includes(message), false);
     await retried.session.send({ clientMessageId: 'm2', text: 'hello' });
-    assert.deepEqual(retried.turns, ['default']);
+    assert.deepEqual(retried.turns, ['fast']);
   }
 
   // Unrelated -32600 error does not retry thread/start.
@@ -1050,10 +1050,16 @@ test('busy routing cancels approval and waits for the old turn before starting a
   assert.deepEqual(wire.map(row => row.method), ['turn/start', 'turn/interrupt', 'thread/settings/update', 'turn/start']);
   assert.partialDeepStrictEqual(wire.at(-1).params, { model: 'latest', effort: 'medium', serviceTier: 'fast' });
   assert.equal(events.find(event => event.type === 'turn.completed').payload.status, 'interrupted');
-  const threadSettings = { model: 'initial', effort: 'high', serviceTier: 'default' };
-  notify({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
   notify({ method: 'thread/settings/updated', params: { threadId, turnId: 'one', threadSettings: { ...target, serviceTier: 'default' } } });
   assert.deepEqual(events.findLast(event => event.type === 'routing.updated').payload.effective, target);
+  const threadSettings = { model: 'initial', effort: 'high', serviceTier: 'default' };
+  const beforeMismatch = events.length;
+  notify({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+  assert.deepEqual(events.slice(beforeMismatch).filter(e => e.type === 'routing.updated').map(e => e.payload.reason),
+    ['fast_unsupported', 'effort_mismatch', 'model_mismatch']);
+  notify({ method: 'thread/settings/updated', params: { threadId, threadSettings: { ...target, serviceTier: 'fast' } } });
+  assert.deepEqual([events.findLast(event => event.type === 'routing.updated').payload.effective,
+    events.findLast(event => event.type === 'routing.updated').payload.reason], [target, null]);
   notify({ method: 'turn/completed', params: { threadId, turn: { id: 'two', status: 'completed' } } });
 });
 
@@ -1095,8 +1101,8 @@ function tierSessions(t) {
 
 for (const [settingsTiers, expectedRouting, nextTier] of [
   [['default', 'fast'], [true, null], 'fast'],
-  [['default'], [false, 'fast_unsupported'], 'default'],
-]) test(`Codex reports ${settingsTiers.join(' then ')} before the settings reply and uses ${nextTier} on the next turn`, async t => {
+  [['default'], [false, 'fast_unsupported'], 'fast'],
+]) test(`Codex reports ${settingsTiers.join(' then ')} before the settings reply and keeps ${nextTier} on the next turn`, async t => {
   const { session, events, turns } = await tierSessions(t)({ startTier: 'default', settingsTiers, fast: false });
   await session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
   const { effective, reason } = events.findLast(event => event.type === 'routing.updated').payload;
@@ -1105,24 +1111,24 @@ for (const [settingsTiers, expectedRouting, nextTier] of [
   assert.deepEqual(turns, [nextTier]);
 });
 
-test('Codex treats explicit serviceTier: null as fast_unsupported while leaving omitted serviceTier untouched', async t => {
+test('Codex treats serviceTier: null and omitted serviceTier as unstated (null), never fast_unsupported', async t => {
   const openSession = tierSessions(t);
-  // Explicit serviceTier: null on thread/start downgrades fast and switches subsequent turns to default.
+  // Explicit serviceTier: null on thread/start leaves effective.fast null and keeps chosen fast on subsequent turns.
   const startedNull = await openSession({ startTier: null });
   const startRouting = startedNull.events.findLast(event => event.type === 'routing.updated').payload;
-  assert.deepEqual([startRouting.declared.fast, startRouting.effective.fast, startRouting.reason], [true, false, 'fast_unsupported']);
+  assert.deepEqual([startRouting.declared.fast, startRouting.effective.fast, startRouting.reason], [true, null, null]);
   await startedNull.session.send({ clientMessageId: 'n1', text: 'hello' });
-  assert.deepEqual(startedNull.turns, ['default']);
+  assert.deepEqual(startedNull.turns, ['fast']);
 
-  // Explicit serviceTier: null on thread/settings/updated also downgrades fast.
+  // Explicit serviceTier: null on thread/settings/updated also leaves effective.fast null and keeps chosen fast.
   const updatedNull = await openSession({ startTier: 'default', settingsTiers: [null], fast: false });
   await updatedNull.session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
   const updateRouting = updatedNull.events.findLast(event => event.type === 'routing.updated').payload;
-  assert.deepEqual([updateRouting.declared.fast, updateRouting.effective.fast, updateRouting.reason], [true, false, 'fast_unsupported']);
+  assert.deepEqual([updateRouting.declared.fast, updateRouting.effective.fast, updateRouting.reason], [true, null, null]);
   await updatedNull.session.send({ clientMessageId: 'n2', text: 'hello' });
-  assert.deepEqual(updatedNull.turns, ['default']);
+  assert.deepEqual(updatedNull.turns, ['fast']);
 
-  // Omitted serviceTier key (older protocol) never false-triggers downgrade on start or settings update.
+  // Omitted serviceTier key (older protocol) also leaves effective.fast null and keeps chosen fast.
   const omitted = await openSession({ startTier: 'omit', settingsTiers: [undefined] });
   const startOmit = omitted.events.findLast(event => event.type === 'routing.updated').payload;
   assert.deepEqual([startOmit.declared.fast, startOmit.effective.fast, startOmit.reason], [true, null, null]);

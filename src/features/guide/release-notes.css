@@ -1,14 +1,14 @@
 /* The release notes: a left-aligned list in whatever card it sits in, one left edge, rows 12px apart. The marker is --usage, the colour the reading view's list bullets take. */
-.release-notes { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; text-align: left; font-size: 14px; line-height: 22px; color: var(--text-2); }
+.release-notes { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; text-align: left; font-size: 14px; line-height: 22px; color: var(--text-2);
+  text-wrap: pretty; }
 .release-notes li { position: relative; padding-left: 16px; }
 .release-notes li::before { content: ''; position: absolute; left: 0; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--usage); }
 .release-notes b { margin-right: 8px; font-weight: 600; color: var(--text-1); }
 .release-notes .release-note-highlight {
   color: var(--release-highlight-text); background: var(--release-highlight-bg); text-shadow: var(--release-highlight-glow);
-  border-radius: 6px; padding-block: 4px; padding-right: 8px;
 }
 .release-note-highlight b { color: inherit; }
-.release-notes .release-note-highlight::before { left: 4px; top: 12px; background: currentColor; }
+.release-notes .release-note-highlight::before { background: currentColor; }
 .release-note-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Two groups (what this beta adds, then the rest of the release): a small secondary heading over each list, groups 20px apart. */
 .release-groups { display: grid; gap: 20px; text-align: left; }

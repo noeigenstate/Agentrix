@@ -124,8 +124,8 @@ test('routing accepts BOM and absent operations and rejects duplicate keys and u
   const unknown = Object.fromEntries(Array.from({ length: 20 }, (_, id) => ['future' + id, {}]));
   write(JSON.stringify(document({ qa: { model: 'sonnet', effort: 'unknown' }, ...unknown }, { lookup: { model: 'opus', effort: 'unknown' } })));
   assert.equal(Object.hasOwn(read().config, 'operations'), false);
-  assert.equal(read().config.roles.qa.model, undefined);
-  assert.equal(read().ignored[0], 'roles.qa.seat');
+  assert.deepEqual(read().config.roles.qa, { enabled: true, model: 'sonnet', effort: 'unknown' });
+  assert.equal(read().ignored[0], 'roles.future0');
   assert.equal(read().ignored.length, 16);
 });
 
@@ -199,7 +199,7 @@ test('atomic writes record trust before rename and refuse to replace a stale bas
   assert.deepEqual(fs.readdirSync(folder), ['routing.json']);
 });
 
-test('the writer keeps a catalog effort and reports rejected settings before writing', t => {
+test('the writer keeps the chosen effort with or without a list and reports rejected settings before writing', t => {
   const { root, folder, read } = fixture(t);
   const model = 'gemini-4-neon', qa = { model, effort: 'adaptive' };
   const config = { roles: { qa } };
@@ -209,10 +209,10 @@ test('the writer keeps a catalog effort and reports rejected settings before wri
   const saved = readRouting(root, ...withModel);
   assert.deepEqual(saved.config, config);
   assert.deepEqual(saved.ignored, []);
-  assert.deepEqual(read().ignored, ['roles.qa.seat'], 'without catalog evidence, an unrecognized effort is ignored on read');
+  assert.deepEqual([read().config, read().ignored], [config, []], 'a depth no list has named is kept');
 
-  const rejected = { roles: { qa: { ...qa, effort: 'unsupported' } } };
-  assert.equal(writeRouting(root, rejected, saved.digest, withModel, assert.fail).code, 'invalid-effort');
+  const rejected = { roles: { qa: { ...qa, model: 'bad model' } } };
+  assert.equal(writeRouting(root, rejected, saved.digest, withModel, assert.fail).code, 'invalid-model');
   const oversized = { roles: { qa: { ...qa, effort: 'a'.repeat(MAX_BYTES) } } };
   assert.equal(writeRouting(root, oversized, saved.digest, withModel, assert.fail).code, 'too-large');
   assert.deepEqual(readRouting(root, ...withModel), saved);

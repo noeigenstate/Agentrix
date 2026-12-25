@@ -13,7 +13,7 @@ const { createDispatchControl } = require('../electron/features/agents/dispatch-
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
 const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
-async function visibilityFixture(t, refused, agent = 'claude') {
+async function visibilityFixture(t, refused, agent = 'claude', connect = null) {
   const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
   const { acceptDispatch } = require('../electron/features/agents/dispatch-events.cjs');
   const { EventEmitter } = require('node:events'), { PassThrough, Writable } = require('node:stream');
@@ -33,6 +33,7 @@ async function visibilityFixture(t, refused, agent = 'claude') {
   loaded.require = name => {
     if (name.replaceAll('\\', '/').endsWith('/features/agents/dispatch-control.cjs')) return { async connectDispatchControl(auth) {
       assert.equal(auth.cwd, root); assert.equal(auth.agent, agent); assert.deepEqual(auth.allow, []);
+      if (connect) return connect();
       if (refused) throw Object.assign(new Error('control_unavailable'), { stage: 'control_register',
         category: agent === 'codex' ? 'dispatch.project_mismatch' : 'dispatch.unknown_run', leadMode: 'native' });
       return { connected: true, close() {}, async request(method) { assert.equal(method, 'claude-sdk.run'); } };
@@ -60,7 +61,8 @@ async function visibilityFixture(t, refused, agent = 'claude') {
         if (child.exitCode !== null) return;
         child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0, null);
       };
-      if (agent === 'codex') {
+      if (connect) child.remote = true;
+      else if (agent === 'codex') {
         // This in-memory peer owns termination; no OS process or process tree belongs to it.
         child.remote = true;
         const peer = path.join(__dirname, 'fixtures/codex-app-server.cjs');
@@ -96,6 +98,18 @@ test('a Codex worker under a native lead still starts after a project-mismatch c
   await f.until(() => f.events.some(event => event.type === 'dispatch-start' && !event.unconfirmed));
   assert.match(f.output(), /control_register\/dispatch\.project_mismatch/);
   assert.doesNotMatch(f.output(), /failed to start|claude-cli:/);
+});
+
+test('a control connection lost before the Codex runtime exists is opened again', async t => {
+  let connections = 0, reopened;
+  const again = new Promise(resolve => { reopened = resolve; });
+  const f = await visibilityFixture(t, false, 'codex', () => {
+    if (++connections === 2) reopened();
+    return { connected: connections > 1, close() {} };
+  });
+  assert.ok(f.child, f.output());
+  await again;
+  assert.equal(connections, 2);
 });
 
 for (const scenario of ['native', 'no_environment', 'missing_address', 'invalid_json', 'missing_file', 'missing_capability', 'missing_session_key', 'rejected_registration', 'dead_address']) {
@@ -235,14 +249,13 @@ test('a Claude role hands room image attachments to the SDK broker', async t => 
   assert.equal(fs.readFileSync(out, 'utf8'), '已收到截图并定位按钮对齐问题。');
 });
 
-test('--effort-cap only lowers the effort, an unknown cap is ignored, and --stagger-ms takes 0 to 2000', () => {
+test('the retired --effort-cap lowers nothing, and --stagger-ms takes 0 to 2000', () => {
   const cwd = os.tmpdir();
   const options = (...flags) => argumentsOf(['codex', '--role', 'review', '--title', 'T', '--model', 'gpt-6.1-sol', '--cwd', cwd,
     '--brief', 'b.md', '--out', 'o.md', '--read-only', ...flags], {});
-  for (const [effort, cap, expected] of [['xhigh', 'medium', 'medium'], ['high', 'low', 'low'], ['low', 'high', 'low'], ['medium', 'medium', 'medium'],
-    ['high', 'max', 'high'], ['high', 'bogus', 'high'], ['custom', 'low', 'custom']]) {
+  for (const [effort, cap] of [['xhigh', 'medium'], ['high', 'low'], ['high', 'bogus'], ['custom', 'low']]) {
     const parsed = options('--effort', effort, '--effort-cap', cap);
-    assert.deepEqual([parsed.effort, parsed.model, Object.hasOwn(parsed, 'effortCap')], [expected, 'gpt-6.1-sol', false], `${effort} capped at ${cap}`);
+    assert.deepEqual([parsed.effort, parsed.model, Object.hasOwn(parsed, 'effortCap')], [effort, 'gpt-6.1-sol', false], `${effort} with --effort-cap ${cap}`);
   }
   assert.equal(options('--effort', 'high', '--stagger-ms', '150').staggerMs, 150);
   assert.equal(options('--effort', 'high', '--stagger-ms', '9999').staggerMs, 2000);
@@ -250,7 +263,7 @@ test('--effort-cap only lowers the effort, an unknown cap is ignored, and --stag
   for (const bad of ['abc', '-5', '1.5']) assert.throws(() => options('--effort', 'high', '--stagger-ms', bad), /Expected --stagger-ms 0 to 2000/);
 });
 
-test('a Claude role sends the shared part as systemPrefix and its own part as the prompt, after its stagger and with its capped effort', async t => {
+test('a Claude role sends the shared part as systemPrefix and its own part as the prompt, after its stagger and at its full effort', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-prefix-')), lifetime = resources(t);
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
@@ -269,7 +282,7 @@ test('a Claude role sends the shared part as systemPrefix and its own part as th
   });
   assert.equal(code, 0, stdout);
   assert.ok(requestedAt - startedAt >= 2000, `${requestedAt - startedAt} ms`);
-  assert.equal(payload.effort, 'medium');
+  assert.equal(payload.effort, 'xhigh');
   assert.match(payload.systemPrefix, /^# Standing rules\n/);
   assert.doesNotMatch(payload.prompt, /# Standing rules/);
   assert.match(payload.prompt, /# Task\n\nSynthetic task/);

@@ -18,7 +18,7 @@
 .guide-keys { display: grid; grid-template-columns: auto auto; gap: 8px 24px; margin: 8px 0 0; text-align: left; }
 .guide-keys > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .guide-keys dt { font-size: 12px; }
-.guide-keys dd { margin: 0; }
+.guide-keys dd { display: flex; margin: 0; }
 .guide-keys kbd { padding: 2px 8px; font-size: 11px; }
 .guide-body .guide-note { margin-top: 12px; font-size: 12px; }
 .guide-dots { flex: none; display: flex; justify-content: center; gap: 8px; margin: 8px 0 16px; }

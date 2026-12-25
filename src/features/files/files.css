@@ -175,7 +175,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 :root[data-motion="off"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; } }
 
-/* A file open over the workbench: tabs, a toolbar, the content, a footer. The open file's tab is the whole height of the strip, has the content's colour, runs into it over the
+/* A file open over the workbench: tabs, a toolbar, the content, a footer, whose words and icons start and end 16px from the view's sides. The open file's tab is the whole height of the strip, has the content's colour, runs into it over the
    strip's line and wears the bar; the way back is a 32px control in the strip, so its hover fill never looks like the open tab. An unsaved file has a dot after its name, in
    room the tab always keeps there. */
 .file-preview { position: absolute; inset: 0; z-index: 5; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
@@ -191,9 +191,9 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .file-tab-dirty { flex: none; width: var(--space-2); height: var(--space-2); margin-right: calc(-1 * var(--space-4)); border-radius: 50%; background: var(--warning); }
 .preview-readonly { align-self: center; margin-left: auto; padding: 0 16px; font-size: 11px; white-space: nowrap; color: var(--text-3); }
 .preview-readonly.is-dirty { color: var(--text-1); }
-.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 12px 4px 20px; font-size: 11px; color: var(--text-3); }
+.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 8px 4px 16px; font-size: 11px; color: var(--text-3); }
 .file-preview-toolbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-preview-toolbar > div { display: flex; align-items: center; }
+.file-preview-toolbar > div { display: flex; align-items: center; gap: 4px; }
 .file-preview-toolbar .icon-button { width: 32px; height: 32px; }
 /* The footer: the file's facts at the left, at the right the unsaved-preview warning or the standing note, 12px apart at least. One 28px line that clips:
    where the note does not fit beside the facts it wraps onto a second line out of sight, so a narrow window drops it whole in either language. With the
@@ -204,7 +204,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .file-preview-footer:has(> .is-dirty) { flex-wrap: nowrap; }
 .file-preview-message { display: flex; flex: 1; min-height: 0; padding: 32px; align-items: center; justify-content: center; flex-direction: column; gap: 12px; font-size: 12px; color: var(--text-1); }
 .file-preview-message p { margin: 0 0 4px; }
-.image-controls, .preview-mode { display: flex; align-items: center; gap: 4px; padding-right: 8px; margin-right: 8px; }
+.image-controls, .preview-mode { display: flex; align-items: center; gap: 4px; padding-right: 8px; margin-right: 4px; }
 .preview-option { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-control);
   background: transparent; color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .preview-option:hover { color: var(--text-1); background: var(--bg-hover); }
@@ -243,12 +243,12 @@ textarea.file-text-editor:focus-visible { outline: none; }
 /* Git's colour is on the bar beside a number, not on the number. */
 .file-editor .editor-gutter :is(.git-added, .git-modified) { color: inherit; }
 .file-editor .editor-gutter :is(.git-added, .git-modified).is-current { color: var(--text-1); }
-/* Git in the editor: change bars in the gutter (a bar where lines were added or modified, a notch where lines were deleted); these markers keep their meaning colours.
+/* Git in the editor: change bars in the gutter (a bar where lines were added or modified, a notch where lines were deleted), in the colours of Git's letters in the tree.
    They stand in the gutter's 18px left padding, 5px from its edge; a number's own box starts after that padding. */
 .editor-gutter :is(.git-added, .git-modified)::before { content: ''; position: absolute; left: -13px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; }
-.editor-gutter .git-added::before { background: #5ccf88; }
-.editor-gutter .git-modified::before { background: #5aa4f5; }
-.editor-gutter :is(.git-deleted-after, .git-deleted-before)::after { content: ''; position: absolute; left: -14px; border-left: 6px solid #ef6461;
+.editor-gutter .git-added::before { background: var(--success); }
+.editor-gutter .git-modified::before { background: var(--warning); }
+.editor-gutter :is(.git-deleted-after, .git-deleted-before)::after { content: ''; position: absolute; left: -14px; border-left: 6px solid var(--danger);
   border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
 .editor-gutter .git-deleted-after::after { bottom: -4px; }
 .editor-gutter .git-deleted-before::after { top: -4px; }
@@ -264,21 +264,20 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .conflict-bands, .find-bands { z-index: 0; }
 .conflict-actions { z-index: 2; }
 .conflict-bands i { position: absolute; left: 0; right: 0; }
-.conflict-current { background: #3fb9502a; }
-.conflict-incoming { background: #3f8cff2a; }
-.conflict-base { background: #c8c8c81a; }
-.conflict-marker { background: #ffffff16; }
-.conflict-marker.current { background: #3fb9505c; }
-.conflict-marker.incoming { background: #3f8cff5c; }
+.conflict-current { background: rgb(from var(--success) r g b / .1); }
+.conflict-incoming { background: rgb(from var(--accent-text) r g b / .1); }
+.conflict-base, .conflict-marker { background: rgb(from var(--text-1) r g b / .06); }
+.conflict-marker.current { background: rgb(from var(--success) r g b / .24); }
+.conflict-marker.incoming { background: rgb(from var(--accent-text) r g b / .24); }
 .conflict-actions > div { position: absolute; right: 14px; display: flex; align-items: center; gap: 8px; }
-.conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--hairline); border-radius: 8px; font-size: 11px; line-height: 1.6; color: var(--text-1);
+.conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); font-size: 11px; line-height: 1.6; color: var(--text-1);
   background: var(--bg-input); cursor: pointer; }
 .conflict-actions button:hover:not(:disabled) { background: var(--bg-hover); }
 .conflict-actions button:disabled { color: var(--text-disabled); cursor: not-allowed; }
 /* Ctrl+F: the find bar in a row of its own above the editor, and every match marked behind the text, the current one brighter. */
 .find-bands i { position: absolute; border-radius: 2px; background: #ffffff26; }
 .find-bands i.is-current { background: #ffffff59; box-shadow: inset 0 0 0 1px var(--text-1); }
-.editor-find { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 12px; border-bottom: 1px solid var(--divider); }
+.editor-find { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--divider); }
 .editor-find input { flex: 0 1 230px; min-width: 0; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-control); outline: none;
   font: 13px var(--font-ui); color: var(--text-1); background: var(--bg-input); }
 :is(.editor-find, .text-pagination) input:focus { outline: none; box-shadow: var(--focus-soft); }
@@ -286,7 +285,7 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .editor-find .icon-button { flex: none; width: 32px; height: 32px; }
 .editor-find-case { font: 600 12px var(--font-ui); }
 .editor-find .icon-button[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
-.editor-message { padding: 8px 18px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
+.editor-message { padding: 8px 16px; font-size: 12px; color: var(--text-1); background: var(--bg-input); }
 .editor-error { color: var(--danger); }
 .editor-error .text-button { margin-left: 10px; }
 .file-code-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); }

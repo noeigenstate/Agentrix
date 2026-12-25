@@ -506,7 +506,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const id = Object.hasOwn(payload, 'messageId') ? payload.messageId : randomUUID();
       return submit({ ...payload, projectId, terminalId }, id, checked);
     },
-    stopAndResume, hasPending: pending.has, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
+    stopAndResume, hasPending: pending.has, hasWaitingMail: pending.hasWaiting, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
     forgetTerminal(terminalId) {
       cancelQueued(terminalId);
       return pending.forgetTerminal(terminalId);

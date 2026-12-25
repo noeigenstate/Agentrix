@@ -1,5 +1,6 @@
+const fs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { cliEnvironment, locateAgy, versionOf, older, minVersion } = require('./locator.cjs');
+const { cliEnvironment, locateAgy, versionOf, older, minVersion, fileVersionKey, sharedVersionCache } = require('./locator.cjs');
 
 const MAX_OUTPUT = 256 * 1024;
 const MAX_DIAGNOSTIC = 4096;
@@ -85,17 +86,22 @@ async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, s
 }
 
 async function readUsage({ env = process.env, cwd, signal, timeoutMs = 10000,
-  locate = locateAgy, spawnProcess = spawn, stopChild } = {}) {
+  locate = locateAgy, spawnProcess = spawn, stopChild, files = fs, versionCache = sharedVersionCache } = {}) {
   try {
     if (signal?.aborted) return { limits: [] };
     const file = locate(env);
     if (!file) return unavailable('找不到 agy，无法读取额度。', 'agy_cli_required');
     const options = { env: cliEnvironment(env), cwd, signal, timeoutMs, spawnProcess, stopChild: stopChild ?? require('./session.cjs').stopLocalProcess };
-    const probe = await runCli(file, ['--version'], options);
-    if (signal?.aborted) return { limits: [] };
-    if (probe.reason) return unavailable(probe.reason);
-    const version = probe.code === 0 && versionOf(probe.stdout);
-    if (!version) return unavailable('无法确认 agy 的版本。');
+    const key = fileVersionKey(file, files);
+    let version = versionCache.get(key);
+    if (!version) {
+      const probe = await runCli(file, ['--version'], options);
+      if (signal?.aborted) return { limits: [] };
+      if (probe.reason) return unavailable(probe.reason);
+      version = probe.code === 0 && versionOf(probe.stdout);
+      if (!version) return unavailable('无法确认 agy 的版本。');
+      versionCache.set(key, version);
+    }
     if (older(version)) return unavailable(`agy 当前版本为 ${version}，读取额度需要 ${minVersion} 或更新版本。`);
     const reply = await runCli(file, ['-p', '/usage', '--output-format', 'json'], options);
     if (signal?.aborted) return { limits: [] };

@@ -135,7 +135,7 @@ test('in the stuck dialog 再等等 is a secondary button, as tall as the two en
 
 test('the member window takes its height from what it shows, 600px at most, with no fixed height', () => {
   const rule = readCss('src/features/agents/member-window.css').rule('.member-window');
-  assert.deepEqual([rule.height, rule['max-height'], rule['grid-template-rows']], [undefined, 'min(600px, 100%)', '64px minmax(min(254px, 100vh - 114px), 1fr)']);
+  assert.deepEqual([rule.height, rule['max-height'], rule['grid-template-rows']], [undefined, 'min(600px, 100%)', 'minmax(64px, auto) minmax(min(254px, 100vh - 127px), 1fr)']);
 });
 
 const browserPath = [

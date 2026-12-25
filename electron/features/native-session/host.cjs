@@ -9,8 +9,8 @@ const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnostics.cjs');
 const { createStartGate } = require('./start-gate.cjs');
-const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn,
-  retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadRunFile, readLeadRoles, readLeadTurn,
+  retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
@@ -30,8 +30,9 @@ function trimRoleInputs(known) {
 }
 
 function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered) {
-  if (!inputs.has(s)) inputs.set(s, new Map());
-  const known = inputs.get(s);
+  let state = inputs.get(s);
+  if (!state) inputs.set(s, state = { byId: new Map(), active: new Set() });
+  const { byId: known, active } = state;
   const free = replay => {
     const callback = release;
     release = null;
@@ -57,6 +58,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
         if (status !== 'delivered' || entry.rejected || !entry.retrying.withdraw(true)) return;
         entry.retrying = null;
         entry.answered = answered;
+        active.add(entry);
       }
       if (entry.delivered && status === 'unknown') { entry.uncertain = true; return; }
       // The send can return its initial queued status after a delivery event.
@@ -72,6 +74,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       if (entry.retrying && !entry.retrying.withdraw(false)) return;
       try { entry.retrying = finish(replay, freshId); }
       finally {
+        active.delete(entry);
         if (!entry.retrying) known.set(clientMessageId, null);
         else entry.answered = null;
         trimRoleInputs(known);
@@ -80,6 +83,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
     },
   };
   known.set(clientMessageId, finish ? entry : null);
+  if (finish) active.add(entry);
   trimRoleInputs(known);
   return entry.settle;
 }
@@ -87,35 +91,36 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
 function settleRoleInput(pending, { type, payload, turnId, transport, replay }) {
   if (!pending) return false;
   let retried = false;
-  if (type === 'turn.started') pending.get(payload.clientMessageId)?.start(turnId, transport);
+  if (type === 'turn.started') pending.byId.get(payload.clientMessageId)?.start(turnId, transport);
   if (type === 'input.receipt' && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(payload.status)) {
-    const entry = pending.get(payload.clientMessageId);
+    const entry = pending.byId.get(payload.clientMessageId);
     entry?.settle(payload.status);
     if (entry?.retrying) retried = true;
   }
+  if (!pending.active.size) return retried;
   // A write alone may still be rejected. Only live output from this input's own turn proves the model saw it.
   const reply = type === 'item.delta' && payload.channel === 'text' && payload.text
     || type === 'item.upsert' && payload.kind === 'agent-message' && payload.content?.text;
   if (!replay && turnId && reply) {
-    for (const entry of pending.values()) {
-      if (!entry?.answered || !entry.delivered || entry.turnId !== turnId) continue;
+    for (const entry of pending.active) {
+      if (!entry.answered || !entry.delivered || entry.turnId !== turnId) continue;
       entry.answered();
       entry.answered = null;
     }
   }
   if (type === 'turn.completed') {
-    for (const entry of pending.values()) {
-      if (!entry?.started || entry.retrying || entry.turnId !== turnId) continue;
+    for (const entry of [...pending.active]) {
+      if (!entry.started || entry.retrying || entry.turnId !== turnId) continue;
       // An interrupted or failed turn can still emit a rejection receipt for an unread notice; settle on idle if none arrives.
       if (payload?.status === 'completed') entry.settle('consumed');
       else entry.uncertain = true;
     }
   }
   if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
-    for (const entry of pending.values()) if (entry && !entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');
+    for (const entry of [...pending.active]) if (!entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');
   }
   if (!replay && type === 'session.state' && payload.state === 'idle') {
-    for (const entry of pending.values()) if (entry && !entry.retrying && entry.uncertain) entry.settle('consumed');
+    for (const entry of [...pending.active]) if (!entry.retrying && entry.uncertain) entry.settle('consumed');
   }
   return retried;
 }
@@ -282,10 +287,38 @@ function roleRunning(deps, id, finishedIds) {
   return [...calls?.values() ?? []].some(call => call.dispatch && !call.done && !finishedIds.includes(call.key));
 }
 
+const CHANNEL_ID = /^[a-f\d]{64}$/;
+function leadRunsPath(bootstrap, terminalId, session) {
+  if (!fs.lstatSync(bootstrap + '.role-delivery', { throwIfNoEntry: false })) return leadRunFile(bootstrap, terminalId);
+  if (session?.roleDeliveryId && CHANNEL_ID.test(session.roleDeliveryId)) {
+    return path.join(path.dirname(path.dirname(bootstrap)), 'role-delivery', session.roleDeliveryId, 'runs.json');
+  }
+  return watchedLeadRunFile(bootstrap, terminalId);
+}
+// Only a list known to be absent is passed over. One that cannot be looked at is read and sealed as usual.
+function leadRunState(bootstrap, terminalId, session) {
+  try {
+    const file = leadRunsPath(bootstrap, terminalId, session), exists = name => !!fs.lstatSync(name, { throwIfNoEntry: false });
+    return { hasRuns: !!file && exists(file), hasLock: !!file && exists(file + '.lock') };
+  } catch { return { hasRuns: true, hasLock: true }; }
+}
+
 function createRoleDelivery(deps) {
   const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
+  const absentWatch = new Map();
+  let absentStop = null;
   const every = deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); });
+  const isLocalPane = (id, s = deps.sessions.get(id)) => (s?.nativeSpec?.kind ?? deps.store?.findTerminal?.(id)?.project?.kind) === 'local' && !s?.remoteConnection;
+  function watchAbsent(id, pane) {
+    absentWatch.set(id, pane);
+    if (absentStop) return;
+    absentStop = every(() => { for (const [paneId, entry] of [...absentWatch]) releaseAbsent(paneId, entry); }, HOLD_MS);
+  }
+  function unwatchAbsent(id) {
+    absentWatch.delete(id);
+    if (!absentWatch.size && absentStop) { absentStop(); absentStop = null; }
+  }
   // A replacement session shares outstanding deliveries until their receipts arrive. Closing the pane retires all of them.
   function pendingFor(id) {
     if (ends.has(id)) return ends.get(id);
@@ -342,13 +375,15 @@ function createRoleDelivery(deps) {
   (id, notice) => resume(id, notice, false));
   // Watches the pane's listed batches no end has reached yet (role-batches.cjs watch): one of each batch the lead has not read all
   // of, or only `turnId`'s. A batch unlisted though its turn is over (an app restart lost the turn's end) is listed first.
-  async function watchBatches(terminalId, bootstrap, turnId, project = deps.store?.findTerminal?.(terminalId)?.project) {
-    const pending = pendingFor(terminalId);
-    const runs = await readLeadRoles(bootstrap, { terminalId, recovery: true }), turn = readLeadTurn(bootstrap)?.id, first = new Map();
+  async function watchBatches(terminalId, bootstrap, turnId, project = deps.store?.findTerminal?.(terminalId)?.project, prefetchedRuns = null) {
+    const runs = prefetchedRuns ?? await readLeadRoles(bootstrap, { terminalId, recovery: true });
+    const turn = turnId ? null : readLeadTurn(bootstrap)?.id, first = new Map();
     for (const run of runs) {
       const batch = run.batch?.id;
       if (batch && !roleAnswerRead(run) && (turnId ? batch === turnId : batch !== turn) && !first.has(batch)) first.set(batch, run.id);
     }
+    if (!first.size) return;
+    const pending = pendingFor(terminalId);
     for (const [batch, member] of first) {
       if (!turnId) await sealLeadBatch(bootstrap, batch, deps.now).catch(deps.report);
       if (ends.get(terminalId) !== pending) return;
@@ -364,8 +399,7 @@ function createRoleDelivery(deps) {
   function releaseAbsent(id, pane) {
     const current = deps.sessions.get(id);
     if (current && current.status !== 'exited' && pane.held.size) return;
-    pane.stop?.();
-    delete pane.stop;
+    unwatchAbsent(id);
     for (const [key, notice] of pane.held) {
       if (!notice.saved) continue;
       pane.held.delete(key);
@@ -396,7 +430,7 @@ function createRoleDelivery(deps) {
     pending.set(key, notice);
     if (remote) {
       try { saveRemoteEnd(pane.directory, notice, notice.answered === true); } catch (error) { deps.report(error); }
-      if (notice.saved) pane.stop ??= every(() => releaseAbsent(id, pane), HOLD_MS);
+      if (notice.saved) watchAbsent(id, pane);
     }
     if (pending.size > (remote ? SSH_HELD_LIMIT : 128)) {
       // Evict a recoverable copy first. If the whole pane is unsaved, decline the incoming end.
@@ -476,7 +510,7 @@ function createRoleDelivery(deps) {
       if (pending.held.get(key) !== notice || ends.get(id) !== pending) return;
     }
     pending.held.delete(key);
-    if (!pending.held.size && pending.stop) { pending.stop(); delete pending.stop; }
+    if (!pending.held.size) unwatchAbsent(id);
     for (const end of members) pending.resuming.set(end.event.id, notice);
     try { await resume(id, notice, inherited); }
     finally { for (const end of members) pending.resuming.delete(end.event.id); }
@@ -698,7 +732,7 @@ function createRoleDelivery(deps) {
           restoreRemoteScope(deps, s.nativeSpec);
           try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
         }
-        const restored = pending.directory && !switching(id) ? await loadRemoteEnds(id, pending) : [];
+        const restored = !isLocalPane(id, s) && pending.directory && !switching(id) ? await loadRemoteEnds(id, pending) : [];
         if (ends.get(id) !== pending) return;
         const queue = [
           ...[...pending.held].map(([key, notice]) => ({ key, notice, fromDisk: false })),
@@ -733,8 +767,13 @@ function createRoleDelivery(deps) {
   }
   // `batches: false` leaves the batches' waits alone: an owner's turn is no reason to tell a batch early.
   function flushRoleEnds(id, { batches: waits = true } = {}) {
-    if (!deps.sessions.get(id)) return Promise.resolve();
-    const pending = pendingFor(id);
+    const s = deps.sessions.get(id);
+    if (!s) return Promise.resolve();
+    const existing = ends.get(id);
+    if (isLocalPane(id, s) && !existing?.flushing && !existing?.held.size && !systems.get(id)?.size && (!waits || !batches.has(id))) {
+      return Promise.resolve();
+    }
+    const pending = existing ?? pendingFor(id);
     if (pending.flushing) {
       pending.flushAgain = true;
       pending.flushWaits ||= waits;
@@ -799,7 +838,7 @@ function createRoleDelivery(deps) {
       const lead = remote ? deps.sessions.get(id) ?? s : s;
       return send(lead, { project, event, release, scope, live });
     },
-    isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
+    isRoleInput: (s, clientMessageId) => inputs.get(s)?.byId.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
       if (settleRoleInput(inputs.get(s), event) && deps.sessions.get(s.terminalId) === s) {
         const pending = ends.get(s.terminalId);
@@ -822,9 +861,19 @@ function createRoleDelivery(deps) {
       if (spec.kind === 'ssh' || !spec.bootstrapFile) return;
       let reminder;
       try { reminder = risks.turnEnded(spec, turnId)?.catch(deps.report); } catch (error) { deps.report(error); }
-      await sealLeadBatch(spec.bootstrapFile, turnId, deps.now).catch(deps.report);
-      await batches.sealed(spec.terminalId, turnId);
-      await watchBatches(spec.terminalId, spec.bootstrapFile, turnId);
+      const { hasRuns, hasLock } = leadRunState(spec.bootstrapFile, spec.terminalId, deps.sessions.get(spec.terminalId));
+      if (hasRuns || hasLock) {
+        let runs = hasRuns && !hasLock ? await readLeadRoles(spec.bootstrapFile, { terminalId: spec.terminalId, recovery: true }) : null;
+        // A list that cannot be read comes back empty: the seal reads it again under its lock.
+        if (!runs?.length || runs.some(run => run.batch?.id === turnId && !Array.isArray(run.batch.members))) {
+          await sealLeadBatch(spec.bootstrapFile, turnId, deps.now).catch(deps.report);
+          runs = null;
+        }
+        await batches.sealed(spec.terminalId, turnId);
+        await watchBatches(spec.terminalId, spec.bootstrapFile, turnId, undefined, runs);
+      } else {
+        await batches.sealed(spec.terminalId, turnId);
+      }
       await reminder;
     },
     // A pane's role delivery was bound again after its outbox replay (dispatch-intake.cjs bindRoleDelivery): an app restart lost the
@@ -835,7 +884,10 @@ function createRoleDelivery(deps) {
       if (project?.kind === 'ssh' || !s?.bootstrapFile || s.nativeSpec?.leadScopePending) return;
       retireQueue(s, false);
       const held = ends.get(s.terminalId)?.held.size;
-      await watchBatches(s.terminalId, s.bootstrapFile, null, project);
+      const { hasRuns, hasLock } = leadRunState(s.bootstrapFile, s.terminalId, s);
+      if (hasRuns || hasLock) {
+        await watchBatches(s.terminalId, s.bootstrapFile, null, project);
+      }
       await risks.resume(s, project);
       if (held && deps.sessions.get(s.terminalId) === s) await flushRoleEnds(s.terminalId, { batches: false });
     },
@@ -848,7 +900,7 @@ function createRoleDelivery(deps) {
         try { retireRoleConversation(profile, id); } catch (error) { deps.report(error); }
       }
       const pending = ends.get(id);
-      pending?.stop?.();
+      unwatchAbsent(id);
       for (const notice of pending?.held.values() ?? []) notice.release?.(false);
       const directory = pending?.directory ?? roleInputDirectory(deps, id);
       if (directory && !deps.quitting) {
@@ -860,6 +912,17 @@ function createRoleDelivery(deps) {
       }
       ends.delete(id); systems.delete(id);
       batches.discard(id);
+    },
+    closeRoleDelivery() {
+      absentStop?.();
+      absentStop = null;
+      absentWatch.clear();
+      batches.close();
+      for (const pending of ends.values()) {
+        for (const notice of pending.held.values()) notice.release?.(false);
+      }
+      ends.clear();
+      systems.clear();
     },
     trackSystemInput: (s, clientMessageId) => rememberRoleInput(inputs, s, clientMessageId),
   };
@@ -953,15 +1016,24 @@ const retryTimeouts = new WeakMap();
 function trackedCodex(deps, codexFactory) {
   return { create(spec, emit) {
     const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close, bindRemote = runtime.bindHost;
-    let accountBinding, accountWatch, closed = false;
+    let accountBinding, accountWatch, lastAccount = null, closed = false;
+    const unbindAccount = () => {
+      accountWatch?.dispose(); accountBinding?.dispose(); accountWatch = accountBinding = null;
+    };
+    const readAccount = async () => {
+      const current = await runtime.readAccount?.();
+      if (current?.kind && !['none', 'unknown'].includes(current.kind)) lastAccount = current;
+      else if (runtime.parked && lastAccount) return lastAccount;
+      return current;
+    };
     // A runtime closed before its start returned or its bind came (a commit's bind follows an await) watches no account.
     const bindAccount = () => {
-      if (closed) return;
+      if (closed || runtime.parked) return;
       const host = deps.sessions.get(spec.terminalId);
       if (spec.switchStaged && host?.nativeRuntimeSessionId !== spec.runtimeSessionId) return;
-      if (host) host.nativeReadConnection = () => runtime.readAccount();
+      if (host) host.nativeReadConnection = readAccount;
       if (spec.kind !== 'ssh' && !accountWatch) {
-        const options = { cwd: spec.cwd, env: spec.env, projectId: spec.projectId };
+        const options = { cwd: spec.cwd, env: spec.env, projectId: spec.projectId, accountLaunch: 'project-open-v1' };
         accountBinding = deps.codexAccounts.attachRuntime?.(options, runtime);
         accountWatch = deps.codexAccounts.watch(options, () => deps.scheduleState());
       }
@@ -979,9 +1051,24 @@ function trackedCodex(deps, codexFactory) {
     };
     runtime.bindHost = () => { bindRemote?.(); bindAccount(); };
     runtime.start = value => attach(start, value); runtime.resume = value => attach(resume, value);
+    if (typeof runtime.park === 'function') {
+      const park = runtime.park;
+      runtime.park = async (...args) => {
+        const parked = await park.apply(runtime, args);
+        if (parked) unbindAccount();
+        return parked;
+      };
+    }
+    if (typeof runtime.wake === 'function') {
+      const wake = runtime.wake;
+      runtime.wake = async (...args) => {
+        await wake.apply(runtime, args);
+        if (!closed && !runtime.parked) bindAccount();
+      };
+    }
     runtime.close = async () => {
       closed = true;
-      accountWatch?.dispose(); accountBinding?.dispose(); accountWatch = accountBinding = null;
+      unbindAccount();
       await close();
     };
     return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
@@ -1010,7 +1097,7 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
   const baseCreate = runtime.create.bind(runtime);
   runtime.create = (spec, emit) => {
     const session = wrapRemoteClaudeRuntime(spec, emit, baseCreate, deps);
-    return !deps.routing?.trackModelRuntime ? session : deps.routing.trackModelRuntime(session,
+    return !deps.routing?.trackModelRuntime || spec?.owner === 'dispatch' ? session : deps.routing.trackModelRuntime(session,
       { family: 'claude', local: spec?.kind !== 'ssh', runtimes: deps.seatModelRuntimes.claude });
   };
   return runtime;
@@ -1109,19 +1196,21 @@ function nativeProviders(deps, directory, state) {
 function createNativeStartup(deps) {
   let pending, service, providers, closed = false;
   // Until the router owns a start, closing its pane cancels only that pane's outstanding requests.
-  const loading = new Set(), blocked = new Set();
+  const loading = new Set(), blocked = new Set(), drafts = new Set();
   function cancelLoading(id) {
     for (const request of loading) if (id === undefined || request.id === id) {
       request.cancelled = true;
       request.resolve();
     }
   }
-  async function forget(id) { cancelLoading(id); blocked.delete(id); return service?.forget(id); }
+  async function forget(id) { cancelLoading(id); blocked.delete(id); drafts.delete(id); return service?.forget(id); }
   const waiting = {
     start, forget, snapshot: () => null, async applyRouting() {}, remoteModels: unavailable, remoteCheck: unavailable,
+    warm: () => Promise.resolve(false), focusChanged() {},
+    draftChanged(id, active) { if (active) drafts.add(id); else drafts.delete(id); },
     startupBlocked: id => blocked.has(id),
     setStartupBlocked(id, value) { if (value) blocked.add(id); else blocked.delete(id); },
-    async close() { closed = true; cancelLoading(); blocked.clear(); },
+    async close() { closed = true; cancelLoading(); blocked.clear(); drafts.clear(); },
   };
   async function initialize() {
     const state = {};
@@ -1146,6 +1235,9 @@ function createNativeStartup(deps) {
       // A shell login can be cancelled before the router is available to remember it.
       for (const id of blocked) service.setStartupBlocked(id, true);
       blocked.clear();
+      // So can a draft be written before it.
+      for (const id of drafts) service.draftChanged(id, true);
+      drafts.clear();
       const warnings = deps.store?.warnings, index = warnings?.indexOf(unavailableMessage);
       if (index >= 0) warnings.splice(index, 1);
     } catch {
@@ -1198,10 +1290,11 @@ function registerUnavailableNative(deps, handle) {
   }
   registerIpc({
     router: { start(id, options) { if (!deps.nativeSessions) unavailable(); return deps.nativeSessions.start(id, options); },
-      snapshot(id) { deps.findProject(id); return null; }, usage },
+      snapshot(id) { deps.findProject(id); return null; }, usage,
+      draftChanged(id, active) { deps.nativeSessions?.draftChanged?.(id, active); }, focusChanged(id) { deps.nativeSessions?.focusChanged?.(id); } },
     settings: { get: () => ({ codexAutoReset: false }) }, remoteModels: unavailable,
     handle(name, fn) {
-      handle(name, ['native:start', 'native:resume', 'native:snapshot', 'native:usage', 'native:settings-get'].includes(name) ? fn : unavailable);
+      handle(name, ['native:start', 'native:resume', 'native:snapshot', 'native:usage', 'native:settings-get', 'native:composer'].includes(name) ? fn : unavailable);
     },
   });
 }
@@ -1248,6 +1341,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   if (!readOnly && spec.takeover && spec.runtimeSessionId) {
     pruneTakeovers();
     takeovers.set(spec.runtimeSessionId, remote);
+    remote.onExit?.(() => { if (takeovers.get(spec.runtimeSessionId) === remote) takeovers.delete(spec.runtimeSessionId); });
   }
   const cancel = () => remote.close();
   if (routing) {
@@ -1278,7 +1372,11 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
       ...(spawner ? { connection: remote, spawn: options => deps.createRemoteClaudeProcess(remote, options) }
         : { child: processOptions ? deps.createRemoteAgyProcess(remote, processOptions) : deps.createRemoteCodexProcess(remote) }),
       ...(!readOnly && { bindHost }) };
-  } catch (error) { remote.close(); throw error; }
+  } catch (error) {
+    if (takeovers.get(spec.runtimeSessionId) === remote) takeovers.delete(spec.runtimeSessionId);
+    remote.close();
+    throw error;
+  }
   finally { signal?.removeEventListener('abort', cancel); }
 }
 
@@ -1361,6 +1459,7 @@ function noticeHistory() {
   };
 }
 
+const MAX_ROUTING_CONVERSATIONS = 256;
 // The provider's conversation outlives the pane binding, the channel and the frozen launch files.
 // Some providers first name a new conversation in a later event, after its first input.
 function createRoutingHistory(deps) {
@@ -1369,8 +1468,15 @@ function createRoutingHistory(deps) {
     if (!providerId || !s.routingHistory || s.routingHistory.providerId) return;
     const key = JSON.stringify([s.projectId, s.agent, providerId]);
     s.routingHistory.providerId = providerId;
-    if (conversations.has(key)) s.routingHistory = conversations.get(key);
-    else conversations.set(key, s.routingHistory);
+    const existing = conversations.get(key);
+    if (existing) {
+      conversations.delete(key);
+      conversations.set(key, existing);
+      s.routingHistory = existing.history;
+      return;
+    }
+    conversations.set(key, { projectId: s.projectId, history: s.routingHistory });
+    if (conversations.size > MAX_ROUTING_CONVERSATIONS) conversations.delete(conversations.keys().next().value);
   }
   function bindRouting(spec, providerId, fresh, trackModeNotice) {
     const s = deps.sessions.get(spec.terminalId);
@@ -1394,16 +1500,19 @@ function createRoutingHistory(deps) {
       return input.state && note ? { ...note, receipt: s.routingHistory.submit(input.state), delivered: input.delivered } : note;
     } finally { delete s.routingInput; }
   }
-  return { identify, bindRouting, claimRoomNote };
+  function forgetProject(projectId) {
+    for (const [key, entry] of conversations) if (entry.projectId === projectId) conversations.delete(key);
+  }
+  return { identify, bindRouting, claimRoomNote, forgetProject, clear: () => conversations.clear() };
 }
 
 function readFailure(message, { code, stage, method, category, exitCode, signal }) {
   return Object.assign(new Error(message), { code, stage, ...(method && { method }), category, exitCode, signal, uncertain: false });
 }
 
-function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush) {
+function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush, fallbackClose) {
   const flush = id => (deps.flushRoleEnds ?? fallbackFlush)?.(id);
-  const { identify, bindRouting, claimRoomNote } = createRoutingHistory(deps);
+  const { identify, bindRouting, claimRoomNote, forgetProject, clear: clearRoutingHistory } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
   const boundSessions = new WeakMap();
   let sdkLoader;
@@ -1497,6 +1606,13 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       : null,
     settleLeadSwitch: id => flush(id),
     leadTurnEnded: (spec, turnId) => deps.leadTurnEnded?.(spec, turnId),
+    isFocused: id => deps.activeTerminal === id,
+    hasOpenDispatch: id => ((deps.sessions?.get(id)?.calls || deps.AgentCalls?.forTerminal?.(deps.sessions, id))?.openDispatch?.()?.count ?? 0) > 0,
+    hasWaitingRoomMail: id => deps.roomHost?.hasWaitingMail?.(id) === true,
+    hasPendingMode: id => deps.sessions?.get(id)?.routingMode?.applying === true,
+    hasDraft: id => deps.hasDraft?.(id) === true,
+    onForgetProject: forgetProject,
+    onClose() { clearRoutingHistory(); (deps.closeRoleDelivery ?? fallbackClose)?.(); },
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
         deps.store.setRestore(id, { pendingLeadSwitch });
@@ -1521,8 +1637,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const project = deps.findProject(spec.terminalId), previous = spec.skillSessionId || spec.sessionId, skillSessionId = deps.randomUUID();
       const { nativePolicy } = deps.adapterOf(spec.agent);
       const lead = deps.routing.leadOptions(project.id, spec.agent, { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions });
-      const runOptions = { model: (transition.crossProvider ? spec.model : null) ?? lead?.model ?? null,
-        effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true };
+      // A move to another CLI already names the seat it goes to: model, depth and speed are taken from it together.
+      const chosen = transition.crossProvider && (spec.model ?? spec.effort) != null ? spec : lead;
+      const runOptions = { model: chosen?.model ?? null, effort: chosen?.effort ?? null, fast: chosen ? chosen.fast ?? false : null,
+        ultracode: lead?.ultracode === true };
       const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true, spec: runOptions });
       const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
       if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);
@@ -1600,7 +1718,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const launched = await launchRemote(deps, { agent, kind: 'ssh', terminalId: id, cwd: project.path, sessionKey: deps.randomUUID() },
         { readOnly: true, spawner: true });
       try { await nativePolicy.remoteCheck(launched.connection); }
-      catch (error) { throw new Error(deps.t(error.message)); }
+      catch (error) { throw readFailure(deps.t(error.message), error); }
       finally { launched.connection.close(); }
     },
     readCommands: spec => {
@@ -1636,10 +1754,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     },
     activateNative: deps.activateNative,
     // A local start keeps the original launch object in the pane. Only mirror options the bound runtime has taken.
-    routingApplied({ terminalId, runtimeSessionId, model, effort, fast }) {
+    routingApplied({ terminalId, runtimeSessionId, model, effort, fast, ultracode }) {
       const s = deps.sessions.get(terminalId);
       if (s?.nativeSpec && s.nativeRuntimeSessionId === runtimeSessionId) {
-        Object.assign(s.nativeSpec, { model, effort, fast });
+        Object.assign(s.nativeSpec, { model, effort, fast, ...(ultracode !== undefined && { ultracode }) });
         if (s.nativeSpec.launchModelOptions) s.nativeSpec.launchModelOptions = { model, effort };
       }
     },
@@ -1712,7 +1830,7 @@ function createNativeHost(deps) {
     deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
   }
   const routerOptions = (directory, codex, codexFactory, providers) =>
-    nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds);
+    nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds, roles.closeRoleDelivery);
   return {
     initializeNativeSessions: createNativeStartup(deps),
     createClaudeProvider: createClaudeProvider.bind(null, deps),

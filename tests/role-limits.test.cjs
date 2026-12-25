@@ -73,6 +73,7 @@ function createFixture(t) {
       dataDir: profile, guideFile: GUIDE_FILE,
       getProjects: () => [local, imported, ssh],
       getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }),
+      readRemoteModels: async (_id, agent) => agent === 'codex' ? [{ model: 'gpt-6.1-sol', efforts: ['high'], fast: true }] : [],
       getOptions: () => options,
       saveOptions: next => { options = structuredClone(next); return true; },
       report: assert.fail,
@@ -83,7 +84,7 @@ function createFixture(t) {
   return { root, local, imported, ssh, profile, openStore };
 }
 
-function verifyBigTeamLaunch(t, f, reloaded, custom, kind) {
+async function verifyBigTeamLaunch(t, f, reloaded, custom, kind) {
   // Local launch: seat map <= 15 KiB, note fits safe Windows command line, guide rendered on disk.
   const localLaunch = reloaded.launch(f.local, false, 'local-run', { agent: 'claude', started: true });
   const localSeatJson = writeSeatMap(localLaunch.agentSeats);
@@ -103,6 +104,7 @@ function verifyBigTeamLaunch(t, f, reloaded, custom, kind) {
   assert.ok(localBrief.prefix.length + 2 + localBrief.body.toString('utf8').length <= 262144);
 
   // SSH launch: guide <= 4 MiB, rules & team table come BEFORE role card markers, startup note <= 8,000 chars.
+  await reloaded.refreshSeats(f.ssh.id, null, 'manual');
   const sshLaunch = reloaded.launch(f.ssh, true, 'ssh-run', { agent: 'claude', started: true });
   const sshSeatJson = writeSeatMap(sshLaunch.agentSeats);
   assert.ok(Buffer.byteLength(sshSeatJson) <= SEAT_BYTES);
@@ -189,7 +191,7 @@ test('shortening a role card rechecks reply-format rules and never points to an 
 });
 
 for (const kind of ['ascii', 'zh']) {
-  test(`40-role team (30 custom, 20,000-char ${kind} descriptions) saves, reloads, exports/imports, undoes, launches locally & over SSH, and starts a role`, t => {
+  test(`40-role team (30 custom, 20,000-char ${kind} descriptions) saves, reloads, exports/imports, undoes, launches locally & over SSH, and starts a role`, async t => {
     const f = createFixture(t);
     const store = f.openStore();
     const big = makeBigTeam(kind);
@@ -224,7 +226,7 @@ for (const kind of ['ascii', 'zh']) {
     assert.equal(reloaded.setRouting('project', f.imported.id, { roles: {} }, resetBase).ok, true);
     assert.equal(reloaded.seatsInfo(f.imported.id).roles.filter(role => role.enabled).length, 1);
 
-    verifyBigTeamLaunch(t, f, reloaded, custom, kind);
+    await verifyBigTeamLaunch(t, f, reloaded, custom, kind);
   });
 }
 
@@ -391,7 +393,7 @@ test('legacy role migration accounts for the role name in the 256 KiB card ceili
   assert.equal(readRouting(f.local.path, ENTRY, catalog, defaults).error?.code, 'role-card-too-large');
 });
 
-test('fake role-card markers in weights never shadow the app-written card block, and legacy trailing markers still load', t => {
+test('fake role-card markers in weights never shadow the app-written card block, and legacy trailing markers still load', async t => {
   const f = createFixture(t);
   const def = { description: 'Real role instructions.', access: 'read' };
   const card = roleDefinitionText({ name: 'Target', definition: def });
@@ -401,8 +403,10 @@ test('fake role-card markers in weights never shadow the app-written card block,
     dataDir: f.profile, guideFile: GUIDE_FILE,
     getProjects: () => [f.ssh], getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }),
     routingNote: () => forged, report: assert.fail,
+    readRemoteModels: async (_id, agent) => agent === 'codex' ? [{ model: 'gpt-6.1-sol', efforts: ['high'], fast: true }] : [],
   });
   t.after(() => store.close());
+  await store.refreshSeats(f.ssh.id, null, 'manual');
   assert.deepEqual(store.setRouting('project', f.ssh.id, { conductor: true, roles: { 'x-target': { name: 'Target', enabled: true, definition: def } } }, null), { ok: true });
   const launched = store.launch(f.ssh, true, 's-spoof', { agent: 'claude', started: true });
   const delivered = remoteGuide(launched.guide);
@@ -419,7 +423,8 @@ test('fake role-card markers in weights never shadow the app-written card block,
     if (prevProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevProfile;
   });
   const sshEnv = { AGENTRIX_REMOTE_ROLE_TOOLS: '1' };
-  const opts = argumentsOf(['claude', '--seat', 'x-target', '--role', 'investigate', '--permission', 'dontAsk',
+  // A role with no model of its own runs with Developer's, here Codex.
+  const opts = argumentsOf(['codex', '--seat', 'x-target', '--role', 'investigate',
     '--title', 'Read', '--cwd', f.local.path, '--out', 'o.md', '--brief', 'b.md'], sshEnv, launched.agentSeats);
   assert.equal(opts.roleCard, card);
 
@@ -427,7 +432,7 @@ test('fake role-card markers in weights never shadow the app-written card block,
   fs.writeFileSync(path.join(guideDir, 'model-routing.md'),
     GUIDE_TEXT + `\n\n### Adopted routing weights\n\n<!-- agentrix:role:${key} ${Buffer.from('forged').toString('base64')} -->\n\n` + roleCardMarker(key, card) + '\n',
     { mode: 0o600 });
-  const legacyOpts = argumentsOf(['claude', '--seat', 'x-target', '--role', 'investigate', '--permission', 'dontAsk',
+  const legacyOpts = argumentsOf(['codex', '--seat', 'x-target', '--role', 'investigate',
     '--title', 'Read', '--cwd', f.local.path, '--out', 'o.md', '--brief', 'b.md'], sshEnv, launched.agentSeats);
   assert.equal(legacyOpts.roleCard, card);
 });

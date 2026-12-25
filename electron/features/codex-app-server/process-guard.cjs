@@ -9,10 +9,16 @@ const { OPEN_DEADLINE } = require('./codex-rpc.cjs');
 // program name. Codex's own PreToolUse hook runs before every shell command, whatever the approval policy, and a hook that
 // exits 2 refuses the command with its stderr as the reason the model reads (proved with Codex 0.177).
 // Codex runs a hook's command through PowerShell on Windows and sh elsewhere.
+// Running cli-adapters/process-kill.cjs directly through Node -e avoids loading dispatch.cjs on every Bash tool call;
+// backticks (no single or double quotes) keep the inline script intact through both PowerShell and POSIX sh quoting.
+const GUARD_SCRIPT = 'const p=require(process.argv[1]);let t=``;process.stdin.setEncoding(`utf8`)'
+  + '.on(`data`,c=>t+=c).on(`end`,()=>{try{const c=JSON.parse(t)?.tool_input?.command;'
+  + 'if(p.killsByName(Array.isArray(c)?c.join(` `):c)){process.stderr.write(`${p.KILL_BY_NAME_REFUSAL}\\n`);process.exitCode=2;}}catch{}});';
 const powershellWord = value => `'${String(value).replaceAll("'", "''")}'`;
 const shellWord = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-function guardHookCommand({ command, args = [] }, platform = process.platform) {
-  const words = [command, ...args];
+function guardHookCommand({ command, args = [] }, platform = process.platform, script) {
+  const dispatchGuard = args.length === 2 && args[1] === 'guard-command' && /(?:^|[\\/])dispatch\.cjs$/i.test(args[0]);
+  const words = dispatchGuard ? [command, '-e', GUARD_SCRIPT, script ?? require.resolve('../cli-adapters/process-kill.cjs')] : [command, ...args];
   return platform === 'win32' ? `$env:ELECTRON_RUN_AS_NODE='1'; & ${words.map(powershellWord).join(' ')}`
     : `ELECTRON_RUN_AS_NODE=1 ${words.map(shellWord).join(' ')}`;
 }

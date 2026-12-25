@@ -144,7 +144,7 @@ async function coveredPane(t, renderer) {
     ['react-dom', 'react-dom/cjs/react-dom.production.js'], ['react-dom/client', 'react-dom/cjs/react-dom-client.production.js'],
     ['scheduler', 'scheduler/cjs/scheduler.production.js'],
   ].map(([name, filename]) => [name, fs.readFileSync(path.join(root, 'node_modules', filename), 'utf8')]));
-  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-renderer.ts', 'terminal-selection.ts', 'terminal-measure.ts']) {
+  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-renderer.ts', 'terminal-selection.ts', 'terminal-measure.ts', 'terminal-shown.ts']) {
     sources[file.replace(/\.tsx?$/, '')] = ts.transpileModule(fs.readFileSync(path.join(root, 'src/features/terminal', file), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
     }).outputText;
@@ -377,9 +377,9 @@ test('keys pressed after Ctrl+V reach the shell after the pasted text, while the
 for (const renderer of ['dom', 'gpu']) {
   test(`a covered terminal that grows shorter shows its last line at the bottom (${renderer})`, browserTest, async t => {
     const page = await coveredPane(t, renderer);
-    const gpu = await page.evaluate(() => window.fixture.gpu());
-    if (renderer === 'gpu' && !gpu) { t.skip('this browser offers no WebGL'); return; }
-    assert.equal(gpu, renderer === 'gpu', 'the chosen renderer draws');
+    const webgl = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
+    if (renderer === 'gpu' && !webgl) { t.skip('this browser offers no WebGL'); return; }
+    assert.equal(await page.evaluate(() => window.fixture.gpu()), renderer === 'gpu', 'covered it is still fitted, to the cells of the chosen renderer');
     const lines = (label, count) => Array.from({ length: count }, (_, index) => `${label} ${index + 1}\r\n`).join('');
     const state = () => page.evaluate(() => {
       const { rows, buffer: { active } } = window.fixture.terminal;

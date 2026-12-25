@@ -152,14 +152,16 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
       }
     }
     setOpen(true);
-    requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
   };
   const close = () => { setOpen(false); editor.current?.focus({ preventScroll: true }); };
   useEffect(() => {
     const node = editor.current; if (!node) return;
     const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') { event.preventDefault(); show(); }
-      else if (open && event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        // Drawn and given the focus within this key: a frame later, the next key was typed into the text.
+        flushSync(show); input.current?.focus(); input.current?.select();
+      } else if (open && event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
       else if (open && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
     };
     node.addEventListener('keydown', key);
@@ -214,7 +216,9 @@ function ConflictLayer({ view, conflicts, locked, onResolve }: {
 }) {
   const top = (line: number) => view.padding + line * view.line, { first, last } = drawnRows(view, Infinity);
   const shown = conflicts.filter(conflict => conflict.end >= first && conflict.start < last);
-  const band = (from: number, to: number, className: string) => <i className={className} style={{ top: top(from), height: Math.max(0, to - from) * view.line }} />;
+  // 16ths of a pixel stay whole in the layout's 64ths at 125, 150 and 175% scale: a top and a height cut apart could end a pixel short of the next band.
+  const edge = (line: number) => Math.round(top(line) * 16) / 16;
+  const band = (from: number, to: number, className: string) => <i className={className} style={{ top: edge(from), height: Math.max(0, edge(to) - edge(from)) }} />;
   return <>
     <div ref={view.layer.rows} className="conflict-bands" aria-hidden="true">{shown.map(conflict => <span key={conflict.start}>
       {band(conflict.start, conflict.start + 1, 'conflict-marker current')}

@@ -219,9 +219,9 @@ test('the dashboard draws only the charts with new numbers, and the pointer over
 
   const hit = view.document.find('hit'), move = x => React.act(() => hit.props.onPointerMove({ clientX: x, clientY: 90 }));
   page.reads = 0;
-  move(60); move(61); view.made(); move(62); move(63);
+  move(57); move(58); view.made(); move(59); move(60);
   assert.equal(view.made().total, 0, 'inside one day nothing is drawn again');
-  assert.equal(view.document.find('tip').style.transform, 'translate(75px, 106px)', 'and the tip still follows');
+  assert.equal(view.document.find('tip').style.transform, 'translate(72px, 106px)', 'and the tip still follows');
   move(200); const next = view.made();
   assert.ok(next.total <= 6, JSON.stringify(next)); assert.equal(next.polyline, undefined); assert.equal(next.td, undefined);
   move(1100); assert.equal(view.document.find('tip').style.transform, 'translate(calc(1088px - 100%), 106px)', 'near the right edge it sits on the other side');

@@ -22,12 +22,27 @@ function fly(record, run) {
 // apply() does (below).
 function createQuestions({ live, switchPhase, publish, take, pollMs }) {
   const pending = new Map();
-  let changeId = 0;
+  let changeId = 0, pollTimer = null;
   function tell(entry) { publish(entry.record, 'mode.updated', { ...entry.state }); }
+  // One shared interval polls every waiting session, stopped as soon as none waits.
+  function syncTimer() {
+    let active = false;
+    for (const entry of pending.values()) if (!entry.taking) { active = true; break; }
+    if (!active) {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      return;
+    }
+    if (pollTimer) return;
+    pollTimer = setInterval(() => {
+      for (const record of [...pending.keys()]) review(record);
+    }, pollMs);
+    pollTimer.unref?.();
+  }
   // null: the change was dropped before anything was stopped or told, so there is nothing to tell the session.
   function settle(entry, outcome) {
     if (pending.get(entry.record) !== entry) return;
-    pending.delete(entry.record); clearInterval(entry.timer);
+    pending.delete(entry.record);
+    syncTimer();
     entry.state = { ...entry.state, phase: 'stable', requestId: null, reason: null };
     tell(entry);
     entry.resolve(outcome);
@@ -37,10 +52,12 @@ function createQuestions({ live, switchPhase, publish, take, pollMs }) {
     entry.taking = false;
     entry.state = { ...entry.state, requestId: randomUUID(), reason: 'stop_unconfirmed', background: background(entry.record) };
     tell(entry);
+    syncTimer();
     review(entry.record);
   }
   function finish(entry, stopBackground) {
     entry.taking = true;
+    syncTimer();
     entry.step = fly(entry.record, () => take(entry.record, stopBackground, entry))
       .then(stopped => settle(entry, stopped), () => (stopBackground ? askAgain(entry) : settle(entry, false)));
   }
@@ -63,9 +80,9 @@ function createQuestions({ live, switchPhase, publish, take, pollMs }) {
     settle, review,
     ask(record) {
       const state = { changeId: ++changeId, requestId: randomUUID(), phase: 'awaiting-choice', background: background(record), reason: null };
-      const entry = { record, state, taking: false, step: null, timer: setInterval(() => review(record), pollMs) };
-      entry.timer.unref?.();
+      const entry = { record, state, taking: false, step: null };
       pending.set(record, entry);
+      syncTimer();
       tell(entry);
       return new Promise(resolve => { entry.resolve = resolve; });
     },
@@ -79,7 +96,7 @@ function createQuestions({ live, switchPhase, publish, take, pollMs }) {
       review(record);
       return { accepted: true };
     },
-    close() { for (const entry of [...pending.values()]) settle(entry, null); },
+    close() { for (const entry of [...pending.values()]) settle(entry, null); syncTimer(); },
   };
 }
 

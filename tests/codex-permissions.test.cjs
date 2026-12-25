@@ -361,14 +361,15 @@ test('/permissions reuses a valid probe per CLI home', { timeout: 15000 * timeou
   const first = runtime(t, { spec: { permissions: 'ask' } }); await first.session.start();
   await first.session.runOptions({ permissions: 'full' }); await first.session.runOptions({ permissions: 'full' });
   const probes = () => first.server.wire.filter(row => row.method === 'thread/start' && row.params.ephemeral);
+  const unsubscribes = () => first.server.wire.filter(row => row.method === 'thread/unsubscribe').map(row => row.params.threadId);
   assert.equal(probes().length, 1);
-  assert.equal(first.server.wire.some(row => row.method === 'thread/unsubscribe'), false);
+  assert.deepEqual(unsubscribes(), ['probe-1'], 'the ephemeral probe thread is given back as soon as it is read');
   const other = runtime(t, { spec: { permissions: 'ask', cwd: first.root } }); await other.session.start();
   await other.session.runOptions({ permissions: 'full' });
   assert.equal(other.server.wire.filter(row => row.method === 'thread/start' && row.params.ephemeral).length, 1, 'a second CLI home reads its own target');
-  first.server.notify('thread/closed', { threadId: 'probe-1' });
-  await first.session.runOptions({ permissions: 'full' });
-  assert.equal(probes().length, 2, 'a provider-closed probe is no longer valid');
+  await first.session.runOptions({ permissions: 'config' });
+  assert.equal(probes().length, 2, 'a different permissions request probes again');
+  assert.deepEqual(unsubscribes(), ['probe-1', 'probe-2']);
   first.server.child.kill();
   await assert.rejects(first.session.runOptions({ permissions: 'full' }), /连接已断开/, 'a disconnected process cannot reuse its old proof');
 });
@@ -377,7 +378,8 @@ test('/permissions releases a late probe only after timeout', { timeout: 15000 *
   const valid = runtime(t, { server: codexServer({ announceProbe: false }), spec: { permissions: 'ask' } });
   await valid.session.start(); await valid.session.runOptions({ permissions: 'full' });
   valid.server.notify('thread/started', { thread: { id: 'probe-1', ephemeral: true } });
-  assert.equal(valid.server.wire.some(row => row.method === 'thread/unsubscribe'), false, 'a late successful announcement keeps the reusable probe');
+  assert.deepEqual(valid.server.wire.filter(row => row.method === 'thread/unsubscribe').map(row => row.params.threadId), ['probe-1'],
+    'a late successful announcement does not unsubscribe the already-released probe a second time');
   const late = codexServer({ silentProbe: true, announceProbe: false });
   const lost = runtime(t, { server: late, spec: { permissions: 'ask', rpcTimeoutMs: 300 } }); await lost.session.start();
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -471,10 +473,10 @@ test('/permissions changes the running session only, from its next turn, with wh
     await mine.session.start(); await other.session.start();
     const changed = await mine.session.runOptions({ permissions: 'full' });
     assert.equal(changed.permissions, 'full');
-    // The target is read from an ephemeral thread started exactly as a new "full" session would be, retained for the same request.
+    // The target is read from an ephemeral thread started exactly as a new "full" session would be, and that probe thread is released once read.
     const probe = mine.server.wire.find(row => row.method === 'thread/start' && row.params.ephemeral);
     assert.deepEqual(policyOf(probe.params), FULL, kind);
-    assert.equal(mine.server.wire.some(row => row.method === 'thread/unsubscribe' && row.params.threadId === 'probe-1'), false);
+    assert.equal(mine.server.wire.some(row => row.method === 'thread/unsubscribe' && row.params.threadId === 'probe-1'), true);
     const update = mine.server.wire.find(row => row.method === 'thread/settings/update');
     assert.deepEqual(update.params, { threadId: 'owner-thread', approvalPolicy: 'never', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } });
     assert.equal(mine.server.wire.filter(row => row.method === 'turn/start' && row.params.threadId).length, 0, 'changing permissions starts no turn');

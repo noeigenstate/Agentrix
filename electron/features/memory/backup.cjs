@@ -218,12 +218,18 @@ async function sweepStaleTemps(dir, pattern, isAlive = processAlive) {
   }
 }
 
-async function copyBackup(file, previous, temporary, retry = createWindowsRetry()) {
+// `link` is for a current backup about to be replaced: it is already flushed, and backups are only ever replaced by rename,
+// so the linked file keeps its content. A folder that refuses links gets a copy. A second copy of a backup that stays is never
+// linked: one damaged file would then be both generations.
+async function copyBackup(file, previous, temporary, retry = createWindowsRetry(), { link = false } = {}) {
   activeTemps.add(temporary);
   try {
-    await fsp.copyFile(file, temporary, fs.constants.COPYFILE_EXCL);
-    const fd = await fsp.open(temporary, 'r+');
-    try { await fd.sync(); } finally { await fd.close(); }
+    const linked = link && await fsp.link(file, temporary).then(() => true, () => false);
+    if (!linked) {
+      await fsp.copyFile(file, temporary, fs.constants.COPYFILE_EXCL);
+      const fd = await fsp.open(temporary, 'r+');
+      try { await fd.sync(); } finally { await fd.close(); }
+    }
     await retry(() => fsp.rename(temporary, previous));
     syncDirectory(path.dirname(previous));
   } finally {
@@ -523,7 +529,7 @@ async function writeBackup(db, backupDir, { pruneRecovery, refreshPrevious, retr
     let previous;
     if (current?.sha256 !== snapshot.sha256) {
       if (current) {
-        await copyBackup(file, previousFile, temporary + '.previous', retry);
+        await copyBackup(file, previousFile, temporary + '.previous', retry, { link: true });
         previous = current;
       }
       await retry(() => fsp.rename(temporary, file));
@@ -816,43 +822,61 @@ function fallbackPoll(pollMs, poll) {
   };
 }
 
+function openSharedDirWatcher(target, dirKey, { dirWatchers, idDirs, projects, fallback, isStopped, onFile, platform }) {
+  const targets = new Map();
+  const handle = fs.watch(target, { persistent: false }, (_type, filename) => {
+    if (isStopped()) return;
+    for (const [targetId, item] of [...targets]) {
+      if (isMemoryDbFile(item.base, filename, platform)) onFile(targetId, item.state);
+    }
+  });
+  const shared = { handle, targets };
+  handle.on?.('error', () => {
+    handle.close();
+    if (dirWatchers.get(dirKey) !== shared) return;
+    dirWatchers.delete(dirKey);
+    for (const [targetId, item] of shared.targets) {
+      if (idDirs.get(targetId) === dirKey) idDirs.delete(targetId);
+      if (!isStopped() && projects.get(targetId) === item.state) fallback.add(targetId);
+    }
+  });
+  dirWatchers.set(dirKey, shared);
+  return shared;
+}
+
 function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote, pollMs, platform = process.platform }) {
   let stopped = false;
-  const watchers = new Map(), fallback = fallbackPoll(pollMs, id => {
-    const state = projects.get(id);
-    if (state) check(id, state);
-  });
+  const dirWatchers = new Map(), idDirs = new Map();
+  const dirKeyOf = dir => watchFileName(path.resolve(dir), platform);
+  const fallback = fallbackPoll(pollMs, id => { const state = projects.get(id); if (state) check(id, state); });
+  const onFile = (targetId, state) => {
+    wrote?.(targetId, state);
+    if (state.job) { state.recheck = true; return; }
+    if (state.since == null && !state.loading) check(targetId, state, Date.now());
+  };
   function attachWatcher(id, state) {
-    if (stopped || watchers.has(id)) return;
+    if (stopped || idDirs.has(id)) return;
     const dbPath = getDb(id)?.dbPath;
     if (!dbPath || dbPath === ':memory:') return;
     const dir = path.dirname(dbPath), base = path.basename(dbPath);
     let target = dir;
     try { target = fs.realpathSync.native(dir); } catch {}
-    try {
-      const handle = fs.watch(target, { persistent: false }, (_type, filename) => {
-        if (stopped || !isMemoryDbFile(base, filename, platform)) return;
-        wrote?.(id, state);
-        if (state.job) { state.recheck = true; return; }
-        if (state.since == null && !state.loading) check(id, state, Date.now());
-      });
-      handle.on?.('error', () => {
-        handle.close();
-        if (watchers.get(id) === handle) watchers.delete(id);
-        if (!stopped && projects.get(id) === state) fallback.add(id);
-      });
-      watchers.set(id, handle);
-      fallback.delete(id);
-    } catch {
-      fallback.add(id);
+    const dirKey = dirKeyOf(target);
+    let shared = dirWatchers.get(dirKey);
+    if (!shared) {
+      try { shared = openSharedDirWatcher(target, dirKey, { dirWatchers, idDirs, projects, fallback, isStopped: () => stopped, onFile, platform }); }
+      catch { fallback.add(id); return; }
     }
+    shared.targets.set(id, { base, state });
+    idDirs.set(id, dirKey);
+    fallback.delete(id);
   }
   function check(id, state, since = state.checkedAt) {
     if (stopped || projects.get(id) !== state || state.checkedAt == null || state.loading || state.job) return;
     try {
       const db = getDb(id);
       if (isUnavailable(db)) return;
-      if (!watchers.has(id)) attachWatcher(id, state);
+      if (!idDirs.has(id)) attachWatcher(id, state);
       const { seq } = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM memory_writes').get();
       if (seq !== state.writeSeq) dirty(id, state, since);
       state.checkedAt = Date.now();
@@ -868,23 +892,26 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote
       state.loading = (dir ? backupWrites(path.join(dir, CURRENT)) : Promise.resolve(null))
         .then(snapshot => { state.writeSeq ??= snapshot?.writeSeq ?? 0; })
         .catch(error => { onError?.(id, error); })
-        .finally(() => {
-          state.loading = null;
-          check(id, state);
-        });
+        .finally(() => { state.loading = null; check(id, state); });
       return state.loading;
     },
     // A released project's watch ends here; a later start attaches a new one.
     forget(id) {
-      watchers.get(id)?.close();
-      watchers.delete(id);
+      const dirKey = idDirs.get(id);
+      if (dirKey !== undefined) {
+        idDirs.delete(id);
+        const shared = dirWatchers.get(dirKey);
+        if (shared) {
+          shared.targets.delete(id);
+          if (!shared.targets.size) { shared.handle.close(); dirWatchers.delete(dirKey); }
+        }
+      }
       fallback.delete(id);
     },
     dispose() {
       stopped = true;
-      for (const handle of watchers.values()) handle.close();
-      watchers.clear();
-      fallback.clear();
+      for (const shared of dirWatchers.values()) shared.handle.close();
+      dirWatchers.clear(); idDirs.clear(); fallback.clear();
     },
   };
 }

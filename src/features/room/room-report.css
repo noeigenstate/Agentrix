@@ -34,7 +34,7 @@
 .room-report-decide.reading-status.is-waiting { flex-wrap: wrap; margin: var(--space-2) 0 0; }
 .room-report-decide-head { display: inline-flex; flex: none; align-items: baseline; gap: var(--space-2); }
 .room-report-decide-label { padding: var(--space-1) 0; color: var(--text-2); }
-.room-report-decide-more::before { content: "·"; margin-right: var(--space-1); }
+.room-report-decide-more::before { content: "·"; margin-right: var(--space-2); }
 /* The words stay beside the label while eight characters fit there (a table cell's least width, reading.css). */
 .room-report-decide-text { flex: 1 1 8em; min-width: 0; }
 .room-report-decide-text .reading-markdown > * { margin: 0; }

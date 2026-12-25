@@ -9,7 +9,9 @@ const dictionary: Record<string, string> = en;
 const fill = (template: string, values: Record<string, string | number>) => template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
 // The template with the most fixed text is tried first, so a long sentence is not taken by a short template such as "{role} {title}，{state}".
 const fixedLength = (key: string) => key.replace(/\{\w+\}/g, '').length;
-const patterns = Object.keys(dictionary).filter(key => /\{\w+\}/.test(key)).sort((a, b) => fixedLength(b) - fixedLength(a)).map(key => {
+// Built by the first message that needs them: hundreds of expressions, and Chinese needs none.
+let built: { regex: RegExp; names: string[]; template: string }[] | undefined;
+const patterns = () => built ??= Object.keys(dictionary).filter(key => /\{\w+\}/.test(key)).sort((a, b) => fixedLength(b) - fixedLength(a)).map(key => {
   const names: string[] = [];
   const source = key.split(/(\{\w+\})/).map(part => {
     const name = /^\{(\w+)\}$/.exec(part)?.[1];
@@ -36,7 +38,7 @@ export function t(text: string, values?: Record<string, string | number>): strin
   if (language !== 'en') return values ? fill(text, values) : text;
   if (Object.prototype.hasOwnProperty.call(dictionary, text)) text = dictionary[text];
   else if (!values) {
-    for (const { regex, names, template } of patterns) {
+    for (const { regex, names, template } of patterns()) {
       const match = regex.exec(text);
       if (match) return fill(template, Object.fromEntries(names.map((name, index) => [name, t(match[index + 1])])));
     }

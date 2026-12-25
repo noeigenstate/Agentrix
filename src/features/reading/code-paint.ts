@@ -51,8 +51,9 @@ function settle(painted: Painted) {
   for (const mark of marks) hold(mark, ranges.has(mark) && !elements.has(mark));
 }
 
-// The reader's selection, read once after it moved: any question to it has the page laid out. The range follows what changes on the page by itself.
-let selection: Range | null = null, isRead = false;
+// The reader's selection, read once after it moved: any question to it has the page laid out. The range follows what changes on the page by itself. It is
+// listened for from the first block on, before which no code can be selected, so code that comes to a page where none stood asks nothing.
+let selection: Range | null = null, isRead = true;
 const selectionMoved = () => { isRead = false; };
 function selected(code: Element) {
   if (!isRead) { const now = getSelection(); selection = now?.rangeCount ? now.getRangeAt(0) : null; isRead = true; }
@@ -115,7 +116,8 @@ const watch = () => watcher ??= new IntersectionObserver(entries => {
 const blocks = new Map<Element, Painted>();
 let places: MutationObserver | undefined;
 function follow(block: Element, painted: Painted) {
-  if (!blocks.size) { isRead = false; document.addEventListener('selectionchange', selectionMoved); }
+  // The same listener again is none more, and it stays.
+  if (!blocks.size) document.addEventListener('selectionchange', selectionMoved);
   blocks.set(block, painted); painted.small = small(block);
   const slot = block.closest('.project-slot'), shell = slot?.closest('.app-shell');
   if (!slot || !shell) return;
@@ -124,8 +126,9 @@ function follow(block: Element, painted: Painted) {
 }
 function unfollow(block: Element) {
   if (!blocks.delete(block) || blocks.size) return;
-  places?.disconnect(); places = undefined; selection = null;
-  document.removeEventListener('selectionchange', selectionMoved);
+  places?.disconnect(); places = undefined;
+  // A range kept here would keep the page it was made on; the next block that asks reads it anew.
+  if (selection) { selection = null; isRead = false; }
 }
 
 // The tall blocks on the page. Which of their lines are near the view is read before the next frame is drawn, when the page is laid out anyway.

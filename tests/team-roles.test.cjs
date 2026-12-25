@@ -36,7 +36,7 @@ test('Ultracode is a boolean choice for the Claude orchestrator only', () => {
   const raw = config({ orchestrator, designer: { ...seat('sonnet'), ultracode: true }, qa: { ultracode: true } });
   const { config: cleaned } = cleanConfig(raw, entry, catalog, { stored: true, file: true });
   assert.deepEqual(resolveTeam(entry, cleaned, defaults).effective, { orchestrator });
-  assert.deepEqual(compactConfig(entry, cleaned), config({ orchestrator }));
+  assert.deepEqual(compactConfig(entry, cleaned), config({ orchestrator, designer: seat('sonnet') }), 'only the lead keeps Ultracode');
   for (const rejected of [{ ...orchestrator, model: 'gpt-6.2-sol' }, { ...orchestrator, ultracode: 'true' }]) {
     assert.throws(() => cleanConfig(config({ orchestrator: rejected }), entry, catalog), { code: 'ultracode-not-allowed' });
   }
@@ -57,12 +57,12 @@ test('legacy copies inherit the source model and use their own resolved permissi
   assert.equal(validateTeam(resolve(config({ reviewer: { enabled: false } }))), null, 'a team without a reviewer is the conductor\'s choice');
 });
 
-test('stored partial seats are ignored and saved overrides omit inherited values', () => {
+test('stored partial seats are ignored and a saved choice stays when it equals the default', () => {
   const raw = config({ future: seat('opus'), qa: { enabled: true }, frontend: { enabled: true, effort: 'medium' }, 'game-qa': { enabled: true, ...seat('sonnet') } }, { memory: 'follow' });
   const { config: clean, ignored } = cleanConfig(raw, entry, catalog, { stored: true });
   assert.deepEqual(ignored, ['roles.future', 'roles.frontend.seat']);
   const team = resolveTeam(entry, clean, defaults);
-  assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, qa: { enabled: true }, 'game-qa': { enabled: true } }));
+  assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, qa: { enabled: true }, 'game-qa': { enabled: true, ...seat('sonnet') } }));
   assert.ok(['qa', 'game-qa'].every(id => team.roles.some(role => role.id === id && role.enabled)));
   assert.throws(() => cleanConfig(config({ reviewer: { name: 'Review' } }), entry, catalog), { code: 'invalid-role' });
   const manyCustom = Object.fromEntries(Array.from({ length: 30 }, (_, index) => ['x-extra-' + index, copy('developer', 'Role ' + index, { enabled: true })]));

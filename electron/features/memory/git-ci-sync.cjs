@@ -1,16 +1,138 @@
 const { execFile: runFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
 const { promisify } = require('node:util');
 const { waitForMemoryWrite } = require('./db.cjs');
 const { createMemoryWriter, latestCiChecks } = require('./write.cjs');
 
 const exec = promisify(runFile);
+const realpathNative = promisify(fs.realpath.native);
 const SHA = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const SPECIAL_CONFIG = /^\s*(?:bare\b(?!\s*=\s*false\s*$)|worktree\s*=|worktreeConfig\b|refstorage\b|\[include|\[extensions\][^\n]*\brefstorage\b)/im;
+const MAX_PACKED_REFS = 8 * 1024 * 1024;
 const GIT_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GH_REPO']);
 const ciFields = 'databaseId,headSha,workflowName,status,conclusion,url,startedAt,updatedAt';
 const MAX_WATCH_RUNS = 100;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const dateOf = value => Date.parse(value) || null;
+
+function isValidBranchName(branch) {
+  if (!branch || branch === '@' || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.')) return false;
+  if (branch.includes('..') || branch.includes('@{') || branch.includes('//')) return false;
+  if (/[\x00-\x1f\x7f ~^:?*[\\]/.test(branch)) return false;
+  return branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+async function lstatKind(target) {
+  try {
+    const info = await fsp.lstat(target);
+    if (info.isSymbolicLink()) return 'link';
+    if (info.isDirectory()) return 'dir';
+    if (info.isFile()) return info.size ? 'file' : 'empty';
+    return 'other';
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+async function resolveGitDirsFromFiles(dotGit, kind) {
+  let gitDir = dotGit;
+  if (kind === 'file') {
+    const match = /^gitdir:\s*([^\r\n]+)/.exec(await fsp.readFile(dotGit, 'utf8'));
+    if (!match) return null;
+    gitDir = path.resolve(path.dirname(dotGit), match[1].trim());
+  } else if (kind !== 'dir') return null;
+  let commonDir = gitDir;
+  try {
+    const common = (await fsp.readFile(path.join(gitDir, 'commondir'), 'utf8')).replace(/[\r\n]+$/, '');
+    if (common) commonDir = path.resolve(gitDir, common);
+  } catch (error) {
+    if (error.code !== 'ENOENT') return null;
+  }
+  return { gitDir, commonDir };
+}
+
+async function resolveBranchSha(commonDir, branch) {
+  const refPath = path.join(commonDir, 'refs', 'heads', ...branch.split('/'));
+  try {
+    const loose = (await fsp.readFile(refPath, 'utf8')).trim();
+    if (SHA.test(loose)) return { found: true, head: loose.toLowerCase() };
+    return null;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+  }
+  const packedFile = path.join(commonDir, 'packed-refs');
+  try {
+    const info = await fsp.lstat(packedFile);
+    if (!info.isFile() || info.size > MAX_PACKED_REFS) return null;
+    const text = await fsp.readFile(packedFile, 'utf8');
+    const suffix = ' refs/heads/' + branch;
+    for (const raw of text.split(/\r?\n/)) {
+      if (!raw || raw[0] === '#' || raw[0] === '^') continue;
+      if (raw.endsWith(suffix)) {
+        const oid = raw.slice(0, raw.length - suffix.length);
+        if (SHA.test(oid)) return { found: true, head: oid.toLowerCase() };
+      }
+    }
+    return { found: true, head: null };
+  } catch (error) {
+    return error.code === 'ENOENT' ? { found: true, head: null } : null;
+  }
+}
+
+const normDir = value => (process.platform === 'win32' ? value.toLowerCase() : value);
+
+async function gitCeilingSet() {
+  const raw = process.env.GIT_CEILING_DIRECTORIES;
+  if (!raw) return null;
+  const parts = raw.split(path.delimiter);
+  if (parts.some(part => !part || !path.isAbsolute(part))) return false;
+  const set = new Set();
+  for (const part of parts) {
+    set.add(normDir(path.resolve(part)));
+    try { set.add(normDir(await realpathNative(part))); } catch {}
+  }
+  return set;
+}
+
+// Reads HEAD commit SHA and branch directly from .git files without spawning git.
+// Returns { head, branch } when certain (head: null for unborn branch), or null to fall back to git.
+async function readHeadStateFromFiles(folder) {
+  try {
+    const ceilings = await gitCeilingSet();
+    if (ceilings === false) return null;
+    for (let dir = await realpathNative(folder), parent; ; dir = parent) {
+      const dotGit = path.join(dir, '.git');
+      const kind = await lstatKind(dotGit);
+      if (kind) {
+        const dirs = await resolveGitDirsFromFiles(dotGit, kind);
+        if (!dirs) return null;
+        const [headKind, objKind, refsKind] = await Promise.all([
+          lstatKind(path.join(dirs.gitDir, 'HEAD')),
+          lstatKind(path.join(dirs.commonDir, 'objects')),
+          lstatKind(path.join(dirs.commonDir, 'refs')),
+        ]);
+        if (headKind !== 'file' || objKind !== 'dir' || refsKind !== 'dir') return null;
+        const config = await fsp.readFile(path.join(dirs.commonDir, 'config'), 'utf8');
+        if (SPECIAL_CONFIG.test(config)) return null;
+        const head = (await fsp.readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).replace(/[\r\n]+$/, '');
+        if (head.startsWith('ref: refs/heads/')) {
+          const branch = head.slice('ref: refs/heads/'.length);
+          if (!isValidBranchName(branch)) return null;
+          const resolved = await resolveBranchSha(dirs.commonDir, branch);
+          return resolved ? { head: resolved.head, branch } : null;
+        }
+        return SHA.test(head) ? { head: head.toLowerCase(), branch: null } : null;
+      }
+      if (await lstatKind(path.join(dir, 'HEAD')) && await lstatKind(path.join(dir, 'objects'))) return null;
+      parent = path.dirname(dir);
+      if (parent === dir || ceilings?.has(normDir(parent))) return { head: null, branch: null };
+    }
+  } catch { return null; }
+}
 
 async function command(execFile, cwd, file, args) {
   const env = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
@@ -101,24 +223,48 @@ async function provenReverts(execFile, cwd, changes) {
   return reverts;
 }
 
-async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db) } = {}) {
-  const head = await revision(execFile, repoRoot, 'HEAD');
-  if (!head) return { added: 0, head };
-  const branch = (await git(execFile, repoRoot, ['symbolic-ref', '--short', '--quiet', 'HEAD'])
-    .catch(error => { if (error.code === 1) return ''; throw error; })).trim() || null;
-  const key = 'git.head:' + hash(JSON.stringify([repoRoot, branch]));
+const gitHeadKey = (root, branch) => 'git.head:' + hash(JSON.stringify([root, branch]));
+
+function writeHeadKeys(db, roots, branch, head) {
+  const upsert = db.prepare('INSERT INTO meta(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at');
+  const now = Date.now();
+  for (const root of roots) upsert.run(gitHeadKey(root, branch), head, now);
+}
+
+async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db), roots = null, onSynced = null } = {}) {
+  const fast = execFile === exec ? await readHeadStateFromFiles(repoRoot) : null;
+  let head, branch;
+  if (fast) {
+    ({ head, branch } = fast);
+    if (!head) return { added: 0, head: null };
+  } else {
+    head = await revision(execFile, repoRoot, 'HEAD');
+    if (!head) return { added: 0, head };
+    branch = (await git(execFile, repoRoot, ['symbolic-ref', '--short', '--quiet', 'HEAD'])
+      .catch(error => { if (error.code === 1) return ''; throw error; })).trim() || null;
+  }
+  const allRoots = () => roots ? new Set([repoRoot, ...roots]) : new Set([repoRoot]);
+  const key = gitHeadKey(repoRoot, branch);
   const last = db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
-  if (last === head) return { added: 0, head };
+  if (last === head) {
+    const select = db.prepare('SELECT value FROM meta WHERE key = ?');
+    const missing = [...allRoots()].filter(root => select.get(gitHeadKey(root, branch))?.value !== head);
+    if (missing.length) waitForMemoryWrite(db, () => writeHeadKeys(db, missing, branch, head));
+    onSynced?.();
+    return { added: 0, head };
+  }
   const previous = SHA.test(last) && await revision(execFile, repoRoot, last);
   const output = await git(execFile, repoRoot, ['log', '--topo-order', '--reverse', '--diff-merges=first-parent', '--full-diff',
     '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv',
     '--find-renames', '--find-copies', '-z', head, ...(previous ? ['^' + previous] : []), '--']);
   const changes = commitsOf(output, branch);
   const reverts = await provenReverts(execFile, repoRoot, changes);
-  return waitForMemoryWrite(db, () => storeCommits(db, writer, changes, reverts, key, head));
+  const result = waitForMemoryWrite(db, () => storeCommits(db, writer, changes, reverts, allRoots(), branch, head));
+  onSynced?.();
+  return result;
 }
 
-function storeCommits(db, writer, changes, reverts, key, head) {
+function storeCommits(db, writer, changes, reverts, roots, branch, head) {
   const existing = db.prepare('SELECT id FROM changes WHERE commit_sha = ?');
   let added = 0;
   for (const change of changes) {
@@ -134,10 +280,7 @@ function storeCommits(db, writer, changes, reverts, key, head) {
     }
   }
   // A deferred write can be retried from Git while the cursor still names the old head.
-  if (changes.every(change => existing.get(change.commit_sha))) {
-    db.prepare('INSERT INTO meta(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
-      .run(key, head, Date.now());
-  }
+  if (changes.every(change => existing.get(change.commit_sha))) writeHeadKeys(db, roots, branch, head);
   return { added, head };
 }
 
@@ -242,4 +385,4 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, ex
   });
 }
 
-module.exports = { syncNewCommits, syncGitHubCi };
+module.exports = { syncNewCommits, syncGitHubCi, readHeadStateFromFiles, gitHeadKey };

@@ -16,7 +16,8 @@ export function projectState(project: Pick<Project, 'terminals' | 'unread' | 'er
   const { terminals } = project, atWork = callsAtWork(terminals);
   // Main's round leaves out the runs the owner started, so a member (a call with a seat) counts here even when the round is complete.
   const members = atWork.filter(item => item.seat), awaiting = members.filter(item => item.awaiting), stuck = members.filter(item => item.stuck);
-  if (project.awaitingDecision) return { kind: 'decide', items: [] };
+  // Asked by a message that calls the owner, or by a question or permission request that holds the round.
+  if (project.awaitingDecision || terminals.some(terminal => terminal.cliActive && terminal.needsInput != null)) return { kind: 'decide', items: [] };
   if (awaiting.length) return { kind: 'awaiting', items: awaiting };
   if (stuck.length) return { kind: 'stuck', items: stuck };
   // A working project with nobody found at work stays the Orchestrator's: the tag never declares a round finished itself.

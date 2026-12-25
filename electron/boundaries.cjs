@@ -4,9 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 
 const posix = file => file.split(path.sep).join('/');
+const statKeyOf = stat => `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 
 // `*` stays within a name, `**` crosses folders (the BOUNDARY.md and --allow syntax).
 function globRegExp(glob) {
@@ -14,44 +15,55 @@ function globRegExp(glob) {
   return new RegExp(`^${source.replace(/\(\?:\.\*\/\)\?$/, '.*')}$`);
 }
 const matches = (globs, file) => globs.some(glob => globRegExp(glob).test(file));
+const matchesAny = (regexes, file) => regexes.some(regex => regex.test(file));
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'buffer', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, windowsHide: true });
 
 // The repo-relative files git sees in cwd's repository (tracked and untracked, not ignored); null outside git.
+// Captures staged metadata in one ls-files call so local codeFingerprint can reuse it without spawning Git again.
 function repoFiles(cwd) {
   try {
     const root = git(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trim();
-    const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).toString('utf8').split('\0').filter(Boolean);
-    return { root, files };
+    const stage = git(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z']);
+    const files = [];
+    for (const rec of stage.toString('utf8').split('\0')) {
+      if (!rec) continue;
+      const file = rec.startsWith('? ') ? rec.slice(2) : rec.slice(rec.indexOf('\t') + 1);
+      if (file) files.push(file);
+    }
+    return Object.defineProperty({ root, files }, '_stage', { value: stage });
   } catch { return null; }
 }
 
 const SNAPSHOT_FILE_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_TOTAL_BYTES = 128 * 1024 * 1024;
 
-// A dirty file's change marker: its content hash, or its size and time once a file or the whole read would be too large.
-function snapshotHash(filename, budget) {
-  const stat = fs.statSync(filename);
-  if (stat.isFile() && (stat.size > SNAPSHOT_FILE_BYTES || budget.bytes + stat.size > SNAPSHOT_TOTAL_BYTES)) return `stat:${stat.size}:${stat.mtimeMs}`;
-  budget.bytes += stat.size;
-  return createHash('sha1').update(fs.readFileSync(filename)).digest('hex');
+// A dirty file's change marker: its SHA-256 content hash (reusing a verified digest when supplied), or size/time if huge.
+function snapshotHash(filename, file, budget, digests, safeOnly) {
+  const stat = fs.statSync(filename, { bigint: true });
+  const size = Number(stat.size);
+  if (stat.isFile() && (size > SNAPSHOT_FILE_BYTES || budget.bytes + size > SNAPSHOT_TOTAL_BYTES)) return `stat:${size}:${stat.mtimeMs}`;
+  budget.bytes += size;
+  const known = stat.isFile() && digests?.get(file);
+  if (known && (!safeOnly || known.safe) && known.statKey === statKeyOf(stat)) return known.hash;
+  return createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
 }
 
 // Change markers of dirty files for change checks, plus their status for the worker's repository brief.
 // Agentrix's own project folder (.agentrix/) is not the worker's work and is left out.
-// A precomputed repository listing supplies the root without another Git lookup.
-function snapshot(cwd, repo) {
+function snapshot(cwd, repo, opts = {}) {
   let root = repo?.root;
   try { root ||= git(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trim(); } catch { return null; }
-  const head = (() => { try { return git(root, ['rev-parse', 'HEAD']).toString('utf8').trim(); } catch { return null; } })();
+  const head = opts?.head !== undefined ? opts.head
+    : (() => { try { return git(root, ['rev-parse', 'HEAD']).toString('utf8').trim(); } catch { return null; } })();
   const dirty = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).toString('utf8').split('\0').filter(Boolean);
-  const files = new Map(), statuses = [], unreadable = new Set(), budget = { bytes: 0 };
+  const files = new Map(), statuses = [], unreadable = new Set(), budget = { bytes: 0 }, { digests, safeOnly } = opts || {};
   for (let i = 0; i < dirty.length; i++) {
     const entry = dirty[i], status = entry.slice(0, 2), file = entry.slice(3);
     const source = status[0] === 'R' || status[0] === 'C' ? dirty[++i] : undefined;
     if (file === '.agentrix' || file.startsWith('.agentrix/')) continue;
     let hash = 'deleted';
-    try { hash = snapshotHash(path.join(root, file), budget); }
+    try { hash = snapshotHash(path.join(root, file), file, budget, digests, safeOnly); }
     catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) unreadable.add(file); }
     files.set(file, hash);
     statuses.push({ status, file, ...(source ? { source } : {}) });
@@ -91,7 +103,7 @@ function originalBytes(before, tree, dirtyBytes, file) {
   const hash = before.files.get(file), saved = dirtyBytes.get(file);
   if (before.unreadable?.has(file)) return unknownBytes;
   if (hash === 'deleted') return absentBytes;
-  if (hash !== undefined) return regularBytes(saved && createHash('sha1').update(saved).digest('hex') === hash ? saved : null);
+  if (hash !== undefined) return regularBytes(saved && createHash('sha256').update(saved).digest('hex') === hash ? saved : null);
   if (!tree) return unknownBytes;
   const entry = tree.get(file);
   if (!entry) return absentBytes;
@@ -107,7 +119,7 @@ function workingBytes(after, root, file) {
     const stat = fs.lstatSync(filename);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > DIFF_LIMIT) return regularBytes(null);
     const bytes = fs.readFileSync(filename), hash = after.files.get(file);
-    return regularBytes(bytes.length <= DIFF_LIMIT && (!hash || createHash('sha1').update(bytes).digest('hex') === hash) ? bytes : null);
+    return regularBytes(bytes.length <= DIFF_LIMIT && (!hash || createHash('sha256').update(bytes).digest('hex') === hash) ? bytes : null);
   } catch (error) { return error.code === 'ENOENT' ? absentBytes : unknownBytes; }
 }
 
@@ -211,68 +223,103 @@ function globalTestsOf(root) {
   } catch { return new Set(); }
 }
 
-function scanJsStrings(source) {
-  const out = [];
+const JS_TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|['"`/{}]/g;
+const isIdentCode = c => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c === 95 || c === 36;
+const isBadPathCode = (s, i, c) => c <= 32 ? c === 32 || c === 0 || c >= 9 && c <= 13
+  : c === 42 || c === 63 || c === 60 || c === 62 || c === 124 || c === 58 || c > 127 && /\s/.test(s[i]);
+
+function addRef(raw, r, p, e) {
+  if (!raw || raw.length > 260 || /[\s\0*?<>|:]/.test(raw)) return;
+  const s = raw.replace(/\\/g, '/');
+  if (s.startsWith('./') || s.startsWith('../')) {
+    const n = path.posix.normalize(path.posix.join('tests', s));
+    if (n && n !== '.' && n !== '..' && !n.startsWith('../') && !n.startsWith('tests/')) r.add(n);
+  } else if (s.startsWith('/')) return;
+  else if (s.includes('/')) {
+    const n = path.posix.normalize(s);
+    if (n && n !== '.' && n !== '..' && !n.startsWith('../')) p.add(n);
+    if (s.includes('..') || n === '.') {
+      const n2 = path.posix.normalize('src/' + s);
+      if (n2 && n2 !== '.' && n2 !== '..' && !n2.startsWith('../') && !n2.startsWith('tests/')) r.add(n2);
+    }
+  } else if (/^[\w.-]+\.[a-z0-9]{1,10}$/i.test(s)) e.add(s);
+}
+
+function scanJsRefs(source, r, p, e) {
+  const n = source.length;
   let i = 0;
   const walk = stopAtBrace => {
     let prev = '', depth = 0;
-    while (i < source.length) {
-      const ch = source[i], next = source[i + 1];
+    const prevOf = (from, to) => {
+      let j = to - 1;
+      while (j >= from && (source.charCodeAt(j) === 32 || source.charCodeAt(j) >= 9 && source.charCodeAt(j) <= 13)) j--;
+      if (j < from) return;
+      if (isIdentCode(source.charCodeAt(j))) {
+        let k = j;
+        while (k > from && isIdentCode(source.charCodeAt(k - 1))) k--;
+        prev = j - k < 6 ? source.slice(k, j + 1) : 'id';
+      } else prev = source[j];
+    };
+    while (i < n) {
+      JS_TOKEN.lastIndex = i;
+      const m = JS_TOKEN.exec(source);
+      if (!m) { i = n; return; }
+      const at = m.index, tok = m[0];
+      prevOf(i, at);
+      i = at + tok.length;
+      if (tok.length > 1) continue;
       if (stopAtBrace) {
-        if (ch === '{') { depth++; prev = ch; i++; continue; }
-        if (ch === '}') { if (depth === 0) { i++; return; } depth--; prev = ch; i++; continue; }
+        if (tok === '{') { depth++; prev = '{'; continue; }
+        if (tok === '}') { if (depth === 0) return; depth--; prev = '}'; continue; }
       }
-      if (ch === '/' && next === '/') { while (i < source.length && source[i] !== '\n') i++; continue; }
-      if (ch === '/' && next === '*') { const end = source.indexOf('*/', i + 2); i = end < 0 ? source.length : end + 2; continue; }
-      if (ch === '/' && (prev === '' || '([{,;:?!=&|^~+-*/%<>'.includes(prev) || REGEX_KEYWORDS.has(prev))) {
-        i++;
-        let inClass = false;
-        while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
-          if (source[i] === '\\') { i += 2; continue; }
-          if (source[i] === '[') inClass = true;
-          else if (source[i] === ']') inClass = false;
-          else if (source[i] === '/' && !inClass) { i++; break; }
-          i++;
-        }
-        prev = 'regex'; continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        const quote = ch; i++;
-        let value = '', ok = true;
-        while (i < source.length && source[i] !== quote) {
-          if (quote === '`' && source[i] === '$' && source[i + 1] === '{') { ok = false; i += 2; walk(true); continue; }
-          if (source[i] === '\n' || source[i] === '\r') { ok = false; if (quote !== '`') break; i++; continue; }
-          if (source[i] === '\\') {
-            const esc = source[i + 1];
-            if (esc === undefined) break;
-            if (esc === '\\' || esc === quote || esc === '/') value += esc; else ok = false;
-            i += 2; continue;
+      if (tok === '{' || tok === '}') { prev = tok; continue; }
+      if (tok === '/') {
+        if (prev === '' || '([{,;:?!=&|^~+-*/%<>'.includes(prev) || REGEX_KEYWORDS.has(prev)) {
+          let inClass = false;
+          while (i < n) {
+            const rc = source.charCodeAt(i);
+            if (rc === 10 || rc === 13) break;
+            if (rc === 92) { i += 2; continue; }
+            if (rc === 91) inClass = true;
+            else if (rc === 93) inClass = false;
+            else if (rc === 47 && !inClass) { i++; break; }
+            i++;
           }
-          value += source[i++];
+          prev = 'regex';
+        } else prev = '/';
+        continue;
+      }
+      const quote = tok.charCodeAt(0);
+      let seg = i, val = '', esc = false, ok = true, len = 0;
+      while (i < n && source.charCodeAt(i) !== quote) {
+        const ch = source.charCodeAt(i);
+        if (quote === 96 && ch === 36 && source.charCodeAt(i + 1) === 123) { ok = false; i += 2; walk(true); continue; }
+        if (ch === 10 || ch === 13) { ok = false; if (quote !== 96) break; i++; continue; }
+        if (ch === 92) {
+          const nx = source.charCodeAt(i + 1);
+          if (i + 1 >= n) break;
+          if (nx === 92 || nx === quote || nx === 47) {
+            if (ok) { val += source.slice(seg, i) + source[i + 1]; esc = true; seg = i + 2; if (++len > 260) ok = false; }
+          } else ok = false;
+          i += 2; continue;
         }
-        if (source[i] === quote) i++;
-        if (ok && value) out.push(value);
-        prev = 'str'; continue;
+        if (ok && (isBadPathCode(source, i, ch) || ++len > 260)) ok = false;
+        i++;
       }
-      if (/[A-Za-z0-9_$]/.test(ch)) {
-        let end = i + 1;
-        while (end < source.length && /[A-Za-z0-9_$]/.test(source[end])) end++;
-        prev = source.slice(i, end); i = end; continue;
-      }
-      if (!/\s/.test(ch)) prev = ch;
-      i++;
+      const end = i;
+      if (i < n && source.charCodeAt(i) === quote) i++;
+      if (ok && len > 0) addRef(esc ? val + source.slice(seg, end) : source.slice(seg, end), r, p, e);
+      prev = 'str';
     }
   };
   walk(false);
-  return out;
 }
 
-function scanPythonStrings(source) {
-  const out = [];
+function scanPythonRefs(source, r, p, e) {
   let prevStr = null, sawSlash = false;
   for (let i = 0; i < source.length; ) {
     const ch = source[i];
-    if (ch === '#') { while (i < source.length && source[i] !== '\n') i++; continue; }
+    if (ch === '#') { const end = source.indexOf('\n', i + 1); i = end < 0 ? source.length : end + 1; continue; }
     if ((ch === "'" || ch === '"') && source[i + 1] === ch && source[i + 2] === ch) {
       const end = source.indexOf(ch.repeat(3), i + 3);
       i = end < 0 ? source.length : end + 3;
@@ -293,10 +340,10 @@ function scanPythonStrings(source) {
       }
       if (source[i] === quote) i++;
       if (ok && value) {
-        out.push(value);
+        addRef(value, r, p, e);
         if (sawSlash && prevStr) {
           const joined = `${prevStr}/${value}`;
-          out.push(joined);
+          addRef(joined, r, p, e);
           prevStr = joined;
         } else prevStr = value;
       } else prevStr = null;
@@ -306,69 +353,134 @@ function scanPythonStrings(source) {
     if (!/\s/.test(ch)) { prevStr = null; sawSlash = false; }
     i++;
   }
-  return out;
 }
 
-function resolveSource(candidate, allowedSet) {
-  const norm = path.posix.normalize(candidate);
-  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return false;
-  if (allowedSet.has(norm)) return true;
-  for (const ext of SOURCE_EXTS) if (allowedSet.has(norm + ext)) return true;
-  for (const ext of INDEX_EXTS) if (allowedSet.has(norm + '/index' + ext)) return true;
+function extractTestRefs(file, text) {
+  const r = new Set(), p = new Set(), e = new Set();
+  if (file.endsWith('.py')) scanPythonRefs(text, r, p, e);
+  else scanJsRefs(text, r, p, e);
+  return [[...r], [...p], [...e]];
+}
+
+function allowedMatchSets(allowedSources) {
+  const targets = new Set(), srcTargets = new Set(), rootExact = new Set();
+  const add = t => { targets.add(t); if (t.startsWith('src/')) srcTargets.add(t.slice(4)); };
+  for (const file of allowedSources) {
+    add(file);
+    if (!file.includes('/')) rootExact.add(file);
+    for (const ext of SOURCE_EXTS) if (file.endsWith(ext)) add(file.slice(0, -ext.length));
+    for (const ext of INDEX_EXTS) if (file.endsWith('/index' + ext)) add(file.slice(0, -('/index'.length + ext.length)));
+  }
+  return { targets, srcTargets, rootExact };
+}
+
+function refsMatchAllowed([, , r, p, e], { targets, srcTargets, rootExact }) {
+  for (let i = 0; i < r.length; i++) if (targets.has(r[i])) return true;
+  for (let i = 0; i < p.length; i++) if (targets.has(p[i]) || srcTargets.size && srcTargets.has(p[i])) return true;
+  if (rootExact.size) for (let i = 0; i < e.length; i++) if (rootExact.has(e[i])) return true;
   return false;
 }
 
-function literalMatchesSource(raw, testDir, allowedSet) {
-  if (raw.length > 260 || /[\s\0*?<>|:]/.test(raw)) return false;
-  const s = raw.replace(/\\/g, '/');
-  if (s.startsWith('./') || s.startsWith('../')) return resolveSource(path.posix.join(testDir, s), allowedSet);
-  if (s.startsWith('/')) return false;
-  if (s.includes('/')) return resolveSource(s, allowedSet) || resolveSource('src/' + s, allowedSet);
-  return /^[\w.-]+\.[a-z0-9]{1,10}$/i.test(s) && allowedSet.has(s);
+const userTempDir = name => path.join(os.tmpdir(), process.platform === 'win32' ? name : `${name}-${process.getuid()}`);
+const validRefEntry = v => Array.isArray(v) && v.length === 5 && Array.isArray(v[2]) && Array.isArray(v[3]) && Array.isArray(v[4]);
+
+function createRepoCache(defaultName, validEntry) {
+  const mem = new Map();
+  const own = dir => {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = fs.lstatSync(dir);
+    return st.isDirectory() && !st.isSymbolicLink() && (process.platform === 'win32' || st.uid === process.getuid() && (st.mode & 0o077) === 0);
+  };
+  const remember = (k, v) => { mem.delete(k); mem.set(k, v); if (mem.size > 8) mem.delete(mem.keys().next().value); };
+  const load = (root, dir) => {
+    let realRoot = root;
+    try { realRoot = fs.realpathSync.native(root); } catch { realRoot = path.resolve(root); }
+    const file = dir ? path.join(dir, `${createHash('sha256').update(realRoot).digest('hex').slice(0, 32)}.json`) : null;
+    const key = file ?? realRoot, hit = mem.get(key);
+    let stamp = null;
+    if (file) try { const st = fs.lstatSync(file, { bigint: true }); if (st.isFile() && !st.isSymbolicLink()) stamp = `${st.size}:${st.mtimeNs}`; } catch {}
+    if (hit && (!file || hit.stamp === stamp)) return { realRoot, file, dir, entries: hit.entries };
+    const entries = new Map();
+    if (file && stamp) try {
+      if (own(dir)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (parsed?.v === 1 && parsed.root === realRoot && parsed.files && typeof parsed.files === 'object') {
+          for (const [k, v] of Object.entries(parsed.files)) if (validEntry(v)) entries.set(k, v);
+        }
+      }
+    } catch {}
+    remember(key, { stamp, entries });
+    return { realRoot, file, dir, entries };
+  };
+  const save = ({ dir, file, realRoot }, entries) => {
+    remember(file ?? realRoot, { stamp: null, entries });
+    if (!dir || !file) return;
+    const part = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try {
+      if (!own(dir)) return;
+      fs.writeFileSync(part, JSON.stringify({ v: 1, root: realRoot, files: Object.fromEntries(entries) }), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(part, file);
+      const st = fs.lstatSync(file, { bigint: true });
+      remember(file, { stamp: `${st.size}:${st.mtimeNs}`, entries });
+      const names = fs.readdirSync(dir).filter(n => n.endsWith('.json'));
+      if (names.length > 32) names.map(n => { try { return [n, fs.lstatSync(path.join(dir, n)).mtimeMs]; } catch { return [n, 0]; } })
+        .sort((a, b) => a[1] - b[1]).slice(0, names.length - 32).forEach(([n]) => { try { fs.rmSync(path.join(dir, n), { force: true }); } catch {} });
+    } catch { try { fs.rmSync(part, { force: true }); } catch {} }
+  };
+  return { load: (root, opts = {}) => load(root, opts.cache === false ? null : (opts.cacheDir ?? userTempDir(defaultName))), save };
 }
 
-function sourceNeedle(file) {
-  const base = path.posix.basename(file), ext = path.posix.extname(base);
-  const stem = ext ? base.slice(0, -ext.length) : base;
-  if (stem === 'index') {
-    const dir = path.posix.dirname(file);
-    if (dir && dir !== '.') return path.posix.basename(dir);
-  }
-  return stem || base;
-}
+const directCache = createRepoCache('agentrix-direct-tests', validRefEntry);
 
 // Strict 1-hop direct tests for an editable scope: never recursive, never broad, excluding guards and live peer scopes.
+// Stores only extracted path refs per test file (keyed by size and timestamp), never file text; stops on cap when exactCount is false.
 function directTestsFor(cwd, allow, repo = repoFiles(cwd), opts = {}) {
-  const { readOnly = false, peerAllow = [], peers = [], maxSources = MAX_AUTO_ALLOW_SOURCES, maxTests = MAX_AUTO_ALLOW_TESTS } = opts;
+  const { readOnly = false, peerAllow = [], peers = [], maxSources = MAX_AUTO_ALLOW_SOURCES, maxTests = MAX_AUTO_ALLOW_TESTS, exactCount = true } = opts;
   if (readOnly) return { tests: [], skipped: 'read_only', candidateCount: 0 };
   const normalizedAllow = Array.isArray(allow) ? allow.map(normalizeGlob).filter(Boolean) : [];
   if (!normalizedAllow.length) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
   if (normalizedAllow.some(isBroadGlob)) return { tests: [], skipped: 'broad_scope', candidateCount: 0 };
   if (!repo?.root || !Array.isArray(repo.files)) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
-  const allowedSources = repo.files.filter(file => matches(normalizedAllow, file)
-    && !file.startsWith('tests/') && path.posix.basename(file) !== 'BOUNDARY.md');
+  const allowRe = normalizedAllow.map(globRegExp);
+  const allowedSources = repo.files.filter(file => matchesAny(allowRe, file) && !file.startsWith('tests/') && path.posix.basename(file) !== 'BOUNDARY.md');
   if (!allowedSources.length) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
   if (allowedSources.length > maxSources) return { tests: [], skipped: 'broad_scope', candidateCount: 0 };
-  const peerGlobs = [
+  const peerRe = [
     ...(Array.isArray(peerAllow) ? peerAllow : []),
     ...(Array.isArray(peers) ? peers.flatMap(peer => Array.isArray(peer?.allow) ? peer.allow : []) : []),
-  ].map(normalizeGlob).filter(Boolean);
-  const allowedSet = new Set(allowedSources);
-  const needles = [...new Set(allowedSources.map(sourceNeedle))];
-  const globals = globalTestsOf(repo.root);
+  ].map(normalizeGlob).filter(Boolean).map(globRegExp);
+  const matchSets = allowedMatchSets(allowedSources), globals = globalTestsOf(repo.root);
+  const handle = directCache.load(repo.root, opts), { entries } = handle;
   const matched = [];
+  let dirty = false;
   for (const file of repo.files) {
-    if (!TEST_FILE.test(file) || matches(normalizedAllow, file) || isGuardTest(file) || globals.has(file)) continue;
-    if (peerGlobs.length && matches(peerGlobs, file)) continue;
-    let text;
-    try { text = fs.readFileSync(path.join(repo.root, file), 'utf8'); } catch { continue; }
-    if (!needles.some(needle => text.includes(needle))) continue;
-    const strings = file.endsWith('.py') ? scanPythonStrings(text) : scanJsStrings(text);
-    if (strings.some(value => literalMatchesSource(value, 'tests', allowedSet))) matched.push(file);
+    if (!TEST_FILE.test(file) || matchesAny(allowRe, file) || isGuardTest(file) || globals.has(file)) continue;
+    if (peerRe.length && matchesAny(peerRe, file)) continue;
+    const full = path.join(repo.root, file);
+    let stat;
+    try { stat = fs.statSync(full, { bigint: true }); } catch { continue; }
+    const size = Number(stat.size), mtime = stat.mtimeNs != null ? String(stat.mtimeNs) : stat.mtimeMs;
+    let entry = entries.get(file);
+    if (!entry || entry[0] !== size || entry[1] !== mtime) {
+      let text;
+      try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
+      entry = [size, mtime, ...extractTestRefs(file, text)];
+      entries.set(file, entry);
+      dirty = true;
+    }
+    if (refsMatchAllowed(entry, matchSets)) {
+      matched.push(file);
+      if (!exactCount && matched.length > maxTests) break;
+    }
   }
-  matched.sort();
+  if (dirty) {
+    const live = new Set(repo.files);
+    for (const key of entries.keys()) if (!live.has(key)) entries.delete(key);
+    directCache.save(handle, entries);
+  }
   if (matched.length > maxTests) return { tests: [], skipped: 'cap_exceeded', candidateCount: matched.length };
+  matched.sort();
   return { tests: matched, skipped: null, candidateCount: matched.length };
 }
 
-module.exports = { globRegExp, matches, posix, repoFiles, snapshot, changedBetween, diffStatsBetween, ownsOf, boundariesFor, directTestsFor, MAX_AUTO_ALLOW_TESTS };
+module.exports = { globRegExp, matches, posix, repoFiles, snapshot, statKeyOf, createRepoCache, changedBetween, diffStatsBetween, ownsOf, boundariesFor, directTestsFor, MAX_AUTO_ALLOW_TESTS };

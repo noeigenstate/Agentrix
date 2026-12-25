@@ -619,6 +619,29 @@ test('wait for any detached run returns when the first settles and reports the o
   assert.ok(text.includes(`[dispatch] still running ${ids[0]} `));
 });
 
+test('wait notices a helper that died without a word within 2 s, and asks after it less than once a second', async t => {
+  const store = receipts(t), id = randomUUID(), watching = Promise.withResolvers();
+  store.create({ id, createdAt: Date.now(), admitted: true, helperPid: 123 });
+  const mute = { on() {}, close() {} }, answers = [true, true, false], origInterval = globalThis.setInterval, stop = new AbortController();
+  let asked = 0, tick, text = '';
+  t.after(() => stop.abort());
+  const waiting = waitDetached({ ids: [id], timeout: 240 }, { store, env: {}, signal: stop.signal, stdout: { write: value => { text += value; } },
+    alive: async () => { asked++; return answers.shift(); },
+    observe: (check, timeout, options) => {
+      globalThis.setInterval = (fn, ms) => { assert.equal(ms, 1000); tick = fn; return origInterval(() => {}, 1 << 30); };
+      try { return store.observe(() => check().finally(watching.resolve), timeout, { ...options, watch: () => mute }); }
+      finally { globalThis.setInterval = origInterval; }
+    } });
+  await watching.promise;
+  const second = async () => { tick(); for (let step = 0; step < 20; step++) await null; };
+  await second();
+  assert.equal(asked, 2, 'one second later nothing is asked');
+  await second();
+  assert.equal(asked, 3);
+  await waiting;
+  assert.match(text, /helper exited without a final receipt/);
+});
+
 test('detached helper uses an independent process group, file stdio and the original start receipt', async t => {
   const store = receipts(t), brief = path.join(store.directory, 'brief.md');
   fs.writeFileSync(brief, 'Synthetic brief');

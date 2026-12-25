@@ -277,7 +277,7 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
   assert.deepEqual([lastRouting.declared.fast, lastRouting.effective.fast, lastRouting.reason], [true, false, 'fast_unsupported']);
   assert.equal((await live.session.send({ clientMessageId: 's2', text: '/status' })).local.session.fast, false);
   await live.session.send({ clientMessageId: 'turn-after-downgrade', text: 'hello' }); await tick();
-  assert.equal(live.wire.findLast(row => row.method === 'turn/start').params.serviceTier, 'default');
+  assert.equal(live.wire.findLast(row => row.method === 'turn/start').params.serviceTier, 'fast', 'the chosen speed is asked for again, never lowered');
 
   // 2) Codex 0.166 returning -32601 or -32602 is tolerated without closing the session; next turn/start uses updated spec.
   for (const code of [-32601, -32602]) {

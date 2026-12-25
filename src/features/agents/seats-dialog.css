@@ -5,7 +5,8 @@
 body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog { position: relative; display: flex; flex-direction: column; width: min(1560px, 100%); height: min(100%, 1000px);
   min-width: 0; min-height: 0;
-  border: 1px solid var(--hairline); border-radius: 16px; background: var(--bg-app); color: var(--text-1);
+  /* The canvas on the dimmed canvas: only a solid edge parts the two. */
+  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-app); color: var(--text-1);
   outline: none; font-size: 14px; line-height: 20px; animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .seats-dialog :is(h2, h3, p) { margin: 0; }
 .seats-dialog h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
@@ -93,6 +94,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-owner h3 { white-space: nowrap; }
 .seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border); }
 .seats-owner p { color: var(--text-2); }
+.seats-owner .seats-role-english { color: var(--text-3); }
 .seats-chart-link { position: relative; height: 16px; pointer-events: none; }
 .seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border); }
 .seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
@@ -112,14 +114,17 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
    row under the caption, and its side padding leaves room for three columns only. A row is as high as its tallest card. */
 .seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fit, min(100%, var(--seat-width)));
   flex: 0 0 100%; justify-content: center; gap: var(--seat-gap); padding-inline: max(0px, calc((100% - 3 * var(--seat-width) - 2 * var(--seat-gap)) / 2)); }
-/* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with an edge in the primary text colour, its slot a dashed outline. */
+/* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with their clear edge and a window's shadow, its slot a dashed well. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }
 .seats-team-slot > .seats-team-card { cursor: grab; }
 .seats-team-grid.is-reordering .seats-team-card.drag-source { position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
-  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; cursor: grabbing; outline: 2px solid var(--text-1); will-change: transform; }
+  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; cursor: grabbing; border-color: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); will-change: transform; }
+.seats-team-grid.is-reordering .seats-team-card.drag-source::after { box-shadow: var(--shadow-dialog); }
 .seats-team-card.drag-source { pointer-events: none !important; }
 .seats-team-slot.drag-placeholder { min-height: var(--slot-height); }
-.seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); border-radius: var(--radius-panel); pointer-events: none; }
+.seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0;
+  border: 1px dashed color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); border-radius: var(--radius-panel);
+  background: var(--bg-sidebar); pointer-events: none; }
 /* The card's shadow is a ring drawn after its words, which keep their sub-pixel edges on the card's own colour.
    A card holds its head (the icon, the name with its tags, the small line), the duty and the controls. In a row of unequal cards the words take
    the room left over, so the controls line up at the bottom. */
@@ -206,7 +211,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-model { min-width: 0; overflow-wrap: anywhere; }
 .seats-menu-details { display: grid; margin-inline-start: auto; max-width: 48%; text-align: end; }
 .seats-menu-details small { white-space: normal; overflow-wrap: anywhere; }
-.seats-menu-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--hairline); --btn-fill: transparent; }
+/* Where many depths and their notes would leave the model list under three rows, the settings scroll too (they are a .seats-menu-list as well);
+   in a very low menu they keep 45%. */
+.seats-menu-settings { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; max-height: max(var(--menu-room) * .45, var(--menu-room) - 202px);
+  margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--hairline); --btn-fill: transparent; }
 .seats-picker-efforts { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
 .seats-picker-efforts > span { margin-inline-end: 4px; }
 .seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0; padding-inline-end: 8px; border: 0; background: transparent; color: var(--text-2);
@@ -248,6 +256,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-group { display: flex; flex-direction: column; gap: 10px; }
 .seats-group + .seats-group { padding-top: 8px; }
 .seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); color: var(--text-2); }
+/* A dot takes the 12px of an agent's own mark, so the names stand in one column. */
+.seats-group h4 > .seats-mk { margin-inline: 2px; }
 .seats-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .seats-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 32px; padding: 0 12px 0 8px;
   border: 1px solid transparent; border-radius: 999px; background: var(--bg-card); color: var(--text-1); white-space: nowrap;

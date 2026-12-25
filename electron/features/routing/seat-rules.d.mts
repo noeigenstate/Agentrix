@@ -1,12 +1,22 @@
 import type { AgentProvider } from '../../../src/shared/agent-events';
 import type { FastMode, SeatModel } from '../../../src/shared/types';
+import type { adapterOfModel } from '../cli-adapters/registry.mjs';
 
 export { adapterOfModel, agentOfModel } from '../cli-adapters/registry.mjs';
 
 export const EFFORT: RegExp;
 export function validModel(model: unknown): model is string;
+export function namesNoModel(model: string): boolean;
+export function orchestrationMode(model: string): boolean;
 export function allowsUltracode(model: string, isLead: boolean): boolean;
 export function resolveSeatFast(fast: FastMode | null | undefined, row?: Pick<SeatModel, 'fast' | 'ultrafast'> | null): FastMode;
+export function modelSeatFast(fast: FastMode | undefined, manifest: ReturnType<typeof adapterOfModel>['manifest'], row?: SeatModel | null): FastMode;
+export function effortValue(value: unknown): string | null;
+export function effortRuledOut(effort: string, row?: (Pick<SeatModel, 'efforts' | 'listed'> & { effortsReason?: 'unknown' }) | null): boolean;
+export function speedUnknown(row?: Pick<SeatModel, 'listed' | 'fastReason'> | null): boolean;
+type ReleaseRow = { model: string; listed?: boolean; alias?: string };
+export function aliasTargets(models: readonly ReleaseRow[]): Map<string, { model: string; version: string[]; explicit: boolean }>;
+export function releaseOf(model: string): RegExpExecArray | null;
 export function rankByName(model: string): 1 | 2 | 3;
 export function unsupportedEffort(family: AgentProvider): string;
 

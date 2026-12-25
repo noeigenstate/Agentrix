@@ -290,6 +290,7 @@ test('reconnect and model-switch reopen hold notices and auto-deliver once in or
       const first = await h.router.start('pane', { agent: 'agy' });
       h.state.resumeId = h.router.providerSessionId('pane');
       if (mode === 'auto-reconnect') {
+        h.router.focusChanged('pane');
         h.state.runtimes[0].runtime.disconnect('connection_lost');
         await reopenEntered.promise;
       } else if (mode === 'manual-reconnect') {
@@ -414,6 +415,7 @@ test('explicit owner interrupt during startup or reopen prevents held role notic
       await h.router.interrupt('pane', first.runtimeSessionId);
     } else {
       const first = await h.router.start('pane', { agent: 'agy' });
+      h.router.focusChanged('pane');
       h.state.runtimes[0].runtime.disconnect('connection_lost');
       await openEntered.promise;
       await h.endRole(id);

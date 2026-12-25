@@ -257,10 +257,18 @@ test('an SSH run binds only through main\'s broker and each enabled worker adds 
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, via: { connection: {}, channel: {} } })).refused, 'dispatch.session_mismatch');
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, allow: ['other/**'] })).refused, 'dispatch.control_unbound');
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, cwd: '/srv/other' })).refused, 'dispatch.control_unbound');
-  for (const call of [{ seat: 'unknown' }, { seatSource: 'inferred' }, { declaredSpelling: 'reviewer/' }, { requested: { model: 'claude-opus-5-5' } }]) {
+  for (const call of [{ seat: 'unknown' }, { seatSource: 'inferred' }, { declaredSpelling: 'reviewer/' }, { requested: { model: 'claude-opus-5-5' } },
+    { requested: { model: 'claude-sonnet-5-5', effort: 'high' } }]) {
     const { deps, registration } = remote({}, call);
     assert.equal((await resolveRemoteRegistration(deps, registration)).refused, 'dispatch.off_team');
   }
+  // The depth is the seat's as well, and a seat that cannot run starts nothing.
+  const deep = remote({ readOnly: true }, { readOnly: true, requested: { model: 'claude-sonnet-5-5', effort: 'low' } });
+  assert.equal((await resolveRemoteRegistration(deep.deps, deep.registration)).run.seat, 'reviewer');
+  const { appliedRouting } = deep.connection;
+  deep.connection.appliedRouting = { ...appliedRouting,
+    effective: { ...appliedRouting.effective, reviewer: { ...appliedRouting.effective.reviewer, unavailable: 'signed out' } } };
+  assert.equal((await resolveRemoteRegistration(deep.deps, deep.registration)).refused, 'dispatch.off_team');
   claude.connection.appliedRouting = { ...claude.connection.appliedRouting, conductor: false };
   assert.equal((await resolveRemoteRegistration(claude.deps, claude.registration)).refused, 'dispatch.conductor_off');
 });

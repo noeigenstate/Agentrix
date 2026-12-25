@@ -1,11 +1,11 @@
-/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most, a 64px head, a 248px task column only when there
+/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most, a head of 64px (taller with a note), a 248px task column only when there
    are several tasks. Colours are theme tokens only; states read by shape as well as colour (a square when stopped, a ring for the end point). */
 .member-window-overlay { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 24px;
   background: var(--scrim); animation: settings-fade-in var(--motion-dialog) var(--ease-out); -webkit-app-region: no-drag; }
-/* Its height follows what it shows, from 320px to 600px and never past the dim's 24px edge: the head, then a row of 254px at least (64 + 254 and
-   the border make 320), which gives way in a window too short for it; past 600px the log scrolls. */
+/* Its height follows what it shows, from 320px to 600px and never past the dim's 24px edge: the head (64px, or 77 with the note of
+   another model), then a row of 254px at least (64 + 254 and the border make 320), which gives way in a window too short for it; past 600px the log scrolls. */
 .member-window { position: relative; isolation: isolate; display: grid; grid-template-columns: 248px minmax(0, 1fr);
-  grid-template-rows: 64px minmax(min(254px, 100vh - 114px), 1fr); width: min(880px, 100%); max-height: min(600px, 100%); min-width: 0; min-height: 0;
+  grid-template-rows: minmax(64px, auto) minmax(min(254px, 100vh - 127px), 1fr); width: min(880px, 100%); max-height: min(600px, 100%); min-width: 0; min-height: 0;
   border: 1px solid var(--hairline); border-radius: 16px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 20px;
   animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .member-window.is-single { grid-template-columns: minmax(0, 1fr); }
@@ -22,7 +22,7 @@
 .member-window-log { border-bottom-right-radius: 15px; }
 
 /* Head: avatar with its state dot, name over CLI and model, the state in words, @ and close. */
-.member-window-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 12px 0 16px; border-bottom: 1px solid var(--hairline); }
+.member-window-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--hairline); }
 .member-window-avatar { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px;
   border-radius: 50%; background: var(--bg-hover); color: var(--text-2); }
 /* The head's one status mark, as the member list draws it: a round dot (red when stuck), or a grey clock over a faded avatar while offline. */

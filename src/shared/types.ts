@@ -305,9 +305,15 @@ export type SeatModel = {
   fast: boolean; ultrafast?: boolean; fastReason?: 'unsupported' | 'unknown' | 'agent-tool'; rank: 1 | 2 | 3; available: boolean; reason?: string;
   source: 'alias' | 'live' | 'cached' | 'custom'; listed?: boolean; isDefault?: boolean;
 };
-// A saved seat main ran differently: the slot, why, and what it ran instead.
-// A fast issue's substitute is the fast setting it runs (fast for ultrafast where only fast is offered, otherwise off); the others' is a model or effort.
-export type SeatIssue = { slot: string } & ({ code: 'model-unlisted' | 'effort-unsupported'; substitute: string } | { code: 'fast-unsupported'; substitute: FastMode });
+// Why a saved seat cannot run right now, or why a setting was adjusted (fast mode only).
+export type CliInstallState = 'ready' | 'missing' | 'unknown' | 'outdated' | 'incomplete' | 'refused';
+export type SeatIssue = { slot: string } & (
+  | { code: 'cli-missing' | 'cli-unknown' | 'cli-outdated' | 'cli-incomplete' | 'cli-refused' | 'auth-required' | 'catalog-loading' | 'catalog-empty' | 'catalog-error';
+      family: AgentProvider; reason?: string }
+  | { code: 'model-unlisted'; family?: AgentProvider; model?: string; substitute?: string }
+  | { code: 'effort-unsupported'; family?: AgentProvider; model?: string; effort?: string; efforts?: string[]; substitute?: string }
+  | { code: 'fast-unsupported'; substitute: FastMode }
+);
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
 export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
@@ -365,10 +371,12 @@ export type SeatsInfo = {
   routing: RoutingSource;
   catalog: SeatModel[];
   installed: Record<AgentProvider, boolean>;
+  cliStates?: Partial<Record<AgentProvider, CliInstallState>>;
   issues: SeatIssue[];
   // When each family's model list was last read (null: never).
   catalogAt: Record<AgentProvider, number | null>;
   catalogErrors?: Partial<Record<AgentProvider, 'auth_required' | 'cli_required' | 'cli_outdated' | 'no_models' | 'probe_failed'>>;
+  catalogPending?: Partial<Record<AgentProvider, boolean>>;
   // In an SSH project, why the server cannot run a CLI whose seats it checks (Claude Code), in the server's words.
   remoteRefusals?: Partial<Record<AgentProvider, string>>;
   // Seats whose default moved to a newer model, reported once.
@@ -471,6 +479,9 @@ type Bridge = {
   // The pane's earlier conversations, before the segment that runs now (src/features/room).
   room: RoomHistoryApi;
   nativeSession: {
+    // Whether the pane's message box holds a draft (words, pictures or an unsent message) and whether the owner is in it. Main keeps the process of
+    // such a session. The window tells it when it changes, and once for each card after a load.
+    composer(terminalId: string, state: { draft: boolean; focused: boolean }): Promise<Result<void>>;
     start(terminalId: string, options: { agent: AgentProvider; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
     openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;
@@ -650,6 +661,10 @@ type Bridge = {
   readClipboard(): Promise<Result<string>>;
   terminalFocus(id: string, focused: boolean): void;
   onState(callback: (state: Workspace) => void): () => void;
+  // Whether anyone can see this window: false while it is hidden or minimized (seen.ts).
+  onSeen(callback: (seen: boolean) => void): () => void;
+  // The owner is about to write in this pane: main wakes its session if its process was released, else does nothing.
+  native: { warm(terminalId: string): void };
   // only: hand the callback the packets of that terminal's session alone; without it, every terminal's.
   onTerminalData(callback: (packet: TerminalPacket) => void, only?: { id: string; sessionId: string | null }): () => void;
   // Every size main takes for a terminal, the one it has already too, for all views of its session, the one that asked included; and

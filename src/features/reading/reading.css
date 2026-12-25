@@ -39,7 +39,8 @@
    to greyscale edges, thinner and greyer. A solid background scrolled with the content ("local") keeps the sub-pixel edges: so on every scroller of words here. */
 .reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) var(--reading-foot) var(--reading-pad-left); display: flex;
   flex-direction: column; color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
-  outline: none; background: var(--reading-surface) local; }
+  scroll-padding: var(--space-1); outline: none; background: var(--reading-surface) local; }
+/* scroll-padding: what the keyboard scrolls into view stops short of the edge, so its focus ring is whole. */
 /* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring on its area, above the fades and the scrollbars, so all four
    edges show; a mouse click draws none. */
 .reading-scroll-area:has(> .reading-scroll:focus-visible)::after { content: ''; position: absolute; inset: 2px; z-index: 2; border: 2px solid var(--focus-ring);
@@ -257,7 +258,7 @@
 .reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
-.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-input) local; border: 1px solid var(--hairline);
+.reading-choice { --choice-accent: var(--warning); padding: 12px 16px; border-radius: var(--radius-panel); background: var(--bg-input) local; border: 1px solid var(--hairline);
   box-shadow: inset 2px 0 0 var(--choice-accent), var(--raised);
   max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
 .reading-choice:focus-visible { outline: 1px solid var(--choice-accent); outline-offset: -1px; }
@@ -288,7 +289,6 @@
 .reading-choice-hint { display: block; margin: 8px 0; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); white-space: pre-wrap; }
 /* A question with options (ReadingQuestion): its progress, the question as a title, options with a number or a tick,
    an own-answer or notes field, then Submit and Chat about this. */
-.reading-choice.is-question { padding: 12px 16px; }
 .reading-question-head { display: flex; align-items: center; gap: 8px; min-height: var(--h-control); margin-bottom: 8px; }
 .reading-question-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .reading-question-tab { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--bg-hover); color: var(--text-2);

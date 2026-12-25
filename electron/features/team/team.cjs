@@ -61,7 +61,15 @@ function clearDeadLock(file) {
   } catch (error) { if (error.code === 'EACCES' || !LOCK_RETRY.has(error.code)) throw error; }
 }
 
+const GIT_ENV = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|DISCOVERY_ACROSS_FILESYSTEM)$/i;
+const SPECIAL_CFG = /^\s*(?:bare\b(?!\s*=\s*false\s*$)|worktree\s*=|worktreeConfig\b|refstorage\b|\[include|\[extensions\][^\n]*\brefstorage\b)/im;
+
 function gitCommonDir(cwd) {
+  if (!Object.keys(process.env).some(key => GIT_ENV.test(key))) try {
+    const dot = path.join(cwd, '.git'), at = (...p) => fs.lstatSync(path.join(dot, ...p), { throwIfNoEntry: false });
+    if (at()?.isDirectory() && at('HEAD')?.isFile() && at('objects')?.isDirectory() && at('refs')?.isDirectory() && at('config')?.isFile()
+      && !SPECIAL_CFG.test(read(path.join(dot, 'config')))) return fs.realpathSync.native(dot);
+  } catch {}
   try { return path.resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir']).trim()); } catch { return null; }
 }
 

@@ -3,6 +3,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual, TextDecoder } = require('node:util');
 const { rankByName } = require('./seat-rules.mjs');
+const { seatStop } = require('./model-seats.cjs');
 const { cleanConfig, expandV1Team, maxSeatSnapshotBytes, resolveTeam, validateTeam } = require('./team-roles.cjs');
 const { SEAT_BYTES } = require('../agents/call-seat.cjs');
 
@@ -286,7 +287,7 @@ function diffRole(id, before, after, diff) {
 }
 
 function reviewFile(file, reason, team, previous, catalog) {
-  const { config, digest, ignored } = file, changes = [], roleChanges = [], flags = [];
+  const { config, digest } = file, ignored = [...file.ignored], changes = [], roleChanges = [], flags = [];
   const flag = (code, role, text) => flags.push({ code, role, ...(text !== undefined && { text }) });
   const rank = model => catalog.find(row => row.model === model)?.rank ?? rankByName(model);
   const listed = model => catalog.some(row => row.model === model && row.listed !== false);
@@ -302,6 +303,8 @@ function reviewFile(file, reason, team, previous, catalog) {
     if (change) roleChanges.push(change);
     if (role?.source === 'custom') flag('custom-text', id, role.name);
     if (!role?.enabled || !seat) continue;
+    const stop = seatStop(seat, catalog.find(row => row.model === seat.model));
+    if (stop) ignored.push(`roles.${id}: ${stop}`);
     const modelChanged = !old?.enabled || before.seat?.model !== seat.model;
     if (modelChanged && rank(seat.model) === 3) flag('expensive-model', id, seat.model);
     if (modelChanged && !listed(seat.model)) flag('unlisted-model', id, seat.model);

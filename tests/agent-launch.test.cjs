@@ -172,15 +172,18 @@ test('public state reserves the reading surface during agent startup and release
   session.status = 'shell'; session.agentStarting = false; assert.equal(terminal().agentStarting, false, 'a plain shell stays visible');
 });
 
-test('an SSH resume carries both the saved conversation settings and the default seat for a different conversation', () => {
+test('a resume runs with the owner\'s seat, and with what the conversation last ran with only where no seat names its CLI', () => {
   const { randomUUID } = require('node:crypto');
   const project = { id: 'remote', kind: 'ssh', path: '/remote/project' }, nativeSpecs = new Map();
   const saved = { agent: 'agy', threadId: randomUUID(), nativeModelOptions: { model: 'gemini-3.8-flash', effort: 'low' } };
-  const seat = { model: 'gemini-4-neon', effort: 'high' };
+  const chosen = { model: 'gemini-4-neon', effort: 'xhigh' };
+  let seat = chosen;
   const host = createHostInputs({ findProject: () => project, sessions: new Map(), nativeSpecs, randomUUID,
     store: { findTerminal: () => ({ record: { restore: saved } }), settings: {} },
     routing: { leadOptions: (_id, _agent, options) => { assert.equal(options.remote, true); return seat; } } });
   const spec = host.nativeSpec('terminal', 'agy', true);
-  assert.partialDeepStrictEqual(spec, { ...saved.nativeModelOptions, providerSessionId: saved.threadId, launchModelOptions: seat });
+  assert.partialDeepStrictEqual(spec, { ...chosen, providerSessionId: saved.threadId, launchModelOptions: chosen });
   assert.equal(nativeSpecs.get('terminal'), spec);
+  seat = null;
+  assert.partialDeepStrictEqual(host.nativeSpec('terminal', 'agy', true), { ...saved.nativeModelOptions, launchModelOptions: saved.nativeModelOptions });
 });

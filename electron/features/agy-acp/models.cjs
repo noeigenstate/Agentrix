@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
-const { SESSION_ID, config, initialize, openSession, setConfig, modelKey, errorWithCode } = require('./session.cjs');
+const { SESSION_ID, config, initialize, openSession, setConfig, modelKey, depthName, errorWithCode, isConfigRejection } = require('./session.cjs');
 const activeCatalogs = new Set();
 
 // ACP lists orchestration modes as model options with only a value and name, so identify them by their ID family.
@@ -35,12 +35,41 @@ async function readActualModel(profile, sessionId, offset = 0) {
   return model;
 }
 
-function observedModel(actual, effective) {
+const DEPTH = /-(minimal|low|medium|high|xhigh|max|ultra)$/i;
+const depthsOf = options => config(options, 'thought_level')?.options?.length ?? 0;
+// The depth the model runs at belongs to a list that leaves it out; without a list the row names no depths, so nothing
+// reads as the only one.
+function depthRow(thinking) {
+  if (!thinking) return { efforts: ['default'], defaultEffort: 'default' };
+  const current = depthName(thinking.currentValue);
+  const listed = (Array.isArray(thinking.options) ? thinking.options : []).map(option => option.value);
+  if (!listed.length) return current ? { defaultEffort: current } : {};
+  return { efforts: [...new Set([...listed, ...(current ? [current] : [])])], defaultEffort: current || listed[0] };
+}
+
+// The transcript names the model with its depth. A model listed under the whole name has its depth fixed in it.
+function observedModel(actual, effective, options) {
   if (!actual) return { model: null, effort: null, fast: null };
-  const effort = /-(low|medium|high|xhigh)$/.exec(actual)?.[1];
-  const base = effort && modelKey(actual.slice(0, -effort.length - 1));
-  if (base && base === effective.model) return { model: base, effort, fast: null };
-  return { model: modelKey(actual), effort: null, fast: null };
+  const whole = modelKey(actual), effort = DEPTH.exec(actual)?.[1];
+  const listed = whole === effective.model || config(options, 'model')?.options?.some(option => modelKey(option?.value) === whole);
+  return effort && !listed ? { model: modelKey(actual.slice(0, -effort.length - 1)), effort: depthName(effort), fast: null } : { model: whole, effort: null, fast: null };
+}
+
+// The settings of a model once it is chosen. An answer without its depths is asked for once more; `first` is what the session
+// said of its own model as it opened, before it was chosen. Null: refused or still without a word on depth, so the model stays unread.
+async function readModel(connection, sessionId, value, first) {
+  let best = first;
+  for (let asks = 0; asks < 2; asks++) {
+    let options;
+    try { options = await setConfig(connection, sessionId, 'model', value); }
+    catch (error) {
+      if (!isConfigRejection(error)) throw error;
+      continue;
+    }
+    if (!best || depthsOf(options) > depthsOf(best)) best = options;
+    if (depthsOf(best) || DEPTH.test(value)) return best;
+  }
+  return config(best, 'thought_level') ? best : null;
 }
 
 function removeCatalog(folder, report) {
@@ -78,11 +107,9 @@ async function probeModels(connect, { cwd, env, profile, spec, signal, clientVer
     const rows = [];
     for (const { value, name } of model.options) {
       if (!isCatalogModel(value)) continue;
-      const options = value === model.currentValue ? session.configOptions : await setConfig(connection, sessionId, 'model', value);
-      const thinking = config(options, 'thought_level');
-      const efforts = thinking?.options?.map(option => option.value) || [];
-      rows.push({ model: modelKey(value), label: name, efforts: efforts.length ? efforts : ['default'],
-        defaultEffort: efforts.includes(thinking?.currentValue) ? thinking.currentValue : efforts[0] ?? 'default', fast: false, isDefault: value === model.currentValue });
+      const options = await readModel(connection, sessionId, value, value === model.currentValue ? session.configOptions : null);
+      if (!options) continue;
+      rows.push({ model: modelKey(value), label: name, ...depthRow(config(options, 'thought_level')), fast: false, isDefault: value === model.currentValue });
     }
     return rows;
   } finally {

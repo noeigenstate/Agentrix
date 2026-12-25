@@ -1,5 +1,5 @@
 /* The Virtual Lab window. Tokens come from themes.css and the buttons, title bar and window controls from the shared styles; this file lays the page out.
-   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for banners, tiles and bars; pill for tags. Type: 48/600 the one hero figure, 16/600 the other
+   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for tiles and bars; pill for tags. Type: 48/600 the one hero figure, 16/600 the other
    figures, 14/600 panel titles and buttons, 13/400 body, 12/400 labels, hints and axes. Controls are 32px high.
    One named exception to "tokens only": the four approach colours (--lab-arm-*, Okabe-Ito hues). They are content, not interface;
    each approach is also told apart by its own shape, so colour is never the only cue. */
@@ -7,6 +7,7 @@
   display: flex; flex-direction: column; height: 100%; background: var(--bg-app); font: 400 13px/20px var(--font-ui); }
 .lab :is(h2, h3, p, ol, ul, dl, dd, figure) { margin: 0; }
 .lab :is(ol, ul) { padding: 0; list-style: none; }
+.lab p { text-wrap: pretty; }
 .lab b, .lab strong { font-weight: 600; }
 .arm-orchestrated { --ink: var(--lab-arm-orchestrated); }
 .arm-opus { --ink: var(--lab-arm-opus); }
@@ -25,7 +26,7 @@
 .toolbar h2 { font-size: 14px; line-height: 20px; font-weight: 600; }
 .toolbar .button:last-child:not(:only-child) { margin-left: auto; }
 .empty { padding: 16px; color: var(--text-2); text-align: center; }
-.banner { padding: 12px 16px; border: 1px solid var(--border-hover); border-radius: 8px; color: var(--text-1); }
+.banner { padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-1); }
 .note { margin-top: 8px; color: var(--text-2); font-size: 12px; }
 .muted { color: var(--text-2); }
 .lab :is(.scroll, summary, .card-open, .choice, .steps button, input):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -60,14 +61,19 @@
 /* Home: a card per experiment; its title is the button that opens it, stretched over the card. */
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
 .exp-card { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
-.exp-card:hover { border-color: var(--border-hover); }
+/* Under the pointer a card's edge comes at once and fades out softly, a step weaker than a chosen card's. */
+.exp-card { transition: border-color var(--hover-ms) ease, background-color var(--hover-ms) ease; }
+.exp-card:hover { border-color: var(--border); transition-duration: 0s; }
 .exp-card:has(.card-open:active) { background: var(--bg-selected); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .card-head h2 { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 .card-open { padding: 0; border: 0; background: none; color: var(--text-1); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .card-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-panel); }
-/* Deleting is quiet: the button shows when the card is hovered or has focus, and sits above the stretched title link. */
-.exp-card .card-delete { position: relative; z-index: 1; margin: -4px -8px -4px 0; opacity: 0; }
+/* Deleting is quiet: the button shows when the card is hovered or has focus, and sits above the stretched title link. It stands before the status, so at rest the status
+   ends where the figures under it do. */
+.exp-card .status { order: 1; }
+.exp-card .card-delete { position: relative; z-index: 1; margin: -4px 0; opacity: 0;
+  transition: opacity var(--hover-ms) ease, background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 .exp-card:is(:hover, :focus-within) .card-delete { opacity: 1; }
 .exp-card .card-delete:disabled { color: var(--text-disabled); cursor: default; }
 .card-confirm { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--divider); }
@@ -98,6 +104,8 @@
 .steps li:not(:last-child)::after { content: ""; flex: 1 1 0; min-width: 8px; height: 1px; background: var(--border); }
 .steps button { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; white-space: nowrap; }
 .steps button:not(:disabled) { cursor: pointer; }
+/* A step that cannot be gone to is quieter, never faded: the step the owner is on is one of them. */
+.steps button:disabled { opacity: 1; color: var(--text-3); }
 .steps li[aria-current="step"] button { color: var(--text-1); font-weight: 600; }
 .step-dot { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 1px solid var(--border-hover); border-radius: 999px; font-size: 12px; font-weight: 600; }
 .steps li[aria-current="step"] .step-dot { border-color: var(--button-primary); background: var(--button-primary); color: var(--button-primary-text); }
@@ -112,7 +120,7 @@
 .choices.four { grid-template-columns: repeat(4, 1fr); }
 .choice { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px;
   border: 1px solid var(--bg-card); border-radius: var(--radius-panel); background: var(--bg-card); color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
-.choice:hover:not(:disabled) { border-color: var(--border-hover); }
+.choice:hover:not(:disabled, [aria-pressed="true"]) { border-color: var(--border); }
 /* A card that cannot be chosen dims its icon and words, but not the reason: that is the one thing the owner can act on, so it keeps the muted text colour. */
 .choice:disabled { opacity: 1; color: var(--text-3); cursor: default; }
 .choice:disabled > :not(.reason) { opacity: .45; }
@@ -168,7 +176,9 @@
 .arm-card h3 { display: flex; align-items: center; gap: 8px; align-self: flex-start; font-size: 14px; line-height: 20px; font-weight: 600; }
 .arm-card h3 .mark { fill: var(--ink); }
 .running-card .card-head { align-self: stretch; }
-.running-card[data-active="true"] { border-color: var(--border-hover); background: var(--bg-selected); }
+.running-card .who { font-size: 14px; font-weight: 600; }
+/* A card at work is one step up, short of the grey of its ring's track. */
+.running-card[data-active="true"] { border-color: var(--border); background: var(--bg-input); }
 .live { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
 .models { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; min-height: 20px; }
 .conclusion { padding: 16px; font-size: 16px; line-height: 24px; font-weight: 600; }
@@ -178,7 +188,7 @@
 .kpis dd { font-size: 16px; line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kpis small { color: var(--text-2); font-size: 12px; }
 
-.tile-row { display: inline-flex; gap: 4px; }
+.tile-row { display: flex; gap: 4px; }
 .tile { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid var(--border-hover); border-radius: 8px; color: var(--text-1); }
 .tile.queued { border-style: dashed; border-color: var(--border); }
 .tile.running { border-color: var(--text-1); background: var(--bg-selected); }
@@ -187,7 +197,7 @@
 .tile.failed { border-color: var(--danger); background: var(--danger); color: var(--bg-app); }
 .tile.error { border-color: var(--warning); background: var(--warning); color: var(--bg-app); }
 .tile.stopped { color: var(--text-2); }
-.tile-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.tile-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 16px; }
 .tile-key > span { display: inline-flex; align-items: center; gap: 8px; }
 .tile-key > span:last-child { margin-left: auto; }
 @media (prefers-reduced-motion: no-preference) { .tile.running::after { animation: lab-pulse 1.4s ease-in-out infinite; } }
@@ -208,7 +218,7 @@ svg.chart text.end { fill: var(--text-1); font-weight: 600; }
 .chart .dot { fill: var(--ink); stroke: var(--bg-card); stroke-width: 1.5; }
 .chart .bar line { stroke: var(--ink); stroke-width: 2; }
 /* A row per task kind fills the width: as many columns as kinds up to four, then it wraps. */
-.small-multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 24px; }
+.small-multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 24px; }
 .scatter { display: grid; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; gap: 16px 24px; }
 
 /* The orchestration flow: blocks as wide as the time they took, their counts under them, an evenly spaced axis. */
@@ -226,9 +236,13 @@ svg.chart text.end { fill: var(--text-1); font-weight: 600; }
 .flow-axis span:first-child { transform: none; }
 
 /* Tables: numbers right-aligned in tabular figures, text left; a wide table scrolls in its labelled region. */
-.scroll { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
+.scroll { overflow-x: auto; }
 .lab table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .lab th, .lab td { padding: 8px 12px; vertical-align: middle; text-align: left; border-bottom: 1px solid var(--divider); }
+/* A table's first and last columns end where the panel's title does, and a name in a cell stands in the row's middle, not on its text line. */
+.lab th:first-child, .lab td:first-child { padding-left: 0; }
+.lab th:last-child, .lab td:last-child { padding-right: 0; }
+.lab th > .who, .lab td > .who { display: flex; }
 .lab th { color: var(--text-3); font-size: 12px; font-weight: 400; }
 .lab tr:last-child > :is(td, th) { border-bottom: 0; }
 .lab .num { text-align: right; }

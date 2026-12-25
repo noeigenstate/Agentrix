@@ -1,14 +1,79 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { parsePatchPaths } = require('../../project-git.cjs');
+const { gitRefsSignature, gitShallowSignature } = require('./runtime.cjs');
+
+const SHA_RE = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const MAX_HISTORY_CACHE = 64, MAX_FILES_CACHE = 128;
+
+function repoTargetKey(project) {
+  if (project.kind === 'ssh') return `ssh\0${project.id}\0${project.path ?? ''}`;
+  let resolved = path.resolve(project.path || '');
+  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  return 'local\0' + (process.platform === 'win32' ? resolved.toLowerCase() : resolved);
+}
+
+function lruSet(map, key, value, limit) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
 
 function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEditor, getEditorFile, allowEditorClose, getWindow, dialog, t }) {
+  const inFlight = new Map(), historyCache = new Map(), filesCache = new Map(), statusReads = new Map();
+  // Answers from the cache while the repository's signature stays the same; without one (SSH, special layouts) every request reads.
+  const readCached = async ({ cache, limit, signature, field }, project, action, value) => {
+    const read = () => projectGit.read(project, action, value);
+    const sig = project.kind !== 'ssh' && project.path ? await signature(project.path) : null;
+    if (!sig) return read();
+    const key = `${repoTargetKey(project)}\0${value}`, cached = cache.get(key);
+    if (cached?.sig === sig) return cached.value;
+    // projectGit joins a read already running, so one begun under another signature is waited for: its answer may lack the change.
+    const shareKey = `${action}\0${key}`, active = inFlight.get(shareKey);
+    if (active?.sig === sig) return active.run;
+    if (active) {
+      await active.run.catch(() => {});
+      return readCached({ cache, limit, signature, field }, project, action, value);
+    }
+    const run = (async () => {
+      const result = await read();
+      if (result?.[field] && await signature(project.path) === sig) lruSet(cache, key, { sig, value: result }, limit);
+      return result;
+    })().finally(() => inFlight.delete(shareKey));
+    inFlight.set(shareKey, { sig, run });
+    return run;
+  };
+  // A running read may have missed the change a request is about, so later requests share one read that starts after it.
+  const readStatus = project => {
+    const key = repoTargetKey(project), reads = statusReads.get(key) ?? { running: null, next: null };
+    if (reads.next) return reads.next;
+    statusReads.set(key, reads);
+    return reads.next = (async () => {
+      await reads.running?.done;
+      reads.next = null;
+      const task = projectGit.read(project, 'status'), read = reads.running = { stale: false, done: task.catch(() => {}) };
+      try {
+        const status = await task;
+        if (!read.stale) return status;
+      } finally {
+        reads.running = null;
+        if (!reads.next) statusReads.delete(key);
+      }
+      return readStatus(project);
+    })();
+  };
   handle('project:git-status', async id => {
-    const project = findProject(id), status = await projectGit.read(project, 'status');
-    const branch = status.repository ? status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch : '';
-    setBranch(id, branch);
+    const status = await readStatus(findProject(id));
+    setBranch(id, status.repository ? status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch : '');
     return status;
   });
-  handle('project:git-history', (id, offset = 0) => projectGit.read(findProject(id), 'history', offset));
-  handle('project:git-files', (id, hash) => projectGit.read(findProject(id), 'files', hash));
+  handle('project:git-history', (id, offset = 0) => readCached(
+    { cache: historyCache, limit: MAX_HISTORY_CACHE, signature: gitRefsSignature, field: 'commits' }, findProject(id), 'history', offset));
+  handle('project:git-files', (id, hash) => {
+    const project = findProject(id);
+    if (typeof hash !== 'string' || !SHA_RE.test(hash)) return projectGit.read(project, 'files', hash);
+    return readCached({ cache: filesCache, limit: MAX_FILES_CACHE, signature: gitShallowSignature, field: 'files' }, project, 'files', hash);
+  });
   // The changes of one file as hunks; staged compares the index with HEAD, otherwise the working tree with the index.
   handle('project:git-diff', (id, relative, options = {}) => projectGit.read(findProject(id), 'diff', { path: relative, staged: options?.staged === true, untracked: options?.untracked === true }));
   // Keeps (stages) or undoes (reverse) a hunk's patch; an editor holding the file must agree first.
@@ -27,7 +92,12 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
       if (!await allowEditorClose()) return { applied: false };
       project = findProject(id);
     }
-    return projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true });
+    try {
+      return await projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true });
+    } finally {
+      // Another project can be a subfolder of the same repository, so every running read is made again.
+      for (const { running } of statusReads.values()) if (running) running.stale = true;
+    }
   });
   handle('project:git-confirm-revert', async (id, relative, count) => {
     findProject(id);

@@ -10,7 +10,7 @@ import { useModels } from './model-look';
 import { Empty } from './Panel';
 import { ScrollRegion } from './ScrollRegion';
 
-const HEIGHT = 220, LEFT = 40, RIGHT = 136, TOP = 16, BOTTOM = 28, PLOT = HEIGHT - TOP - BOTTOM, LABEL_GAP = 14, MARK = 5, GUTTER = 16, NAME_MAX = 12;
+const HEIGHT = 220, LEFT = 40, RIGHT = 164, TOP = 16, BOTTOM = 28, PLOT = HEIGHT - TOP - BOTTOM, LABEL_GAP = 14, MARK = 5, GUTTER = 16, NAME_MAX = 16;
 const clip = (name: string) => name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name;
 const cellText = (cell: TrendCell) => cell ? t('{rate} · {count} 次任务', { rate: percent(cell.passRate), count: cell.tasks }) : NONE;
 
@@ -56,7 +56,7 @@ function drawPlot(buckets: string[], series: Series, width: number, of: ReturnTy
   const xs = buckets.map((_, index) => buckets.length > 1 ? LEFT + step * index : LEFT + plot / 2);
   const y = yScale(1, TOP, PLOT), values = series.map(({ cells }) => cells.map(cell => cell?.passRate ?? null));
   const ends = values.map(list => list.reduce<number>((last, value, index) => value === null ? last : index, -1));
-  const labelY = spreadLabels(ends.map((end, row) => y(values[row][end]!) + 4), LABEL_GAP, TOP + 8, TOP + PLOT + 4);
+  const labelY = spreadLabels(ends.map((end, row) => y(values[row][end]!) + 4), LABEL_GAP, TOP + 4, TOP + PLOT + 4);
   const every = markerEvery(buckets.length), axis = [...new Set([0, Math.floor((buckets.length - 1) / 2), buckets.length - 1])];
   const say = buckets.map((bucket, at) => `${dayLabel(bucket)} · ${series.map(line => `${modelTitle(line.model)} ${cellText(line.cells[at])}`).join(' · ')}`);
   const lines = <>

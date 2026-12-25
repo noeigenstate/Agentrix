@@ -52,38 +52,115 @@ async function resolveGitDirs(dotGit, kind) {
 
 // Reads .git/HEAD directly off-thread without spawning a git child process.
 // Returns { branch } when certain, or null to fall back to `git`.
-async function readHeadFromFiles(folder) {
-  if (process.env.GIT_CEILING_DIRECTORIES) return null;
-  try {
-    for (let dir = await realpathNative(folder), parent; ; dir = parent) {
-      const dotGit = path.join(dir, '.git');
-      const kind = await lstatKind(dotGit);
-      if (kind) {
-        const dirs = await resolveGitDirs(dotGit, kind);
-        if (!dirs) return null;
-        const [headKind, objKind, refsKind] = await Promise.all([
-          lstatKind(path.join(dirs.gitDir, 'HEAD')),
-          lstatKind(path.join(dirs.commonDir, 'objects')),
-          lstatKind(path.join(dirs.commonDir, 'refs')),
-        ]);
-        if (headKind !== 'file' || objKind !== 'dir' || refsKind !== 'dir') return null;
-        const config = await fsp.readFile(path.join(dirs.commonDir, 'config'), 'utf8');
-        if (SPECIAL_CONFIG.test(config)) return null;
-        const head = (await fsp.readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).replace(/[\r\n]+$/, '');
-        if (head.startsWith('ref: refs/heads/')) {
-          const branch = head.slice('ref: refs/heads/'.length);
-          return isValidBranchName(branch) ? { branch } : null;
-        }
-        if (GIT_OID.test(head)) return { branch: `HEAD ${head.slice(0, 8)}` };
-        return null;
-      }
-      if (await lstatKind(path.join(dir, 'HEAD')) && await lstatKind(path.join(dir, 'objects'))) return null;
-      parent = path.dirname(dir);
-      if (parent === dir) return { branch: '' };
-    }
-  } catch {
-    return null;
+const pendingHeadReads = new Map();
+const MAX_LOOSE_REFS = 200;
+const normDir = value => (process.platform === 'win32' ? value.toLowerCase() : value);
+
+async function gitCeilingSet() {
+  const raw = process.env.GIT_CEILING_DIRECTORIES;
+  if (!raw) return null;
+  const parts = raw.split(path.delimiter);
+  if (parts.some(part => !part || !path.isAbsolute(part))) return false;
+  const set = new Set();
+  for (const part of parts) {
+    set.add(normDir(path.resolve(part)));
+    try { set.add(normDir(await realpathNative(part))); } catch {}
   }
+  return set;
+}
+
+async function findSimpleGitDirs(folder) {
+  const ceilings = await gitCeilingSet();
+  if (ceilings === false) return null;
+  for (let dir = await realpathNative(folder), parent; ; dir = parent) {
+    const dotGit = path.join(dir, '.git');
+    const kind = await lstatKind(dotGit);
+    if (kind) {
+      const dirs = await resolveGitDirs(dotGit, kind);
+      if (!dirs) return null;
+      const [headKind, objKind, refsKind] = await Promise.all([
+        lstatKind(path.join(dirs.gitDir, 'HEAD')),
+        lstatKind(path.join(dirs.commonDir, 'objects')),
+        lstatKind(path.join(dirs.commonDir, 'refs')),
+      ]);
+      if (headKind !== 'file' || objKind !== 'dir' || refsKind !== 'dir') return null;
+      const config = await fsp.readFile(path.join(dirs.commonDir, 'config'), 'utf8');
+      if (SPECIAL_CONFIG.test(config)) return null;
+      return dirs;
+    }
+    if (await lstatKind(path.join(dir, 'HEAD')) && await lstatKind(path.join(dir, 'objects'))) return null;
+    parent = path.dirname(dir);
+    if (parent === dir || ceilings?.has(normDir(parent))) return { none: true };
+  }
+}
+
+async function readHeadUncached(folder) {
+  try {
+    const dirs = await findSimpleGitDirs(folder);
+    if (!dirs) return null;
+    if (dirs.none) return { branch: '' };
+    const head = (await fsp.readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).replace(/[\r\n]+$/, '');
+    if (head.startsWith('ref: refs/heads/')) {
+      const branch = head.slice('ref: refs/heads/'.length);
+      return isValidBranchName(branch) ? { branch } : null;
+    }
+    return GIT_OID.test(head) ? { branch: `HEAD ${head.slice(0, 8)}` } : null;
+  } catch { return null; }
+}
+
+function readHeadFromFiles(folder) {
+  const key = process.platform === 'win32' ? path.resolve(folder).toLowerCase() : path.resolve(folder);
+  const active = pendingHeadReads.get(key);
+  if (active) return active;
+  const task = readHeadUncached(folder).finally(() => { if (pendingHeadReads.get(key) === task) pendingHeadReads.delete(key); });
+  pendingHeadReads.set(key, task);
+  return task;
+}
+
+const fileSig = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+
+// '-' when the file does not exist; any other failure is thrown, so nothing is cached on a guess.
+const optionalSig = file => fsp.lstat(file, { bigint: true }).then(fileSig, error => {
+  if (error.code === 'ENOENT') return '-';
+  throw error;
+});
+
+// Where a shallow clone's history ends, which also decides the files its oldest commits list. Worktrees share it.
+async function gitShallowSignature(folder) {
+  try {
+    const dirs = await findSimpleGitDirs(folder);
+    return !dirs || dirs.none ? null : await optionalSig(path.join(dirs.commonDir, 'shallow'));
+  } catch { return null; }
+}
+
+// Exact fingerprint of HEAD, the shallow boundary, packed-refs and all loose refs under refs/ for caching git history safely.
+// Returns null for non-simple repos or repos with more than MAX_LOOSE_REFS loose refs.
+async function gitRefsSignature(folder) {
+  try {
+    const dirs = await findSimpleGitDirs(folder);
+    if (!dirs || dirs.none) return null;
+    const headFile = path.join(dirs.gitDir, 'HEAD');
+    const [headText, ...parts] = await Promise.all([
+      fsp.readFile(headFile, 'utf8'),
+      optionalSig(headFile), optionalSig(path.join(dirs.commonDir, 'packed-refs')), optionalSig(path.join(dirs.commonDir, 'shallow')),
+    ]);
+    parts.unshift(headText.trim());
+    let count = 0;
+    const walk = async dir => {
+      const entries = (await fsp.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (++count > MAX_LOOSE_REFS) return false;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) { if (!await walk(full)) return false; }
+        else if (entry.isFile()) {
+          const info = await fsp.lstat(full, { bigint: true });
+          parts.push(path.relative(dirs.commonDir, full) + ':' + fileSig(info));
+        } else return false;
+      }
+      return true;
+    };
+    return await walk(path.join(dirs.commonDir, 'refs')) ? parts.join('\n') : null;
+  } catch { return null; }
 }
 
 function killChild(child) {
@@ -147,4 +224,4 @@ function createGitRuntime({ getProjects, execFile, broadcast }) {
   return { setBranch, captureBranch, getBranch: id => branches.get(id), forgetBranch, remoteBranch };
 }
 
-module.exports = { createGitRuntime, readHeadFromFiles };
+module.exports = { createGitRuntime, readHeadFromFiles, gitRefsSignature, gitShallowSignature };

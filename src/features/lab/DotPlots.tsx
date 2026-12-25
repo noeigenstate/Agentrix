@@ -1,5 +1,6 @@
 // Figure a: one small plot per task kind. Each approach is a dot (the mean over the repeats) with a bar of one standard deviation, on a 0–100 axis.
-// A plot is drawn at the width it has, so its text is never scaled; the numbers stand in their own column to the right, clear of the marks.
+// A plot is drawn at the width it has, so its text is never scaled; the names and the numbers stand in columns of their own, clear of the marks. LEFT holds the longest name
+// (Orchestration) and its 8px gap; the narrowest plot (lab.css .small-multiples) is LEFT, 60px of axis and VALUES.
 import type { LabArm, LabExperiment } from '../../shared/lab-types';
 import { t } from '../../shared/i18n';
 import { barEnds, linear, shapePath } from './chart-math';
@@ -10,7 +11,7 @@ import { metricOf } from './source-math';
 import { METRIC_WORDS } from './source-text';
 import { useWidth } from './useWidth';
 
-const ROW = 32, TOP = 32, LEFT = 76, VALUES = 104, AXIS = 28, TICKS = [0, 0.5, 1];
+const ROW = 32, TOP = 32, LEFT = 96, VALUES = 104, AXIS = 28, TICKS = [0, 0.5, 1];
 
 function KindPlot({ experiment, kind }: { experiment: LabExperiment; kind: string }) {
   const [ref, width] = useWidth<HTMLDivElement>(260);

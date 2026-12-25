@@ -223,8 +223,7 @@ function createNativeRoundMemory(deps, writeRound) {
       for (const input of state.inputs.values()) bindAcceptedOwner(spec, session, input);
     }
     if (type === 'routing.updated') {
-      // Codex's thread settings and reroutes carry the server's model in effective.
-      state.model = payload.effective?.model || payload.observed?.model || null;
+      state.model = payload.observed?.model || payload.effective?.model || null;
       return;
     }
     if (type === 'session.state' && ['stopped', 'disconnected', 'failed'].includes(payload.state) && state.turn) {
@@ -449,16 +448,15 @@ function applyNativeUsage(deps, id, s, event) {
 }
 
 function applyNativeRouting(s, payload) {
-  const { observed, effective } = payload, confirmed = s.nativeEffective ??= {}, prev = s.agentSettings;
+  const { observed, effective } = payload, prev = s.agentSettings;
   const settings = {};
   let changed = false;
   for (const key of ['model', 'effort', 'fast', 'ultracode']) {
-    if (effective?.[key] != null) confirmed[key] = effective[key];
-    settings[key] = confirmed[key] ?? observed?.[key] ?? prev?.[key] ?? null;
+    settings[key] = observed?.[key] ?? effective?.[key] ?? null;
     if (!prev || prev[key] !== settings[key]) changed = true;
   }
   s.agentSettings = settings;
-  if (typeof settings.model === 'string') s.nativeObservedModel = settings.model;
+  s.nativeObservedModel = typeof settings.model === 'string' ? settings.model : null;
   return changed;
 }
 

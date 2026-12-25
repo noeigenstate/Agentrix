@@ -15,7 +15,7 @@ export default Object.freeze({
   },
   models: {
     match: /^(agy:|gemini-)/, prefix: 'agy:', efforts: ['low', 'medium', 'high', 'xhigh', 'default'], ultracodeLead: false,
-    fallback: null, preferred: null, fastDefault: false, fileEfforts: [], aliases: [],
+    fallback: null, preferred: null, fastDefault: false, fileEfforts: ['minimal', 'max', 'ultra'], aliases: [],
     catalogAge: { startup: null, dialog: 3600000, manual: 0 }, catalogBackground: true, remoteCatalog: true,
   },
   words: { bareNative: true, utilities: ['--version', '-v', '--help', '-h', 'help'] },

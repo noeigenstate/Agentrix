@@ -24,6 +24,7 @@ Runs local Antigravity owner and role sessions through ACP, the Agent Client Pro
 - `electron/features/cli-adapters/registry.mjs` (install version floor and model IDs)
 - `electron/features/cli-adapters/capabilities.mjs` (shared version comparison)
 - `electron/features/codex-app-server/index.cjs`
+- `electron/features/agents/start-failure.cjs` (diagnosticLine: the program's own reason for a refusal, without secrets or names)
 - `electron/command-phrase.cjs`
 - `electron/session-files.cjs` (shared path identity for filtering history)
 - `electron/features/agent-projection/*.cjs` (agentEnvironment: cliEnvironment runs agy without host login and billing variables; OWN_AGENTS_OFF and ownAgentsOff: what the profile's hook tells a session whose own sub-agents are off, and whether a session's are)
