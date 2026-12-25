@@ -12,7 +12,8 @@ test('D2 Owns can be the first heading and does not match Ownership', () => {
 });
 
 function repository(t) {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-boundaries-')));
+  // The long name, as Git and the app spell it (a CI runner's temp folder is an 8.3 name).
+  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-boundaries-')));
   t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   fs.mkdirSync(path.join(directory, 'src'));
   for (const file of ['a.js', 'b.js']) fs.writeFileSync(path.join(directory, 'src', file), 'base\n');

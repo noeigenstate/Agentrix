@@ -299,7 +299,8 @@ async function runtimeSmoke(output, stages) {
     assert.ok(claude.some(row => row.control === 'initialize'), 'the packaged SDK performs its real initialize handshake');
     assert.ok(claude.some(row => row.args?.some(arg => arg === '--resume' || arg.startsWith('--resume='))));
     assert.equal(new Set(claude.filter(row => row.user).map(row => row.sessionId)).size, 1, 'Claude resumes its original provider session');
-    assert.ok(claude.filter(row => row.spawn).every(row => !row.scrub));
+    // The read of the model list keeps no session and runs scrubbed; every start of the owner's conversation keeps the owner's environment.
+    assert.ok(claude.filter(row => row.spawn && !row.args.includes('--no-session-persistence')).every(row => !row.scrub));
     assert.ok(claude.some(row => row.childResults?.length === 3));
     assert.ok(claude.filter(row => row.childResults).every(row => row.childResults.every(child => child.keyPresent)));
     const ownerPids = new Set(claude.filter(row => row.user).map(row => row.pid));
