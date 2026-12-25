@@ -73,7 +73,7 @@ function openSettings(t, props = {}) {
   let refs = 0, view;
   stubGlobals(t, { window: { agentrix: {} }, requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: id => { frames[id - 1] = null; },
     setTimeout: run => timers.push(run), clearTimeout: id => { timers[id - 1] = null; } }, () => view?.dispose());
-  const parts = ['VoiceSettings', 'ShortcutSettings', 'AgentsSettings', 'AgentRuntimeSettings', 'TerminalFontSettings', 'UserAvatarSetting', 'ThemeSetting', 'ProjectImagesSettings', 'AboutSettings'];
+  const parts = ['VoiceSettings', 'ShortcutSettings', 'AgentsSettings', 'AgentRuntimeSettings', 'TerminalFontSettings', 'UserAvatarSetting', 'ProjectImagesSettings', 'AboutSettings'];
   const { spread } = require('../src/shared/held-turns.ts'), held = [];
   view = hookHarness('src/features/settings/SettingsDialog.tsx', { ...Object.fromEntries(parts.map(name => [`./${name}`, { [name]: noop }])),
     '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './i18n': { t: text => text }, './cli-names': { cliNames: () => '' }, './Select': { Select: noop },

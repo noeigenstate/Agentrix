@@ -13,7 +13,7 @@ function renderers(t) {
   stubGlobals(t, { window: { setTimeout: run => { timers.set(++next, run); return next; } }, clearTimeout: clear });
   t.mock.method(Date, 'now', () => clock.now);
   const { gpuRenderer } = rendererLoader({ '@xterm/xterm': { Terminal }, '@xterm/addon-webgl': { WebglAddon }, './terminal-font': {}, './terminal-theme': {},
-    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop }, './terminal-contrast': { keepTerminalContrast: noop },
+    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop },
     './terminal-measure': { measureLettersTogether: noop } })('src/features/terminal/terminal-renderer.ts');
   const open = () => { const terminal = new Terminal(), gpu = gpuRenderer(terminal); gpu.set(true); return { terminal, gpu }; };
   // The driver takes the context, and the retry's wait passes.

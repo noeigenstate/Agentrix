@@ -372,7 +372,6 @@ test('release downloads the four pinned artifact IDs in one step and verifies th
   const verify = release.steps.find(step => step.name === 'Verify release assets and prepare notes');
   assert.match(verify.run, /changes=\$\(node scripts\/release-notes\.mjs --version "\$RELEASE_VERSION"\)/);
   assert.match(verify.run, /\$changes\n/);
-  assert.doesNotMatch(verify.run, /A new light theme/);
   for (const file of ['SHA256SUMS.txt', 'SHA256SUMS-mac.txt', 'SHA256SUMS-linux-x64.txt', 'SHA256SUMS-linux-arm64.txt']) assert.ok(verify.run.includes(file));
   assert.match(verify.run, /tr -d '\\r' < BUILD-INFO\.txt \| grep -Fx "Commit: \$GITHUB_SHA"/);
   assert.doesNotMatch(verify.run, /test "\$RELEASE_TAG" = "v\$RELEASE_VERSION"/);

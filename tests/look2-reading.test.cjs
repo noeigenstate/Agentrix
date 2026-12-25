@@ -11,7 +11,7 @@ const tokens = readCss('src/shared/styles/themes.css').rule(':root');
 function markdown(t, globals = {}) {
   stubGlobals(t, { window: {}, ...globals });
   return rendererLoader({ dompurify: { __esModule: true, default: () => ({}) }, './markdown-escape': {}, './useLongMarkdown': { QUICK: 0 },
-    './reading-paths': { FILE_POSITION: /^$/ }, './PathText': {}, './i18n': {}, './themes.ts': {}, './markdown-diagram.ts': {}, './code-paint.ts': {},
+    './reading-paths': { FILE_POSITION: /^$/ }, './PathText': {}, './i18n': {}, './markdown-diagram.ts': {}, './code-paint.ts': {},
     './reply-lead.ts': {} })('src/features/reading/Markdown.tsx');
 }
 

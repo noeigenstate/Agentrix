@@ -1,8 +1,6 @@
-/* The colors of a reply's code (code-paint.ts), each 4.5:1 or more on the block's ground in both themes: keywords, strings, numbers with the constants, and
-   comments (a diff's heads too); every other word is the block's own ink. In the light theme --text-3 is 4.3:1 on that ground, so a comment takes the next grey;
-   on your message's grey it is 4.2:1 in the dark theme, so there it does in both. */
+/* The colors of a reply's code (code-paint.ts), each 4.5:1 or more on the block's ground: keywords, strings, numbers with the constants, and
+   comments (a diff's heads too); every other word is the block's own ink. On your message's grey --text-3 is 4.2:1, so a comment takes the next grey there. */
 .reading-code { --code-comment: var(--text-3); --code-added: color-mix(in srgb, var(--success) 8%, transparent); --code-removed: color-mix(in srgb, var(--danger) 8%, transparent); }
-:where(:root[data-theme="light"]) .reading-code { --code-comment: var(--text-2); }
 .reading-user .reading-code { --code-comment: var(--text-2); }
 /* The code is a piece of its own: the page takes every colored range off and puts it on again in each frame where any style on it changed (a turning mark in
    another card), and paints what holds the words again. That is the words alone then, not the block's scroller around them. It takes no graphics layer.

@@ -10,14 +10,13 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const en = require('../electron/locales/en.json');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
-const { THEMES } = require('../src/shared/themes.ts');
 
 const themes = readCss('src/shared/styles/themes.css'), seats = readCss('src/features/agents/seats-dialog.css'), team = readCss('src/features/agents/team-directory.css');
 const activity = readCss('src/features/agents/activity-pane.css'), git = readCss('src/features/git/git.css'), settings = readCss('src/features/settings/settings.css');
 // The team dialog and the stuck dialog open over the page, on the app's own tokens.
-const scopes = THEMES.map(({ id }) => [id, { ...themes.rule(':root'), ...themes.rule(`:root[data-theme="${id}"]`) }]);
+const tokens = themes.rule(':root');
 
-function contrast(ink, ground, tokens) {
+function contrast(ink, ground) {
   const luminance = value => {
     const hex = tokens[/^var\((--[\w-]+)\)$/.exec(value)[1]];
     assert.match(hex, /^#[\da-f]{6}$/i, value);
@@ -32,9 +31,9 @@ test('a disabled button of the team dialog reads at 4.5:1 or more on every groun
   const menu = '.seats-menu-item:is(:disabled, [aria-disabled="true"])', current = '.seats-menu-item[aria-checked="true"]:is(:disabled, [aria-disabled="true"])';
   const inks = [['.seats-btn:disabled', ['--bg-card', '--bg-selected', '--bg-menu', '--bg-app']], ['.seats-btn.is-primary:disabled', ['--bg-menu']],
     [menu, ['--bg-menu']], [current, ['--bg-selected']], ['.seats-switch:disabled', ['--bg-menu']]];
-  for (const [scope, tokens] of scopes) for (const [selector, grounds] of inks) for (const ground of grounds) {
-    const ratio = contrast(seats.rule(selector).color, `var(${ground})`, tokens);
-    assert.ok(ratio >= 4.5, `${scope}: ${selector} on ${ground} is ${ratio.toFixed(2)}:1`);
+  for (const [selector, grounds] of inks) for (const ground of grounds) {
+    const ratio = contrast(seats.rule(selector).color, `var(${ground})`);
+    assert.ok(ratio >= 4.5, `${selector} on ${ground} is ${ratio.toFixed(2)}:1`);
   }
   // The shared button:disabled fades to 45%, which would take the words under 4.5:1 again.
   for (const [selector] of inks) if (!/primary|checked/.test(selector)) assertRule(seats, selector, { opacity: '1' });
@@ -47,10 +46,8 @@ test('a stuck member’s last words are a padded, rounded well in another grey t
   const said = team.rule('.stuck-said'), ground = settings.rule('.dialog-content').background;
   assertRule(team, '.stuck-said', { padding: 'var(--space-2) var(--space-3)', 'border-radius': 'var(--radius-control)', position: 'relative' });
   assertRule(team, '.stuck-facts', { 'align-items': 'baseline' });
-  for (const [scope, tokens] of scopes) {
-    assert.ok(contrast(said.background, ground, tokens) > 1.05, `${scope}: the well is told from the dialog`);
-    assert.ok(contrast(team.rule('.stuck-facts dd').color, said.background, tokens) >= 4.5, scope);
-  }
+  assert.ok(contrast(said.background, ground) > 1.05, 'the well is told from the dialog');
+  assert.ok(contrast(team.rule('.stuck-facts dd').color, said.background) >= 4.5);
 });
 
 test('the Git panel takes every size, weight, corner and space from the shared scale, and its buttons are 32px high', () => {

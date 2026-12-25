@@ -1,11 +1,10 @@
 // The Virtual Lab window's page. It reads only through window.agentrixLab (electron/features/lab/preload.cjs) and draws whatever the main process
 // sends; every number there may be null, and the page shows that as "—".
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Minus, Square, X } from '@phosphor-icons/react';
 import type { LabBridge, LabExperiment } from '../../shared/lab-types';
 import { applyLanguage, currentLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
-import { applyTheme } from '../../shared/themes';
 import { useSlow } from '../../shared/useSlow';
 import { friendlyError } from './format';
 import { Home } from './Home';
@@ -71,9 +70,8 @@ export function Lab({ bridge }: { bridge: LabBridge }) {
   const store = useMemo(() => createLabStore(bridge), [bridge]);
   const state = useSyncExternalStore(store.subscribe, store.getState);
   useEffect(() => { store.start(); return () => store.stop(); }, [store]);
-  const { appearance } = state, theme = appearance?.theme, reading = !state.experiments && !state.error, slow = useSlow(reading && appearance !== null);
-  useLayoutEffect(() => { if (theme) applyTheme(theme); }, [theme]);
-  // The spinner of lab.html stays until the owner's theme and language are known and, for a moment, until the experiments are in.
+  const { appearance } = state, reading = !state.experiments && !state.error, slow = useSlow(reading && appearance !== null);
+  // The spinner of lab.html stays until the owner's language is known and, for a moment, until the experiments are in.
   if (!appearance || reading && !slow) return null;
   // The language is set while rendering, before the children read it, as the main window does.
   applyLanguage(appearance.language);

@@ -386,7 +386,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   background: var(--bg-input); color: var(--text-1); font: inherit; min-height: 32px;
 }
 :is(.seats-menu-custom input, .seats-role-fields :is(input:not([type="checkbox"]), textarea)):hover:not(:disabled, [readonly], :focus-visible, [aria-invalid="true"]) { border-color: var(--border-hover); }
-/* It stands on the canvas, where --border-hover is 2.9:1 in the light theme: a touch of the ink makes it 3:1. */
+/* It stands on the canvas, not in a panel: its edge is --border-hover with a touch of the ink. */
 .seats-search:hover:not(:focus-within) { border-color: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); }
 .seats-role-fields textarea { resize: vertical; }
 .seats-role-fields :is(input, textarea)[readonly] { color: var(--text-2); }

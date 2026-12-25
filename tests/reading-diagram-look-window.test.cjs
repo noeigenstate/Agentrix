@@ -7,8 +7,8 @@ const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
-// Pictures of a reply's diagrams, table and callouts in the real window, dark and light, for a person to look at: run only in
-// GitHub Actions, as every test that opens a window, and only when AGENTRIX_READING_SHOTS names the folder they go to. Each theme opens its own isolated profile, one window at a time, under the
+// Pictures of a reply's diagrams, table and callouts in the real window, for a person to look at: run only in
+// GitHub Actions, as every test that opens a window, and only when AGENTRIX_READING_SHOTS names the folder they go to. It opens one window with an isolated profile under the
 // GUI lock; the reply is main's snapshot of a finished native turn, as tests/fixtures/ui-acceptance.mjs gives the lead's.
 const root = path.resolve(__dirname, '..'), shots = process.env.AGENTRIX_READING_SHOTS;
 const at = file => import(pathToFileURL(path.join(root, file)).href);
@@ -30,7 +30,7 @@ flowchart LR
 | 表格 | 完成 | 长文字列占剩余宽度，短列不折行，真放不下才横向滚动 |
 
 > [!NOTE]
-> 所有颜色都来自主题变量，深浅两套各自校对过对比度。
+> 所有颜色都来自主题变量，逐一校对过对比度。
 
 > [!WARNING]
 > 图里的类名和样式不会影响窗口其他部分。
@@ -98,7 +98,7 @@ async function showReply(app, page, projectId, reply) {
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
 }
 
-test('the real window shows a reply\'s diagrams, table and callouts in both themes', {
+test('the real window shows a reply\'s diagrams, table and callouts', {
   skip: !githubActions(process.env) && 'Window tests run only in GitHub Actions.', timeout: 240000,
 }, async t => {
   if (!shots) { t.skip('Set AGENTRIX_READING_SHOTS to a folder.'); return; }
@@ -110,26 +110,24 @@ test('the real window shows a reply\'s diagrams, table and callouts in both them
   const server = await preview({ root, configFile: false, build: { outDir }, preview: { host: '127.0.0.1', port: 0, open: false } });
   try {
     await withGuiLock('reading-shots', async () => {
-      for (const theme of ['mono', 'light']) {
-        const home = await fs.mkdtemp(path.join(output, theme + '-')), profile = path.join(home, 'profile'), project = path.join(home, 'project'), id = randomUUID();
-        await fs.mkdir(profile); await fs.mkdir(project);
-        const settings = { language: 'zh', theme, uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false, notifications: false, sound: false,
-          closeToTray: false, restoreSessions: false, guideVersion: '9.9.9' };
-        await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, settings, projects: [{ id, name: '图表', path: project, restore: { terminal: false, codex: false } }] }));
-        const env = { ...desktopEnvironment(home), AGENTRIX_DATA_DIR: profile, AGENTRIX_DEV_URL: 'http://127.0.0.1:' + server.httpServer.address().port };
-        const app = await electron.launch({ executablePath: require('electron'), cwd: root, env, timeout: 25000, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', root] });
-        try {
-          assert.equal(path.relative(profile, await app.evaluate(({ app }) => app.getPath('userData'))), '');
-          const page = await app.firstWindow(), window = await app.browserWindow(page);
-          await page.locator('.project-panel').waitFor({ timeout: 20000 });
-          await window.evaluate(win => { win.unmaximize(); win.setContentSize(1280, 1400); });
-          for (const [name, reply] of [['everyday', everyday], ...(theme === 'light' ? [['owner', owner]] : [])]) {
-            await showReply(app, page, id, reply);
-            await page.screenshot({ path: path.join(shots, `${theme}-${name}.png`) });
-            await page.locator('.reading-markdown').last().screenshot({ path: path.join(shots, `${theme}-${name}-reply.png`) });
-          }
-        } finally { await closeMaterialApp(app); }
-      }
+      const home = await fs.mkdtemp(path.join(output, 'home-')), profile = path.join(home, 'profile'), project = path.join(home, 'project'), id = randomUUID();
+      await fs.mkdir(profile); await fs.mkdir(project);
+      const settings = { language: 'zh', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false, notifications: false, sound: false,
+        closeToTray: false, restoreSessions: false, guideVersion: '9.9.9' };
+      await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, settings, projects: [{ id, name: '图表', path: project, restore: { terminal: false, codex: false } }] }));
+      const env = { ...desktopEnvironment(home), AGENTRIX_DATA_DIR: profile, AGENTRIX_DEV_URL: 'http://127.0.0.1:' + server.httpServer.address().port };
+      const app = await electron.launch({ executablePath: require('electron'), cwd: root, env, timeout: 25000, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', root] });
+      try {
+        assert.equal(path.relative(profile, await app.evaluate(({ app }) => app.getPath('userData'))), '');
+        const page = await app.firstWindow(), window = await app.browserWindow(page);
+        await page.locator('.project-panel').waitFor({ timeout: 20000 });
+        await window.evaluate(win => { win.unmaximize(); win.setContentSize(1280, 1400); });
+        for (const [name, reply] of [['everyday', everyday], ['owner', owner]]) {
+          await showReply(app, page, id, reply);
+          await page.screenshot({ path: path.join(shots, `${name}.png`) });
+          await page.locator('.reading-markdown').last().screenshot({ path: path.join(shots, `${name}-reply.png`) });
+        }
+      } finally { await closeMaterialApp(app); }
     });
   } finally { await new Promise(resolve => server.httpServer.close(resolve)); await fs.rm(output, { recursive: true, force: true }).catch(() => {}); }
 });

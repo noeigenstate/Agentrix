@@ -45,7 +45,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
   font-size: var(--fs-ui); font-weight: var(--fw-strong); color: var(--text-1); background: none; }
 .titlebar-brand:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); }
 .brand-mark { display: grid; grid-template-columns: repeat(2, 6px); gap: 2px; }
-/* The app icon's four squares: three in the nav's grey, the fourth its coral (deepened in light to 4.45:1 on the title bar). */
+/* The app icon's four squares: three in the nav's grey, the fourth its coral. */
 .brand-mark i { width: 6px; height: 6px; border-radius: 1px; background: var(--text-2); }
 .brand-mark i:last-child { background: var(--brand-coral); }
 /* One of the app's other windows is on its way (AppMenu.tsx): the mark dims at once and breathes until the window shows. */
@@ -79,7 +79,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 :root[data-platform="darwin"] .home-nav { margin-left: 84px; }
 :root[data-platform="darwin"] .titlebar-tools { margin-right: 14px; }
 
-/* Buttons: the primary action is the one solid light block, the rest the control fill (white in the light theme) with a border; a control's height and radius
+/* Buttons: the primary action is the one solid light block, the rest the control fill with a border; a control's height and radius
    (--h-control, --radius-control), 13px text, semibold on the primary one only. A toggle that is on takes the primary text colour and the selected fill. */
 .icon-button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: var(--h-control); height: var(--h-control); padding: 0; border: 0;
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); }
@@ -137,7 +137,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .search-input { container: search-input / inline-size; }
 @container search-input (width < 260px) { .search-input:focus-within kbd { display: none; } }
 /* A soft tag: a state word in its colour on a 14% tint of that colour (--tag-mix), 22 high and round. The tone is --tone (a grey by default);
-   a tone too light as text on its own tint names a darker --tone-text (success takes --success-text). */
+   a tone too weak as text on its own tint names a --tone-text (failure takes --danger-text). */
 .soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
   font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); white-space: nowrap; color: var(--tone-text, var(--tone));
   background: color-mix(in srgb, var(--tone) var(--tag-mix), transparent); }

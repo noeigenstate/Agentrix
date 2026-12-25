@@ -60,7 +60,7 @@
 .member-window-task-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
 .member-window-task time { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The state words, and the time on the selected fill (where the tertiary grey is 4.1:1), are the secondary text; failure as words is --danger-text, its dot
-   keeps --danger: 4.5:1 or more in both themes. */
+   keeps --danger: 4.5:1 or more. */
 .member-window-task[aria-selected="true"] time { color: var(--text-2); }
 :is(.member-window-task, button.member-window-step):active time { color: var(--text-2); }
 .member-window-task-sub { grid-column: 2 / -1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 12px; }

@@ -16,7 +16,7 @@ Agentrix automatically picks a local image to help identify each project in the 
 
 Automatic selection is queued after the window loads and when a local project is added, with at most one automatic attempt per project per app run. If nothing suitable is found, the project keeps its number and can be tried again on the next start. Existing automatic snapshots are not refreshed in the background.
 
-Narrow cards fall back to the original number without changing the saved image or mode. Expanded cards retain the existing sidebar visibility rules. Terminal input, text selection, dragging, splits, session restoration, completion notifications and theme settings keep their existing behaviour.
+Narrow cards fall back to the original number without changing the saved image or mode. Expanded cards retain the existing sidebar visibility rules. Terminal input, text selection, dragging, splits, session restoration and completion notifications keep their existing behaviour.
 
 ## Local candidate rules
 
@@ -64,4 +64,4 @@ The TypeScript flag is needed by the test imports on Node 22; newer Node version
 | Project-image desktop smoke | Passed, including narrow-card numbering, settings navigation and terminal preservation |
 | Candidate desktop smoke | Passed, including automatic selection, mode persistence, SSH/manual fallback and source changes |
 
-Supplemental local harnesses also exercised representative combinations in the source app and an unpacked Windows directory build, with real GPU rendering, existing themes, small and expanded views, and 100% / 150% / 200% zoom. Those harnesses are not checked in or covered by the commands above. They were not an exhaustive combination search. The directory build was not installed; macOS/Linux native GUI, installer behaviour and remote CI remain unverified for this contribution.
+Supplemental local harnesses also exercised representative combinations in the source app and an unpacked Windows directory build, with real GPU rendering, the dark look, small and expanded views, and 100% / 150% / 200% zoom. Those harnesses are not checked in or covered by the commands above. They were not an exhaustive combination search. The directory build was not installed; macOS/Linux native GUI, installer behaviour and remote CI remain unverified for this contribution.

@@ -116,7 +116,7 @@ async function tourPage(t) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<!doctype html><html lang="zh" data-theme="light"><body><div class="app-shell" style="position:relative">' +
+  await page.setContent('<!doctype html><html lang="zh"><body><div class="app-shell" style="position:relative">' +
     '<div id="root" style="position:absolute;display:grid"></div></div></body></html>');
   for (const sheet of ['shared/styles/themes', 'shared/styles/styles', 'features/workspace/workspace', 'features/reading/reading-flow', 'features/reading/reading', 'features/reading/reading-motion',
     'features/settings/settings', 'shared/styles/workbench', 'shared/styles/typography']) await page.addStyleTag({ path: path.join(__dirname, '../src', `${sheet}.css`) });

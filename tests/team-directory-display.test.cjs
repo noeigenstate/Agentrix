@@ -150,7 +150,7 @@ test('drawn: one step gives a 320px window, many give 600px with the log scrolli
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const drawn = async steps => {
-    await page.setContent(`<!doctype html><html data-theme="light"><body><div class="member-window-overlay"><div class="member-window is-single">
+    await page.setContent(`<!doctype html><html><body><div class="member-window-overlay"><div class="member-window is-single">
       <header class="member-window-head">测试</header><section class="member-window-main"><div class="member-window-top"><div class="member-window-title"><h2>等待确认</h2></div></div>
       <div class="member-window-body"><div class="member-window-log">${'<p>说：正在核对窗口。</p>'.repeat(steps)}</div></div></section></div></div></body></html>`);
     for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', 'features/agents/member-window.css']) {

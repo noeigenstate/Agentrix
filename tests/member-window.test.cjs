@@ -825,7 +825,7 @@ async function drawnPage(t, body, sheets) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
-  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  await page.setContent(`<!doctype html><html data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
   for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }

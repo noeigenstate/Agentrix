@@ -1,4 +1,3 @@
-import { currentTheme } from '../../shared/themes.ts';
 import { observeMotion } from '../../shared/motion.ts';
 import type { Painter } from './diagram-stage-gl.ts';
 
@@ -17,7 +16,7 @@ export type Route = { points: Float32Array; mask: Float32Array; length: number; 
 export type Layout = { width: number; height: number; shapes: Shape[]; routes: Route[]; settled: number };
 type Entry = {
   picture: HTMLElement; svg: SVGSVGElement; key: string; source: string; visible: boolean; lift: string;
-  canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; shadow: number[]; aim: number[]; tilt: number[];
+  canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; aim: number[]; tilt: number[];
 };
 // A drawing being read, a little each turn: svg is its picture now in place, which a growing reply replaces in between.
 type Reading = { key: string; svg: SVGSVGElement; steps: Generator<void, Layout | null> };
@@ -38,8 +37,8 @@ const SLICE = 4, POINTS = 8;
 const NODE = ':scope > .nodes > .node', EDGE = ':scope > .edgePaths > g', LABEL = ':scope > .edgeLabels > g', REDUCED = '(prefers-reduced-motion: reduce)';
 
 const entries = new Map<HTMLElement, Entry>();
-// Kept by drawing, so a reply that grows never measures or builds its diagrams again; entrances by source, so a theme
-// change does not play them again.
+// Kept by drawing, so a reply that grows never measures or builds its diagrams again; entrances by source, so a change
+// of font does not play them again.
 const layouts = new Map<string, Layout | null>(), entrances = new Map<string, number>();
 let observer: IntersectionObserver | undefined, gl: WebGL2RenderingContext | null | undefined, painter: Painter | undefined;
 let loading: Promise<void> | undefined, broken = false, focused = false, raf = 0, turn = 0, reading: Reading | undefined, last = 0, spent = 0, frames = 0, measured = 0;
@@ -176,8 +175,6 @@ function mount(entry: Entry, layout: Layout) {
   Object.assign(canvas.style, { width: `${layout.width + 2 * MARGIN}px`, height: `${layout.height + 2 * MARGIN}px`, margin: `${-MARGIN}px` });
   entry.svg.parentElement!.append(canvas);
   entry.canvas = canvas; entry.paint = canvas.getContext('2d')!;
-  // The shadow takes the theme's depth.
-  entry.shadow = currentTheme() === 'light' ? [20 / 255, 30 / 255, 50 / 255, .12] : [0, 0, 0, .55];
   enter(entry, layout);
 }
 
@@ -270,7 +267,7 @@ function draw(entry: Entry, layout: Layout, now: number, step: number) {
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   painter!.paint(entry.key, layout, entry.paint!, {
     time: Math.min(now - (entrances.get(entry.source) ?? -Infinity), 1e6), clock: now, ratio: scale, lift: [x, y],
-    shade: [entry.tilt[0] * SHADE, DROP + entry.tilt[1] * SHADE], shadow: entry.shadow,
+    shade: [entry.tilt[0] * SHADE, DROP + entry.tilt[1] * SHADE],
   });
 }
 
@@ -328,7 +325,7 @@ export function stageDiagram(picture: HTMLElement, key: string, source: string, 
   if (shown) forget(shown);
   if (still || !svg || !/^flowchart/.test(svg.getAttribute('aria-roledescription') ?? '')) return;
   watch();
-  const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', shadow: [], aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
+  const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
   entries.set(picture, entry); observer!.observe(picture);
   // The reply's other diagrams still to come find their own last pictures; the frame and update() sweep the rest.
   if (prior) forget(prior);

@@ -81,7 +81,7 @@ export type LabExperiment = {
   state: 'running' | 'done' | 'stopped' | 'error'; runs: LabRun[]; spentUsd: number;
 };
 
-export type LabAppearance = { theme: Settings['theme']; language: Settings['language']; uiZoom: number };
+export type LabAppearance = { language: Settings['language']; uiZoom: number };
 
 // The lab window's preload exposes only this, shaped like the dashboard's bridge.
 export type LabBridge = {

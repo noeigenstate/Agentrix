@@ -52,10 +52,10 @@ test('a page that goes in the middle of a drag listens no more, lets the turns g
 test('the workspace’s shell follows the window from the moment the settings are in, once', t => {
   const page = resizable(t);
   const view = hookHarness('src/features/workspace/useWorkspaceAppearance.ts', { './UserAvatar': { setUserAvatar: noop }, './motion': { applyMotion: noop },
-    './themes': { applyTheme: noop }, './terminal-renderer': { setTerminalRenderer: noop, warmGpuRenderer: noop }, './terminal-font': { terminalFontFamily: noop },
+    './terminal-renderer': { setTerminalRenderer: noop, warmGpuRenderer: noop }, './terminal-font': { terminalFontFamily: noop },
     './frame-warmup.ts': { warmProjectFrame: noop } });
   view.render('useWorkspaceAppearance', null); assert.equal(page.listeners.size, 0);
-  for (const theme of ['mono', 'light']) view.render('useWorkspaceAppearance', { settings: { theme } });
+  for (const terminalFontWeight of [400, 500]) view.render('useWorkspaceAppearance', { settings: { terminalFontWeight } });
   assert.deepEqual([page.listeners.size, page.shell.style.width], [1, '1600px']);
   view.dispose(); assert.equal(page.listeners.size, 0);
 });

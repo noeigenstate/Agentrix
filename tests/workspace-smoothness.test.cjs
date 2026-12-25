@@ -54,9 +54,9 @@ test('the activity pane shown or hidden holds the turns in that frame, before th
   const window = { visualViewport: { width: 1280, height: 800 }, addEventListener: noop, removeEventListener: noop };
   const { shell, held, tick } = page(t, { document, window });
   const view = hookHarness('src/features/workspace/useWorkspaceAppearance.ts', { './UserAvatar': { setUserAvatar: noop }, './motion': { applyMotion: noop },
-    './themes': { applyTheme: noop }, './terminal-renderer': { setTerminalRenderer: noop, warmGpuRenderer: noop }, './terminal-font': { terminalFontFamily: noop } });
+    './terminal-renderer': { setTerminalRenderer: noop, warmGpuRenderer: noop }, './terminal-font': { terminalFontFamily: noop } });
   const show = (activityPane, more) => { view.render('useWorkspaceAppearance', { settings: { activityPane, ...more } }); return held(); };
-  assert.deepEqual([show(true), show(true, { theme: 'light' })], [false, false], 'nothing is held as the window starts or another setting changes');
+  assert.deepEqual([show(true), show(true, { terminalFontWeight: 500 })], [false, false], 'nothing is held as the window starts or another setting changes');
   for (const shown of [false, true]) {
     assert.equal(show(shown), true);
     for (let frame = 0; frame < 4; frame++) tick();

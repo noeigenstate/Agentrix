@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
 const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
-const { sanitizeProjectSvg, projectSvgForTheme, SVG_MAX_BYTES } = require('../electron/project-svg.cjs');
+const { sanitizeProjectSvg, SVG_MAX_BYTES } = require('../electron/project-svg.cjs');
 
 const webp = 'data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==';
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQ0AAAAASUVORK5CYII=';
@@ -174,13 +174,16 @@ test('the secured preload API saves then broadcasts and returns rejected mutatio
   assert.equal(project.image, before); assert.equal(broadcasts, 5);
 });
 
-test('public state themes SVG pictures without changing their canonical storage or terminal state', t => {
+test('public state shows saved light-ink SVG pictures in #f2f2f2 without rewriting the saved file', t => {
   const { store, project, file } = fixture(t);
-  const context = vm.createContext({ restorePlans: new Map(), readingHistory: { summary: () => null }, store, projectSvgForTheme, sessions: new Map(), startupErrors: new Map(), dispatchedOnly: () => null,
-    terminalIds: p => [p.id], shownTerminalIds: p => [p.id], getBranch: () => 'main', t: text => text,
-    localShell: () => ({ kind: 'powershell' }), process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'isolated' } },
-    app: { getVersion: () => '1' }, windowZoom: null, macTitlebar: null });
-  Object.assign(context, createPublicState(context));
+  const makeContext = target => {
+    const ctx = vm.createContext({ restorePlans: new Map(), readingHistory: { summary: () => null }, store: target, sessions: new Map(), startupErrors: new Map(), dispatchedOnly: () => null,
+      terminalIds: p => [p.id], shownTerminalIds: p => [p.id], getBranch: () => 'main', t: text => text,
+      localShell: () => ({ kind: 'powershell' }), process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'isolated' } },
+      app: { getVersion: () => '1' }, windowZoom: null, macTitlebar: null });
+    return Object.assign(ctx, createPublicState(ctx));
+  };
+  const context = makeContext(store);
   const before = JSON.parse(JSON.stringify(context.publicState()));
   assert.equal(Object.hasOwn(before.projects[0], 'image'), false);
   store.setProjectImage(project.id, webp);
@@ -189,41 +192,49 @@ test('public state themes SVG pictures without changing their canonical storage 
   assert.equal(after.projects[0].imageMode, 'custom');
   delete after.projects[0].image; delete after.projects[0].imageMode;
   assert.deepEqual(after, before);
-  store.setProjectImage(project.id, svg);
-  for (const theme of ['light', 'mono', 'light']) {
-    store.updateSettings({ theme });
-    const projected = JSON.parse(JSON.stringify(context.publicState()));
-    assert.equal(projected.projects[0].image, projectSvgForTheme(svg, theme));
-    assert.equal(store.projects[0].image, svg);
-    assert.equal(new WorkspaceStore(file).projects[0].image, svg);
-    delete projected.projects[0].image; delete projected.projects[0].imageMode;
-    projected.settings.theme = before.settings.theme;
-    assert.deepEqual(projected, before);
+  // A picture saved while the retired light theme was on keeps #181818 on disk and displays in #f2f2f2; authored colours stay.
+  const lightInk = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path fill="var(--agentrix-project-ink, #181818)" stroke="#e03050"/><rect fill="#181818"/></svg>');
+  const expected = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path fill="var(--agentrix-project-ink, #f2f2f2)" stroke="#e03050"/><rect fill="#181818"/></svg>');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.projects[0].image = lightInk;
+  saved.projects[0].imageMode = 'custom';
+  saved.settings.theme = 'light';
+  const raw = JSON.stringify(saved);
+  fs.writeFileSync(file, raw);
+  const loaded = new WorkspaceStore(file);
+  assert.deepEqual(loaded.warnings, []);
+  assert.equal(loaded.projects[0].image, lightInk);
+  const projected = makeContext(loaded).publicState();
+  assert.equal(projected.projects[0].image, expected);
+  assert.equal(fs.readFileSync(file, 'utf8'), raw, 'displaying the picture does not rewrite the saved file');
+  // A light-ink SVG with unsafe content or raw currentColor is still dropped on load.
+  for (const bad of ['<svg><script>alert(1)</script><path fill="var(--agentrix-project-ink, #181818)"/></svg>',
+    '<svg><path fill="var(--agentrix-project-ink, #181818)" stroke="currentColor"/></svg>']) {
+    saved.projects[0].image = svgUrl(bad);
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.equal(Object.hasOwn(new WorkspaceStore(file).projects[0], 'image'), false);
   }
 });
 
-test('candidate previews use the requested theme and automatic selection keeps canonical SVGs', async () => {
-  const context = vm.createContext({ projectSvgForTheme, PROJECT_IMAGE_LIMITS: { candidates: 6 }, thumbnailProjectImage: () => {},
+test('candidate previews forward limits and return canonical SVGs', async () => {
+  const context = vm.createContext({ PROJECT_IMAGE_LIMITS: { candidates: 6 }, thumbnailProjectImage: () => {},
     listProjectImageCandidates: async (folder, thumbnail, limits) => {
       assert.equal(folder, 'project'); assert.equal(typeof thumbnail, 'function'); assert.equal(limits.candidates, 1);
       return { candidates: [{ path: 'icon.svg', source: 'icon', image: svg }, { path: 'logo.png', source: 'icon', image: png }] };
     } });
   Object.assign(context, createProjectPreviews(context));
-  const light = await context.projectImageCandidates('project', 1, 'light');
-  assert.equal(light.candidates[0].image, projectSvgForTheme(svg, 'light'));
-  assert.equal(light.candidates[1].image, png);
-  assert.equal(sanitizeProjectSvg(light.candidates[0].image), svg);
-  assert.equal((await context.projectImageCandidates('project', 1)).candidates[0].image, svg);
+  const result = await context.projectImageCandidates('project', 1);
+  assert.equal(result.candidates[0].image, svg);
+  assert.equal(result.candidates[1].image, png);
 });
 
-test('an automatic picture is stored canonical: a themed copy is rejected, and the window re-themes it for display', t => {
+test('an automatic picture is stored canonical and a non-canonical light-ink copy is rejected on write', t => {
   const { store, project } = fixture(t);
-  const light = projectSvgForTheme(svg, 'light');
+  const light = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path fill="var(--agentrix-project-ink, #181818)" d="M0 0h48v24z"/></svg>');
   assert.notEqual(light, svg);
   assert.throws(() => store.setProjectImage(project.id, light, 'auto'));
   store.setProjectImage(project.id, svg, 'auto');
   assert.equal(store.projects[0].image, svg);
-  // main.cjs asks for automatic candidates without a theme, so what it saves is the canonical SVG.
   const candidates = [];
   const list = autoProjectImages({ store, createProjectImageAuto: options => options.listCandidates,
     projectImageCandidates: (...args) => candidates.push(args) });

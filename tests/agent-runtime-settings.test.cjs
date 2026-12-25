@@ -462,7 +462,6 @@ test('the Codex row keeps its button inside the row however long a path is', asy
   } finally { view.done(); }
 });
 
-// The light theme's input colour is a grey beside its white controls.
 test('the terminal font inputs stand on the same fill as the dropdowns beside them', () => {
   const input = readCss('src/features/settings/settings.css').rule('.setting-row.terminal-font-row input');
   assert.equal(input.background, readCss('src/shared/Select.css').rule('.select-trigger').background);

@@ -62,7 +62,6 @@ test('native-panel-shimmer and reading-mark-claude animate only transform/opacit
 test('settings hints wrap with balance, team cards stay compact with a two-line duty, and diagrams cap at max(70vh, 760px)', () => {
   const settings = readCss('src/features/settings/settings.css');
   assertRule(settings, '.setting-row small', { 'text-wrap': 'balance' });
-  assertRule(settings, '.theme-option-text small', { 'text-wrap': 'balance' });
 
   const seats = readCss('src/features/agents/seats-dialog.css');
   assertRule(seats, '.seats-team-duty', { '-webkit-line-clamp': '2' });

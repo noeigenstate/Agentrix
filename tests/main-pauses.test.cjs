@@ -110,7 +110,7 @@ test('turn.completed saves restore state before window IPC, then saves completio
 test('createStateBroadcaster avoids JSON.stringify on state, coalesces unchanged broadcasts, and main gates window sync and lead presence', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const largeSvg = sanitizeProjectSvg(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16" stroke="currentColor"/></svg>'));
-  const state = { projects: [{ id: 'p1', unread: 0, image: themedProjectImage(largeSvg, 'mono') }], settings: { theme: 'mono', userAvatar: 'data:image/png;base64,' + 'A'.repeat(2000) } };
+  const state = { projects: [{ id: 'p1', unread: 0, image: themedProjectImage(largeSvg) }], settings: { userAvatar: 'data:image/png;base64,' + 'A'.repeat(2000) } };
   let clock = 1000, reads = 0;
   const sent = [];
   const origStringify = JSON.stringify;

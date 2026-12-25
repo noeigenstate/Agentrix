@@ -82,7 +82,6 @@ try {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
   await page.waitForSelector('.project-panel');
-  assert.equal((await state()).settings.theme, 'mono');
   for (let index = 0; index < 4; index++) {
     // Seed conversations without expanding or acknowledging the restored unread card, which keeps a plain shell:
     // submitting a shell command would acknowledge its restored completion.

@@ -1,10 +1,9 @@
 // The model dashboard window, in the real app: opened once from the app menu, one page of three charts (reliability overview,
 // reliability trend, model × task kind) built from seeded run records of Claude Code, Codex and Antigravity models, the project
-// and range filters changing them, small samples ranked last, keyboard focus visible, dark and light, 1180×820, 900×820 and the
+// and range filters changing them, small samples ranked last, keyboard focus visible, 1180×820, 900×820 and the
 // 820×600 minimum.
 //
-//   node scripts/dashboard-smoke.mjs          # both themes
-//   node scripts/dashboard-smoke.mjs light    # one theme: mono (dark) or light
+//   node scripts/dashboard-smoke.mjs
 //
 // The profile is isolated (AGENTRIX_DATA_DIR, CODEX_HOME and CLAUDE_CONFIG_DIR under .test-output) and seeded with fixture
 // dashboard/runs.jsonl records; the owner's real Agentrix is never touched. Screenshots and results.json land in the run's
@@ -23,7 +22,6 @@ import { waitFor } from './wait.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), require = createRequire(import.meta.url);
 const packaged = process.argv.includes('--packaged');
-const themes = process.argv.slice(2).filter(name => ['mono', 'light'].includes(name));
 const DAY = 86_400_000, now = Date.now(), ago = days => now - days * DAY;
 
 // ---- the fixture ---------------------------------------------------------------------------------------------------------------
@@ -52,7 +50,7 @@ const run = ([projectId, days, agent, model, kind, outcome], index) => ({ v: 1, 
   activeMs: 480000, outputTokens: 40000, totalOutputTokens: 40000, inputTokens: 90000, cachedTokens: 60000, outOfScope: 0, verdict: 'ok', ...end(outcome) });
 
 const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
-async function seed(output, theme) {
+async function seed(output) {
   const profile = path.join(output, 'profile'), projects = [];
   await fs.mkdir(path.join(profile, 'dashboard'), { recursive: true });
   for (const project of PROJECTS) {
@@ -61,7 +59,10 @@ async function seed(output, theme) {
     projects.push({ id: project.id, name: project.name, path: directory, restore: { terminal: false, codex: false } });
   }
   await fs.writeFile(path.join(profile, 'dashboard', 'runs.jsonl'), jsonl(RUNS.map(run)));
-  await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', theme, terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
+  await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({
+    version: 2, projects,
+    settings: { language: 'zh', terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false },
+  }));
   return profile;
 }
 
@@ -185,13 +186,118 @@ function contrast(foreground, background) {
 const isDashboard = page => page.url().includes('dashboard.html');
 const dashboardWindows = app => app.windows().filter(isDashboard);
 
-async function checkTheme(theme, output, results) {
-  const profile = await seed(output, theme);
-  const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: path.join(output, 'codex-home'), CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+async function checkOverviewAndControls(dash, reads) {
+  const range = name => dash.getByRole('button', { name, exact: true }).click();
+  assert.equal(await dash.evaluate(() => document.documentElement.lang), 'zh-CN');
+
+  // One page, three charts, two filters.
+  assert.deepEqual(
+    await dash.locator('.panel > h2').evaluateAll(nodes => nodes.map(node => node.firstChild.textContent)),
+    ['可靠性总览', '可靠性走势', '模型 × 任务类型'],
+  );
+  assert.equal(await dash.locator('.dash [role="group"]').count(), 1, 'the time range is the only button group: no tabs');
+  for (const name of ['7 天', '30 天', '全部']) { await range(name); await reads(EXPECTED[name], name); }
+  await range('30 天'); await reads(EXPECTED['30 天'], '30 天');
+  await pick(dash, dash.getByRole('combobox', { name: '项目' }), 'p-site'); await reads(EXPECTED.site30, 'site over 30 days');
+  await pick(dash, dash.getByRole('combobox', { name: '项目' }), ''); await reads(EXPECTED['30 天'], '30 天');
+  // Two tasks at 100% sit under the small-sample caption, after the models with enough tasks; the long id is cut, never wrapped.
+  const rows = await dash.evaluate(readRows);
+  assert.deepEqual(rows.map(row => [row.title, row.small]), [['Opus 5.5', false], ['GPT-6.1-Sol', false], [GEMINI_NAME, true], [LONG_MODEL, true]]);
+  assert.equal(await dash.locator('.rel-caption').count(), 1);
+  assert.ok(rows.every(row => row.oneLine && row.text === row.title && row.cut === (row.title === LONG_MODEL)), JSON.stringify(rows));
+  assert.ok(await dash.locator('svg.chart polyline.line').count() >= 1, 'the trend draws its lines');
+  assert.ok(await dash.locator('.kinds tbody tr').count() >= 3, 'the kind table lists the seeded kinds');
+
+  // Keyboard: every control reached by Tab shows a 2px focus ring; the title bar drags and its buttons do not.
+  await dash.locator('.dash').click({ position: { x: 4, y: 100 } });
+  const rings = [];
+  for (let step = 0; step < 7; step++) {
+    await dash.keyboard.press('Tab');
+    rings.push(await dash.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return { tag: document.activeElement.tagName, label: document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.slice(0, 20),
+        width: style.outlineWidth, style: style.outlineStyle };
+    }));
+  }
+  assert.ok(rings.every(ring => ring.width === '2px' && ring.style === 'solid'), JSON.stringify(rings));
+  const region = await dash.evaluate(() => ({
+    bar: getComputedStyle(document.querySelector('.titlebar')).webkitAppRegion,
+    button: getComputedStyle(document.querySelector('.window-actions button')).webkitAppRegion,
+  }));
+  assert.deepEqual(region, process.platform === 'darwin' ? region : { bar: 'drag', button: 'no-drag' });
+  const heights = await dash.evaluate(() => [...document.querySelectorAll('.toolbar .button, .toolbar .select-trigger, details.data summary')]
+    .map(node => Math.round(node.getBoundingClientRect().height)));
+  assert.ok(heights.length >= 5 && heights.every(height => height === 32), JSON.stringify(heights));
+}
+
+async function checkLayoutsAndSelect(dash, { resize, reads, shot, results }) {
+  // All three sizes, including 820×600: no sideways page scroll, every scroll region labelled, no cell half under the pinned kind column.
+  for (const [width, height] of [[1180, 820], [900, 820], [820, 600]]) {
+    await resize(width, height);
+    await dash.locator('details.data summary').click();
+    await dash.locator('.dash-main').evaluate(node => { node.scrollTop = 0; });
+    const layout = await dash.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      main: document.querySelector('.dash-main').scrollWidth - document.querySelector('.dash-main').clientWidth,
+      unlabelled: [...document.querySelectorAll('.scroll')].filter(node => !node.getAttribute('aria-label') || node.tabIndex !== 0).length,
+    }));
+    assert.deepEqual([layout.overflow, layout.main, layout.unlabelled], [0, 0, 0], `layout at ${width}×${height}: ${JSON.stringify(layout)}`);
+    const snapScroll = width === 820 ? async (index, scroll, position) => {
+      if (!await scroll.isVisible()) return;
+      await scroll.scrollIntoViewIfNeeded();
+      await shot(dash, `${width}x${height}-scroll${index}-${position}`);
+    } : undefined;
+    const obscured = await measureObscured(dash, snapScroll);
+    assert.deepEqual(obscured.covered, [], `half-covered cells beside the pinned column at ${width}×${height}`);
+    const arrows = width <= 900 ? await measureArrowScroll(dash) : null;
+    if (arrows) {
+      assert.deepEqual([arrows.covered, arrows.neverWhole, arrows.notAtEnd, arrows.notBack], [[], [], [], []],
+        `arrow-key scrolling at ${width}×${height}: ${JSON.stringify(arrows)}`);
+    }
+    await dash.locator('details.data summary').click();
+    await dash.locator('.dash-main').evaluate(node => { node.scrollTop = 0; });
+    await shot(dash, `${width}x${height}`);
+    results.push({ width, height, ...layout, cellsChecked: obscured.cells, regions: obscured.labels.map(label => label.slice(0, 6)) });
+  }
+
+  // A project without tasks: every chart says so in one sentence, with no axes or tables.
+  await pick(dash, dash.getByRole('combobox', { name: '项目' }), 'p-empty');
+  await waitFor(async () => await dash.locator('.panel > .empty').count() === 3, 'three one-sentence empty states');
+  assert.equal(await dash.locator('.dash svg.chart, .dash table').count(), 0, 'no axes or tables without tasks');
+  await shot(dash, 'empty');
+  await pick(dash, dash.getByRole('combobox', { name: '项目' }), ''); await reads(EXPECTED['30 天'], '30 天');
+
+  // The shared Select's four states, and the disabled ones in combination, keep their text readable (4.5:1 on their own surface) without fading.
+  for (const [width, height] of [[900, 820], [820, 600]]) {
+    await resize(width, height);
+    const filter = dash.getByRole('combobox', { name: '项目' });
+    await filter.click();
+    await dash.locator('.select-menu [aria-selected="true"] .select-option-mark svg').waitFor();
+    await shot(dash, `${width}x${height}-select-open`);
+    await dash.keyboard.press('Escape');
+    await dash.locator('.select-menu').waitFor({ state: 'detached' });
+    const probe = await dash.evaluate(measureSelectProbe, SELECT_PROBE);
+    await dash.evaluate(() => document.getElementById('select-probe').remove());
+    const ratios = {
+      trigger: contrast(probe.trigger.color, probe.trigger.surface),
+      ...Object.fromEntries(Object.entries(probe.options).map(([state, read]) => [state, contrast(read.color, read.surface)])),
+    };
+    assert.deepEqual(Object.entries(ratios).filter(([, ratio]) => ratio < 4.5), [], `Select text under 4.5:1: ${JSON.stringify(ratios)}`);
+    const disabled = [probe.trigger, probe.options.disabled, probe.options['selected-disabled'], probe.options['active-disabled']];
+    assert.ok(disabled.every(read => read.opacity === '1' && read.cursor === 'not-allowed'), JSON.stringify(probe));
+    results.push({ width, height, selectContrast: Object.fromEntries(Object.entries(ratios).map(([state, ratio]) => [state, +ratio.toFixed(2)])) });
+  }
+}
+
+async function checkDashboard(output, results) {
+  const profile = await seed(output);
+  const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: path.join(output, 'codex-home'), CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') };
+  delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
   const errors = [], shot = (page, name) => page.screenshot({ path: path.join(output, `${name}.png`) });
   let app;
   try {
-    app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
+    const executablePath = packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron');
+    app = await electron.launch({ executablePath, args: packaged ? [] : [root], cwd: root, env });
     const main = await app.firstWindow(); main.on('pageerror', error => errors.push(error.message));
 
     // Opened once from the menu: a second click focuses the same window.
@@ -202,7 +308,6 @@ async function checkTheme(theme, output, results) {
     await chooseFromAppMenu(main, '数据看板'); await new Promise(resolve => setTimeout(resolve, 800));
     assert.equal(dashboardWindows(app).length, 1, 'the menu entry opens the dashboard once');
 
-    const range = name => dash.getByRole('button', { name, exact: true }).click();
     const counts = async () => Object.fromEntries((await dash.evaluate(readRows)).map(row => [row.title, row.tasks]));
     // On a timeout the error names what the overview showed last, so a CI log tells a wrong expectation from a page that never changed.
     const reads = async (expected, label) => {
@@ -210,83 +315,17 @@ async function checkTheme(theme, output, results) {
       await waitFor(async () => (shown = JSON.stringify(await counts())) === JSON.stringify(expected), `${label} reads ${JSON.stringify(expected)}`)
         .catch(error => { throw new Error(`${error.message}; the overview shows ${shown}`); });
     };
-    const bounds = size => app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('dashboard.html')).setContentSize(width, height), size);
+    const bounds = size => app.evaluate(({ BrowserWindow }, [width, height]) =>
+      BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('dashboard.html')).setContentSize(width, height), size);
     const resize = async (width, height) => {
       await bounds([width, height]);
-      await waitFor(() => dash.evaluate(([width, height]) => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1, [width, height]), `dashboard content size ${width}×${height}`);
+      await waitFor(() => dash.evaluate(([w, h]) => Math.abs(innerWidth - w) <= 1 && Math.abs(innerHeight - h) <= 1, [width, height]),
+        `dashboard content size ${width}×${height}`);
       await new Promise(resolve => setTimeout(resolve, 250));
     };
-    assert.deepEqual(await dash.evaluate(() => [document.documentElement.dataset.theme, document.documentElement.lang]), [theme, 'zh-CN']);
 
-    // One page, three charts, two filters.
-    assert.deepEqual(await dash.locator('.panel > h2').evaluateAll(nodes => nodes.map(node => node.firstChild.textContent)), ['可靠性总览', '可靠性走势', '模型 × 任务类型']);
-    assert.equal(await dash.locator('.dash [role="group"]').count(), 1, 'the time range is the only button group: no tabs');
-    for (const name of ['7 天', '30 天', '全部']) { await range(name); await reads(EXPECTED[name], name); }
-    await range('30 天'); await reads(EXPECTED['30 天'], '30 天');
-    await pick(dash, dash.getByRole('combobox', { name: '项目' }), 'p-site'); await reads(EXPECTED.site30, 'site over 30 days');
-    await pick(dash, dash.getByRole('combobox', { name: '项目' }), ''); await reads(EXPECTED['30 天'], '30 天');
-    // Two tasks at 100% sit under the small-sample caption, after the models with enough tasks; the long id is cut, never wrapped.
-    const rows = await dash.evaluate(readRows);
-    assert.deepEqual(rows.map(row => [row.title, row.small]), [['Opus 5.5', false], ['GPT-6.1-Sol', false], [GEMINI_NAME, true], [LONG_MODEL, true]]);
-    assert.equal(await dash.locator('.rel-caption').count(), 1);
-    assert.ok(rows.every(row => row.oneLine && row.text === row.title && row.cut === (row.title === LONG_MODEL)), JSON.stringify(rows));
-    assert.ok(await dash.locator('svg.chart polyline.line').count() >= 1, 'the trend draws its lines');
-    assert.ok(await dash.locator('.kinds tbody tr').count() >= 3, 'the kind table lists the seeded kinds');
-
-    // Keyboard: every control reached by Tab shows a 2px focus ring; the title bar drags and its buttons do not.
-    await dash.locator('.dash').click({ position: { x: 4, y: 100 } });
-    const rings = [];
-    for (let step = 0; step < 7; step++) {
-      await dash.keyboard.press('Tab');
-      rings.push(await dash.evaluate(() => { const style = getComputedStyle(document.activeElement); return { tag: document.activeElement.tagName, label: document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.slice(0, 20), width: style.outlineWidth, style: style.outlineStyle }; }));
-    }
-    assert.ok(rings.every(ring => ring.width === '2px' && ring.style === 'solid'), JSON.stringify(rings));
-    const region = await dash.evaluate(() => ({ bar: getComputedStyle(document.querySelector('.titlebar')).webkitAppRegion, button: getComputedStyle(document.querySelector('.window-actions button')).webkitAppRegion }));
-    assert.deepEqual(region, process.platform === 'darwin' ? region : { bar: 'drag', button: 'no-drag' });
-    const heights = await dash.evaluate(() => [...document.querySelectorAll('.toolbar .button, .toolbar .select-trigger, details.data summary')].map(node => Math.round(node.getBoundingClientRect().height)));
-    assert.ok(heights.length >= 5 && heights.every(height => height === 32), JSON.stringify(heights));
-
-    // All three sizes, including 820×600: no sideways page scroll, every scroll region labelled, no cell half under the pinned kind column.
-    for (const [width, height] of [[1180, 820], [900, 820], [820, 600]]) {
-      await resize(width, height);
-      await dash.locator('details.data summary').click();
-      await dash.locator('.dash-main').evaluate(node => { node.scrollTop = 0; });
-      const layout = await dash.evaluate(() => ({ overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: document.querySelector('.dash-main').scrollWidth - document.querySelector('.dash-main').clientWidth,
-        unlabelled: [...document.querySelectorAll('.scroll')].filter(node => !node.getAttribute('aria-label') || node.tabIndex !== 0).length }));
-      assert.deepEqual([layout.overflow, layout.main, layout.unlabelled], [0, 0, 0], `layout at ${width}×${height}: ${JSON.stringify(layout)}`);
-      const obscured = await measureObscured(dash, width === 820 ? async (index, scroll, position) => { if (!await scroll.isVisible()) return; await scroll.scrollIntoViewIfNeeded(); await shot(dash, `${theme}-${width}x${height}-scroll${index}-${position}`); } : undefined);
-      assert.deepEqual(obscured.covered, [], `half-covered cells beside the pinned column at ${width}×${height}`);
-      const arrows = width <= 900 ? await measureArrowScroll(dash) : null;
-      if (arrows) assert.deepEqual([arrows.covered, arrows.neverWhole, arrows.notAtEnd, arrows.notBack], [[], [], [], []], `arrow-key scrolling at ${width}×${height}: ${JSON.stringify(arrows)}`);
-      await dash.locator('details.data summary').click();
-      await dash.locator('.dash-main').evaluate(node => { node.scrollTop = 0; });
-      await shot(dash, `${theme}-${width}x${height}`); results.push({ theme, width, height, ...layout, cellsChecked: obscured.cells, regions: obscured.labels.map(label => label.slice(0, 6)) });
-    }
-
-    // A project without tasks: every chart says so in one sentence, with no axes or tables.
-    await pick(dash, dash.getByRole('combobox', { name: '项目' }), 'p-empty');
-    await waitFor(async () => await dash.locator('.panel > .empty').count() === 3, 'three one-sentence empty states');
-    assert.equal(await dash.locator('.dash svg.chart, .dash table').count(), 0, 'no axes or tables without tasks');
-    await shot(dash, `${theme}-empty`);
-    await pick(dash, dash.getByRole('combobox', { name: '项目' }), ''); await reads(EXPECTED['30 天'], '30 天');
-
-    // The shared Select's four states, and the disabled ones in combination, keep their text readable (4.5:1 on their own surface) without fading.
-    for (const [width, height] of [[900, 820], [820, 600]]) {
-      await resize(width, height);
-      const filter = dash.getByRole('combobox', { name: '项目' });
-      await filter.click();
-      await dash.locator('.select-menu [aria-selected="true"] .select-option-mark svg').waitFor();
-      await shot(dash, `${theme}-${width}x${height}-select-open`);
-      await dash.keyboard.press('Escape');
-      await dash.locator('.select-menu').waitFor({ state: 'detached' });
-      const probe = await dash.evaluate(measureSelectProbe, SELECT_PROBE);
-      await dash.evaluate(() => document.getElementById('select-probe').remove());
-      const ratios = { trigger: contrast(probe.trigger.color, probe.trigger.surface), ...Object.fromEntries(Object.entries(probe.options).map(([state, read]) => [state, contrast(read.color, read.surface)])) };
-      assert.deepEqual(Object.entries(ratios).filter(([, ratio]) => ratio < 4.5), [], `Select text under 4.5:1 on ${theme}: ${JSON.stringify(ratios)}`);
-      const disabled = [probe.trigger, probe.options.disabled, probe.options['selected-disabled'], probe.options['active-disabled']];
-      assert.ok(disabled.every(read => read.opacity === '1' && read.cursor === 'not-allowed'), JSON.stringify(probe));
-      results.push({ theme, width, height, selectContrast: Object.fromEntries(Object.entries(ratios).map(([state, ratio]) => [state, +ratio.toFixed(2)])) });
-    }
+    await checkOverviewAndControls(dash, reads);
+    await checkLayoutsAndSelect(dash, { resize, reads, shot, results });
 
     // The window buttons close the dashboard only. The page may be gone before the click is reported done.
     await dash.getByRole('button', { name: '关闭窗口', exact: true }).click().catch(error => { if (!dash.isClosed()) throw error; });
@@ -297,8 +336,6 @@ async function checkTheme(theme, output, results) {
 }
 
 const output = await testRun('dashboard'), results = [];
-await withGuiLock('dashboard-smoke', async () => {
-  for (const theme of themes.length ? themes : ['mono', 'light']) await checkTheme(theme, path.join(output, theme), results);
-});
+await withGuiLock('dashboard-smoke', () => checkDashboard(output, results));
 await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
 console.log(`PASS: dashboard window, three reliability charts, filters, small samples last, focus rings, Select contrast and layouts at 1180×820, 900×820 and 820×600: ${output}`);

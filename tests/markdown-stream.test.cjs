@@ -18,7 +18,7 @@ const stands = parse => ({
   dompurify: { __esModule: true, default: () => ({ sanitize: html => html, isSupported: true }) }, './markdown-escape': { readingMarked: { parse } },
   './markdown-math-sanitize.ts': { allowReadingMath: noop, mathDisplayClass: 'math-display', mathSourceAttribute: 'data-math', readingMathAttributes: [] },
   './i18n': { t: text => text, currentLanguage: () => 'zh' }, './reading-paths': { FILE_POSITION: /^$/, markReadingPaths: noop }, './PathText': { PathText: noop },
-  './owner-mention.ts': { ownerAskParts: () => null }, './themes.ts': { subscribeTheme: () => noop }, './diagram-guard.ts': { SHOWN: 3 },
+  './owner-mention.ts': { ownerAskParts: () => null }, './diagram-guard.ts': { SHOWN: 3 },
   './markdown-diagram.ts': { drawDiagrams: noop, hasDiagrams: () => false, keepFont: noop, leaveDiagrams: noop },
   './reply-lead.ts': { leadText: () => null, placeLead: noop },
 });
@@ -575,14 +575,14 @@ test('shell variables, quoted or in code, and amounts are no formula; real inlin
   assert.equal(mayContainMath(shell), false, 'the plain parser takes it');
 });
 
-test('the diagrams’ face is read again only when the root’s theme, style or class changes', t => {
+test('the diagrams’ face is read again only when the root’s style or class changes', t => {
   const observed = [];
   stubGlobals(t, { window: {}, document: { documentElement: {} }, getComputedStyle: () => ({ fontFamily: 'UI' }),
     MutationObserver: class { observe(target, options) { observed.push(options); } } });
-  const { keepFont } = rendererLoader({ dompurify: { __esModule: true, default: noop }, './themes.ts': { currentTheme: () => 'dark' }, './diagram-stage.ts': {},
+  const { keepFont } = rendererLoader({ dompurify: { __esModule: true, default: noop }, './diagram-stage.ts': {},
     './diagram-look.ts': {}, './diagram-guard.ts': { LIMITS: {} } })('src/features/reading/markdown-diagram.ts');
   keepFont(); keepFont();
-  assert.deepEqual(observed, [{ attributes: true, attributeFilter: ['data-theme', 'style', 'class'] }]);
+  assert.deepEqual(observed, [{ attributes: true, attributeFilter: ['style', 'class'] }]);
 });
 
 // The reading view's Markdown in Chromium, bundled by Vite for a bare page: `show` lays a reply out and commits it before it returns.

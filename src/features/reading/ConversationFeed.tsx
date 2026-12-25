@@ -359,7 +359,7 @@ function apartNotices(turns: ReturnType<typeof conversationTurns>): Turn[] {
   });
 }
 
-// A notice's line: no speaker, mark, model or menu, its small sign in the avatars' column and its words quiet in both themes (reading-flow.css).
+// A notice's line: no speaker, mark, model or menu, its small sign in the avatars' column and its words quiet (reading-flow.css).
 const NoticeLine = memo(function NoticeLine({ entry, enter }: { entry: ConversationEntry; enter: 'user' | 'reply' | undefined }) {
   return <div className="reading-system-row" data-reading-entry={entry.id} data-enter={enter}>
     <span className="reading-system-mark" aria-hidden="true"><Info size={14} /></span>

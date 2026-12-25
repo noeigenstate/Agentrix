@@ -329,7 +329,7 @@ async function mainWiringFixture(t) {
     dialog: { showMessageBox: async () => ({ response: 1 }), showErrorBox(title, body) { throw new Error(`${title}: ${body}`); } },
     Tray: class {}, Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({}) }, nativeImage: { createFromPath: () => ({}) },
     clipboard: {}, shell: { openExternal: async () => {} }, screen: {}, protocol: { registerSchemesAsPrivileged() {} },
-    session: { defaultSession: {} }, net: { fetch: async () => ({ ok: false }) }, nativeTheme: { shouldUseDarkColors: false },
+    session: { defaultSession: {} }, net: { fetch: async () => ({ ok: false }) }, nativeTheme: {},
   };
   const env = { dir, electron, updater, ready, windowStartup: null, quitHost: null };
   const stubs = mainStubs(env);

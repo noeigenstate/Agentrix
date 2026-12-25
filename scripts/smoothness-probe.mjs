@@ -1,5 +1,5 @@
-// How smooth each interaction is: the frame times while it plays, with the window maximised under a theme with its
-// wallpaper (Catalina) and the terminals drawn by the GPU, as a person runs Agentrix. It covers
+// How smooth each interaction is: the frame times while it plays, with the window maximised and the terminals drawn by
+// the GPU, as a person runs Agentrix. It covers
 // hovering the overview's cards, opening and closing a project, the reading view (scrolling, the activity pane, a
 // shell opened beside it), the settings, and the title bar's page switches. For each it prints the frames,
 // the 95th percentile and the worst, and how many took over 33 ms (a stutter a person sees).
@@ -21,7 +21,7 @@ import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.split('=')[1];
-const theme = 'catalina', traced = option('trace'), only = option('only')?.split(',');
+const traced = option('trace'), only = option('only')?.split(',');
 // --css="…": a style change to try, compared against a run without it.
 const css = process.argv.find(arg => arg.startsWith('--css='))?.slice(6);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -133,7 +133,9 @@ try {
   await measure('to-workbench', () => page.locator('.home-nav').getByRole('button', { name: '工作台' }).click({ timeout: 3000 }), 1100);
   await measure('to-overview', overview, 1000);
   const janky = results.filter(result => result.dropped);
-  console.log(`theme ${theme}, display ${refresh.toFixed(1)} ms a frame: ${results.length} interactions, ${janky.length} dropped frames: ${janky.map(result => `${result.name} ${result.dropped}×, worst ${result.worst} ms`).join('; ') || 'none'}; ${results.reduce((sum, result) => sum + result.dropped, 0)} in all`);
+  const dropSummary = janky.map(result => `${result.name} ${result.dropped}×, worst ${result.worst} ms`).join('; ') || 'none';
+  const totalDropped = results.reduce((sum, result) => sum + result.dropped, 0);
+  console.log(`display ${refresh.toFixed(1)} ms a frame: ${results.length} interactions, ${janky.length} dropped frames: ${dropSummary}; ${totalDropped} in all`);
   if (errors.length) console.log('page errors:', errors.slice(0, 5));
 } finally {
   await app.evaluate(({ app }) => app.exit(0)).catch(() => {});

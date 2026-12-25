@@ -13,7 +13,7 @@ const SEAT_KEYS = ['model', 'effort', 'fast', 'ultracode'];
 // The workspace settings that decide how models run unattended; the rest of the owner's settings stay behind.
 const RUN_SETTINGS = ['claudePermissions', 'codexPermissions', 'agyPermissions', 'claudeBackgroundTasks'];
 // Quiet, fixed window settings so nothing in the window waits on the owner.
-const WINDOW_SETTINGS = { language: 'zh', theme: 'light', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false,
+const WINDOW_SETTINGS = { language: 'zh', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false,
   notifications: false, sound: false, closeToTray: false, restoreSessions: false, guideVersion: '9.9.9', rolePermissionsNoticeSeen: true };
 
 // Where the installed app keeps its profile (Electron's appData/Agentrix).

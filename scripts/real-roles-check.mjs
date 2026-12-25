@@ -63,7 +63,7 @@ export async function prepare(home) {
     { cwd: project, windowsHide: true, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
   await fs.writeFile(path.join(project, 'README.md'), '# 角色走查\n');
   git(['init', '--quiet']); git(['add', '.']); git(['commit', '--quiet', '-m', 'start']);
-  const settings = { language: 'zh', theme: 'light', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false, notifications: false,
+  const settings = { language: 'zh', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false, notifications: false,
     sound: false, closeToTray: false, restoreSessions: true, guideVersion: '9.9.9', rolePermissionsNoticeSeen: true };
   await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, settings,
     projects: [{ id, name: '角色走查', path: project, restore: { terminal: false, codex: true } }] }));

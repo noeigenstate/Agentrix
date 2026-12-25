@@ -21,7 +21,7 @@ function stagePage(t) {
     SVGRectElement: class {}, SVGCircleElement: class {}, SVGEllipseElement: class {},
   });
   const stage = rendererLoader({
-    './themes.ts': { currentTheme: () => 'dark' }, './motion.ts': { observeMotion() {} },
+    './motion.ts': { observeMotion() {} },
     './diagram-stage-gl.ts': { createPainter() { loaded.resolve(); return { built: () => 1, forget() {}, paint() { page.painted++; page.now += page.cost; } }; } },
   })('src/features/reading/diagram-stage.ts');
   return Object.assign(page, {

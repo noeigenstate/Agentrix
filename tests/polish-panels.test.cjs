@@ -125,7 +125,6 @@ test('controls take the shared radius, panels the panel one; pop-ups and the pan
   assertRule(dash, '.tip', { 'box-shadow': 'var(--shadow-pop)' });
   assertRule(native, '.native-panel', { 'box-shadow': 'var(--shadow-dialog)' }); assertRule(native, '.native-toast', { 'box-shadow': 'var(--shadow-pop)' });
   assertRule(native, '.native-panel-scrim', { background: 'var(--scrim)' });
-  for (const css of [dash, native]) assert.deepEqual(css.blocks.filter(({ selector, properties }) => /data-theme="light"/.test(selector) && (properties['box-shadow'] || properties.background)), []);
 });
 
 test('a pressed row or tab only takes the selected fill; a small button sinks at once and is let go for --press-ms', () => {

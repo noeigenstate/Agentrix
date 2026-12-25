@@ -4,7 +4,6 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { terminalFontFamily } from './terminal-font';
 import { terminalOptions, terminalTheme } from './terminal-theme';
 import { keepDomSelectionCleared, keepPausedScroll } from './terminal-selection';
-import { keepTerminalContrast } from './terminal-contrast';
 import { measureLettersTogether } from './terminal-measure';
 
 // Which renderer draws the terminals. The GPU renderer (WebGL) draws text from a glyph atlas: a working agent
@@ -40,7 +39,7 @@ export function setTerminalWeight(terminal: Terminal, weight: number) {
 
 // The GPU renderer draws a background rectangle for each run of cells whose background field is not zero. Dim,
 // italic and underline-style text keep flags in that field too, so such text with the default background got a
-// rectangle in the theme's background colour at full opacity; over the window's transparent background that is
+// rectangle in the palette's background colour at full opacity; over the window's transparent background that is
 // black, and Codex's dim lines showed on black bars. A rectangle for the default background (and not inverse)
 // is given no width, so the glass shows through as it does with the DOM renderer. The addon version is pinned;
 // if its internals change, this does nothing.
@@ -73,7 +72,7 @@ function beforeOpen(terminal: Terminal, ready: () => void) {
 function whenOpen(terminal: Terminal, started: () => void) { beforeOpen(terminal, () => queueMicrotask(started)); }
 
 // The guards on the DOM renderer, for the one open() built or the one a released GPU renderer leaves.
-function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(terminal); keepTerminalContrast(terminal); measureLettersTogether(terminal); }
+function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(terminal); measureLettersTogether(terminal); }
 
 // Draws a terminal on the GPU until disposed. A lost context (a driver reset, the machine waking from sleep)
 // returns the terminal to the DOM renderer and calls lost, which may try again. Returns null when the GPU
@@ -98,7 +97,7 @@ function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => v
   const load = () => {
     if (released) return false;
     try { terminal.loadAddon(addon); } catch { release(); return false; }
-    keepDefaultBackgroundClear(addon); keepTerminalContrast(terminal); return true;
+    keepDefaultBackgroundClear(addon); return true;
   };
   if (terminal.element) return load() ? { dispose: release } : null;
   beforeOpen(terminal, () => { if (!released && !load()) failed(); });

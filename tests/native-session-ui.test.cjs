@@ -263,7 +263,7 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   assertRule(css, '.native-panel-alert', { 'border-radius': '8px' }); assertRule(css, '.native-panel-suggest button', { 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
   assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise var(--motion-dialog) var(--ease-out)'));
-  assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has, in both themes');
+  assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has');
   assertRule(css, '.native-panel-quota.is-out .native-panel-meter > i', { background: 'var(--danger)' });
   assertRule(css, '.native-panel-meter > i', { background: 'var(--usage)' });
 });
@@ -5052,7 +5052,7 @@ async function drawnPage(t, body, sheets) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
-  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  await page.setContent(`<!doctype html><html data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
   for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }

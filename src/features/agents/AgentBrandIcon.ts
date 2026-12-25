@@ -1,5 +1,4 @@
-import { createElement, useId, useSyncExternalStore } from 'react';
-import { currentTheme, subscribeTheme } from '../../shared/themes.ts';
+import { createElement, useId } from 'react';
 import marks from '../../../assets/brands/official-marks.json' with { type: 'json' };
 import colour from '../../assets/brands/antigravity-colour.json' with { type: 'json' };
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -10,12 +9,11 @@ import { modelBrand } from '../../shared/speaker.ts';
 type BrandIconProps = { size?: number };
 
 export function CodexLogo({ size = 16 }: BrandIconProps = {}) {
-  const theme = useSyncExternalStore(subscribeTheme, currentTheme, currentTheme);
   return createElement('svg', {
     className: 'agent-brand-icon agent-brand-codex', width: size, height: size,
     viewBox: marks.openai.viewBox, preserveAspectRatio: 'xMidYMid meet',
-    // The reading node inherits secondary ink; retain the original white mark in mono.
-    color: theme === 'light' ? '#24272d' : '#ffffff', fill: 'none', 'aria-hidden': true, focusable: false,
+    // The reading node inherits secondary ink; retain the original white mark.
+    color: '#ffffff', fill: 'none', 'aria-hidden': true, focusable: false,
   }, createElement('path', { d: marks.openai.path, fill: 'currentColor' }));
 }
 
@@ -27,7 +25,7 @@ export function ClaudeLogo({ size = 16 }: BrandIconProps = {}) {
   }, createElement('path', { d: marks.claude.path, fill: marks.claude.fill }));
 }
 
-// Google Antigravity: the official colour icon (antigravity.google favicon), the same in every theme. Its outline is the
+// Google Antigravity: the official colour icon (antigravity.google favicon). Its outline is the
 // press-asset path at 112/180 scale. Google Antigravity and its logo are trademarks of Google.
 const agy = marks.antigravity;
 // Its ten colour layers, each blurred by the favicon's own filter, rendered once to a bitmap over the mask's region

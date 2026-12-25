@@ -199,7 +199,7 @@ async function drawnPage(t, body, sheets, viewport) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1.5 });
-  await page.setContent(`<!doctype html><html lang="zh" data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  await page.setContent(`<!doctype html><html lang="zh" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
   for (const sheet of ['shared/styles/themes.css', 'shared/styles/styles.css', ...sheets, 'shared/styles/typography.css']) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }
@@ -236,11 +236,6 @@ test('drawn at 150%: the narrow footer keeps its facts and the unsaved warning a
   assert.deepEqual([await cap(240), await cap(320)], [false, true]);
   await page.locator('.search-input input').blur();
   assert.equal(await cap(240), true, 'not in use, the key cap stays');
-});
-
-test('light theme: an unread card glows in the blue accent, softly, not in grey ink', () => {
-  assertRule(readCss('src/shared/styles/themes.css'), ':root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal',
-    { 'box-shadow': 'inset 0 0 40px 6px rgb(from var(--accent-fill) r g b / .18)' });
 });
 
 test('a permissions notice from main shows once and closes; a new one shows over the closed one', t => {

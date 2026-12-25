@@ -1,4 +1,4 @@
-// The look of the team's windows, worked out from the sheets in both themes: 4.5:1 for words and 3:1 for marks on the ground each really stands on, edges that show with motion
+// The look of the team's windows, worked out from the sheets: 4.5:1 for words and 3:1 for marks on the ground each really stands on, edges that show with motion
 // off, a reason read whole, and focus that forced colours keep.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,8 +8,7 @@ const { rendererLoader } = require('./helpers/hook-harness.cjs');
 
 const pane = readCss('src/features/agents/activity-pane.css'), member = readCss('src/features/agents/member-window.css'), seats = readCss('src/features/agents/seats-dialog.css');
 const themes = readCss('src/shared/styles/themes.css'), styles = readCss('src/shared/styles/styles.css');
-const dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
-const sets = { dark, light: { ...dark, ...themes.rule(':root[data-theme="light"]') } };
+const tokens = { ...themes.rule(':root'), ...pane.rule('.activity-calls') };
 
 // A colour as the sheets write it: a hex, a token, or a mix of two.
 function color(value, set) {
@@ -22,10 +21,10 @@ function color(value, set) {
 const light = parts => parts.map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
   .reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
 function reads(ink, grounds, least, what) {
-  for (const [name, theme] of Object.entries(sets)) for (const ground of grounds) {
-    const set = { ...theme, ...pane.rule('.activity-calls') }, [high, low] = [light(color(ink, set)), light(color(`var(${ground})`, set))].sort((a, b) => b - a);
+  for (const ground of grounds) {
+    const [high, low] = [light(color(ink, tokens)), light(color(`var(${ground})`, tokens))].sort((a, b) => b - a);
     const found = (high + .05) / (low + .05);
-    assert.ok(found >= least, `${what}, ${name} on ${ground}: ${found.toFixed(2)}`);
+    assert.ok(found >= least, `${what} on ${ground}: ${found.toFixed(2)}`);
   }
 }
 

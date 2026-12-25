@@ -235,7 +235,7 @@ function stubBridge(extra = {}) {
   const bridge = {
     calls, off, fireChanged: () => changed.forEach(callback => callback()), pushAppearance: value => appearance.forEach(callback => callback(value)),
     async summary(query) { calls.push(['summary', query]); return answer(query); },
-    async appearance() { calls.push(['appearance']); return { ok: true, value: { theme: 'light', language: 'zh', uiZoom: 1 } }; },
+    async appearance() { calls.push(['appearance']); return { ok: true, value: { language: 'zh', uiZoom: 1 } }; },
     onAppearance(callback) { appearance.add(callback); return () => { off.push('appearance'); appearance.delete(callback); }; },
     onChanged(callback) { changed.add(callback); return () => { off.push('changed'); changed.delete(callback); }; },
     close() {}, minimize() {}, maximize() {}, ...extra,
@@ -251,7 +251,7 @@ test('the store reads the appearance and the default summary on start and follow
   store.start(); await settle();
   assert.deepEqual(bridge.calls.map(call => call[0]).sort(), ['appearance', 'summary']);
   assert.deepEqual(bridge.calls.find(call => call[0] === 'summary')[1], { projectId: null, range: '30d' });
-  assert.equal(store.getState().appearance.theme, 'light'); assert.equal(store.getState().summary.tag, 'summary');
+  assert.equal(store.getState().appearance.language, 'zh'); assert.equal(store.getState().summary.tag, 'summary');
   store.setQuery({ range: '7d' }); await settle();
   store.setQuery({ projectId: 'p2' }); await settle();
   assert.deepEqual(bridge.calls.filter(call => call[0] === 'summary').map(call => call[1]), [{ projectId: null, range: '30d' }, { projectId: null, range: '7d' }, { projectId: 'p2', range: '7d' }], 'each change keeps the other filter');
@@ -306,15 +306,15 @@ test('a failed read keeps the last summary and says why; the next good read clea
 });
 
 test('an appearance pushed by the main window is not overwritten by the first read, and stop() lets go of everything', async () => {
-  const bridge = stubBridge({ appearance: () => new Promise(resolve => setTimeout(() => resolve({ ok: true, value: { theme: 'mono', language: 'en', uiZoom: 1 } }), 5)) });
+  const bridge = stubBridge({ appearance: () => new Promise(resolve => setTimeout(() => resolve({ ok: true, value: { language: 'en', uiZoom: 1 } }), 5)) });
   const store = newStore(bridge);
-  store.start(); bridge.pushAppearance({ theme: 'light', language: 'zh', uiZoom: 1 });
+  store.start(); bridge.pushAppearance({ language: 'zh', uiZoom: 1 });
   await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(store.getState().appearance.theme, 'light');
+  assert.equal(store.getState().appearance.language, 'zh');
   const shown = store.getState().summary;
-  store.stop(); bridge.fireChanged(); bridge.pushAppearance({ theme: 'mono', language: 'en', uiZoom: 1 }); await settle();
+  store.stop(); bridge.fireChanged(); bridge.pushAppearance({ language: 'en', uiZoom: 1 }); await settle();
   assert.deepEqual(bridge.off.sort(), ['appearance', 'changed']);
-  assert.equal(store.getState().summary, shown); assert.equal(store.getState().appearance.theme, 'light');
+  assert.equal(store.getState().summary, shown); assert.equal(store.getState().appearance.language, 'zh');
 });
 
 // ---- the menu entry, with hooks stood in so a click can be driven -----------------------------------
@@ -393,7 +393,6 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   const literal = declarations.filter(({ property, value }) => /#[0-9a-f]{3,8}\b/i.test(value) && !/^--m-[0-5]$/.test(property));
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only the six model colours are literal');
   assertRule(css, '.dash', { '--m-0': '#3987e5', '--m-1': '#d95926', '--m-2': '#199e70', '--m-3': '#c98500', '--m-4': '#d55181', '--m-5': '#9085e9' });
-  assertRule(css, ':root[data-theme="light"] .dash', { '--m-0': '#2a78d6', '--m-1': '#eb6834', '--m-2': '#1aa775', '--m-3': '#c68700', '--m-4': '#e56a99', '--m-5': '#6250d6' });
   assertRule(css, ':is(.swatch, .seg).passed', { background: 'var(--success)' });
   assertRule(css, ':is(.swatch, .seg).failed', { background: 'var(--danger)' });
   assertRule(css, ':is(.swatch, .seg).untested', { border: '1px solid var(--text-3)' }, 'untested is hollow');
@@ -402,16 +401,12 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
 });
 
-test('the model colours hold 3:1 on the card, dark and light', () => {
+test('the model colours hold 3:1 on the card', () => {
   const css = readCss('src/features/dashboard/dashboard.css');
   const luminance = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
-  const dark = css.rule('.dash'), light = css.rule(':root[data-theme="light"] .dash');
-  const card = readCss('src/shared/styles/themes.css').rule(':root[data-theme="light"]')['--bg-card'];
-  for (let slot = 0; slot < 6; slot++) {
-    assert.ok(ratio(dark[`--m-${slot}`], '#262626') >= 3, `dark model colour ${slot} on the card`);
-    assert.ok(ratio(light[`--m-${slot}`], card) >= 3, `light model colour ${slot} on the card ${card}`);
-  }
+  const colours = css.rule('.dash');
+  for (let slot = 0; slot < 6; slot++) assert.ok(ratio(colours[`--m-${slot}`], '#262626') >= 3, `model colour ${slot} on the card`);
 });
 
 test('the page reads only the dashboard bridge and never the main window’s', () => {

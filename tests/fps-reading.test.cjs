@@ -18,7 +18,7 @@ function markdown(t, purifiers = []) {
   stubGlobals(t, { window: {}, document: { createElement: element }, MutationObserver: class { observe() {} disconnect() {} } });
   const stands = { dompurify: { __esModule: true, default: purifier }, './markdown-escape': { readingMarked: { parse: text => text } }, './PathText': { PathText: noop },
     './reading-paths': { FILE_POSITION: /^$/, markReadingPaths: noop }, './i18n': { t: text => text, currentLanguage: () => 'zh' },
-    './themes.ts': { subscribeTheme: () => noop }, './owner-mention.ts': { ownerAskParts: () => null }, './code-paint.ts': { replyPainter: () => ({ paint: noop, look: noop, clear: noop }) },
+    './owner-mention.ts': { ownerAskParts: () => null }, './code-paint.ts': { replyPainter: () => ({ paint: noop, look: noop, clear: noop }) },
     './markdown-diagram.ts': { drawDiagrams: noop, hasDiagrams: () => false, keepFont: noop, leaveDiagrams: noop }, './reply-lead.ts': { leadText: () => null, placeLead: noop },
     './useLongMarkdown': { QUICK: 1e6, DOCUMENTS: { language: /^md$/, limit: 100 }, parsedMarkdown: noop, parsedDocument: noop, useLongMarkdown: () => null } };
   return stands;

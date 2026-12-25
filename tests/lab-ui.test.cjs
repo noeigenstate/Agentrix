@@ -218,7 +218,8 @@ test('the newest answer wins: a slow list never replaces a later push, and a fai
   let push = () => undefined;
   const fresh = experiment({ state: 'running' }), stale = experiment({ state: 'done' });
   const bridge = {
-    list: () => slow, projects: async () => ({ ok: true, value: [{ id: 'p1', name: 'agentrix' }] }), sources: async () => ({ ok: true, value: [info('history')] }), appearance: async () => ({ ok: true, value: { theme: 'mono', language: 'zh', uiZoom: 1 } }),
+    list: () => slow, projects: async () => ({ ok: true, value: [{ id: 'p1', name: 'agentrix' }] }), sources: async () => ({ ok: true, value: [info('history')] }),
+    appearance: async () => ({ ok: true, value: { language: 'zh', uiZoom: 1 } }),
     onChange: callback => { push = callback; return () => undefined; }, onAppearance: () => () => undefined,
     stop: async () => { throw new Error('boom'); }, remove: async () => ({ ok: false, error: 'busy' }), start: async () => ({ ok: true, value: 'e9' }),
   };
@@ -486,7 +487,7 @@ test('the AA key is only passed through: the store never holds it, an error neve
   const { createLabStore } = lab('lab-store.ts'), calls = [];
   let stored = false;
   const bridge = {
-    list: async () => ok([]), projects: async () => ok([]), appearance: async () => ok({ theme: 'mono', language: 'zh', uiZoom: 1 }), onChange: () => () => undefined, onAppearance: () => () => undefined,
+    list: async () => ok([]), projects: async () => ok([]), appearance: async () => ok({ language: 'zh', uiZoom: 1 }), onChange: () => () => undefined, onAppearance: () => () => undefined,
     sources: async () => ok([info('aa', { keyStored: stored })]),
     aaKey: async key => { calls.push(key); if (key === 'sk-leaky') return { ok: false, error: 'rejected sk-leaky' }; stored = key !== null; return ok(stored); },
   };
@@ -705,7 +706,6 @@ test('the lab stylesheet keeps the product scale and takes every colour from the
   const literal = declarations.filter(({ property, value }) => /#[0-9a-f]{3,8}\b/i.test(value) && !/^--lab-arm-(orchestrated|opus|sol|sonnet)$/.test(property));
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only --lab-arm-* are literal');
   assertRule(sheet, '.lab', { '--lab-arm-orchestrated': '#009e73', '--lab-arm-opus': '#e69f00', '--lab-arm-sol': '#56b4e9', '--lab-arm-sonnet': '#cc79a7' });
-  assertRule(sheet, ':root[data-theme="light"] .lab', { '--lab-arm-orchestrated': '#008a64', '--lab-arm-opus': '#b97800', '--lab-arm-sol': '#1f86c4', '--lab-arm-sonnet': '#b45c8c' });
   assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
   assertRule(sheet, '.figure', { 'font-size': '48px' }, 'ring figures use the hero size');
   assertRule(sheet, 'details.data summary', { height: '32px' });

@@ -541,12 +541,12 @@
   },
   "dynamicLoads": {
     "src/features/reading/markdown-diagram.ts": {
-      "digest": "8ce8bf59a8480478b21ae424448aadc02aef9d2561dd49cb6951c6f03550166a",
+      "digest": "598d8e12017051fbbd3cf307152e81978dc4cc26f38f4a5b84dac5b7a07e3776",
       "targets": [],
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "39eb461cb3282f72c951fd7fb5d1143ae6fa95c2ae68a51c31b48d37e34a19f8",
+      "digest": "03b328975d0f82e90364b5ce683cda30a1a202fe3d5e347c8a801f0d1449cee0",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],

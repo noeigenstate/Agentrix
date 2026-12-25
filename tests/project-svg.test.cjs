@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { sanitizeProjectSvg, projectSvgForTheme, SVG_MAX_BYTES } = require('../electron/project-svg.cjs');
+const { sanitizeProjectSvg, projectSvgInk, SVG_MAX_BYTES } = require('../electron/project-svg.cjs');
 
 const svg = text => Buffer.from(text);
 const content = url => Buffer.from(url.split(',')[1], 'base64').toString('utf8');
@@ -27,27 +27,17 @@ test('static gradients, same-document references, XML declaration, comments and 
   ]) assert.equal(content(sanitizeProjectSvg(svg(text))), text.replace(/currentColor/g, ink));
 });
 
-test('the same canonical SVG follows theme switches while authored colours remain unchanged', () => {
-  const original = '<svg><path fill="currentColor" stroke="#f2f2f2"/><path fill="#e03050"/></svg>';
-  const stored = sanitizeProjectSvg(svg(original));
-  const light = projectSvgForTheme(stored, 'light');
-  assert.equal(content(light), original.replace('currentColor', 'var(--agentrix-project-ink, #181818)'));
-  assert.equal(sanitizeProjectSvg(light), stored);
-  assert.equal(projectSvgForTheme(stored, 'mono'), stored);
-  assert.equal(projectSvgForTheme(light, 'mono'), stored);
-  assert.equal(projectSvgForTheme(light, 'light'), light);
-  assert.equal(projectSvgForTheme(stored, 'light'), light);
-});
-
-test('legacy saved SVGs adapt their baked primary ink and keep their original dark rendering', () => {
+test('saved light-theme SVGs show in #f2f2f2 while authored colours stay unchanged', () => {
+  const lightXml = '<svg><path fill="var(--agentrix-project-ink, #181818)" stroke="#cc3020"/><rect fill="#181818" stroke="#f2f2f2"/></svg>';
+  const light = `data:image/svg+xml;base64,${svg(lightXml).toString('base64')}`;
+  const expected = `<svg><path fill="${ink}" stroke="#cc3020"/><rect fill="#181818" stroke="#f2f2f2"/></svg>`;
+  const shown = projectSvgInk(light);
+  assert.equal(content(shown), expected);
+  assert.equal(sanitizeProjectSvg(light), shown);
+  assert.equal(projectSvgInk(shown), shown);
   const legacy = sanitizeProjectSvg(svg('<svg><path fill="#f2f2f2" stroke="#cc3020"/></svg>'));
-  assert.equal(projectSvgForTheme(legacy, 'mono'), legacy);
-  const light = projectSvgForTheme(legacy, 'light');
-  assert.equal(content(light), '<svg><path fill="var(--agentrix-project-ink, #181818)" stroke="#cc3020"/></svg>');
-  const saved = sanitizeProjectSvg(light);
-  assert.equal(sanitizeProjectSvg(saved), saved);
-  assert.equal(content(projectSvgForTheme(saved, 'mono')), '<svg><path fill="var(--agentrix-project-ink, #f2f2f2)" stroke="#cc3020"/></svg>');
-  for (const image of [undefined, '', 'data:image/png;base64,YWJj', 'https://example.com/image.svg']) assert.equal(projectSvgForTheme(image, 'light'), image);
+  assert.equal(projectSvgInk(legacy), legacy);
+  for (const image of [undefined, '', 'data:image/png;base64,YWJj', 'https://example.com/image.svg']) assert.equal(projectSvgInk(image), image);
 });
 
 const rejected = {

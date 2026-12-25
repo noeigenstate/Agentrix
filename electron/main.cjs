@@ -57,7 +57,6 @@ const { agyProfileDir } = require('./features/agy-acp/profile.cjs');
 const { registerWorkspaceIpc } = require('./features/workspace/ipc.cjs');
 const { listProjectImageCandidates, LIMITS: PROJECT_IMAGE_LIMITS } = require('./features/workspace/project-images.cjs');
 const { createProjectImageAuto } = require('./features/workspace/project-image-auto.cjs');
-const { projectSvgForTheme } = require('./project-svg.cjs');
 const { createSshRuntime } = require('./features/ssh/runtime.cjs');
 const { registerSshIpc } = require('./features/ssh/ipc.cjs');
 const { createSshView } = require('./features/ssh/view.cjs');
@@ -193,7 +192,7 @@ const { findProject, folderOf, publicState: readPublicState, reorderTerminals, d
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
 const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview } = createImageTools({ nativeImage, BrowserWindow, previewResources });
 const { generatedPreview, projectImageCandidates } = createProjectPreviews({
-  isGeneratedImage, fs, path, previewResources, listProjectImageCandidates, PROJECT_IMAGE_LIMITS, projectSvgForTheme, thumbnailProjectImage,
+  isGeneratedImage, fs, path, previewResources, listProjectImageCandidates, PROJECT_IMAGE_LIMITS, thumbnailProjectImage,
 });
 setThumbnailer(pictureOf, url => thumbnail(nativeImage.createFromDataURL(url)) || url);
 setGeneratedPreview(item => generatedPreview(item, { projectId: null, cwd: path.dirname(item.savedPath) }));
@@ -224,7 +223,7 @@ const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
     get tellMode() { return tellMode; }, get tellRemoteRouting() { return tellRemoteRouting; },
   });
 
-const { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSettings, updateIndicators, trayImage,
+const { windowBackgroundColor, applyNativeTheme, updateStoreSettings, updateIndicators, trayImage,
   macMenu, trayMenu, showWindow, notifyCompletion, updateListener } = createWindowHost({
   nativeTheme, nativeImage, app, Menu, path, root, t, send, updateBootstrapBackground, sessions, report,
   get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; },
@@ -424,7 +423,7 @@ function checkLeadPresence() {
   }
 }
 function syncSecondaryWindows() {
-  const appearance = `${store?.settings?.theme ?? ''}\0${store?.settings?.language ?? ''}\0${windowZoom?.percent ?? 100}`;
+  const appearance = `${store?.settings?.language ?? ''}\0${windowZoom?.percent ?? 100}`;
   if (appearance === lastWindowAppearance) return;
   lastWindowAppearance = appearance;
   dashboardWindow?.sync();
@@ -518,7 +517,7 @@ app.whenReady()
     app.on('browser-window-focus', () => {
       checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
     });
-    store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { systemTheme: systemTheme(), report });
+    store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { report });
     // A pane closed just before the last exit ends its conversation chain here, before reopening it clears the close mark.
     await rooms.recoverClosed(store.projects).catch(report);
     startupRestores = createStartupRestores(store);

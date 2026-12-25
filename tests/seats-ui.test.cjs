@@ -1126,7 +1126,6 @@ test('the moved-defaults note is a neutral banner and the discard question a war
   assertRule(css, '.seats-mk[data-family="agy"]', { background: 'var(--agent-agy)' });
   const themes = readCss('src/shared/styles/themes.css');
   assert.match(themes.rule(':root')['--agent-agy'] ?? '', /^#[0-9a-f]{6}$/i);
-  assert.match(themes.rule(':root[data-theme="light"]')['--agent-agy'] ?? '', /^#[0-9a-f]{6}$/i);
 });
 
 test('a default-move receipt survives a newer read and the first edit without collapsing the notice slot', async t => {
@@ -1180,7 +1179,7 @@ test('the card, banner, palette and menu name a Claude model by its release, and
   assertRule(css, '.seats-gem-name, .seats-gem-summary', { 'text-overflow': 'ellipsis' });
 });
 
-// Measured in the window: 当前 was 4.1:1 on its row's fill in both themes, the line over the settings 51 on 48 in dark, and 新实例 started 4px right of 强度.
+// Measured in the window: 当前 was 4.1:1 on its row's fill, the line over the settings 51 on 48, and 新实例 started 4px right of 强度.
 test('the model menu’s 当前 reads on its filled row, its settings stand under a line one can see, and every setting’s name starts on one edge', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-menu-item[aria-checked="true"] small', { color: 'var(--text-2)' });
@@ -2435,7 +2434,7 @@ async function drawnPage(t, body, sheets) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
-  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  await page.setContent(`<!doctype html><html data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
   for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }

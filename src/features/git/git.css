@@ -94,14 +94,9 @@ button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2)
 .git-line-removed { background: rgba(255, 86, 86, .09); border-left-color: var(--danger); }
 .git-line-added { background: rgba(70, 205, 125, .09); border-left-color: var(--success); }
 .git-line-removed .git-word { background: rgba(255, 86, 86, .3); }.git-line-added .git-word { background: rgba(70, 205, 125, .28); }
-/* The numbers of a changed line are a grey with a little of its band's hue, 4.5:1 or more on it in both themes. */
+/* The numbers of a changed line are a grey with a little of its band's hue, 4.5:1 or more on it. */
 .git-line-removed > span { color: #a89494; }.git-line-added > span { color: #90a497; }
-:root[data-theme="light"] .git-line-removed > span { color: #865a5e; }:root[data-theme="light"] .git-line-added > span { color: #4f6b58; }
 .git-hunk-lines .git-line-removed > span:nth-child(3) { color: var(--danger-text); }.git-hunk-lines .git-line-added > span:nth-child(3) { color: var(--success-text); }
-:root[data-theme="light"] .git-hunk-lines .git-line-removed { background: rgb(207 34 46 / .06); }
-:root[data-theme="light"] .git-hunk-lines .git-line-added { background: rgb(26 127 55 / .07); }
-:root[data-theme="light"] .git-line-removed .git-word { background: rgb(207 34 46 / .18); }
-:root[data-theme="light"] .git-line-added .git-word { background: rgb(26 127 55 / .2); }
 .git-line-note > pre { color: var(--text-2); font-style: italic; }
 /* Git change groups use a drawn chevron instead of the browser's triangle. */
 .git-change-group summary { display: flex; align-items: center; gap: var(--space-2); min-height: var(--h-control); padding: 0 var(--space-2); border-radius: var(--radius-control);

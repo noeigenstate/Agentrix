@@ -33,7 +33,7 @@ function fakes({ webgl = true } = {}) {
   const noop = () => {};
   const load = rendererLoader({
     '@xterm/xterm': { Terminal }, '@xterm/addon-webgl': { WebglAddon },
-    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop }, './terminal-contrast': { keepTerminalContrast: noop }, './terminal-measure': { measureLettersTogether: noop },
+    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop }, './terminal-measure': { measureLettersTogether: noop },
     './terminal-font': { terminalFontFamily: () => 'monospace' }, './terminal-theme': { terminalOptions: { fontWeight: '400' }, terminalTheme: () => ({}) },
   });
   return { Terminal, log, renderer: load('src/features/terminal/terminal-renderer.ts') };

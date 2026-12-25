@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { en } = require('../electron/i18n.cjs');
+const { settingsView } = require('./helpers/settings-view.cjs');
 
 const styles = readCss('src/shared/styles/styles.css'), settings = readCss('src/features/settings/settings.css'), files = readCss('src/features/files/files.css');
 const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -39,7 +40,7 @@ test('a dialog’s title is level with its close button at the source, and no di
 });
 
 test('a hint breaks after punctuation or a space, never inside a Chinese word', () => {
-  for (const hint of ['.setting-row small', '.theme-option-text small', '.settings-note', '.settings-section .agents-intro', '.about-channel-note'])
+  for (const hint of ['.setting-row small', '.settings-note', '.settings-section .agents-intro', '.about-channel-note'])
     assertRule(settings, hint, { 'word-break': 'keep-all', 'overflow-wrap': 'anywhere' });
 });
 
@@ -50,7 +51,15 @@ test('a voice row’s controls stand right on a shared line and under the words,
   assert.equal(controls['justify-content'], undefined);
 });
 
-test('a disabled text button or menu item is 4.5:1 on its surfaces in both themes, and more than its grey says it is off', () => {
+test('the appearance page begins with the language, then the zoom, as close to the head as every other page’s first row', t => {
+  const page = settingsView(t).render({ settings: { language: 'zh', uiZoom: null, terminalFontWeight: 400 }, initialSection: 'appearance', updates: null });
+  const labels = page.filter(({ props }) => props.label && props.options).map(({ props }) => props.label);
+  assert.deepEqual(labels.slice(0, 2), ['语言', '界面缩放']);
+  assert.equal(page.some(({ props }) => props.type === 'radio'), false, 'nothing to choose or tab through before the language');
+  assert.equal(settings.rule('.settings-pane > .settings-section:first-child > .setting-row:first-child'), undefined, 'no page’s first row stands lower');
+});
+
+test('a disabled text button or menu item is 4.5:1 on its surfaces, and more than its grey says it is off', () => {
   const off = ':is(.text-button, .dropdown button):disabled';
   assertRule(styles, off, { opacity: '1', color: 'var(--text-3)' });
   assertRule(styles, `${off} > svg`, { opacity: '.45' });
@@ -58,13 +67,12 @@ test('a disabled text button or menu item is 4.5:1 on its surfaces in both theme
   assert.ok(styles.rule('.dropdown button:hover:not(:disabled)'), 'no hover fill on one that cannot be chosen');
   assert.equal(styles.rule('.dropdown button:hover'), undefined);
   assert.equal(styles.rule('.explorer-context-menu button:disabled'), undefined, 'no menu fades it again');
-  const themes = readCss('src/shared/styles/themes.css'), dark = themes.blocks.find(({ properties }) => properties['--text-3'] && properties['--bg-menu']).properties;
-  const light = themes.rule(':root[data-theme="light"]');
+  const themes = readCss('src/shared/styles/themes.css'), set = themes.blocks.find(({ properties }) => properties['--text-3'] && properties['--bg-menu']).properties;
   const luminance = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255)
     .map(part => part <= .03928 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4).reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
-  for (const [name, set] of [['dark', dark], ['light', light]]) for (const ground of ['--bg-menu', '--bg-card', '--bg-sidebar']) {
+  for (const ground of ['--bg-menu', '--bg-card', '--bg-sidebar']) {
     const [high, low] = [luminance(set['--text-3']), luminance(set[ground])].sort((a, b) => b - a), ratio = (high + .05) / (low + .05);
-    assert.ok(ratio >= 4.5, `${name} on ${ground}: ${ratio.toFixed(2)}:1`);
+    assert.ok(ratio >= 4.5, `on ${ground}: ${ratio.toFixed(2)}:1`);
   }
 });
 

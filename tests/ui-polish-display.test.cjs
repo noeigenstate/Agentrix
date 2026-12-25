@@ -13,12 +13,10 @@ const tokens = require('../src/features/reading/mention-tokens.ts');
 
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
 
-test('settings hints and theme descriptions wrap with no lone last word, and the theme tiles reach the dropdowns’ right edge', () => {
+test('settings hints wrap with no lone last word', () => {
   const css = readCss('src/features/settings/settings.css');
-  for (const selector of ['.setting-row small', '.theme-option-text small']) assertRule(css, selector, { 'text-wrap': 'balance' });
+  assertRule(css, '.setting-row small', { 'text-wrap': 'balance' });
   assertRule(css, '.about-channel-note', { 'text-wrap': 'pretty' });
-  assert.equal(css.rule('.theme-option')['max-width'], undefined, 'no tile stops short of the row');
-  assertRule(css, '.theme-option', { flex: '1 1 200px' });
 });
 
 test('a report’s head is the lead’s at every width: no rule of its own', () => {

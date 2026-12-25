@@ -1,6 +1,6 @@
 # Boundary: Terminal view
 
-The renderer side of a project terminal: the xterm pane of the owner's own shell (keys, clipboard, links, fitting, renderer, theme), the
+The renderer side of a project terminal: the xterm pane of the owner's own shell (keys, clipboard, links, fitting, renderer, colours), the
 splits of a project card with the lead start (a split with no session is the conversation with its message box, and starts the orchestrator
 seat's CLI natively; in an SSH project its own start asks main for the pane's terminal, where main opens the conversation), and which split is in use.
 
@@ -14,7 +14,7 @@ seat's CLI natively; in an SSH project its own start asks main for the pane's te
 - `findPathCandidates` (`src/features/terminal/terminal-links.ts`) — the paths and links in a line of text, shared with the conversation view
 - `terminalFontFamily` (`src/features/terminal/terminal-font.ts`) — the CSS font list for the chosen terminal fonts
 - `setTerminalRenderer` (`src/features/terminal/terminal-renderer.ts`) — switches every terminal between the GPU and DOM renderers
-- `terminalTheme` (`src/features/terminal/terminal-theme.ts`) — the xterm colours of the current theme
+- `terminalTheme` (`src/features/terminal/terminal-theme.ts`) — the xterm colours every terminal is drawn in
 - `fitTerminal` (`src/features/terminal/terminal-fit.ts`) — sizes an xterm to its parent's room
 
 ## May import

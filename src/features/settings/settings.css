@@ -34,7 +34,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .setting-row b { display: block; font-size: 14px; line-height: var(--lh-body); font-weight: var(--fw-regular); }
 /* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters, and only after punctuation or a space (keep-all): Chinese may otherwise
    break between any two characters, in the middle of 项目 or 运行. A stretch longer than the line still breaks. */
-.setting-row small, .theme-option-text small, .settings-note, .settings-section .agents-intro, .about-channel-note { word-break: keep-all; overflow-wrap: anywhere; }
+.setting-row small, .settings-note, .settings-section .agents-intro, .about-channel-note { word-break: keep-all; overflow-wrap: anywhere; }
 .setting-row small { display: block; max-width: 480px; margin-top: 2px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 .setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-control); }
 .setting-row .select-trigger { flex: none; width: 200px; }
@@ -149,7 +149,6 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 /* A row's controls share one height, a small button's too: the dropdowns' and the app's own buttons'. */
 .settings-paned .button.small { height: var(--h-control); }
 .settings-pane a.button { text-decoration: none; }
-.settings-pane > .settings-section:first-child > .setting-row:first-child { margin-top: 8px; }
 @media (max-width: 900px) {
   .settings-shell { grid-template-columns: 216px minmax(0, 1fr); }
   .settings-main-head, .settings-pane { padding-inline: 24px; }
@@ -192,24 +191,6 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
   border: 1px solid var(--hairline); border-right: 0; border-bottom: 0; display: none; }
 .tour-arrow-up::before { display: block; top: -7px; transform: rotate(45deg); }
 .tour-arrow-down::before { display: block; bottom: -7px; transform: rotate(225deg); }
-
-/* The theme picker: one tile per theme (a control's corner, like a row); the chosen tile takes the selected fill and a ring in the primary text colour,
-   the radio itself is hidden.
-   The tiles share the row's whole width, so the last one ends on the right edge of the dropdowns below. */
-.theme-setting { display: flex; flex-wrap: wrap; gap: 12px; min-width: 0; margin: 0; padding: 16px 0; border: 0; }
-.theme-setting legend { float: left; width: 100%; padding: 0; font-size: 14px; }
-.theme-option { display: flex; flex: 1 1 200px; align-items: center; gap: 12px; min-width: 0; padding: 8px; border-radius: var(--radius-control); background: var(--bg-input); cursor: pointer; }
-.theme-option:hover { background: var(--bg-hover); }
-.theme-option:has(input:checked) { background: var(--bg-selected); box-shadow: inset 0 0 0 1px var(--text-1); }
-.theme-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.theme-option input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.theme-preview { display: flex; flex: none; flex-direction: column; gap: 4px; width: 56px; height: 40px; padding: 4px; border: 1px solid var(--swatch-line); border-radius: 8px; background: var(--swatch-page); }
-.theme-preview i { display: block; border-radius: 0; background: var(--swatch-pane); }
-.theme-preview i:first-child { height: 4px; background: var(--swatch-line); }
-.theme-preview i:last-child { flex: 1; border-left: 8px solid var(--swatch-ink); }
-.theme-option-text { min-width: 0; }
-.theme-option-text b { display: block; font-size: 14px; font-weight: var(--fw-regular); }
-.theme-option-text small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 
 /* 更新与关于: one product module (the app's tile, name, version and distribution, then the update block), then two list rows with chevrons.
    Cards take the panel corner on the input colour with the border, what lies in them the control corner. */

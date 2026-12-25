@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { CirclesFour, SquaresFour } from '@phosphor-icons/react';
 import type { TitlebarStyle, TitlebarView } from '../../shared/types';
-import { subscribeTheme } from '../../shared/themes';
 
 // The look of the native 总览 / 工作台 buttons (macOS), read from what the page itself draws: the real .home-nav rules and the theme tokens, so the
 // native drawing cannot drift from the CSS. The icons are the page's Phosphor icons as template masks: only their alpha is used, the native side tints them.
@@ -108,7 +107,7 @@ function watchPixelRatio(onChange: () => void) {
   return () => query.removeEventListener('change', changed);
 }
 
-// The style for the native buttons, rebuilt when the theme, the interface zoom or the screen's pixel ratio changes; the same object while nothing differs.
+// The style for the native buttons, rebuilt when the interface zoom or the screen's pixel ratio changes; the same object while nothing differs.
 // null until the first measure succeeds; a failed one (the page's own rules cannot be read, an icon does not render) leaves the last good style in place and sends nothing new,
 // so the native buttons keep that look, or their system look if there never was one.
 export function useNativeTitlebarStyle(enabled: boolean, uiZoom: number | undefined) {
@@ -116,9 +115,7 @@ export function useNativeTitlebarStyle(enabled: boolean, uiZoom: number | undefi
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!enabled) return;
-    const refresh = () => setRevision(value => value + 1);
-    const stopTheme = subscribeTheme(refresh), stopRatio = watchPixelRatio(refresh);
-    return () => { stopTheme(); stopRatio(); };
+    return watchPixelRatio(() => setRevision(value => value + 1));
   }, [enabled]);
   useEffect(() => {
     if (!enabled || !uiZoom) return;

@@ -92,7 +92,7 @@ function settingsDialogFixture(t, props = {}) {
     './AgentRuntimeSettings': { AgentRuntimeSettings: empty },
     '../voice/VoiceSettings': { VoiceSettings: empty }, '../shortcuts/ShortcutSettings': { ShortcutSettings: empty },
     '../agents/AgentsSettings': { AgentsSettings: empty }, './TerminalFontSettings': { TerminalFontSettings: empty },
-    './UserAvatarSetting': { UserAvatarSetting: Avatar }, './ThemeSetting': { ThemeSetting: empty },
+    './UserAvatarSetting': { UserAvatarSetting: Avatar },
     './ProjectImagesSettings': { ProjectImagesSettings: List }, './AboutSettings': { AboutSettings: empty },
     '../../shared/cli-names': { cliNames: () => 'Claude Code、Antigravity 和 Codex' },
   };

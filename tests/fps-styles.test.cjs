@@ -9,8 +9,6 @@ const STAND = new Set(['*', ':is(.text-button, .dropdown button):disabled',
   '::selection', '::-webkit-scrollbar', '::-webkit-scrollbar-thumb', '::-webkit-scrollbar-thumb:is(:hover, :active)', '::-webkit-scrollbar-track',
   '::-webkit-scrollbar-corner', ':is(:hover, :focus-visible)', FLOATS, `${FLOATS}::after`, ':is(.settings-dialog, .file-popup, .seats-dialog, .member-window)::after',
   ':is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button)',
-  `:root[data-theme="light"] :is(\n  .tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]),
-  .settings-nav button[aria-current="page"], .sticky tr[data-expanded="true"]\n)`,
   ...['off', 'system'].flatMap(mode => ['*', '*::before', '*::after', '*::backdrop'].map(end => `:root[data-motion="${mode}"] ${end}`))]);
 
 // Splits at the top level only: what stands inside () or [] stays whole.

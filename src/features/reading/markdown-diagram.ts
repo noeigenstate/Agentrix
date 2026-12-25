@@ -1,12 +1,11 @@
 import createDOMPurify from 'dompurify';
-import { currentTheme } from '../../shared/themes.ts';
 import { DIAGRAM_SOURCE, DIAGRAM_STILL } from './markdown-marks.ts';
 import { stageDiagram } from './diagram-stage.ts';
 import { DIAGRAM_SHEET, dressDiagram } from './diagram-look.ts';
 import { KEPT_CHARACTERS, LIMITS, LOCKED, OUTSIDE, SHOWN, cleanSheet, cleanStyle, drawingSize, prepareDiagram, type Prepared, type Refusal } from './diagram-guard.ts';
 
 // A closed ```mermaid block of a reply, drawn as a picture above its source. Mermaid loads with the first diagram, never
-// at startup. A drawing is kept by theme and source, so a reply that grows under a drawn diagram puts the same picture
+// at startup. A drawing is kept by font and source, so a reply that grows under a drawn diagram puts the same picture
 // back before the next paint (several heavy ones frame by frame) instead of drawing it again; a diagram that cannot be
 // drawn stays a code block, and one the window refuses (diagram-guard.ts) a code block with a line saying why. A drawn
 // flowchart gets its moving layer (diagram-stage.ts) unless written ```mermaid static. Each picture lives in its own shadow
@@ -76,7 +75,7 @@ function keep(key: string, drawing: Drawing) {
 // title 25), so each is told these: words TYPE, a chart's small print SMALL, its title TITLE (a reply's first heading), and a
 // canvas no words of its own size WIDTH, which a reply's card in the default window shows whole.
 const TYPE = 14, SMALL = 12, TITLE = 18, WIDTH = 540;
-// Every theme draws on Mermaid's neutral one, the only one that writes no colour of its own into a drawing: the colours are
+// Every drawing starts from Mermaid's neutral theme, the only one that writes no colour of its own into a drawing: the colours are
 // the window's (diagram-look.ts). Text is measured at the size it is drawn in, boxes padded as Mermaid's own dark theme pads
 // them and only as wide as their words (at least 80px), diamonds kept small. A flowchart's lines are smooth curves, its
 // labels wrapped at about eight CJK characters: the heaviest flowchart the limits let through stays within a reply's size.
@@ -253,7 +252,7 @@ export const hasDiagrams = (html: string | null | undefined) => !!html?.includes
 export type DiagramLabels = Record<'source' | 'preview' | 'more' | Refusal, string>;
 
 // The face diagrams are drawn in, the window's own (--font-ui). A reply with a diagram asks for it before its new words go
-// into the page (Markdown.tsx), and it is read again only when the page's root changes (a theme, or a face set on it).
+// into the page (Markdown.tsx), and it is read again only when the page's root changes (a face set on it).
 // From those words until their pictures are back nothing may read a style or a size: in this window that lays the whole page
 // out, and the reply, shorter while its diagrams are still their source, would pull the conversation up from its end.
 let font = '';
@@ -261,22 +260,21 @@ const readFont = () => { font = getComputedStyle(document.documentElement).fontF
 export function keepFont() {
   if (font) return;
   readFont();
-  new MutationObserver(readFont).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
+  new MutationObserver(readFont).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
 }
 
-// The diagrams of a reply on the page that do not show this theme's drawing or their line yet; over: past the first SHOWN.
+// The diagrams of a reply on the page that do not show this font's drawing or their line yet; over: past the first SHOWN.
 function missing(reply: HTMLElement) {
   if (!reply.isConnected) return [];
-  const theme = currentTheme();
   return [...reply.querySelectorAll<HTMLElement>(`.reading-code:has(> pre.${DIAGRAM_SOURCE})`)].map((frame, index) => {
     const pre = frame.querySelector(':scope > pre')!, source = pre.textContent ?? '';
-    return { frame, pre, source, font, key: `${theme}\n${font}\n${source}`, over: index >= SHOWN };
+    return { frame, pre, source, font, key: `${font}\n${source}`, over: index >= SHOWN };
   }).filter(({ frame, key }) => frame.dataset.drawn !== key);
 }
 
 // Puts each diagram of a reply in place as far as it is drawn or refused and there is room; tells whether any is still to
 // come. One that waits for room holds its place at its size, so a growing reply neither shows its source in between nor
-// moves; after a theme change the old drawing stays until the new one goes in. One that cannot be put in stays its source.
+// moves; after a change of font the old drawing stays until the new one goes in. One that cannot be put in stays its source.
 function place(reply: HTMLElement, labels: DiagramLabels) {
   let waits = false;
   for (const { frame, pre, source, key, over } of missing(reply)) {

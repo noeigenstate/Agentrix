@@ -1,4 +1,3 @@
-import type { ThemeId } from './themes';
 import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
 import type { ClaudePermissions } from './claude-permissions.ts';
@@ -134,7 +133,6 @@ export type Settings = {
   focusAnimation: 'smooth' | 'system' | 'off';
   uiZoom: number | null;
   language: 'zh' | 'en';
-  theme: ThemeId;
   shortcuts: Partial<Record<
     'search' | 'addProject' | 'voice' | 'overview' | 'decisions' | 'explorer' | 'settings'
     | 'nextProject' | 'previousProject' | 'projectAbove' | 'projectBelow' | 'maximize' | 'fullscreen' | 'newTerminal' | 'removeProject',

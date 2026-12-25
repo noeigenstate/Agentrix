@@ -49,7 +49,7 @@ const query = { projectId: null, range: 'all' };
 
 function windowLab(extra = {}) {
   const created = [], main = new FakeWindow();
-  const settings = { theme: 'dark', language: 'zh', uiZoom: null };
+  const settings = { language: 'zh', uiZoom: null };
   const window = createDashboardWindow({ BrowserWindow: class extends FakeWindow { constructor(options) { super(options); created.push(this); } },
     getSettings: () => settings, getMainWindow: () => main, t: value => value, platform: 'win32', ...extra });
   return { created, main, settings, window };
@@ -58,7 +58,7 @@ function windowLab(extra = {}) {
 async function lab(t, extra = {}) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'dashboard-window-')));
   const created = [], main = new FakeWindow(), ipcMain = new FakeIpc();
-  const settings = { theme: 'dark', language: 'zh', uiZoom: 100 };
+  const settings = { language: 'zh', uiZoom: 100 };
   const records = new DashboardRecords(directory, { now: () => 9000 });
   const dashboard = createDashboard({ userData: directory, getProjects: () => [{ id: 'p', name: 'Project', kind: 'local', path: directory }],
     getSettings: () => settings, getMainWindow: () => main, BrowserWindow: class extends FakeWindow {
@@ -167,15 +167,16 @@ test('dashboard window throttles when hidden or minimized and resumes when shown
   assert.deepEqual(own.webContents.throttling, [true, false, true, false]);
 });
 
-test('appearance changes push only current theme, language and effective zoom without focusing the window', async () => {
+test('appearance changes push only current language and effective zoom without focusing the window', async () => {
   let zoom = 100;
   const { window, created, settings } = windowLab({ getUiZoom: () => zoom });
   await window.open(); const selected = created[0], focus = selected.focused;
   selected.webContents.messages = [];
-  settings.theme = 'light'; settings.language = 'en'; zoom = 90;
+  settings.language = 'en'; zoom = 90;
   window.sync(); window.sync();
-  assert.deepEqual(selected.webContents.messages, [['dashboard:appearance-changed', { theme: 'light', language: 'en', uiZoom: 90 }]]);
-  assert.equal(selected.background, '#f3f5f7'); assert.equal(selected.webContents.zoom, 0.9); assert.equal(selected.focused, focus);
+  assert.deepEqual(selected.webContents.messages, [['dashboard:appearance-changed', { language: 'en', uiZoom: 90 }]]);
+  assert.equal(selected.options.backgroundColor, '#101010'); assert.equal(selected.background, undefined);
+  assert.equal(selected.webContents.zoom, 0.9); assert.equal(selected.focused, focus);
   selected.webContents.zoom = 1.5; selected.webContents.emit('zoom-changed'); assert.equal(selected.webContents.zoom, 0.9);
 });
 
@@ -247,19 +248,19 @@ test('closing the dashboard while it loads is not an error, and a failed load st
 
 test('the dashboard page draws and picks a theme only once it knows the owner’s, and waits a moment for the numbers', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const themes = [], state = { query, summary: null, error: null, appearance: null, loading: true };
+  const languages = [], state = { query, summary: null, error: null, appearance: null, loading: true };
   const none = () => null, page = hookHarness('src/features/dashboard/Dashboard.tsx', {
-    '@phosphor-icons/react': {}, './i18n': { applyLanguage() {}, t: text => text }, './IconButton': {}, './Select': {}, './themes': { applyTheme: theme => themes.push(theme) },
+    '@phosphor-icons/react': {}, './i18n': { applyLanguage: language => languages.push(language), t: text => text }, './IconButton': {}, './Select': {},
     './dashboard-store': { createDashboardStore: () => ({ getState: () => state, start() {}, stop() {} }) }, './chart-math': {}, './format': {},
     './KindTable': { KindTable: none }, './model-look': {}, './Panel': {}, './Reliability': {}, './TrendChart': {},
   });
   t.after(() => page.dispose());
   const draw = () => page.render('Dashboard', { bridge: {} }).result;
   assert.equal(draw(), null); t.mock.timers.tick(1000);
-  assert.equal(draw(), null, 'never in a theme it guessed'); assert.deepEqual(themes, []);
-  state.appearance = { theme: 'light', language: 'zh', uiZoom: 100 };
+  assert.equal(draw(), null, 'never in a language it guessed'); assert.deepEqual(languages, []);
+  state.appearance = { language: 'zh', uiZoom: 100 };
   assert.equal(draw(), null, 'the spinner stays for quick numbers'); t.mock.timers.tick(100);
-  assert.notEqual(draw(), null, 'slow numbers do not hold back the window buttons'); assert.deepEqual(themes, ['light']);
+  assert.notEqual(draw(), null, 'slow numbers do not hold back the window buttons'); assert.deepEqual(languages, ['zh']);
 });
 
 test('open accepts only the main main-frame and every other dashboard IPC accepts only the dashboard main-frame', async t => {
@@ -369,7 +370,7 @@ test('dashboard preload exposes exactly DashboardBridge and subscriptions remove
   let appearance, changed = 0;
   const stopAppearance = bridge.onAppearance(value => { appearance = value; });
   const stopChanged = bridge.onChanged((...args) => { assert.equal(args.length, 0); changed++; });
-  const value = { theme: 'light', language: 'zh', uiZoom: 100 };
+  const value = { language: 'zh', uiZoom: 100 };
   ipcRenderer.emit('dashboard:appearance-changed', { secretEvent: true }, value); ipcRenderer.emit('dashboard:changed', { secretEvent: true });
   assert.deepEqual(appearance, value); assert.equal(changed, 1);
   stopAppearance(); stopChanged(); assert.equal(ipcRenderer.eventNames().length, 0);

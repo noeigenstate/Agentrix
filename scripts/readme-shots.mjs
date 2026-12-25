@@ -339,7 +339,7 @@ await withGuiLock('readme-shots', async () => {
     delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
     for (const directory of [dataDir, env.CODEX_HOME, images, ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
     await storefront(projects[0].path, env);
-    await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { startView: 'workspace', language: 'zh', theme: 'mono',
+    await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { startView: 'workspace', language: 'zh',
       activityPane: true, explorerCollapsed: false, notifications: false, sound: false, announce: false, closeToTray: false, restoreSessions: false, fontSize: 13, guideVersion: '9.9.9' } }));
     // A scale of 1.5 keeps the images 2400 pixels wide, as the committed ones are.
     application = await electron.launch({ executablePath: require('electron'), args: [root, '--force-device-scale-factor=1.5', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],

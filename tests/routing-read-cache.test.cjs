@@ -213,6 +213,8 @@ test('dashboard routingNote caches across unchanged file stats and invalidates o
   const file = path.join(dashDir, 'decisions.jsonl');
   const row = (id, to) => JSON.stringify({ v: 1, at: 1000, id, state: 'adopted', weight: { model: 'claude-sonnet-4-6', kind: 'core', from: 1, to } }) + '\n';
   fs.writeFileSync(file, row('d1', 1.2));
+  // An old time of its own: the rewrite of the same size below may fall into the same tick of a coarse file clock.
+  fs.utimesSync(file, 1, 1);
   // The clock runs ahead of what was just written, so that it counts as settled; the last rewrite below is read by the real one.
   const clock = Date.now, now = clock();
   let ahead = true;

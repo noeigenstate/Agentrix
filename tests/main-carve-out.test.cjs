@@ -80,12 +80,11 @@ test('main.cjs only wires the terminal activity, bootstrap, switch host, host in
   assert.deepEqual(misplaced, [], 'bootstrap, dispatch intake and native environment stay in their own modules');
 });
 
-test('main wires workspace creation before overriding the native theme', () => {
+test('main creates the workspace before opening the main window', () => {
   const workspace = nodes(tree, node => ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'WorkspaceStore')[0];
   const [location, options] = workspace.arguments;
   assert.ok(location);
-  assert.ok(options.properties.some(property => ts.isPropertyAssignment(property) && property.name.text === 'systemTheme' &&
-    ts.isCallExpression(property.initializer) && property.initializer.expression.text === 'systemTheme'));
+  assert.equal(options.properties.some(property => ts.isPropertyAssignment(property) && property.name.text === 'systemTheme'), false);
   const [open] = nodes(tree, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'openMainWindow');
   assert.ok(open && workspace.pos < open.pos);
 });

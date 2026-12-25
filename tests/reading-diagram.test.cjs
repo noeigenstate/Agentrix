@@ -155,7 +155,7 @@ const flow = '```mermaid\nflowchart LR\n  A[开始] --> B{检查}\n  B -->|通�
 const drawn = page => page.waitForFunction(() => window.harness.inside('svg').length);
 const svgId = page => page.evaluate(() => window.harness.inside('svg')[0]?.id ?? null);
 
-test('Chromium draws closed Mermaid blocks once, safely, at their own width and in the current theme', {
+test('Chromium draws closed Mermaid blocks once, safely, at their own width and in the window\'s colours', {
   skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath,
   timeout: 90000,
 }, async t => {
@@ -461,20 +461,16 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
   await t.test('every kind of diagram paints in the theme\'s colours: nothing is left black, unpainted or in Mermaid\'s own hues', async () => {
     const kinds = [flow.slice(11, -3), sequence, pie, 'stateDiagram-v2\n  [*] --> 空闲\n  空闲 --> 运行: 开始\n  运行 --> [*]\n  note right of 空闲: 说明\n',
       'classDiagram\n  class 订单 {\n    +int 编号\n    +提交()\n  }\n  订单 <|-- 退货单\n', 'erDiagram\n  用户 ||--o{ 订单 : 下单\n  用户 {\n    string name PK\n    int age\n  }\n'];
-    for (const theme of ['mono', 'light']) {
-      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      await page.evaluate(text => window.harness.show(text), fences(kinds));
-      await page.waitForFunction(count => window.harness.inside('.drawing > svg').length === count, kinds.length);
-      const unpainted = await page.evaluate(() => window.harness.inside('[fill^="var(--_"], [stroke^="var(--_"]').flatMap(node => {
-        const style = getComputedStyle(node), kind = node.closest('svg').getAttribute('aria-roledescription');
-        return [['fill', style.fill], ['stroke', style.stroke]].filter(([property]) => node.getAttribute(property)?.startsWith('var(--_'))
-          .filter(([, value]) => value === 'rgb(0, 0, 0)' || value === 'none').map(([property]) => `${kind} ${node.localName} ${property}=${node.getAttribute(property)}`);
-      }));
-      assert.deepEqual(unpainted, [], theme);
-      const literal = await page.evaluate(() => window.harness.inside('[fill^="#"], [stroke^="#"]').map(node => node.outerHTML.slice(0, 80)));
-      assert.deepEqual(literal, [], theme);
-    }
-    await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+    await page.evaluate(text => window.harness.show(text), fences(kinds));
+    await page.waitForFunction(count => window.harness.inside('.drawing > svg').length === count, kinds.length);
+    const unpainted = await page.evaluate(() => window.harness.inside('[fill^="var(--_"], [stroke^="var(--_"]').flatMap(node => {
+      const style = getComputedStyle(node), kind = node.closest('svg').getAttribute('aria-roledescription');
+      return [['fill', style.fill], ['stroke', style.stroke]].filter(([property]) => node.getAttribute(property)?.startsWith('var(--_'))
+        .filter(([, value]) => value === 'rgb(0, 0, 0)' || value === 'none').map(([property]) => `${kind} ${node.localName} ${property}=${node.getAttribute(property)}`);
+    }));
+    assert.deepEqual(unpainted, []);
+    const literal = await page.evaluate(() => window.harness.inside('[fill^="#"], [stroke^="#"]').map(node => node.outerHTML.slice(0, 80)));
+    assert.deepEqual(literal, []);
   });
 
   await t.test('a diagram is a card without a title bar, its buttons shown on hover or focus; it and a formula scroll on a solid ground', async () => {
@@ -665,29 +661,18 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     assert.ok(seen.read <= 13, String(seen.read));
   });
 
-  await t.test('a theme change draws the diagram again in that theme, keeping the old picture until then', async () => {
-    await page.evaluate(text => window.harness.show(text), flow);
-    await drawn(page);
-    const dark = await svgId(page);
-    const colours = () => page.evaluate(() => getComputedStyle(window.harness.inside('g.node > rect')[0]).fill);
-    const before = await colours();
-    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
-    await page.waitForFunction(id => (window.harness.inside('svg')[0]?.id ?? id) !== id, dark);
-    assert.notEqual(await colours(), before);
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('a diagram is drawn in the window\'s face of the moment: another with the theme, or set on the page alone', async () => {
+  await t.test('a diagram is drawn in the window\'s face of the moment: another by a class of the page, or set on it alone', async () => {
     const other = await browser.newPage();
     await other.goto(url);
-    await other.addStyleTag({ content: ':root[data-theme="light"] { --font-ui: Georgia; }' });
+    await other.addStyleTag({ content: ':root.other-face { --font-ui: Georgia; }' });
     const face = () => other.evaluate(() => getComputedStyle(window.harness.inside('g.node text, g.node span')[0]).fontFamily);
     const redrawn = id => other.waitForFunction(id => (window.harness.inside('svg')[0]?.id ?? id) !== id, id);
     await other.evaluate(text => window.harness.show(text), flow);
     await drawn(other);
     let id = await svgId(other);
     assert.doesNotMatch(await face(), /Georgia/);
-    await other.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await other.evaluate(() => { document.documentElement.classList.add('other-face'); });
+    await other.evaluate(text => window.harness.show(text), flow + '\n\n前文');
     await redrawn(id);
     assert.match(await face(), /^Georgia/);
     id = await svgId(other);

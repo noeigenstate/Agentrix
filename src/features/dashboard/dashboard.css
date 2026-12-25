@@ -6,10 +6,7 @@
    shape (filled, filled, hollow, hatched) and its words, so it reads in grayscale. Named exception to "tokens only", content rather than
    interface: --m-0..5, the six model colours of the trend lines and marks (a model is told apart by this colour, a shape and its name). */
 .dash { --m-0: #3987e5; --m-1: #d95926; --m-2: #199e70; --m-3: #c98500; --m-4: #d55181; --m-5: #9085e9;
-  --panel-line: var(--bg-card);
   display: flex; flex-direction: column; height: 100%; background: var(--bg-app); font: 400 13px/20px var(--font-ui); }
-:root[data-theme="light"] .dash { --m-0: #2a78d6; --m-1: #eb6834; --m-2: #1aa775; --m-3: #c68700; --m-4: #e56a99; --m-5: #6250d6;
-  --panel-line: var(--hairline); }
 .dash :is(h2, p) { margin: 0; }
 .dash b, .dash strong { font-weight: 600; }
 
@@ -21,7 +18,7 @@
 .dash-main { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; padding: 16px; overflow-y: auto; border-top: 1px solid var(--divider);
   transition: opacity var(--motion-fast) linear; }
 .dash-main.is-refetch { opacity: 0.6; }
-.dash-main > .empty { border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
+.dash-main > .empty { border: 1px solid var(--bg-card); border-radius: var(--radius-panel); background: var(--bg-card); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 16px; }
 .group { display: flex; flex-wrap: wrap; gap: 4px; }
 .select-wrap { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
@@ -36,7 +33,7 @@
 .dash .scroll:focus-visible { outline-offset: -2px; }
 
 .content { display: flex; flex-direction: column; gap: 16px; }
-.panel { min-width: 0; padding: 16px; border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
+.panel { min-width: 0; padding: 16px; border: 1px solid var(--bg-card); border-radius: var(--radius-panel); background: var(--bg-card); }
 /* The raised edge of a card: a layer over it, not its own shadow, which would grey the sub-pixel edges of the words lying right on the card. */
 :is(.panel, .dash-main > .empty) { position: relative; }
 :is(.panel, .dash-main > .empty)::after { content: ""; position: absolute; inset: -1px; border-radius: var(--radius-panel); box-shadow: var(--raised); pointer-events: none; }

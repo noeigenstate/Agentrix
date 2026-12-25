@@ -96,9 +96,6 @@ test('the release note highlight uses theme tokens for its text, marker backgrou
     '--release-highlight-text': '#baff45', '--release-highlight-bg': 'transparent',
     '--release-highlight-glow': '0 0 6px rgb(from var(--release-highlight-text) r g b / .35)',
   });
-  assertRule(themes, ':root[data-theme="light"]', {
-    '--release-highlight-text': 'var(--text-1)', '--release-highlight-bg': '#d5ff5c', '--release-highlight-glow': 'none',
-  });
 });
 
 test('a stable release lists every note ungrouped; a beta lists them ungrouped too, or splits new notes ahead of earlier ones under two headings', () => {

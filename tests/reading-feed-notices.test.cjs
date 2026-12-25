@@ -52,16 +52,14 @@ test('a notice is a quiet line of its own: no avatar, name or model, and the age
   assert.deepEqual(drawn(feed(nativeEntries(others))).length, 3, 'every kind of notice is drawn the same way');
 });
 
-test('a notice reads clearly and quietly in both themes: the theme’s secondary ink on its soft fill, wrapped whole', () => {
+test('a notice reads clearly and quietly: the secondary ink on the soft fill, wrapped whole', () => {
   const rule = readCss('src/features/reading/reading-flow.css').rule('.reading-system-note');
   assert.deepEqual([rule.color, rule.background, rule['overflow-wrap']], ['var(--text-2)', 'var(--soft)', 'anywhere']);
   const themes = readCss('src/shared/styles/themes.css');
   const light = hex => { const [r, g, b] = [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-  for (const scope of [':root', ':root[data-theme="light"]']) {
-    const tokens = themes.rule(scope), [ink, fill] = [light(tokens['--text-2']), light(tokens['--soft'])];
-    assert.ok((Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05) >= 4.5, `${scope}: 4.5:1 or more`);
-  }
+  const tokens = themes.rule(':root'), [ink, fill] = [light(tokens['--text-2']), light(tokens['--soft'])];
+  assert.ok((Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05) >= 4.5, '4.5:1 or more');
 });
 
 test('the global rules file is told once: not again for the same path, again when it changed or came back after a session without one', () => {

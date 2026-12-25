@@ -2,7 +2,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { Tokenizer } = require('marked');
-const { THEMES } = require('../src/shared/themes.ts');
 const { markdownTitle, readingMarked } = require('../src/features/reading/markdown-escape.ts');
 
 const parse = (text, options) => readingMarked.parse(text, options);
@@ -161,25 +160,21 @@ test('a cell that is one state and nothing else is a small tag with the state’
   for (const tone of ['done', 'open', 'risk']) assert.match(sheet.rule(`.reading-mark.is-${tone}`)['--state-icon'], /^url\("data:image\/svg\+xml,/);
 });
 
-test('every tone reads at 4.5:1 or more on the reply surfaces, on a callout and on its own tag in both themes; a marked word has its colour only, a callout’s title is bold', () => {
+test('every tone reads at 4.5:1 or more on the reply surfaces, on a callout and on its own tag; a marked word has its colour only, a callout’s title is bold', () => {
   const tones = ['.reading-mark.is-key', '.reading-mark.is-risk', '.reading-mark.is-done', '.reading-mark.is-open', '.reading-alert.is-note']
     .map(selector => sheet.rule(selector)['--mark-tone']);
   const quiet = Number(/var\(--text-1\) (\d+)%/.exec(readCss('src/features/reading/reading.css').rule('.reading-markdown')['--quiet-ground'])[1]) / 100;
   const mix = (over, under, share) => under.map((channel, index) => channel * (1 - share) + over[index] * share), states = [sheet.rule('.reading-mark.is-risk'),
     sheet.rule('.reading-mark.is-done'), sheet.rule('.reading-mark.is-open')].map(rule => rule['--mark-tone']);
-  for (const { id } of THEMES) {
-    const theme = `:root[data-theme="${id}"]`;
-    for (const tokens of [{ ...themes.rule(':root'), ...themes.rule(theme) },
-      { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) }]) {
-      for (const tone of tones) {
-        for (const surface of ['--bg-card', '--bg-app', '--bg-input', '--bg-hover']) {
-          const ground = rgb(tokens[surface], tokens), ink = rgb(tone, tokens);
-          const callout = mix(rgb(tokens['--text-1'], tokens), ground, quiet), tag = mix(ink, rgb(tokens['--bg-card'], tokens), parseFloat(tokens['--tag-mix']) / 100);
-          assert.ok(contrast(ink, ground) >= 4.5, `${id} ${tone} on ${surface}`);
-          // A callout stands in a reply or a message bubble: the input grey in the dark theme, the hover grey in the light one.
-          if (surface !== '--bg-hover' || id === 'light') assert.ok(contrast(ink, callout) >= 4.5, `${id} ${tone} on the ${surface} callout`);
-          if (states.includes(tone)) assert.ok(contrast(ink, tag) >= 4.5, `${id} ${tone} tag: ${contrast(ink, tag)}`);
-        }
+  for (const tokens of [themes.rule(':root'), { ...themes.rule(':root'), ...themes.rule(workbench) }]) {
+    for (const tone of tones) {
+      for (const surface of ['--bg-card', '--bg-app', '--bg-input', '--bg-hover']) {
+        const ground = rgb(tokens[surface], tokens), ink = rgb(tone, tokens);
+        const callout = mix(rgb(tokens['--text-1'], tokens), ground, quiet), tag = mix(ink, rgb(tokens['--bg-card'], tokens), parseFloat(tokens['--tag-mix']) / 100);
+        assert.ok(contrast(ink, ground) >= 4.5, `${tone} on ${surface}`);
+        // The callout's ground is measured on the reply's surfaces, not on your message's hover grey.
+        if (surface !== '--bg-hover') assert.ok(contrast(ink, callout) >= 4.5, `${tone} on the ${surface} callout`);
+        if (states.includes(tone)) assert.ok(contrast(ink, tag) >= 4.5, `${tone} tag: ${contrast(ink, tag)}`);
       }
     }
   }

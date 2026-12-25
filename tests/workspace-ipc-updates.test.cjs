@@ -62,8 +62,11 @@ test('a failed settings write leaves the old settings in effect through the next
   assert.deepEqual(await f.api.settings({ fontSize: 17, restoreSessions: false }), { ok: false, error: 'disk full' });
   write.mock.restore();
   assert.deepEqual([f.store.settings, f.calls], [before, ['save']]);
-  await f.api.settings({ theme: 'light' });
-  assert.deepEqual(new WorkspaceStore(f.file).settings, { ...before, theme: 'light' });
+  await f.api.settings({ language: 'zh' });
+  assert.deepEqual(new WorkspaceStore(f.file).settings, { ...before, language: 'zh' });
+  assert.deepEqual(await f.api.settings({ theme: 'light' }), { ok: true, value: undefined });
+  assert.equal(Object.hasOwn(f.store.settings, 'theme'), false);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(f.file, 'utf8')).settings, 'theme'), false);
 });
 
 test('ordinary settings still save while only setUpdateChannel can accept the agreement and change channels', async t => {

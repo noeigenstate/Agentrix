@@ -9,7 +9,7 @@ function marked(t, lists) {
   stubGlobals(t, { window: {} });
   const { markLists } = rendererLoader({ dompurify: { __esModule: true, default: () => ({}) },
     './markdown-escape': {}, './useLongMarkdown': { QUICK: 0 }, './reading-paths': { FILE_POSITION: /^$/ }, './PathText': {},
-    './i18n': {}, './themes.ts': {}, './markdown-diagram.ts': {}, './code-paint.ts': {}, './reply-lead.ts': {} })('src/features/reading/Markdown.tsx');
+    './i18n': {}, './markdown-diagram.ts': {}, './code-paint.ts': {}, './reply-lead.ts': {} })('src/features/reading/Markdown.tsx');
   const nodes = lists.map(([start, count]) => ({ className: '', digits: undefined, childElementCount: count, getAttribute: () => start,
     classList: { add(name) { nodes.find(one => one.classList === this).className = name; } },
     style: { setProperty(name, value) { nodes.find(one => one.style === this).digits = [name, value]; } } }));

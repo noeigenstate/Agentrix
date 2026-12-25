@@ -6,7 +6,7 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const noop = () => {};
 const STANDS = { dompurify: { __esModule: true, default: () => ({}) }, './useLongMarkdown': {}, './markdown-escape': {}, './i18n': { t: text => text }, './PathText': {},
-  './reading-paths': { FILE_POSITION: /^$/ }, './themes.ts': {}, './markdown-diagram.ts': {}, './code-paint.ts': {}, './reply-lead.ts': {} };
+  './reading-paths': { FILE_POSITION: /^$/ }, './markdown-diagram.ts': {}, './code-paint.ts': {}, './reply-lead.ts': {} };
 
 // An overview of `count` small cards, each with a reply being written, whose frames and observers run when told.
 function overview(t, count) {

@@ -62,7 +62,7 @@ test('after a language switch a block that stays on the page names its buttons a
   let laid = [];
   stubGlobals(t, { window: {}, document: { createElement: () => ({ childNodes: laid }) } });
   const { placeBlocks, restoreChoices } = rendererLoader({ dompurify: { __esModule: true, default: () => ({}) }, './markdown-escape': {}, './useLongMarkdown': { QUICK: 0 },
-    './reading-paths': { FILE_POSITION: /^$/ }, './PathText': {}, './i18n': { t: text => ({ 源码: 'Source', 预览: 'Preview' })[text] }, './themes.ts': {},
+    './reading-paths': { FILE_POSITION: /^$/ }, './PathText': {}, './i18n': { t: text => ({ 源码: 'Source', 预览: 'Preview' })[text] },
     './markdown-diagram.ts': {}, './code-paint.ts': {}, './reply-lead.ts': {} })('src/features/reading/Markdown.tsx');
   const zh = more => ({ 'aria-label': '复制第 1 个', ...more }), copied = button('已复制', zh({ 'data-copied': 'true' })), source = text => button(text, { 'aria-label': '源码' });
   const page = [block(button('复制', zh()), { toggle: source('源码'), html: 'zh1' }), block(copied, { toggle: source('预览'), html: 'zh2' }),

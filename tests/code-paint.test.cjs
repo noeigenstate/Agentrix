@@ -144,7 +144,7 @@ test('a code block’s language is read whole, c# and c++ included', () => {
   assert.doesNotThrow(() => replyPainter().paint({}), 'a window without highlights shows plain code');
 });
 
-test('every color reads at 4.5:1 or more on the code’s ground in both themes, a diff’s rows included', () => {
+test('every color reads at 4.5:1 or more on the code’s ground, a diff’s rows included', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
   const themes = read('shared/styles/themes.css'), paint = read('features/reading/code-paint.css');
   const tokens = selector => Object.fromEntries([...themes.slice(themes.indexOf(`\n${selector} {`)).split('}')[0].matchAll(/(--[\w-]+): ([^;]+);/g)].map(([, name, value]) => [name, value]));
@@ -152,20 +152,19 @@ test('every color reads at 4.5:1 or more on the code’s ground in both themes, 
   const light = color => color.map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
     .reduce((sum, value, at) => sum + value * [.2126, .7152, .0722][at], 0);
   const contrast = (a, b) => { const [high, low] = [light(a), light(b)].sort((x, y) => y - x); return (high + .05) / (low + .05); };
-  const dark = tokens(':root'), bright = { ...dark, ...tokens(':root[data-theme="light"]') };
+  const theme = tokens(':root');
   const share = Number(/--quiet-ground: color-mix\(in srgb, var\(--text-1\) (\d+)%, var\(--reading-surface/.exec(read('features/reading/reading.css'))[1]) / 100;
   // On a reply and on a role's report card.
-  const grounds = [['dark', dark, 'var(--text-3)'], ['light', bright, 'var(--text-2)']].flatMap(theme => ['--bg-card', '--soft'].map(surface => [...theme, surface]));
-  for (const [name, theme, comment, surface] of grounds) {
+  for (const surface of ['--bg-card', '--soft']) {
     const color = value => { while (value.startsWith('var(')) value = theme[value.slice(4, -1)]; return rgb(value); }, ground = mix(rgb(theme['--text-1']), rgb(theme[surface]), share);
     const sign = mix(color('var(--success-text)'), color('var(--text-1)'), Number(/var\(--success-text\) (\d+)%/.exec(paint)[1]) / 100);
-    const inks = [...paint.matchAll(/code\)?::highlight\(([\w-]+)\) \{ color: (var[^;]+);/g)].map(([, ink, value]) => [ink, value === 'var(--code-comment)' ? comment : value]);
+    const inks = [...paint.matchAll(/code\)?::highlight\(([\w-]+)\) \{ color: (var[^;]+);/g)].map(([, ink, value]) => [ink, value === 'var(--code-comment)' ? 'var(--text-3)' : value]);
     assert.equal(inks.length, 7);
-    for (const [ink, value] of inks) assert.ok(contrast(color(value), ground) >= 4.5, `${name} ${ink}: ${contrast(color(value), ground)}`);
+    for (const [ink, value] of inks) assert.ok(contrast(color(value), ground) >= 4.5, `${ink} on ${surface}: ${contrast(color(value), ground)}`);
     for (const row of ['--success', '--danger']) {
       const tinted = mix(color(`var(${row})`), ground, .08), signed = row === '--danger' ? color('var(--danger-text)') : sign;
-      for (const ink of [color('var(--text-1)'), signed]) assert.ok(contrast(ink, tinted) >= 4.5, `${name} ${row} row on ${surface}: ${contrast(ink, tinted)}`);
+      for (const ink of [color('var(--text-1)'), signed]) assert.ok(contrast(ink, tinted) >= 4.5, `${row} row on ${surface}: ${contrast(ink, tinted)}`);
     }
   }
-  assert.match(paint, /:where\(:root\[data-theme="light"\]\) \.reading-code \{ --code-comment: var\(--text-2\); \}/);
+  assert.match(paint, /^\.reading-code \{ --code-comment: var\(--text-3\);/m);
 });

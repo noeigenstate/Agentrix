@@ -1,4 +1,4 @@
-// U1 polish: light text tiers, the Codex permission menu's descriptions, one button font size, the narrow composer hint.
+// U1 polish: the text tiers, the Codex permission menu's descriptions, one button font size, the narrow composer hint.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
@@ -11,23 +11,19 @@ const { selectRows } = require('./helpers/select-view.cjs');
 const themes = readCss('src/shared/styles/themes.css'), styles = readCss('src/shared/styles/styles.css'), select = readCss('src/shared/Select.css');
 const lum = hex => { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
 const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
-const light = themes.rule(':root[data-theme="light"]');
-const selectedRows = themes.blocks.filter(({ selector, properties }) =>
-  selector.startsWith(':root[data-theme="light"] :is(') && properties['--text-3'] === 'var(--text-1)');
 
-test('light text-3 is lighter than text-2, both pass 4.5:1 where they are used, and the dark tiers are unchanged', () => {
-  const secondary = light['--text-2'], tertiary = light['--text-3'];
-  assert.equal(secondary, '#5a626e');
-  assert.equal(tertiary, '#69717d');
-  assert.ok(lum(tertiary) > lum(secondary), 'the tertiary tier is lighter than the secondary');
-  for (const bg of ['#ffffff', '#f8f9fb', '#f7f8fa', '#fafafb', '#f3f5f7', '#e9ebef']) assert.ok(contrast(secondary, bg) >= 4.5, `text-2 on ${bg}`);
-  for (const bg of ['#ffffff', '#f8f9fb', '#f7f8fa', '#fafafb', '#f3f5f7']) assert.ok(contrast(tertiary, bg) >= 4.5, `text-3 on ${bg}`);
+test('text-3 is quieter than text-2, and both pass 4.5:1 where they are used', () => {
+  const tokens = themes.rule(':root'), secondary = tokens['--text-2'], tertiary = tokens['--text-3'];
+  const surfaces = ['--bg-app', '--bg-sidebar', '--bg-card', '--bg-input', '--bg-menu', '--bg-hover'];
+  assert.ok(lum(tertiary) < lum(secondary), 'the tertiary tier is quieter than the secondary');
+  for (const bg of [...surfaces, '--bg-selected']) assert.ok(contrast(secondary, tokens[bg]) >= 4.5, `text-2 on ${bg}`);
+  for (const bg of surfaces) assert.ok(contrast(tertiary, tokens[bg]) >= 4.5, `text-3 on ${bg}`);
   assertRule(themes, ':root', { '--text-2': '#b5b5b5', '--text-3': '#999999' });
 });
 
-test('on a selected row light text-3 is the main text colour', () => {
-  const rows = ['.select-menu li[aria-selected="true"]', '.tree-row.file-selected', '.settings-nav button[aria-current="page"]'];
-  assert.ok(selectedRows.some(({ selector }) => rows.every(row => selector.includes(row))), 'a rule sets --text-3 to --text-1 on all selected rows');
+test('on a selected row text-3 is the secondary text colour', () => {
+  for (const row of ['.select-menu li[aria-selected="true"]:not([aria-disabled="true"])', '.tree-row.file-selected', '.settings-nav button[aria-current="page"]'])
+    assertRule(themes, `:root ${row}`, { '--text-3': 'var(--text-2)' });
 });
 
 test('the Codex permission menu gives every option a description of at most two lines, the selected one in the main text colour', () => {

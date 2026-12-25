@@ -1,4 +1,4 @@
-/* The shared dropdown. Trigger: the control fill (white in light) with a hairline, 32px, the control corner, the same as a secondary button. Menu: as wide as the trigger,
+/* The shared dropdown. Trigger: the control fill with a hairline, 32px, the control corner, the same as a secondary button. Menu: as wide as the trigger,
    the popup colour wherever it opens, with a menu's shadow (the ring in styles.css). */
 .select-trigger { display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--hairline);
   border-radius: var(--radius-control); font: var(--fs-ui) var(--font-ui); text-align: left; color: var(--text-1); background: var(--bg-control); cursor: pointer; }

@@ -15,17 +15,15 @@ const browserPath = [
   '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 ].find(filename => filename && fs.existsSync(filename));
 const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
-const THEMES = ['mono', 'light'];
 async function drawnPage(t, body, sheets, scale = 1) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: scale });
-  await page.setContent(`<!doctype html><html lang="zh" data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  await page.setContent(`<!doctype html><html lang="zh" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
   const all = ['shared/styles/themes.css', 'shared/styles/styles.css', ...sheets, 'shared/styles/workbench.css', 'shared/styles/typography.css'];
   for (const sheet of all) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }
-const setTheme = (page, theme) => page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
 
 // 10 or more Git changes, or a narrow window: the tabs leave the actions no room beside them.
 const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400px"><div class="explorer-content"><header class="explorer-title"><h2>项目</h2></header>
@@ -167,21 +165,18 @@ test('drawn: with three splits the free fourth place has the panel’s own colou
   const page = await drawnPage(t, `<div class="focus-mode"><div class="panel-terminal-area terminal-grid has-splits"
     style="width:401px;height:401px;--terminal-columns:2;--terminal-rows:2">${slots}</div></div>`,
     ['features/workspace/workspace.css']);
-  for (const theme of THEMES) {
-    await setTheme(page, theme);
-    const shot = (await page.locator('.terminal-grid').screenshot()).toString('base64');
-    const pixels = await page.evaluate(async data => {
-      const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode();
-      const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext('2d'); draw.drawImage(image, 0, 0);
-      const probe = document.createElement('i'); document.querySelector('.focus-mode').append(probe);
-      const colour = token => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
-      const at = (x, y) => { const [r, g, b] = draw.getImageData(x, y, 1, 1).data; return `rgb(${r}, ${g}, ${b})`; };
-      return { free: at(300, 300) === colour('--bg-app'), split: at(100, 100) === colour('--bg-app'),
-        lines: [[200, 100], [100, 200], [200, 300], [300, 200], [200, 200]].every(([x, y]) => at(x, y) === colour('--divider')),
-        edge: at(400, 300) === colour('--bg-app') };
-    }, shot);
-    assert.deepEqual(pixels, { free: true, split: true, lines: true, edge: true }, theme);
-  }
+  const shot = (await page.locator('.terminal-grid').screenshot()).toString('base64');
+  const pixels = await page.evaluate(async data => {
+    const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext('2d'); draw.drawImage(image, 0, 0);
+    const probe = document.createElement('i'); document.querySelector('.focus-mode').append(probe);
+    const colour = token => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
+    const at = (x, y) => { const [r, g, b] = draw.getImageData(x, y, 1, 1).data; return `rgb(${r}, ${g}, ${b})`; };
+    return { free: at(300, 300) === colour('--bg-app'), split: at(100, 100) === colour('--bg-app'),
+      lines: [[200, 100], [100, 200], [200, 300], [300, 200], [200, 200]].every(([x, y]) => at(x, y) === colour('--divider')),
+      edge: at(400, 300) === colour('--bg-app') };
+  }, shot);
+  assert.deepEqual(pixels, { free: true, split: true, lines: true, edge: true });
 });
 
 test('drawn: a task in a reply’s list has its box only; a plain item keeps its dot and a numbered task its number', browserTest, async t => {
@@ -250,19 +245,17 @@ test('drawn: the activity pane shows a working role’s model whole from its nar
   assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 260, 'the last was the narrowest');
 });
 
-test('a menu’s red words are readable on the menu and on its hovered row, in both themes', () => {
+test('a menu’s red words are readable on the menu and on its hovered row', () => {
   assertRule(readCss('src/shared/styles/styles.css'), '.danger-text:not(:disabled)', { color: 'var(--danger-text) !important' });
   const themes = readCss('src/shared/styles/themes.css'), dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
-  const light = { ...dark, ...themes.rule(':root[data-theme="light"]') }, workbench = themes.rule('.workspace-layout:not(:has(> .home-layer))');
+  const workbench = themes.rule('.workspace-layout:not(:has(> .home-layer))');
   const value = (set, name) => { const found = set[name]; return found.startsWith('var(') ? value(set, found.slice(4, -1)) : found; };
   const light1 = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255)
     .map(part => part <= .03928 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4).reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
   const contrast = (a, b) => { const [high, low] = [light1(a), light1(b)].sort((x, y) => y - x); return (high + .05) / (low + .05); };
-  for (const [name, set] of [['dark', dark], ['light', light], ['dark workbench', { ...dark, ...workbench }]])
-    for (const ground of ['--bg-menu', '--bg-hover', '--bg-selected', '--bg-sidebar']) {
-    if (name === 'light' && ground === '--bg-selected') continue;
-    assert.ok(contrast(value(set, '--danger-text'), value(set, ground)) >= 4.5, `${name} on ${ground}`);
-  }
+  for (const [name, set] of [['app', dark], ['workbench', { ...dark, ...workbench }]])
+    for (const ground of ['--bg-menu', '--bg-hover', '--bg-selected', '--bg-sidebar'])
+      assert.ok(contrast(value(set, '--danger-text'), value(set, ground)) >= 4.5, `${name} on ${ground}`);
 });
 
 test('drawn: the guide’s shortcut names each stay on one line beside their keys', browserTest, async t => {

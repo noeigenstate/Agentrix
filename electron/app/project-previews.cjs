@@ -8,10 +8,9 @@ function createProjectPreviews(host) {
       return { images: [previewResources.open(project, path.basename(item.savedPath), 'image', undefined, true).url] };
     } catch { return null; }
   }
-  async function projectImageCandidates(folder, candidates = 6, theme = 'mono') {
-    const { listProjectImageCandidates, thumbnailProjectImage, PROJECT_IMAGE_LIMITS, projectSvgForTheme } = host;
-    const result = await listProjectImageCandidates(folder, thumbnailProjectImage, { ...PROJECT_IMAGE_LIMITS, candidates });
-    return { ...result, candidates: result.candidates.map(candidate => ({ ...candidate, image: projectSvgForTheme(candidate.image, theme) })) };
+  function projectImageCandidates(folder, candidates = 6) {
+    const { listProjectImageCandidates, thumbnailProjectImage, PROJECT_IMAGE_LIMITS } = host;
+    return listProjectImageCandidates(folder, thumbnailProjectImage, { ...PROJECT_IMAGE_LIMITS, candidates });
   }
 
   return { generatedPreview, projectImageCandidates };

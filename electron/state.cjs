@@ -6,7 +6,7 @@ const { normalizeSSH } = require('./ssh-config.cjs');
 const { CODEX_PERMISSIONS } = require('./codex-permissions.cjs');
 const { AGY_PERMISSIONS } = require('./agy-permissions.mjs');
 const { CLAUDE_PERMISSIONS, DEFAULT_CLAUDE_PERMISSIONS } = require('./claude-permissions.mjs');
-const { sanitizeProjectSvg } = require('./project-svg.cjs');
+const { sanitizeProjectSvg, projectSvgInk } = require('./project-svg.cjs');
 const { VOICE_MODEL_IDS, VOICE_GPU_MODES, VOICE_CORRECTORS, DEFAULT_MODEL: DEFAULT_VOICE_MODEL } = require('./voice.cjs');
 const { steps: UI_ZOOM_STEPS } = require('./window-zoom.json');
 const { retryFileOperation } = require('./file-retry.cjs');
@@ -84,7 +84,7 @@ const DEFAULT_START = process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST
 const DEFAULT_ZOOM = process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST_ZOOM !== 'auto' ? 100 : null;
 const defaults = {
   startView: DEFAULT_START, terminalRenderer: 'gpu', autoSave: true, activityPane: true,
-  language: 'en', theme: 'mono', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
+  language: 'en', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
   explorerCollapsed: false, hideTreeNoise: false, fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
   restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off',
   updateChannel: 'stable', betaAgreement: null,
@@ -119,6 +119,14 @@ function validProjectImage(input) {
   return ['VP8 ', 'VP8L'].includes(chunk) || chunk === 'VP8X' && bytes.length >= 30 && !(bytes[20] & 2);
 }
 
+// SVGs saved while the retired light theme was on hold #181818 as the ink fallback; keep them on load without rewriting the file.
+function validPersistedProjectImage(input) {
+  if (validProjectImage(input)) return true;
+  if (typeof input !== 'string' || !input.startsWith('data:image/svg+xml;')) return false;
+  const normalized = projectSvgInk(input);
+  return normalized !== input && sanitizeProjectSvg(input) === normalized;
+}
+
 // What new native Codex sessions may do (codex-permissions.cjs). A missing or unknown value (an older workspace.json) is 'full'.
 
 function cleanSettings(input = {}) {
@@ -138,8 +146,6 @@ function cleanSettings(input = {}) {
     uiZoom: input.uiZoom === null || UI_ZOOM_STEPS.includes(input.uiZoom) ? input.uiZoom : defaults.uiZoom,
     startView: ['decisions', 'workspace'].includes(input.startView) ? input.startView : defaults.startView,
     language: ['zh', 'en'].includes(input.language) ? input.language : defaults.language,
-    // Ids of src/shared/themes.ts; a profile that holds a removed theme gets the first.
-    theme: ['mono', 'light'].includes(input.theme) ? input.theme : defaults.theme,
     terminalRenderer: input.terminalRenderer === 'dom' ? 'dom' : 'gpu',
     // The offline recognizer for dictation (voice.cjs).
     voiceModel: VOICE_MODEL_IDS.includes(input.voiceModel) ? input.voiceModel : defaults.voiceModel,
@@ -195,8 +201,7 @@ function completionChanges(project, expected, { acknowledge = false } = {}) {
 }
 
 class WorkspaceStore {
-  // systemTheme is the OS appearance ('light' or 'dark'), read by the caller because Electron is not available here.
-  constructor(filename, { systemTheme, report = console.error } = {}) {
+  constructor(filename, { report = console.error } = {}) {
     this.filename = filename;
     this.projects = [];
     this.history = [];
@@ -208,11 +213,7 @@ class WorkspaceStore {
     this.report = report;
     const refuseWrite = warning => { this.readOnly = true; this.warnings.push(warning); };
     const value = readWorkspace(filename, refuseWrite);
-    // Only a profile with no workspace file follows the system; an existing file keeps its saved theme, or the first.
-    if (!value) {
-      if (!this.readOnly && systemTheme === 'light') this.settings.theme = 'light';
-      return;
-    }
+    if (!value) return;
     try { this.load(value); }
     catch { refuseWrite(`工作区配置格式不受支持，本次启动不会写入：${filename}`); }
   }
@@ -225,7 +226,7 @@ class WorkspaceStore {
       else if (!path.isAbsolute(p.path)) return false;
       ids.add(p.id); return true;
     }).map(p => {
-      const image = validProjectImage(p.image) ? p.image : '';
+      const image = validPersistedProjectImage(p.image) ? p.image : '';
       const imageMode = PROJECT_IMAGE_MODES.has(p.imageMode) && (p.imageMode !== 'custom' || image) ? p.imageMode : null;
       return {
         id: p.id, name: String(p.name || path.basename(p.path)).slice(0, 120), path: p.path,

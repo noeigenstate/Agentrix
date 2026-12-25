@@ -45,7 +45,7 @@ class Ipc extends EventEmitter {
 const sender = window => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
 
 function fixture(t, extra = {}) {
-  const main = new Window(), created = [], ipcMain = new Ipc(), settings = { theme: 'dark', language: 'zh', uiZoom: 100 };
+  const main = new Window(), created = [], ipcMain = new Ipc(), settings = { language: 'zh', uiZoom: 100 };
   const engine = { ready: Promise.resolve(), changes: null, calls: [], experiments: [],
     subscribe(listener) { this.changes = listener; return () => { this.changes = null; }; },
     async list() { return structuredClone(this.experiments); },
@@ -75,7 +75,7 @@ test('importing and wiring the lab before the first window never loads the engin
       if (name === 'electron') return { get safeStorage() { storageReads++; throw new Error('Keychain touched during startup.'); } };
       return localRequire(name);
   });
-  const lab = createLab({ userData: '/unused', getSettings: () => ({ theme: 'dark', language: 'zh' }),
+  const lab = createLab({ userData: '/unused', getSettings: () => ({ language: 'zh' }),
     getProjects: () => [], getMainWindow: () => null, BrowserWindow: Window, ipcMain });
   lab.sync(); assert.equal(lab.waitForQuit(), null); lab.dispose();
   assert.equal(engineLoads, 0); assert.equal(storageReads, 0); assert.equal(ipcMain.handlers.size, 0);
@@ -85,7 +85,7 @@ async function mainStartup(t, engineFactory, extra = {}) {
   const created = [], ipcMain = new Ipc(), noop = () => {};
   const context = { path, root: '/fixture/app', __dirname: '/fixture/app/electron', integrationDir: '/fixture/integration',
     app: { getPath: () => '/unused' }, process: { platform: 'darwin' }, minWidth: 820, minHeight: 560,
-    store: { projects: [], settings: { theme: 'dark', language: 'zh', uiZoom: 100, shortcuts: {} } },
+    store: { projects: [], settings: { language: 'zh', uiZoom: 100, shortcuts: {} } },
     t: value => value, windowBackgroundColor: () => '#101010',
     BrowserWindow: class extends Window {
       constructor(options) { super(options); created.push(this); }
@@ -149,11 +149,11 @@ test('lab window has one sandboxed instance, its own preload and synchronized ap
   assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.contextIsolation, true);
   assert.equal(options.webPreferences.nodeIntegration, false); assert.equal(options.webPreferences.nodeIntegrationInSubFrames, false);
   assert.equal(options.webPreferences.preload, path.resolve(__dirname, '../electron/features/lab/preload.cjs'));
-  assert.equal(options.frame, false); assert.equal(own.webContents.zoom, 0.9);
+  assert.equal(options.frame, false); assert.equal(options.backgroundColor, '#101010'); assert.equal(own.webContents.zoom, 0.9);
   own.webContents.messages = [];
-  settings.theme = 'light'; settings.language = 'en'; zoom = 110; lab.sync(); lab.sync();
-  assert.deepEqual(own.webContents.messages, [['lab:appearance-changed', { theme: 'light', language: 'en', uiZoom: 110 }]]);
-  assert.equal(own.background, '#f3f5f7'); assert.equal(own.focused, focus);
+  settings.language = 'en'; zoom = 110; lab.sync(); lab.sync();
+  assert.deepEqual(own.webContents.messages, [['lab:appearance-changed', { language: 'en', uiZoom: 110 }]]);
+  assert.equal(own.background, undefined); assert.equal(own.focused, focus);
   for (const name of ['will-navigate', 'will-frame-navigate', 'will-attach-webview']) {
     let prevented = false; own.webContents.emit(name, { preventDefault() { prevented = true; } }); assert.equal(prevented, true);
   }
@@ -184,7 +184,7 @@ test('lab preload resolves to its own feature directory with both POSIX and Wind
     let options;
     const window = createLabWindow({ root, platform,
       BrowserWindow: class extends Window { constructor(value) { super(value); options = value; } },
-      getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 100 }), getMainWindow: () => null, t: value => value,
+      getSettings: () => ({ language: 'zh', uiZoom: 100 }), getMainWindow: () => null, t: value => value,
     });
     await window.open();
     assert.equal(options.webPreferences.preload, paths.join(path.dirname(file), 'preload.cjs'));
@@ -200,7 +200,7 @@ test('macOS lab window keeps native traffic lights and failed loads can be retri
   const created = [], window = createLabWindow({ BrowserWindow: class extends Window {
     constructor(options) { super(options); created.push(this); }
     async loadURL(url) { if (++attempts === 1) throw new Error('failed page'); return super.loadURL(url); }
-  }, getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 100 }), getMainWindow: () => null,
+  }, getSettings: () => ({ language: 'zh', uiZoom: 100 }), getMainWindow: () => null,
     platform: 'darwin', devUrl: 'http://localhost:5173/', t: value => value });
   await assert.rejects(window.open(), /failed page/); assert.equal(window.getWindow(), null);
   await window.open();
@@ -222,7 +222,7 @@ function slowLab() {
         this.finishPage = () => { this.webContents.emit('did-finish-load'); resolve(); };
       });
     }
-  }, getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 125 }), getMainWindow: () => null, platform: 'win32', t: value => value });
+  }, getSettings: () => ({ language: 'zh', uiZoom: 125 }), getMainWindow: () => null, platform: 'win32', t: value => value });
   return { created, window };
 }
 
@@ -258,19 +258,19 @@ test('closing the lab while it loads is not an error, and a failed load still is
 
 test('the lab page draws and picks a theme only once it knows the owner’s, and waits a moment for the experiments', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const themes = [], state = { experiments: null, projects: [], sources: null, error: null, appearance: null };
+  const languages = [], state = { experiments: null, projects: [], sources: null, error: null, appearance: null };
   const page = hookHarness('src/features/lab/Lab.tsx', {
-    '@phosphor-icons/react': {}, './i18n': { applyLanguage() {}, t: text => text }, './IconButton': {}, './themes': { applyTheme: theme => themes.push(theme) },
+    '@phosphor-icons/react': {}, './i18n': { applyLanguage: language => languages.push(language), t: text => text }, './IconButton': {},
     './lab-store': { createLabStore: () => ({ getState: () => state, start() {}, stop() {} }) }, './format': {}, './Home': {}, './Marks': {},
     './Results': {}, './Running': {}, './source-math': {}, './Wizard': {},
   });
   t.after(() => page.dispose());
   const draw = () => page.render('Lab', { bridge: {} }).result;
   assert.equal(draw(), null); t.mock.timers.tick(1000);
-  assert.equal(draw(), null, 'never in a theme it guessed'); assert.deepEqual(themes, []);
-  state.appearance = { theme: 'light', language: 'zh', uiZoom: 100 };
+  assert.equal(draw(), null, 'never in a language it guessed'); assert.deepEqual(languages, []);
+  state.appearance = { language: 'zh', uiZoom: 100 };
   assert.equal(draw(), null, 'the spinner stays for quick experiments'); t.mock.timers.tick(100);
-  assert.notEqual(draw(), null, 'slow experiments do not hold back the window buttons'); assert.deepEqual(themes, ['light']);
+  assert.notEqual(draw(), null, 'slow experiments do not hold back the window buttons'); assert.deepEqual(languages, ['zh']);
 });
 
 test('both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion', async () => {
@@ -278,7 +278,7 @@ test('both pages open see-through with a spinner that leaves as the page draws a
   const [style, other] = pages.map(page => /<style>([\s\S]*?)<\/style>/.exec(page)?.[1]);
   assert.ok(style); assert.equal(style, other, 'one look for both windows');
   const sheet = parseCss(style);
-  assert.deepEqual(sheet.rule(':root:not([data-theme])'), { background: 'transparent', 'color-scheme': 'normal' });
+  assert.deepEqual(sheet.rule(':root'), { background: '#101010', 'color-scheme': 'dark' });
   assert.deepEqual(sheet.rule('#root:not(:empty) + .opening'), { display: 'none' });
   assert.deepEqual(sheet.rule('.opening', '@media (prefers-reduced-motion: reduce)'), { animation: 'none' });
   assert.match(sheet.rule('.opening').width, /vmin$/, 'the same size on screen before and after the zoom arrives');
@@ -328,7 +328,7 @@ test('development lab IPC rejects wrong origins, ports and paths and returns Res
   own.webContents.mainFrame.url = own.url;
   engine.error = 'invalid settings';
   assert.deepEqual(await ipcMain.invoke('lab:start', sender(own), {}), { ok: false, error: 'invalid settings' });
-  assert.deepEqual(await ipcMain.invoke('lab:appearance', sender(own)), { ok: true, value: { theme: 'dark', language: 'zh', uiZoom: 100 } });
+  assert.deepEqual(await ipcMain.invoke('lab:appearance', sender(own)), { ok: true, value: { language: 'zh', uiZoom: 100 } });
 });
 
 test('experiment changes push the full newest list at most four times a second', async t => {
@@ -358,8 +358,8 @@ test('lab preload exposes exactly LabBridge and removes event listeners without 
     ['lab:stop', 'id'], ['lab:remove', 'id'], ['lab:appearance'], ['lab:close'], ['lab:minimize'], ['lab:maximize'], ['lab:sources'], ['lab:aa-key', null]]);
   let experiments, appearance;
   const off = bridge.onChange(value => { experiments = value; }), offAppearance = bridge.onAppearance(value => { appearance = value; });
-  ipcRenderer.emit('lab:changed', { secret: true }, [{ id: 'a' }]); ipcRenderer.emit('lab:appearance-changed', {}, { theme: 'light' });
-  assert.deepEqual(experiments, [{ id: 'a' }]); assert.deepEqual(appearance, { theme: 'light' });
+  ipcRenderer.emit('lab:changed', { secret: true }, [{ id: 'a' }]); ipcRenderer.emit('lab:appearance-changed', {}, { language: 'en', uiZoom: 100 });
+  assert.deepEqual(experiments, [{ id: 'a' }]); assert.deepEqual(appearance, { language: 'en', uiZoom: 100 });
   off(); offAppearance(); assert.equal(ipcRenderer.eventNames().length, 0);
 });
 

@@ -104,10 +104,10 @@ test('a menu opens up when the space below cannot show every option and the spac
   assert.deepEqual(selectMenuSide(230, 100, 150), { up: true, maxHeight: 150 });
 });
 
-test('a selected disabled option keeps the muted colour in every theme: no rule hands its row the selected text colour', () => {
+test('a selected disabled option keeps the muted colour: no rule hands its row the selected text colour', () => {
   const select = readCss('src/shared/Select.css'), themes = readCss('src/shared/styles/themes.css');
-  // The light theme makes text-3 the main text colour on a selected row; a disabled row has no fill and must stay muted.
-  const offenders = themes.blocks.filter(({ properties }) => properties['--text-3'] === 'var(--text-1)')
+  // A selected row makes text-3 the secondary text colour; a disabled one has no fill and must stay muted.
+  const offenders = themes.blocks.filter(({ properties }) => properties['--text-3'])
     .flatMap(({ selector }) => selector.match(/\.select-menu li[^,]*/g) ?? [])
     .filter(selector => !selector.includes(':not([aria-disabled="true"])'));
   assert.deepEqual(offenders, [], 'a selected disabled option read as an enabled selected one');

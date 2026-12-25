@@ -6,7 +6,7 @@ const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { changedWords, wordMarks } = require('../src/features/git/word-marks.ts');
 
-const git = readCss('src/features/git/git.css'), files = readCss('src/features/files/files.css'), themes = readCss('src/shared/styles/themes.css');
+const git = readCss('src/features/git/git.css'), files = readCss('src/features/files/files.css'), tokens = readCss('src/shared/styles/themes.css').rule(':root');
 const icons = new Proxy({}, { get: () => () => null }), t = text => text, noop = () => {};
 const cut = (text, spans) => spans.map(([from, to]) => text.slice(from, to));
 const marked = (before, after) => { const found = changedWords(before, after); return found && [cut(before, found[0]), cut(after, found[1])]; };
@@ -80,18 +80,16 @@ const over = (fill, base) => { const [r, g, b, a] = channels(fill); return [r, g
 const luminance = rgb => rgb.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, at) => sum + v * [0.2126, 0.7152, 0.0722][at], 0);
 const contrast = (ink, ground) => { const [x, y] = [luminance(channels(ink)), luminance(ground)].sort((a, b) => b - a); return (x + 0.05) / (y + 0.05); };
 
-test('code and numbers are 4.5:1 or more on the fainter bands and the deeper words, dark and light', () => {
-  const light = ':root[data-theme="light"] ';
-  for (const [prefix, within, tokens] of [['', '', ':root'], [light, '.git-hunk-lines ', light.trim()]]) for (const kind of ['removed', 'added']) {
-    const { '--text-1': ink, '--bg-card': card } = themes.rule(tokens), band = over(git.rule(`${prefix}${within}.git-line-${kind}`).background, channels(card));
-    assert.ok(contrast(git.rule(`${prefix}.git-line-${kind} > span`).color, band) >= 4.5, `${prefix}${kind} numbers`);
-    assert.ok(contrast(ink, over(git.rule(`${prefix}.git-line-${kind} .git-word`).background, band)) >= 4.5, `${prefix}${kind} words`);
+test('code and numbers are 4.5:1 or more on the fainter bands and the deeper words', () => {
+  for (const kind of ['removed', 'added']) {
+    const band = over(git.rule(`.git-line-${kind}`).background, channels(tokens['--bg-card']));
+    assert.ok(contrast(git.rule(`.git-line-${kind} > span`).color, band) >= 4.5, `${kind} numbers`);
+    assert.ok(contrast(tokens['--text-1'], over(git.rule(`.git-line-${kind} .git-word`).background, band)) >= 4.5, `${kind} words`);
+    assert.match(git.rule(`.git-line-${kind}`)['border-left-color'], /^var\(--(danger|success)\)$/);
   }
-  for (const kind of ['removed', 'added']) assert.match(git.rule(`.git-line-${kind}`)['border-left-color'], /^var\(--(danger|success)\)$/);
 });
 
-// Each theme's tokens, and a colour as the sheets write it: its own value or a token's.
-const base = themes.rule(':root'), sets = { dark: base, light: { ...base, ...themes.rule(':root[data-theme="light"]') } };
+// A colour as the sheets write it: its own value or a token's.
 const paint = (value, set) => value.startsWith('var(') ? paint(set[value.slice(4, -1)], set) : value;
 const seen = (value, ground, share, set) => over(`rgb(${[...channels(paint(value, set)), share]})`, channels(ground));
 function reads(ink, ground, least, what) { const found = contrast(ink, channels(ground)); assert.ok(found >= least, `${what}: ${found.toFixed(2)}`); }
@@ -99,36 +97,28 @@ function reads(ink, ground, least, what) { const found = contrast(ink, channels(
 test('a hunk’s button that waits reads as it did when it had a frame, and under the pointer its fill is not the bar’s', () => {
   const button = git.rule('.git-hunk-action'), off = { ...button, ...git.rule('.git-hunk-action:disabled') };
   const near = git.rule('.git-hunk:is(:hover, :focus-within) .git-hunk-action'), own = git.rule('.git-hunk .git-hunk-action:hover:not(:disabled)');
-  for (const [name, least] of [['dark', 4.4], ['light', 3]]) {
-    const set = sets[name], onBar = { ...set, ...(name === 'light' && themes.rule(':root[data-theme="light"] .git-hunk-bar')) };
-    const bar = paint(git.rule('.git-hunk-bar').background, onBar), fill = paint(near.background, onBar);
-    reads(seen(off.color, bar, off.opacity, onBar), bar, least, `${name}: waiting`);
-    reads(fill, bar, 1.05, `${name}: the fill on the bar`); reads(paint(own.background, onBar), fill, 1.1, `${name}: the button's own hover on that fill`);
-  }
+  const bar = paint(git.rule('.git-hunk-bar').background, tokens), fill = paint(near.background, tokens);
+  reads(seen(off.color, bar, off.opacity, tokens), bar, 4.4, 'waiting');
+  reads(fill, bar, 1.05, 'the fill on the bar'); reads(paint(own.background, tokens), fill, 1.1, 'the button’s own hover on that fill');
 });
 
 test('the quiet words of a pressed file, commit and group are 4.5:1 or more, with the press’s own dimming', () => {
   const commit = '.git-commit-row:active:not([aria-expanded="true"])';
   const rows = [['button.git-file:active', '.git-file-dir'], [commit, '.git-commit-copy small', `${commit} .git-commit-copy`], ['.git-change-group summary:active', '.git-change-group summary span']];
-  for (const [name, theme] of Object.entries(sets)) for (const [row, words, holder = row] of rows) {
+  for (const [row, words, holder = row] of rows) {
     // styles.css dims what is pressed to .72 unless its rule says more.
-    const pressed = git.rule(row), quiet = git.rule(holder)?.['--text-3'], set = quiet ? { ...theme, '--text-3': paint(quiet, theme) } : theme;
-    const [ink, ground] = [git.rule(words).color, pressed.background].map(value => seen(value, theme['--bg-sidebar'], pressed.opacity ?? .72, set));
-    reads(ink, ground, 4.5, `${name} ${words}`);
+    const pressed = git.rule(row), quiet = git.rule(holder)?.['--text-3'], set = quiet ? { ...tokens, '--text-3': paint(quiet, tokens) } : tokens;
+    const [ink, ground] = [git.rule(words).color, pressed.background].map(value => seen(value, tokens['--bg-sidebar'], pressed.opacity ?? .72, set));
+    reads(ink, ground, 4.5, words);
   }
 });
 
-test('Git’s letters, counts and signs are 4.5:1 or more by the tokens alone, so no theme has to say them again', () => {
-  const light = ':root[data-theme="light"] ', at = selector => git.blocks.findIndex(block => block.selector === selector);
-  for (const [name, set] of Object.entries(sets)) {
-    for (const mark of ['added', 'modified', 'deleted', 'conflict', 'renamed']) for (const ground of ['--bg-sidebar', '--bg-hover', '--bg-selected', '--bg-input'])
-      reads(paint(git.rule(`.git-${mark}`).color, set), set[ground], 4.5, `${name} ${mark} on ${ground}`);
-    for (const kind of ['removed', 'added']) {
-      const sign = `.git-hunk-lines .git-line-${kind} > span:nth-child(3)`, band = git.rule(name === 'light' ? `${light}.git-hunk-lines .git-line-${kind}` : `.git-line-${kind}`);
-      reads(paint(git.rule(sign).color, set), over(band.background, channels(set['--bg-card'])), 4.5, `${name}: the ${kind} sign`);
-      // As specific as the light theme's numbers, so it has to come after them.
-      assert.ok(at(sign) > at(`${light}.git-line-${kind} > span`), sign);
-    }
+test('Git’s letters, counts and signs are 4.5:1 or more by the tokens alone', () => {
+  for (const mark of ['added', 'modified', 'deleted', 'conflict', 'renamed']) for (const ground of ['--bg-sidebar', '--bg-hover', '--bg-selected', '--bg-input'])
+    reads(paint(git.rule(`.git-${mark}`).color, tokens), tokens[ground], 4.5, `${mark} on ${ground}`);
+  for (const kind of ['removed', 'added']) {
+    const sign = git.rule(`.git-hunk-lines .git-line-${kind} > span:nth-child(3)`), band = git.rule(`.git-line-${kind}`);
+    reads(paint(sign.color, tokens), over(band.background, channels(tokens['--bg-card'])), 4.5, `the ${kind} sign`);
   }
 });
 
@@ -157,7 +147,6 @@ test('every open folder’s guide stands under the middle of its chevron, and th
 test('the open tab, the way back under the pointer and an unsaved file each look their own', () => {
   assertRule(files, '.selected-file-tab', { 'margin-bottom': '-1px', background: 'var(--bg-app)' });
   assertRule(files, '.file-tabs .terminal-tab', { height: 'var(--h-control)', 'border-radius': 'var(--radius-control)' });
-  assert.equal(files.rule(':root[data-theme="light"] .file-tabs .terminal-tab')['--bg-hover'], 'var(--bg-selected)', 'the light strip has the hover grey itself');
   // Its width and the margin that takes it back leave the tab as wide as a saved file's: 8px + one more 8px gap.
   assertRule(files, '.file-tab-dirty', { width: 'var(--space-2)', 'margin-right': 'calc(-1 * var(--space-4))', background: 'var(--warning)' });
 });

@@ -1,24 +1,23 @@
-const { projectSvgForTheme } = require('../project-svg.cjs');
+const { projectSvgInk } = require('../project-svg.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
-const SVG_THEME_CACHE_LIMIT = 64;
-const svgThemeCache = { light: new Map(), dark: new Map() };
+const SVG_CACHE_LIMIT = 64;
+const svgCache = new Map();
 
-function themedProjectImage(image, theme) {
+function themedProjectImage(image) {
   if (typeof image !== 'string' || !image.startsWith('data:image/svg+xml;')) return image;
-  const cache = theme === 'light' ? svgThemeCache.light : svgThemeCache.dark;
-  const hit = cache.get(image);
+  const hit = svgCache.get(image);
   if (hit !== undefined) {
-    cache.delete(image);
-    cache.set(image, hit);
+    svgCache.delete(image);
+    svgCache.set(image, hit);
     return hit;
   }
-  const themed = projectSvgForTheme(image, theme);
-  cache.set(image, themed);
-  if (cache.size > SVG_THEME_CACHE_LIMIT) cache.delete(cache.keys().next().value);
-  return themed;
+  const normalized = projectSvgInk(image);
+  svgCache.set(image, normalized);
+  if (svgCache.size > SVG_CACHE_LIMIT) svgCache.delete(svgCache.keys().next().value);
+  return normalized;
 }
 
 const monotonicNow = () => performance.now();
@@ -216,7 +215,7 @@ function createPublicState(host) {
           id: p.id, name: p.name, path: p.path, unread: p.unread, lastCompletedAt: p.lastCompletedAt,
           awaitingDecision: decisions?.forProject(terminals.map(item => item.id)) ?? null,
           kind: p.kind || 'local', ssh: p.ssh || null,
-          ...(p.image ? { image: themedProjectImage(p.image, store.settings.theme) } : {}),
+          ...(p.image ? { image: themedProjectImage(p.image) } : {}),
           ...(p.imageMode ? { imageMode: p.imageMode } : {}),
           branch: getBranch(p.id) || '',
           terminals, sessionId: first.sessionId, status,

@@ -28,8 +28,8 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks
 - `createPublicState` (`electron/app/public-state.cjs`) — project and terminal lookups, ordering and the public workspace snapshot
 - `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes; a running conductor whose roles change (its mode unchanged) hears its new team with the owner's next message, once, local and SSH (test: `tests/mode-switch.test.cjs` › "local agy conductor hears roles enabled after its mode with the next owner message, once, without a turn of its own")
-- `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and themed project previews
-- `createWindowHost` (`electron/app/window-host.cjs`) — theme, menus, indicators and completion notifications
+- `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and project previews
+- `createWindowHost` (`electron/app/window-host.cjs`) — dark native theme, menus, indicators and completion notifications
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading; `launchFolder` gives the folder an `agentrix [folder]` launch opens; `registerLaunchRequests` keeps second launches until the window requests its startup project, then opens later folders immediately
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
@@ -42,7 +42,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/routing/store.cjs` (remote guide payload)
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility)
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability)
-- `electron/project-svg.cjs` (project image theming)
+- `electron/project-svg.cjs` (project image ink normalization)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs` (main-process translation)
 - `electron/features/agents/handoff.cjs` and `electron/atomic-write.cjs` (startup notes and bounded, atomically published handoff files)

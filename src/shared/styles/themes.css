@@ -1,5 +1,5 @@
 /* The one token set of the app, named by role. New UI uses these and nothing else; a grey is never picked from a scale.
-   Four layers, each a clear step (about 4 L* in dark) over the one it lies on: the canvas (app) < the sidebar < the body panel (card) < what is raised (input, menu).
+   Four layers, each a clear step (about 4 L*) over the one it lies on: the canvas (app) < the sidebar < the body panel (card) < what is raised (input, menu).
    Surfaces: app (canvas), titlebar, sidebar, aside (the activity pane), card, input, menu (dropdowns, popovers, toasts), hover, selected. Lines: border (cards, controls), border-hover,
    divider (between regions), hairline (see-through: the edge of a box, in place of a solid grey frame).
    Raised: --raised (an input box's or a card's two shadows and its lit top edge, --edge-light) and --focus-soft (the ring of a focused input box, in place of a solid frame).
@@ -45,7 +45,7 @@
   --select-bar: #b5b5b5;
   /* The one blue: a fill under white (the send button, 4.3:1 on the card) and its text tone (mentions, links, 展开). */
   --accent-fill: #5686c4; --accent-text: #8fb4dc;
-  /* A raised panel's shadow and edge (in dark the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
+  /* A raised panel's shadow and edge (the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
   --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #242424;
   /* What floats: a menu's or a notice's shadow, a window's, and the dim behind a window. The shadow is drawn by the ring in styles.css. */
   --shadow-pop: 0 8px 24px rgb(0 0 0 / .45); --shadow-dialog: 0 16px 40px rgb(0 0 0 / .45); --scrim: color-mix(in srgb, var(--bg-app) 72%, transparent);
@@ -64,102 +64,7 @@
 .workspace-layout:not(:has(> .home-layer)) .dropdown, .workspace-layout:not(:has(> .home-layer)) .editor-find,
 .workspace-layout:not(:has(> .home-layer)) .reading-commands, body > .dropdown { --bg-hover: var(--bg-selected); }
 
-/* 白底黑字: the light theme (id "light" in src/shared/themes.ts).
-   The same four layers (L*): the canvas 96 (#f3f5f7) < the sidebar 98 (#f9fafb) < the body panel 99 (#fdfdfe) < inputs and menus 100 (white, told by --raised and a hairline).
-   Hover and the user's message are #f3f5f7, the darkest grey the tertiary text reads on; selected is 93 (#e9ebef). The title bar lies on the canvas and has a hover of its own.
-   Borders #e4e7eb, active border #8693a2 (3:1), ink #24272d, secondary text #5a626e (5.1:1 or more on every surface, the selected row included). The tertiary text is #69717d, one step
-   lighter than the secondary like the dark theme's (4.5:1 on every surface but the selected row, where text-3 is the main text colour instead: the rule after this block).
-   Success is #438f73 on marks and outlines (3.9:1 on white); success as text is --success-text #35725c (4.6:1 on the selected row). Brand and file-type colours are on icons only;
-   a fill on a message container or a sidebar is always grey.
-   Every token keeps its role. Colour is still only on icons and indicators; the five semantic colours are the dark theme's hues, darkened to 4.5:1 or more on every surface. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg-app: #f3f5f7; --bg-titlebar: var(--bg-app); --bg-sidebar: #f9fafb; --bg-card: #fdfdfe; --bg-input: #ffffff; --bg-control: #ffffff; --bg-menu: #ffffff;
-  --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --border: #e4e7eb; --border-hover: #8693a2; --divider: #e9ebef; --hairline: rgb(20 30 50 / .1);
-  --edge-light: inset 0 0 0 transparent; --raised: var(--edge-light), 0 1px 2px rgb(20 30 50 / .06), 0 4px 14px rgb(20 30 50 / .05);
-  --focus-soft: 0 0 0 1px rgb(from var(--accent-fill) r g b / .92), 0 0 0 4px rgb(from var(--accent-fill) r g b / .16);
-  --text-1: #24272d; --text-2: #5a626e; --text-3: #69717d; --text-disabled: #9aa1ab;
-  --button-primary: #24272d; --button-primary-text: #ffffff; --focus-ring: #3c4043;
-  --success: #438f73; --success-text: #35725c; --running: #386687; --warning: #825b05; --danger: #a34346; --usage: #136e66; --danger-text: var(--danger);
-  --release-highlight-text: var(--text-1); --release-highlight-bg: #d5ff5c; --release-highlight-glow: none;
-  /* Claude Code keeps its brand #d97757 (3.1:1 on white). Codex's green (4.1:1) and Antigravity's blue (4.7:1) are darkened on white; --select-bar is the dark ink of a selected row's bar. */
-  --agent-codex: #0d8f6a; --agent-agy: #2570e0; --select-bar: #4a4f57; --brand-coral: #cc3f52;
-  /* The blue as text is #3f6aa3 (5.6:1 on white); the panel shadow is barely there (4%) and the panels need no edge on the canvas. */
-  --accent-text: #3f6aa3; --lift: 0 1px 2px rgb(20 30 50 / .04), 0 4px 12px rgb(20 30 50 / .04); --lift-edge: transparent; --soft: #f6f7f9;
-  --shadow-pop: 0 8px 24px rgb(36 39 45 / .14); --shadow-dialog: 0 16px 40px rgb(36 39 45 / .18);
-  /* --bg-aside and --bg-aside-well follow --bg-sidebar and --bg-input outside the workbench, as in the dark theme; --agent-claude stays #d97757 (the brand colour). */
-  /* File and folder icon tones (file-icons.css): content colour, 3:1 or more on the sidebar and on a selected row. */
-  --fi-slate: #6b7f9e; --fi-blue: #427ed3; --fi-green: #258f59; --fi-yellow: #9e7900;
-  --fi-orange: #c1661a; --fi-red: #d25743; --fi-purple: #8b6bd8;
-  /* The diagrams' hues darkened for white (3:1 or more on every light surface), a paler tint under the ink. */
-  --diagram-blue: #4a7ed6; --diagram-green: #2f9b73; --diagram-purple: #6d5fd8; --diagram-amber: #b47a17;
-  --diagram-teal: #23908f; --diagram-rose: #c0508a; --diagram-slate: #66768d; --diagram-red: #c94f4f;
-  --diagram-line: #7f8a9c; --diagram-tint: 8%; --diagram-solid: 26%;
-}
-
-/* On a selected row text-3 is the secondary text colour in the dark theme (#999999 is 4.1:1 on the selected fill). */
+/* On a selected row text-3 is the secondary text colour (#999999 is 4.1:1 on the selected fill). */
 :root .tree-row.file-selected, :root .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), :root .settings-nav button[aria-current="page"] { --text-3: var(--text-2); }
-/* In the light theme it is the main one: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
-   A disabled Select option has no fill and keeps text-3 (4.9:1 on the menu), so it still reads differently from the enabled selected one. */
-:root[data-theme="light"] :is(
-  .tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]),
-  .settings-nav button[aria-current="page"], .sticky tr[data-expanded="true"]
-) { --text-3: var(--text-1); }
-
-/* The workbench's own well, as in the dark theme: a rule on the layout beats the value inherited from :root. */
-:root[data-theme="light"] .workspace-layout:not(:has(> .home-layer)) { --bg-aside-well: #f0f2f5; }
 /* The title bar lies on the canvas, so its buttons fill one and two steps from it, not from a panel (native-style.tsx reads the same values for macOS). */
 .titlebar { --bg-hover: #202020; --bg-selected: #2b2b2b; }
-:root[data-theme="light"] .titlebar { --bg-hover: #eaedf0; --bg-selected: #e2e5ea; }
-
-/* The grid card under the pointer lifts with the one soft shadow of the light theme. Not while dragged, during the focus motion, or in focus mode; the completion glow is an inset shadow on a child and sits inside it. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not([data-focus-flight], .drag-source) { box-shadow: 0 4px 12px rgb(20 30 50 / .07); }
-
-/* The canvas carries no grey slab: a card (grid project, decision detail) is set off by a hairline. The input colour is a field's
-   and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
-   which is also the user's message and a tool group in every layout (--flow-card), with the selected grey for the chips inside them. A hovered well steps to the selected grey. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--hairline); }
-:root[data-theme="light"] .reading-view, :root[data-theme="light"] .conversation-feed { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
-:root[data-theme="light"] .reading-tools-head:hover { background: var(--bg-selected); }
-/* --bg-input is white, lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
-:root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active) { background: var(--bg-hover); }
-:root[data-theme="light"] .markdown-body blockquote, :root[data-theme="light"] .markdown-body pre, :root[data-theme="light"] .markdown-body th,
-:root[data-theme="light"] .git-diff-note, :root[data-theme="light"] .editor-message, :root[data-theme="light"] .workspace-warning { background-color: var(--bg-hover); }
-/* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
-:root[data-theme="light"] .decision-option, :root[data-theme="light"] .file-card-name, :root[data-theme="light"] .reading-jump.icon-button,
-:root[data-theme="light"] .reading-unseen, :root[data-theme="light"] .reading-markdown :not(pre) > code, :root[data-theme="light"] .reading-question-tab,
-:root[data-theme="light"] .reading-question-review > div, :root[data-theme="light"] .reading-generating-bar, :root[data-theme="light"] .voice-halo.is-near,
-:root[data-theme="light"] .voice-overlay-keys kbd, :root[data-theme="light"] .theme-option, :root[data-theme="light"] .panel-name small,
-:root[data-theme="light"] .panel-error, :root[data-theme="light"] .explorer-tab-count, :root[data-theme="light"] .git-hunk-bar,
-:root[data-theme="light"] .markdown-body :not(pre) > code { --bg-input: var(--bg-hover); }
-:root[data-theme="light"] .decision-option:hover, :root[data-theme="light"] .file-card-name:hover, :root[data-theme="light"] .theme-option:hover,
-:root[data-theme="light"] .reading-jump.icon-button:hover { --bg-hover: var(--bg-selected); }
-
-/* The completion glow of a finished, not yet seen grid card: the same inset vignette from the edge inward, no line, in the blue accent at .18 alpha
-   (the dark theme's white would be invisible on white, and ink reads as a grey smudge there). Same selector as the rule in workspace.css, behind the theme attribute. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 40px 6px rgb(from var(--accent-fill) r g b / .18); }
-
-/* The box on the decision page (the owner's values): its border #cbd5e1 (soft, against the white box), the brand blue #5686c4 for its focused border and its send button once there is
-   text (3.75:1 on white and for a white icon on it), the 0 4px 18px shadow. Dark keeps the token border, no shadow, and the same blue, which is 4.1:1 on the card. */
-.home-layer { --compose-border: var(--border); --compose-shadow: none; --compose-accent: #5686c4; --compose-accent-hover: #4a77b4; --compose-accent-press: #3f6aa3; }
-:root[data-theme="light"] .home-layer { --compose-border: #cbd5e1; --compose-shadow: 0 4px 18px rgb(20 30 50 / .04); }
-/* The secondary text is 4.1:1 on the selected grey, so a helper line or a label on a selected row is primary text. */
-/* Success as text is --success-text (#35725c, 4.5:1 on every light surface); its dot stays --success (#438f73). */
-:root[data-theme="light"] .status-badge.is-review .status-dot { color: var(--success); }
-
-/* Colours that live outside the tokens, each restated for the light surfaces. */
-/* styles.css: the window's close button hover is red; its glyph must stay white. */
-:root[data-theme="light"] .window-actions .window-close:hover { color: var(--bg-app); }
-
-/* files.css: change bars in the editor gutter, merge-conflict bands and the find bands. */
-:root[data-theme="light"] .editor-gutter .git-added::before { background: #1a7f37; }
-:root[data-theme="light"] .editor-gutter .git-modified::before { background: #0969da; }
-:root[data-theme="light"] .editor-gutter .git-deleted-after::after, :root[data-theme="light"] .editor-gutter .git-deleted-before::after { border-left-color: #cf222e; }
-:root[data-theme="light"] .conflict-current { background: #1a7f3722; }
-:root[data-theme="light"] .conflict-incoming { background: #0969da22; }
-:root[data-theme="light"] .conflict-base { background: #6e778122; }
-:root[data-theme="light"] .conflict-marker { background: #24272d12; }
-:root[data-theme="light"] .conflict-marker.current { background: #1a7f3740; }
-:root[data-theme="light"] .conflict-marker.incoming { background: #0969da40; }
-:root[data-theme="light"] .find-bands i { background: #24272d14; }
-:root[data-theme="light"] .find-bands i.is-current { background: #24272d29; }

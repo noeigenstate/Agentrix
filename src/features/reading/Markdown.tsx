@@ -8,7 +8,6 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
-import { subscribeTheme } from '../../shared/themes.ts';
 import { motionReduced } from '../../shared/motion.ts';
 import { SHOWN } from './diagram-guard.ts';
 import { drawDiagrams, hasDiagrams, keepFont, leaveDiagrams } from './markdown-diagram.ts';
@@ -597,8 +596,8 @@ function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead, 
   }, [plain]);
   useEffect(() => {
     if (!diagrams) return;
-    const box = reply.current!, stop = subscribeTheme(draw);
-    return () => { stop(); leaveDiagrams(box); };
+    const box = reply.current!;
+    return () => leaveDiagrams(box);
   }, [diagrams]);
   const under = ends && tagged && laid !== undefined;
   if (html == null) return withRow(<p className="reading-plain">{to ? <><ToMark name={to} /> <PathText text={words} /></> : <PathText text={words} />}</p>, lead, null, under);

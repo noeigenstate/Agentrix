@@ -5,7 +5,7 @@ const { parseCss } = require('./helpers/css-rules.cjs');
 test('CSS rule keys preserve selector lists, scoped variables, percentage frames and repeated declarations', () => {
   const sheet = parseCss(`
     :root { --ink: black; }
-    :root[data-theme="light"] { --ink: navy; }
+    :root[data-motion="off"] { --ink: navy; }
     :is(.card, .panel), [data-name="a,b"] {
       color: black;
       color: var(--ink);
@@ -23,7 +23,7 @@ test('CSS rule keys preserve selector lists, scoped variables, percentage frames
   `);
   const dark = '@media (prefers-color-scheme: dark)';
   assert.equal(sheet.rule(':root')['--ink'], 'black');
-  assert.equal(sheet.rule(':root[data-theme="light"]')['--ink'], 'navy');
+  assert.equal(sheet.rule(':root[data-motion="off"]')['--ink'], 'navy');
   assert.equal(sheet.rule(':root', dark)['--ink'], 'white');
   assert.equal(sheet.rule('.card', dark, '@container (max-width: 300px)').color, 'silver');
   assert.equal(sheet.rule('.card'), undefined);

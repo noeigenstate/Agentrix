@@ -51,7 +51,7 @@ async function writeReport(output, report) {
   const rows = report.rows.map(row => {
     const file = row.screenshot && path.basename(row.screenshot);
     const checks = row.checks.map(c => '<li>' + (c.pass ? '✓ ' : '✗ ') + escape(c.name + (c.detail ? ' · ' + c.detail : '')) + '</li>').join('');
-    const title = [viewNames[row.view] ?? row.view, states[row.state] ?? row.state, row.theme === 'mono' ? '深色' : '浅色',
+    const title = [viewNames[row.view] ?? row.view, states[row.state] ?? row.state,
       (row.size === 'default' ? '默认窗口 ' : '') + (row.viewport?.join('×') ?? row.size)].join(' / ');
     return '<tr><td>' + escape(title) + '</td><td>' + escape(row.result) + '</td><td>'
       + (file ? '<a href="' + escape(file) + '">' + escape(file) + '</a>' : '') + '</td><td>' + escape(row.error)
@@ -61,7 +61,7 @@ async function writeReport(output, report) {
     + '<h1>真实窗口验收</h1><p>' + escape(report.version) + ' · ' + escape(report.source) + '</p><p>' + escape(report.error) + '</p>'
     + '<details><summary>下次怎么运行</summary><p>在项目根目录运行 <code>node scripts/ui-acceptance.mjs</code>。只看名单时，在末尾加 <code>mentions</code>。'
     + '检查安装版时加 <code>--executable "&lt;应用程序路径&gt;"</code>。</p></details>'
-    + '<table><thead><tr><th>界面 / 状态 / 主题 / 窗口</th><th>结果</th><th>应用窗口截图</th><th>检查</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    + '<table><thead><tr><th>界面 / 状态 / 窗口</th><th>结果</th><th>应用窗口截图</th><th>检查</th></tr></thead><tbody>' + rows + '</tbody></table>';
   await fs.writeFile(path.join(output, 'index.html'), html);
 }
 
@@ -73,7 +73,7 @@ async function focusProject(page, id) {
 }
 
 async function inspect(page, app, projectId, output, report, cell, view) {
-  const snap = state => path.join(output, [cell.theme, cell.size, view, state].join('-') + '.png');
+  const snap = state => path.join(output, [cell.size, view, state].join('-') + '.png');
   const shot = async (state, locator, fields, extra = [], spec = {}) => {
     await locator.waitFor();
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
@@ -95,12 +95,14 @@ async function inspect(page, app, projectId, output, report, cell, view) {
   }
 }
 
-async function themeRun(output, report, opts, theme, previewUrl) {
-  const home = await fs.mkdtemp(path.join(output, theme + '-')), profile = path.join(home, 'profile'), project = path.join(home, 'project'), id = randomUUID();
+async function windowRun(output, report, opts, previewUrl) {
+  const home = await fs.mkdtemp(path.join(output, 'run-')), profile = path.join(home, 'profile'), project = path.join(home, 'project'), id = randomUUID();
   await fs.mkdir(profile); await fs.mkdir(project); memoryRepo.initMemoryTestGit(project);
-  const settings = { language: 'zh', theme, uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false,
+  const settings = { language: 'zh', uiZoom: 100, startView: 'workspace', focusAnimation: 'off', activityPane: false,
     notifications: false, sound: false, closeToTray: false, restoreSessions: false, guideVersion: '9.9.9' };
-  await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, settings, projects: [{ id, name: '窗口验收', path: project, restore: { terminal: false, codex: false } }] }));
+  await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({
+    version: 2, settings, projects: [{ id, name: '窗口验收', path: project, restore: { terminal: false, codex: false } }],
+  }));
   const env = { ...desktopEnvironment(home), AGENTRIX_DATA_DIR: profile, ...(previewUrl ? { AGENTRIX_DEV_URL: previewUrl } : {}) };
   const args = ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', ...(opts.executable ? [] : [root])];
   const app = await electron.launch({ executablePath: opts.executable ? path.resolve(opts.executable) : require('electron'), cwd: root, args, env, timeout: 25000 });
@@ -122,11 +124,11 @@ async function themeRun(output, report, opts, theme, previewUrl) {
       for (const view of opts.names) {
         // Start each view from the same saved room, including after a failed interaction or an unsaved routing draft.
         await page.reload();
-        await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+        await page.locator('.project-panel').waitFor({ timeout: 20000 });
         if (size !== 'default') await page.waitForFunction(() => innerWidth === 1024 && innerHeight === 768);
         const viewport = await page.evaluate(() => [innerWidth, innerHeight]);
-        console.log(theme, size, viewport.join('x'), view);
-        await inspect(page, app, id, output, report, { theme, size, viewport }, view);
+        console.log(size, viewport.join('x'), view);
+        await inspect(page, app, id, output, report, { size, viewport }, view);
         await writeReport(output, report);
       }
     }
@@ -142,15 +144,13 @@ async function main() {
   let server;
   try {
     if (!opts.executable) server = await sourcePreview(output);
-    await withGuiLock('ui-acceptance', async () => {
-      for (const theme of ['mono', 'light']) await themeRun(output, report, opts, theme, server?.url);
-    });
+    await withGuiLock('ui-acceptance', () => windowRun(output, report, opts, server?.url));
   } catch (error) { report.error = error.message; console.error(error); }
   finally {
     await server?.close();
-    for (const theme of ['mono', 'light']) for (const size of ['default', '1024x768']) for (const view of opts.names) {
-      if (!report.rows.some(r => r.theme === theme && r.size === size && r.view === view))
-        report.rows.push({ theme, size, view, state: '未运行', screenshot: null, checks: [], error: report.error || '未取得截图' });
+    for (const size of ['default', '1024x768']) for (const view of opts.names) {
+      if (!report.rows.some(r => r.size === size && r.view === view))
+        report.rows.push({ size, view, state: '未运行', screenshot: null, checks: [], error: report.error || '未取得截图' });
     }
     await writeReport(output, report);
   }

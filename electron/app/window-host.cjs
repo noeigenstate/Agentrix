@@ -8,22 +8,18 @@ function createWindowHost(host) {
   const platform = () => host.process?.platform ?? process.platform;
   const decisions = ownerDecisionsOf(host.sessions);
 
-  function windowBackgroundColor() { return host.store.settings.theme === 'light' ? '#f3f5f7' : '#101010'; }
-  // A first launch (no workspace file) follows this; read before applyNativeTheme, which overrides it on macOS.
-  function systemTheme() { try { return host.nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; } catch { return 'light'; } }
-  // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given the theme's.
-  function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = host.store.settings.theme === 'light' ? 'light' : 'dark'; }
+  function windowBackgroundColor() { return '#101010'; }
+  // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given dark.
+  function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = 'dark'; }
   function updateStoreSettings(patch) {
-    const { store, sessions, updateBootstrapBackground, report, window, windowZoom, macTitlebar } = host;
-    const { theme, uiZoom, language, shortcuts, claudeBackgroundTasks } = store.settings || {};
+    const { store, sessions, updateBootstrapBackground, report, windowZoom, macTitlebar } = host;
+    const { uiZoom, language, shortcuts, claudeBackgroundTasks } = store.settings || {};
     store.updateSettings(patch);
     if (claudeBackgroundTasks !== store.settings?.claudeBackgroundTasks) for (const session of sessions.values()) {
       if (session.bootstrapFile) {
         void Promise.resolve(updateBootstrapBackground(session.bootstrapFile, store.settings?.claudeBackgroundTasks)).catch(error => report(error));
       }
     }
-    if (theme !== store.settings.theme) applyNativeTheme();
-    if (theme !== store.settings.theme && window && !window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor());
     // The settings IPC broadcasts after applying the window's new zoom.
     if (uiZoom !== store.settings.uiZoom) windowZoom?.update();
     const languageChanged = language !== store.settings.language;
@@ -145,7 +141,7 @@ function createWindowHost(host) {
     get attentionTimer() { return host.attentionTimer; }, set attentionTimer(value) { host.attentionTimer = value; },
   });
 
-  return { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSettings, updateIndicators,
+  return { windowBackgroundColor, applyNativeTheme, updateStoreSettings, updateIndicators,
       trayImage, macMenu, rebuildMacMenu, trayMenu, showWindow, notifyCompletion, updateListener };
 }
 

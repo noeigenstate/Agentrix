@@ -3,22 +3,18 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
-const { THEMES } = require('../src/shared/themes.ts');
 
 const themes = readCss('src/shared/styles/themes.css'), reading = readCss('src/features/reading/reading.css');
 const report = readCss('src/features/room/room-report.css'), member = readCss('src/features/agents/member-window.css');
 const settings = readCss('src/features/settings/settings.css');
 const workbench = '.workspace-layout:not(:has(> .home-layer))';
 
-// Every theme, on the app's own tokens and inside the workbench's staged ones.
-const scopes = THEMES.flatMap(({ id }) => {
-  const theme = `:root[data-theme="${id}"]`, app = { ...themes.rule(':root'), ...themes.rule(theme) };
-  return [[`${id}`, app], [`${id} workbench`, { ...app, ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) }]];
-});
+// The app's own tokens, and inside the workbench its staged ones.
+const scopes = [['app', themes.rule(':root')], ['workbench', { ...themes.rule(':root'), ...themes.rule(workbench) }]];
 function color(value, tokens) {
   const variable = /^var\((--[\w-]+)\)$/.exec(value);
   if (variable) return color(tokens[variable[1]], tokens);
-  assert.match(value, /^#[\da-f]{6}$/i, `expected an opaque theme colour, got ${value}`);
+  assert.match(value, /^#[\da-f]{6}$/i, `expected an opaque colour, got ${value}`);
   return value.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
 }
 function contrast(ink, ground) {
@@ -49,7 +45,7 @@ test('a role’s report has the conversation’s list dots; its tags and words s
   assert.equal(report.rule('.room-report-points:not(:first-child)')['margin-top'], lead.rule('.reading-markdown > .reading-lead')['margin-bottom']);
 });
 
-test('the member window’s task words read at 4.5:1 or more in both themes, and a failed state’s dot keeps its colour', () => {
+test('the member window’s task words read at 4.5:1 or more, and a failed state’s dot keeps its colour', () => {
   const rows = ['--bg-card', '--bg-hover', '--bg-selected'], words = [
     ['.member-window-task[aria-selected="true"] time', ['--bg-selected']],
     ...['', '.is-waiting', '.is-failed'].map(state => [`.member-window-task-sub${state}`, rows]),

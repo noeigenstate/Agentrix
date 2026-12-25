@@ -1023,7 +1023,7 @@ test('every scroller of words paints an opaque background that scrolls with its 
   assert.equal(reading.rule('.focus-mode .reading-view')['--reading-surface'], 'var(--bg-app)');
 });
 
-test('a table is lines only, as wide as the reply; a code block is a soft ground without an edge, its words at 4.5:1 in every theme; lists are grey', () => {
+test('a table is lines only, as wide as the reply; a code block is a soft ground without an edge, its words at 4.5:1; lists are grey', () => {
   const reading = readCss('src/features/reading/reading.css'), themes = readCss('src/shared/styles/themes.css'), reply = name => reading.rule(`.reading-markdown ${name}`);
   assert.deepEqual([reply('table').border, reply('table')['border-radius'], reply('tbody tr:hover > td')], [undefined, undefined, undefined]);
   assertRule(reading, '.reading-markdown table', { 'border-collapse': 'separate', 'font-variant-numeric': 'tabular-nums' });
@@ -1043,13 +1043,11 @@ test('a table is lines only, as wide as the reply; a code block is a soft ground
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   const [, share] = /^color-mix\(in srgb, var\(--text-1\) (\d+)%, var\(--reading-surface, var\(--bg-card\)\)\)$/.exec(reading.rule('.reading-markdown')['--quiet-ground']);
   const workbench = '.workspace-layout:not(:has(> .home-layer))';
-  for (const theme of ['', ':root[data-theme="light"] ']) {
-    const tokens = { ...themes.rule(':root'), ...themes.rule(theme.trim() || ':root'), ...themes.rule(theme + workbench) }, colour = name => rgb(hex(`var(${name})`, tokens));
-    for (const surface of ['--bg-card', '--soft', '--bg-hover']) {
-      const under = colour(surface), ground = under.map((c, i) => c * (1 - share / 100) + colour('--text-1')[i] * share / 100);
-      assert.ok(ratio(ground, under) > 1.04, `${theme || 'dark '}shows on ${surface}`);
-      for (const ink of ['--text-1', '--text-2', '--accent-text']) assert.ok(ratio(colour(ink), ground) >= 4.5, `${theme || 'dark '}${ink} on ${surface}: ${ratio(colour(ink), ground).toFixed(2)}:1`);
-    }
+  const tokens = { ...themes.rule(':root'), ...themes.rule(workbench) }, colour = name => rgb(hex(`var(${name})`, tokens));
+  for (const surface of ['--bg-card', '--soft', '--bg-hover']) {
+    const under = colour(surface), ground = under.map((c, i) => c * (1 - share / 100) + colour('--text-1')[i] * share / 100);
+    assert.ok(ratio(ground, under) > 1.04, `shows on ${surface}`);
+    for (const ink of ['--text-1', '--text-2', '--accent-text']) assert.ok(ratio(colour(ink), ground) >= 4.5, `${ink} on ${surface}: ${ratio(colour(ink), ground).toFixed(2)}:1`);
   }
 });
 
@@ -1076,7 +1074,7 @@ test('drawn: a reply keeps its gaps at every width, is 14px in a focused project
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
   const inside = (names, body) => names.reduceRight((held, name) => `<div class="${name}">${held}</div>`, body);
   const step = `<div class="reading-step is-agent is-claude"><span class="reading-node"></span>${inside(['reading-step-body', 'reading-turn', 'reading-assistant', 'reading-markdown'], reply)}</div>`;
-  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>
+  await page.setContent(`<!doctype html><html data-motion="off"><head><meta charset="utf-8"></head><body>
     ${inside(['app-shell', 'project-panel', 'reading-view', 'reading-scroll-area', 'reading-scroll', 'reading-content conversation-feed'], step)}</body></html>`);
   for (const sheet of ['features/reading/reading-marks.css', 'features/reading/reading.css', 'features/reading/reading-flow.css', 'shared/styles/themes.css', 'shared/styles/styles.css',
     'features/workspace/workspace.css', 'shared/styles/typography.css']) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });

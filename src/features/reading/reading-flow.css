@@ -89,7 +89,7 @@
 .reading-step.is-user::before, .reading-step:has(+ .reading-step.is-user)::before { display: none; }
 .reading-step.is-user .reading-step-head { flex-direction: row-reverse; line-height: var(--lh-ui); }
 .reading-step-body > .reading-user { box-sizing: border-box; width: fit-content; max-width: min(calc(100% + var(--step-lead)), max(72ch, 72cqw)); margin: 0 calc(-1 * var(--step-lead)) 0 0; }
-/* Your message: a round bubble hugging its content, in the hover grey: one step above the panel in either theme and either layout (the card colour
+/* Your message: a round bubble hugging its content, in the hover grey: one step above the panel in either layout (the card colour
    --flow-card is the panel itself once the conversation is a raised panel). */
 .reading-user { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-panel); background: var(--bg-hover); }
@@ -165,8 +165,8 @@
 .reading-tools.is-open > :is(.file-cards, .reading-generating) { margin: 0 12px 12px; }
 
 /* A notice Agentrix tells about the session (a compaction, a dropped result, a global rules file, a change of sign-in) is no one's words: no avatar,
-   name or model; its small sign in the avatars' column and its words a soft line on the content edge, in the theme's secondary ink on its soft fill
-   (7:1 in the dark theme, 5.8:1 in the light), wrapped whole so a long path stays readable. */
+   name or model; its small sign in the avatars' column and its words a soft line on the content edge, in the secondary ink on the soft fill
+   (7:1), wrapped whole so a long path stays readable. */
 .reading-system-row { display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: center; min-width: 0; }
 .reading-system-mark { display: grid; place-items: center; color: var(--text-3); }
 .reading-system-note { justify-self: start; min-width: 0; margin: 0 0 0 max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-1) var(--space-3);

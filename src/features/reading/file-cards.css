@@ -22,8 +22,8 @@
 .file-card-name:hover { background: var(--bg-hover); }
 .file-card-name svg { flex: none; color: var(--text-2); }
 .file-cards-more { align-self: center; font-size: calc(var(--fs-meta) * var(--reading-text)); }
-/* Compact (a role's report, on its light card): a picture is a small rounded thumbnail that opens larger, any other file one chip of its short name on the
-   card's white; they wrap as a row and line up on their bottoms. */
+/* Compact (a role's report, on its card): a picture is a small rounded thumbnail that opens larger, any other file one chip of its short name on the
+   card's colour; they wrap as a row and line up on their bottoms. */
 .file-cards.is-compact { align-items: flex-end; gap: var(--space-2); margin: var(--space-1) 0 0; }
 .file-cards.is-compact .file-card.is-thumb { width: 96px; min-width: 0; max-width: 96px; border: 0; border-radius: var(--radius-control); }
 .file-cards.is-compact .file-card.is-thumb:hover { box-shadow: 0 0 0 1px var(--border-hover); }

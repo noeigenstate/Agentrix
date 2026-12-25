@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
-const { THEMES } = require('../src/shared/themes.ts');
 
 const themes = readCss('src/shared/styles/themes.css'), reading = readCss('src/features/reading/reading.css');
 const workbench = '.workspace-layout:not(:has(> .home-layer))';
@@ -21,44 +20,35 @@ function contrast(foreground, background, opacity) {
   return (Math.max(light, surface) + 0.05) / (Math.min(light, surface) + 0.05);
 }
 
-test('disabled reading composer text remains legible in every theme', () => {
+test('disabled reading composer text remains legible', () => {
   const composer = reading.rule('.reading-composer');
   const input = { ...reading.rule('.reading-composer textarea'), ...reading.rule('.reading-composer textarea:disabled') };
   const placeholder = { ...reading.rule('.reading-composer textarea::placeholder'), ...reading.rule('.reading-composer textarea:disabled::placeholder') };
-  for (const { id } of THEMES) {
-    const theme = `:root[data-theme="${id}"]`;
-    const tokens = { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) };
-    const background = color(composer.background, tokens);
-    const opacity = Number(composer.opacity ?? 1) * Number(input.opacity ?? 1);
-    for (const [label, value, alpha] of [
-      ['text', input.color, opacity],
-      ['placeholder', placeholder.color, opacity * Number(placeholder.opacity ?? 1)],
-    ]) {
-      const ratio = contrast(color(value, tokens), background, alpha);
-      assert.ok(ratio >= 4.5, `${id} disabled ${label}: ${ratio.toFixed(2)}:1`);
-    }
+  const tokens = { ...themes.rule(':root'), ...themes.rule(workbench) };
+  const background = color(composer.background, tokens);
+  const opacity = Number(composer.opacity ?? 1) * Number(input.opacity ?? 1);
+  for (const [label, value, alpha] of [
+    ['text', input.color, opacity],
+    ['placeholder', placeholder.color, opacity * Number(placeholder.opacity ?? 1)],
+  ]) {
+    const ratio = contrast(color(value, tokens), background, alpha);
+    assert.ok(ratio >= 4.5, `disabled ${label}: ${ratio.toFixed(2)}:1`);
   }
 });
 
-test('a table head stands on the reply itself, its quiet words at 4.5:1 in every theme; short columns never wrap, long ones keep room', () => {
+test('a table head stands on the reply itself, its quiet words at 4.5:1; short columns never wrap, long ones keep room', () => {
   const head = reading.rule('.reading-markdown th');
   assert.deepEqual([head.background, head.color], [undefined, 'var(--text-2)']);
-  for (const { id } of THEMES) {
-    const theme = `:root[data-theme="${id}"]`;
-    const tokens = { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) };
-    for (const surface of ['--bg-card', '--bg-app']) {
-      const ratio = contrast(color(head.color, tokens), color(`var(${surface})`, tokens), 1);
-      assert.ok(ratio >= 4.5, `${id} head on ${surface}: ${ratio.toFixed(2)}:1`);
-    }
+  const tokens = { ...themes.rule(':root'), ...themes.rule(workbench) };
+  for (const surface of ['--bg-card', '--bg-app']) {
+    const ratio = contrast(color(head.color, tokens), color(`var(${surface})`, tokens), 1);
+    assert.ok(ratio >= 4.5, `head on ${surface}: ${ratio.toFixed(2)}:1`);
   }
   assert.equal(reading.rule('.reading-markdown :is(th, td).is-short')['white-space'], 'nowrap');
   assert.match(reading.rule('.reading-markdown :is(th, td)')['min-width'], /^calc\(8em \+ \d+px\)$/);
 });
 
-test('the light theme fills the owner message on the feed itself, which sets its own card token', () => {
+test('the feed sets its own card token, one step above the panel', () => {
   const flow = readCss('src/features/reading/reading-flow.css');
-  const override = themes.blocks.some(({ selector, properties }) => Object.hasOwn(properties, '--flow-card')
-    && selector.includes('light') && selector.includes('.conversation-feed') && selector.includes('.reading-view'));
-  assert.ok(override, 'the nearest element defining --flow-card wins, so the light override must name .conversation-feed too');
   assert.equal(flow.rule(':is(.reading-view, .conversation-feed)')['--flow-card'], 'var(--bg-input)');
 });

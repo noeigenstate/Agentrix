@@ -54,7 +54,7 @@ test('what scrolls the terminal as a chunk ends counts from where that chunk lef
 // Counts the cells read, and the marks as they stand.
 function styled(t, h) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  stubGlobals(t, { MutationObserver: class { observe() {} disconnect() {} }, window: { setTimeout }, document: { documentElement: { dataset: { theme: 'mono' } } } });
+  stubGlobals(t, { MutationObserver: class { observe() {} disconnect() {} }, window: { setTimeout }, document: { documentElement: {} } });
   const buffer = h.terminal.buffer.active, seen = { cells: 0 }, marks = new Set();
   const { getLine } = Object.getPrototypeOf(buffer);
   buffer.getLine = row => {

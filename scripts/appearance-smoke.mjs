@@ -12,10 +12,16 @@ import { openSettings } from './app-menu-helper.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), require = createRequire(import.meta.url);
 const output = await testRun('appearance'), profile = path.join(output, 'profile'), project = path.join(output, 'project'), home = path.join(output, 'codex-home');
 for (const folder of [profile, project, home]) await fs.mkdir(folder);
-await fs.writeFile(path.join(project, 'README.md'), '# 海岛暮蓝\n\n中文与 English 0123456789。\n\n```ts\nconst appearance = "catalina";\n```\n');
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'appearance', name: '主题与字体', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', terminalRenderer: 'dom', fontSize: 16, terminalFontFamily: 'Cascadia Code', terminalCjkFontFamily: 'Noto Sans SC', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, shortcuts: { search: 'Ctrl+K' } } }));
+await fs.writeFile(path.join(project, 'README.md'), '# 外观与字体\n\n中文与 English 0123456789。\n\n```ts\nconst appearance = "dark";\n```\n');
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({
+  version: 2,
+  projects: [{ id: 'appearance', name: '外观与字体', path: project, kind: 'local', restore: { terminal: false, codex: false } }],
+  settings: {
+    language: 'zh', terminalRenderer: 'dom', fontSize: 16, terminalFontFamily: 'Cascadia Code', terminalCjkFontFamily: 'Noto Sans SC',
+    restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, shortcuts: { search: 'Ctrl+K' },
+  },
+}));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: home }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
-const theme = 'catalina';
 const errors = [], fontRequests = [], results = { cases: [] }; let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 async function launch() {
@@ -59,7 +65,10 @@ try {
   await launch();
   await openPlainTerminal(page, await firstProjectId(page)); await waitFor(async () => (await state()).projects[0].shellReady, 'real terminal');
   const session = (await state()).projects[0].sessionId;
-  await page.evaluate(() => window.agentrix.writeTerminal('appearance', "Clear-Host; Write-Host 'APPEARANCE / THEME MATRIX'; Write-Host '中文清晰与 English 0123456789'; Write-Host 'const attention = unread || waitingForInput;'; Write-Host (([string][char]27)+'[48;2;30;30;30m'+([string][char]27)+'[38;2;255;255;255mTRUECOLOR_SURFACE'+([string][char]27)+'[0m')\r"));
+  const sampleCommand = "Clear-Host; Write-Host 'APPEARANCE CHECK'; Write-Host '中文清晰与 English 0123456789'; "
+    + "Write-Host 'const attention = unread || waitingForInput;'; "
+    + "Write-Host (([string][char]27)+'[48;2;30;30;30m'+([string][char]27)+'[38;2;255;255;255mTRUECOLOR_SURFACE'+([string][char]27)+'[0m')\r";
+  await page.evaluate(command => window.agentrix.writeTerminal('appearance', command), sampleCommand);
   await waitFor(() => page.locator('.xterm-rows').innerText().then(text => text.includes('TRUECOLOR_SURFACE')), 'terminal sample');
   const terminal = await page.locator('.terminal-host').elementHandle();
   for (const renderer of ['gpu', 'dom']) {
@@ -73,7 +82,7 @@ try {
     assert.equal(sample.opacity, '1'); assert.equal(sample.backdrop, 'none');
     assert.equal(sample.ink, 'rgb(242, 242, 242)');
     assert.equal((await state()).projects[0].sessionId, session); assert.ok(await terminal.evaluate(node => node.isConnected));
-    results.cases.push({ theme, renderer, ...sample });
+    results.cases.push({ renderer, ...sample });
     if (renderer === 'dom') await capture('grey-solid.png');
   }
   await page.evaluate(() => window.agentrix.writeTerminal('appearance', "Write-Output 'APPEARANCE_UNSENT_DRAFT'"));
@@ -81,8 +90,10 @@ try {
   assert.equal((await state()).settings.fontSize, 18);
   await openSettings(page);
   await capture('grey-settings.png');
-  // The page is opaque in every theme: no material, glass background or transparency setting is offered.
-  for (const name of ['界面材质', '玻璃背景', '玻璃透明度模式']) assert.equal(await page.getByRole('combobox', { name, exact: true }).count(), 0, name);
+  // The dark page is opaque: no theme, material, glass background or transparency setting is offered.
+  for (const name of ['主题', '界面材质', '玻璃背景', '玻璃透明度模式']) {
+    assert.equal(await page.getByRole('combobox', { name, exact: true }).count(), 0, name);
+  }
   assert.equal((await state()).settings.fontSize, 18); assert.equal((await state()).settings.terminalFontWeight, 600);
   assert.equal('notifications' in (await state()).settings || 'sound' in (await state()).settings, false); assert.equal((await state()).settings.restoreSessions, false); assert.deepEqual((await state()).settings.shortcuts, { search: 'Ctrl+K' });
   assert.equal((await state()).projects[0].sessionId, session);

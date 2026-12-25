@@ -1,5 +1,5 @@
 /* The reply's tones (markdown-marks.ts): four kinds of words and five kinds of callout, each in a theme colour that reads
-   at 4.5:1 or more on the reply's surfaces in both themes. Marked words have their colour only and the weight of the line they are in: bold is the ink's
+   at 4.5:1 or more on the reply's surfaces. Marked words have their colour only and the weight of the line they are in: bold is the ink's
    own emphasis (**words**), and a line with both kept nothing apart. A state in a cell has its icon as well, and a callout its title. */
 .reading-markdown mark.reading-mark { padding: 0; background: none; color: var(--mark-tone); }
 .reading-mark.is-key, .reading-alert.is-important { --mark-tone: var(--accent-text); }

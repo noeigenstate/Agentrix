@@ -8,7 +8,7 @@ import { ENTER, MARGIN, type Layout, type Route } from './diagram-stage.ts';
 // Everything here comes from the layout's numbers. Points are CSS pixels from the drawing's corner, MARGIN inside the layer's;
 // time is ms, ratio the layer's own pixels to one of CSS.
 // time: since the diagram's entrance began; clock: the flow's; lift: where the drawing stands; shade: where shadows fall.
-export type Frame = { time: number; clock: number; ratio: number; lift: number[]; shade: number[]; shadow: number[] };
+export type Frame = { time: number; clock: number; ratio: number; lift: number[]; shade: number[] };
 export type Painter = ReturnType<typeof createPainter>;
 type Built = { scene: Scene; dots: BufferGeometry; flow: { route: Route; count: number }[]; dispose: () => void };
 
@@ -104,7 +104,7 @@ export function createPainter(canvas: HTMLCanvasElement, context: WebGL2Renderin
   // Drawn in the order added, shadows then lights: no sorting, which would also read 3D bounds these flat points lack.
   renderer.setClearColor(0, 0); renderer.setScissorTest(true); renderer.sortObjects = false;
   const camera = new Camera(), scenes = new Map<string, Built>(), common = { uView: { value: [1, 1] }, uLift: { value: [0, 0] } };
-  const shadows = material(SHADOW_VERTEX, SHADOW_FRAGMENT, { ...common, uShade: { value: [0, 0] }, uTime: { value: 0 }, uShadow: { value: [0, 0, 0, 0] } });
+  const shadows = material(SHADOW_VERTEX, SHADOW_FRAGMENT, { ...common, uShade: { value: [0, 0] }, uTime: { value: 0 }, uShadow: { value: [0, 0, 0, .55] } });
   const lights = material(DOT_VERTEX, DOT_FRAGMENT, { ...common, uSize: { value: DOT } });
   let width = 0, height = 0, built = 0;
   return {
@@ -115,9 +115,9 @@ export function createPainter(canvas: HTMLCanvasElement, context: WebGL2Renderin
       if (!scene) { scenes.set(key, scene = build(layout, shadows, lights)); built++; }
       const { width: w, height: h } = target.canvas;
       if (w > width || h > height) renderer.setSize(width = Math.max(w, width), height = Math.max(h, height), false);
-      const { uShade, uTime, uShadow } = shadows.uniforms;
+      const { uShade, uTime } = shadows.uniforms;
       common.uView.value = [layout.width + 2 * MARGIN, layout.height + 2 * MARGIN]; common.uLift.value = frame.lift;
-      uShade.value = frame.shade; uTime.value = frame.time; uShadow.value = frame.shadow; lights.uniforms.uSize.value = DOT * frame.ratio;
+      uShade.value = frame.shade; uTime.value = frame.time; lights.uniforms.uSize.value = DOT * frame.ratio;
       flowAt(scene, frame);
       // The layer is drawn in the canvas's lower left corner, the corner WebGL counts from, and copied from there.
       renderer.setViewport(0, 0, w, h); renderer.setScissor(0, 0, w, h);

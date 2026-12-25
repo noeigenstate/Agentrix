@@ -55,23 +55,20 @@ const rgb = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16));
 const light = parts => parts.map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4).reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
 const contrast = (ink, ground) => { const [high, low] = [light(ink), light(ground)].sort((a, b) => b - a); return (high + .05) / (low + .05); };
 const dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
-const sets = { dark, light: { ...dark, ...themes.rule(':root[data-theme="light"]') } };
 
-test('the header reads name, then state, then number and branch, and all of it at 4.5:1 or more in both themes', () => {
+test('the header reads name, then state, then number and branch, and all of it at 4.5:1 or more', () => {
   assertRule(workspace, '.panel-name', { color: 'var(--text-1)', 'font-weight': '600' });
   for (const quiet of ['.panel-index', '.panel-name small']) assert.deepEqual([workspace.rule(quiet).color, workspace.rule(quiet).background], ['var(--text-3)', undefined], quiet);
   assert.equal(workspace.rule('.status-badge.is-complete'), undefined, 'a seen round is grey words with a green dot');
   assertRule(workspace, '.status-badge.is-complete .status-dot', { color: 'var(--success)' });
-  for (const [name, set] of Object.entries(sets)) {
-    for (const [tone, ink] of [['--running', '--running'], ['--success', '--success-text'], ['--danger', '--danger-text']]) {
-      const state = { '--running': 'working', '--success': 'review', '--danger': 'error' }[tone];
-      assertRule(workspace, `.status-badge.is-${state}`, { color: `var(${ink})`, background: `color-mix(in srgb, var(${tone}) var(--tag-mix), var(--bg-card))` });
-      const base = rgb(value(set, '--bg-card')), tint = rgb(value(set, tone)).map((part, at) => part * .14 + base[at] * .86);
-      assert.ok(contrast(rgb(value(set, ink)), tint) >= 4.5, `${name} ${state}`);
-    }
-    for (const [ink, ground] of [['--text-3', '--bg-card'], ['--text-3', '--bg-hover'], ['--text-2', '--bg-selected'], ['--text-3', '--bg-menu']])
-      assert.ok(contrast(rgb(value(set, ink)), rgb(value(set, ground))) >= 4.5, `${name}: ${ink} on ${ground}`);
+  for (const [tone, ink] of [['--running', '--running'], ['--success', '--success-text'], ['--danger', '--danger-text']]) {
+    const state = { '--running': 'working', '--success': 'review', '--danger': 'error' }[tone];
+    assertRule(workspace, `.status-badge.is-${state}`, { color: `var(${ink})`, background: `color-mix(in srgb, var(${tone}) var(--tag-mix), var(--bg-card))` });
+    const base = rgb(value(dark, '--bg-card')), tint = rgb(value(dark, tone)).map((part, at) => part * .14 + base[at] * .86);
+    assert.ok(contrast(rgb(value(dark, ink)), tint) >= 4.5, state);
   }
+  for (const [ink, ground] of [['--text-3', '--bg-card'], ['--text-3', '--bg-hover'], ['--text-2', '--bg-selected'], ['--text-3', '--bg-menu']])
+    assert.ok(contrast(rgb(value(dark, ink)), rgb(value(dark, ground))) >= 4.5, `${ink} on ${ground}`);
 });
 
 test('words leave under a card’s header through a fade of the surface that is whole at the edge, not a mask', () => {

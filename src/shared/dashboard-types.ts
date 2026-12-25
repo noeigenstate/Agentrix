@@ -28,8 +28,8 @@ export type DashboardSummary = {
   minTasks: number;
   models: DashboardModelRow[]; kinds: DashboardKindCell[]; trend: DashboardTrend;
 };
-// What the dashboard window shows before and while it reads: the main window's theme, language and zoom.
-export type DashboardAppearance = Pick<Settings, 'theme' | 'language' | 'uiZoom'>;
+// What the dashboard window shows before and while it reads: the main window's language and zoom.
+export type DashboardAppearance = Pick<Settings, 'language' | 'uiZoom'>;
 
 // window.agentrixDashboard, exposed only in the dashboard window by electron/features/dashboard/preload.cjs.
 export type DashboardBridge = {

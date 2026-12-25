@@ -36,8 +36,8 @@ function listTop(list: HTMLElement, pad: number) {
 // The native buttons read 总览 / 工作台, as the page's own nav does.
 function settingsText() {
   const agents = cliNames('and');
-  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、虚拟实验室、数据看板，以及设置（主题、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
-  return t('功能在屏幕顶部的菜单栏：Agentrix 菜单里有新建项目、虚拟实验室、数据看板和设置（主题、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
+  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、虚拟实验室、数据看板，以及设置（外观、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
+  return t('功能在屏幕顶部的菜单栏：Agentrix 菜单里有新建项目、虚拟实验室、数据看板和设置（外观、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
 }
 
 // The lead runs in a terminal (Claude Code by subscription) or without one (Codex, Antigravity, Claude by API).

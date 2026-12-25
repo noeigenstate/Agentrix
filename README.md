@@ -181,7 +181,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 - **CI in the background**: waiting for a GitHub CI run happens quietly, and the orchestrator reports once when it ends.
 - **Files at hand**: a folder tree, an auto-saving editor, and previews for pictures, web pages, videos and Markdown.
 - **Terminal splits**: open a plain terminal beside the conversation for your own commands or other CLIs.
-- **Appearance**: dark or light theme, adjustable fonts, and interface zoom from 80% to 150%; [project thumbnails](docs/project-images.md) are picked automatically.
+- **Appearance**: a single dark look, adjustable fonts, and interface zoom from 80% to 150%; [project thumbnails](docs/project-images.md) are picked automatically.
 - **English and Chinese**, remappable shortcuts, and a stable or beta update channel.
 
 ## 📦 Get started

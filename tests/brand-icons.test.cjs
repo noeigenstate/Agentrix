@@ -66,26 +66,11 @@ test('marks preserve aspect ratio and original paths in balanced square viewBoxe
   assert.equal(marks.claude.viewBox, '0 0 125 125');
 });
 
-test('Claude uses the official orange and Codex keeps its original white in mono', () => {
+test('Claude uses the official orange and Codex keeps its original white', () => {
   assert.match(renderToStaticMarkup(React.createElement(ClaudeLogo)), /fill="#D97757"/);
   const codex = renderToStaticMarkup(React.createElement(CodexLogo));
   assert.match(codex, /color="#ffffff"/);
   assert.match(codex, /fill="currentColor"/);
-});
-
-test('Codex follows the selected theme while keeping its official geometry', t => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  t.after(() => { if (descriptor) Object.defineProperty(globalThis, 'document', descriptor); else delete globalThis.document; });
-  globalThis.document = { documentElement: { dataset: {} } };
-  for (const [theme, ink] of [['light', '#24272d'], ['mono', '#ffffff']]) {
-    document.documentElement.dataset.theme = theme;
-    const html = renderToStaticMarkup(React.createElement(CodexLogo));
-    assert.match(html, new RegExp(`color="${ink}"`));
-    assert.match(html, /fill="currentColor"/);
-    assert.deepEqual(geometry(html), { viewBox: codexViewBox, path: marks.openai.path });
-  }
-  delete document.documentElement;
-  assert.match(renderToStaticMarkup(React.createElement(CodexLogo)), /color="#ffffff"/);
 });
 
 // The press-asset One Color / White icon path in its 0 0 180 180 box (the mark Agentrix drew before the colour icon).
@@ -113,31 +98,25 @@ test('Antigravity keeps the official colour favicon geometry and the press-asset
   to.forEach((value, at) => assert.ok(Math.abs(value - (at % 2 ? top : left) - from[at] * scale) < 0.01, `point ${at}`));
 });
 
-test('Antigravity renders in colour with ids no other icon shares, in every theme', t => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  t.after(() => { if (descriptor) Object.defineProperty(globalThis, 'document', descriptor); else delete globalThis.document; });
-  globalThis.document = { documentElement: { dataset: {} } };
+test('Antigravity renders in colour with ids no other icon shares', () => {
   assert.equal(brandIconOf('agy'), AntigravityLogo);
-  for (const theme of ['light', 'mono']) {
-    document.documentElement.dataset.theme = theme;
-    const one = React.createElement(AntigravityLogo, { size: 22 });
-    const html = renderToStaticMarkup(React.createElement(React.Fragment, null, one, React.createElement(AntigravityLogo), one));
-    const icons = html.split('</svg>').filter(Boolean);
-    assert.equal(icons.length, 3);
-    for (const icon of icons) {
-      assert.deepEqual(geometry(icon), { viewBox: marks.antigravity.viewBox, path: marks.antigravity.path });
-      assert.doesNotMatch(icon, /fill="#(?:202124|ffffff|000000)"/i);
-      assert.match(icon, /style="mask-type:alpha"/);
-      assert.doesNotMatch(icon, /<(?:script|foreignObject)|src=|href="(?!data:image\/webp;base64,)/);
-      // Every url(#…) points at an id defined inside the same icon.
-      const ids = [...icon.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
-      assert.equal(ids.length, 1);
-      assert.deepEqual([...new Set([...icon.matchAll(/url\(#([^)]+)\)/g)].map(match => match[1]))].sort(), [...ids].sort());
-      for (const id of ids) assert.match(id, /^[\w-]+$/);
-    }
-    const all = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
-    assert.equal(new Set(all).size, all.length, 'ids repeat across icons');
+  const one = React.createElement(AntigravityLogo, { size: 22 });
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null, one, React.createElement(AntigravityLogo), one));
+  const icons = html.split('</svg>').filter(Boolean);
+  assert.equal(icons.length, 3);
+  for (const icon of icons) {
+    assert.deepEqual(geometry(icon), { viewBox: marks.antigravity.viewBox, path: marks.antigravity.path });
+    assert.doesNotMatch(icon, /fill="#(?:202124|ffffff|000000)"/i);
+    assert.match(icon, /style="mask-type:alpha"/);
+    assert.doesNotMatch(icon, /<(?:script|foreignObject)|src=|href="(?!data:image\/webp;base64,)/);
+    // Every url(#…) points at an id defined inside the same icon.
+    const ids = [...icon.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(ids.length, 1);
+    assert.deepEqual([...new Set([...icon.matchAll(/url\(#([^)]+)\)/g)].map(match => match[1]))].sort(), [...ids].sort());
+    for (const id of ids) assert.match(id, /^[\w-]+$/);
   }
+  const all = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(all).size, all.length, 'ids repeat across icons');
 });
 
 test('ClaudeSpark retains its export and size API as a direct official-logo alias', () => {

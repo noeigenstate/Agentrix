@@ -6,7 +6,6 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { readCss } = require('./helpers/css-rules.cjs');
-const { THEMES } = require('../src/shared/themes.ts');
 const { ALIASES, DIAGRAM_SHEET, HUES, boxAt, flowRoles, isDiamond, outlinePoints, slimArrow } = require('../src/features/reading/diagram-look.ts');
 
 const root = path.resolve(__dirname, '..');
@@ -113,23 +112,19 @@ const mix = (ink, ground, share) => ink.map((channel, index) => channel * share 
 const luminance = color => color.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test('in both themes, on every surface a reply stands on, a box\'s words read at 4.5:1 and its edge, lines and hues at 3:1', () => {
-  for (const { id } of THEMES) {
-    const theme = `:root[data-theme="${id}"]`;
-    for (const tokens of [{ ...themes.rule(':root'), ...themes.rule(theme) },
-      { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) }]) {
-      const tint = parseFloat(tokens['--diagram-tint']) / 100, solid = parseFloat(tokens['--diagram-solid']) / 100, ink = hex(tokens['--text-1'], tokens);
-      // The card and the app colour (a grid card and a project in focus), and your message's grey.
-      for (const surface of ['--bg-card', '--bg-app', '--bg-hover']) {
-        const ground = hex(tokens[surface], tokens), line = hex(tokens['--diagram-line'], tokens);
-        assert.ok(contrast(line, ground) >= 3, `${id} line on ${surface}: ${contrast(line, ground).toFixed(2)}`);
-        for (const hue of HUES) {
-          const color = hex(tokens[`--diagram-${hue}`], tokens), where = `${id} ${hue} on ${surface}`;
-          assert.ok(contrast(color, ground) >= 3, `${where}: ${contrast(color, ground).toFixed(2)}`);
-          for (const [kind, share] of [['tint', tint], ['solid', solid]]) {
-            const fill = mix(color, ground, share);
-            assert.ok(contrast(ink, fill) >= 4.5, `${where} ${kind}: ${contrast(ink, fill).toFixed(2)}`);
-          }
+test('on every surface a reply stands on, a box\'s words read at 4.5:1 and its edge, lines and hues at 3:1', () => {
+  for (const tokens of [themes.rule(':root'), { ...themes.rule(':root'), ...themes.rule(workbench) }]) {
+    const tint = parseFloat(tokens['--diagram-tint']) / 100, solid = parseFloat(tokens['--diagram-solid']) / 100, ink = hex(tokens['--text-1'], tokens);
+    // The card and the app colour (a grid card and a project in focus), and your message's grey.
+    for (const surface of ['--bg-card', '--bg-app', '--bg-hover']) {
+      const ground = hex(tokens[surface], tokens), line = hex(tokens['--diagram-line'], tokens);
+      assert.ok(contrast(line, ground) >= 3, `line on ${surface}: ${contrast(line, ground).toFixed(2)}`);
+      for (const hue of HUES) {
+        const color = hex(tokens[`--diagram-${hue}`], tokens), where = `${hue} on ${surface}`;
+        assert.ok(contrast(color, ground) >= 3, `${where}: ${contrast(color, ground).toFixed(2)}`);
+        for (const [kind, share] of [['tint', tint], ['solid', solid]]) {
+          const fill = mix(color, ground, share);
+          assert.ok(contrast(ink, fill) >= 4.5, `${where} ${kind}: ${contrast(ink, fill).toFixed(2)}`);
         }
       }
     }
@@ -197,32 +192,29 @@ test('Chromium draws every kind in the theme\'s colours: no black, no colour of 
   const paints = selector => page.evaluate(selector => window.harness.inside(selector).map(node => { const { fill, stroke, opacity } = getComputedStyle(node); return { fill, stroke, opacity }; }), selector);
 
   const worst = {};
-  for (const theme of ['mono', 'light']) {
-    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-    for (const [kind, text] of Object.entries(samples)) await t.test(`${kind}, ${theme}`, async () => {
-      await show(text);
-      const seen = await page.evaluate(() => {
-        const origin = document.querySelector('.reading-diagram').getBoundingClientRect(), through = node => node.localName === 'svg' ? 1 : +getComputedStyle(node).opacity * through(node.parentElement);
-        const words = window.harness.inside('.drawing > svg text').map(node => {
-          const { x, y, width, height } = node.getBoundingClientRect(), style = getComputedStyle(node.querySelector('tspan') ?? node), [r, g, b, a = 1] = style.fill.match(/[\d.]+/g).map(Number);
-          const unit = /^color\(/.test(style.fill) ? 255 : 1;
-          return { text: node.textContent, ink: [r, g, b].map(c => c * unit), alpha: a * through(node) * +style.fillOpacity, x: x - origin.x, y: y - origin.y, width, height };
-        }).filter(({ width }) => width);
-        const own = window.harness.inside('[fill], [stroke], stop').filter(() => !window.harness.inside('svg.mermaid-architecture').length).flatMap(node => ['fill', 'stroke', 'stop-color']
-          .map(name => node.getAttribute(name)).filter(value => value && !/^(?:none|url\(#.*|var\(--_.*)$/.test(value)));
-        const black = window.harness.inside('.drawing > svg :is(rect, path, circle, ellipse, polygon, line, text)').filter(node => !node.closest('defs')).flatMap(node => {
-          const { fill, stroke } = getComputedStyle(node); return [node.localName === 'line' ? '' : fill, stroke].filter(value => value === 'rgb(0, 0, 0)').map(() => node.outerHTML.slice(0, 120)); });
-        for (const node of window.harness.inside('text')) node.style.visibility = 'hidden';
-        return { words, own, black };
-      });
-      const shot = 'data:image/png;base64,' + (await page.locator('.reading-diagram').screenshot()).toString('base64');
-      const ratios = await page.evaluate(wordContrast, [shot, seen.words]), lowest = ratios.sort((a, b) => a.ratio - b.ratio)[0];
-      (worst[kind] ??= []).push(`${lowest.ratio.toFixed(2)} (${lowest.text})`);
-      assert.deepEqual([seen.own, seen.black], [[], []]);
-      assert.ok(lowest.ratio >= 4.5, JSON.stringify(lowest));
+  for (const [kind, text] of Object.entries(samples)) await t.test(kind, async () => {
+    await show(text);
+    const seen = await page.evaluate(() => {
+      const origin = document.querySelector('.reading-diagram').getBoundingClientRect(), through = node => node.localName === 'svg' ? 1 : +getComputedStyle(node).opacity * through(node.parentElement);
+      const words = window.harness.inside('.drawing > svg text').map(node => {
+        const { x, y, width, height } = node.getBoundingClientRect(), style = getComputedStyle(node.querySelector('tspan') ?? node), [r, g, b, a = 1] = style.fill.match(/[\d.]+/g).map(Number);
+        const unit = /^color\(/.test(style.fill) ? 255 : 1;
+        return { text: node.textContent, ink: [r, g, b].map(c => c * unit), alpha: a * through(node) * +style.fillOpacity, x: x - origin.x, y: y - origin.y, width, height };
+      }).filter(({ width }) => width);
+      const own = window.harness.inside('[fill], [stroke], stop').filter(() => !window.harness.inside('svg.mermaid-architecture').length).flatMap(node => ['fill', 'stroke', 'stop-color']
+        .map(name => node.getAttribute(name)).filter(value => value && !/^(?:none|url\(#.*|var\(--_.*)$/.test(value)));
+      const black = window.harness.inside('.drawing > svg :is(rect, path, circle, ellipse, polygon, line, text)').filter(node => !node.closest('defs')).flatMap(node => {
+        const { fill, stroke } = getComputedStyle(node); return [node.localName === 'line' ? '' : fill, stroke].filter(value => value === 'rgb(0, 0, 0)').map(() => node.outerHTML.slice(0, 120)); });
+      for (const node of window.harness.inside('text')) node.style.visibility = 'hidden';
+      return { words, own, black };
     });
-  }
-  t.diagnostic(`lowest contrast of a word, dark and light: ${JSON.stringify(worst)}`);
+    const shot = 'data:image/png;base64,' + (await page.locator('.reading-diagram').screenshot()).toString('base64');
+    const ratios = await page.evaluate(wordContrast, [shot, seen.words]), lowest = ratios.sort((a, b) => a.ratio - b.ratio)[0];
+    worst[kind] = `${lowest.ratio.toFixed(2)} (${lowest.text})`;
+    assert.deepEqual([seen.own, seen.black], [[], []]);
+    assert.ok(lowest.ratio >= 4.5, JSON.stringify(lowest));
+  });
+  t.diagnostic(`lowest contrast of a word: ${JSON.stringify(worst)}`);
 
   await t.test('the curves, branches and actors of one drawing differ, each the colour its legend has; a slice is its legend\'s colour', async () => {
     for (const [kind, pieces, legend, count] of [['radar', '[class^="radarCurve"]', '[class^="radarLegendBox"]', 2], ['journey', 'g:not(.legend-entry) > [class^="actor-"]', '.legend-entry > circle', 3]]) {
@@ -254,19 +246,16 @@ test('Chromium draws every kind in the theme\'s colours: no black, no colour of 
     }
   });
 
-  await t.test('today\'s line of a gantt chart stops at every word it would cross, in both themes: a milestone\'s name, a bar\'s, a date', async () => {
+  await t.test('today\'s line of a gantt chart stops at every word it would cross: a milestone\'s name, a bar\'s, a date', async () => {
     await page.clock.setFixedTime(new Date(2026, 11, 9, 20));
-    for (const theme of ['mono', 'light']) {
-      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      await show('gantt\n  title 计划\n  dateFormat YYYY-MM-DD\n  section 发布\n  界面 :a1, 2026-12-01, 4d\n  今天的里程碑 :milestone, m1, 2026-12-09, 0d\n  接口联调 :2026-12-07, 5d\n  收尾 :2026-12-12, 4d');
-      const { lines, words } = await page.evaluate(() => Object.fromEntries(Object.entries({ lines: '.today > line', words: 'text' }).map(([name, selector]) =>
-        [name, window.harness.inside(selector).map(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { text: node.textContent, left, right, top, bottom }; })])));
-      const x = lines[0].left, under = words.filter(word => word.left < x && word.right > x);
-      for (const name of [/^今天的里程碑$/, /^接口联调$/, /^2026-12-/]) assert.ok(under.some(({ text }) => name.test(text)), `${name}: ${JSON.stringify({ x, words })}`);
-      // A word's box has about 2px of air over and under its letters.
-      assert.deepEqual(under.filter(word => lines.some(line => line.top < word.bottom - 2 && line.bottom > word.top + 2)).map(({ text }) => text), [], theme);
-      const shown = lines.reduce((sum, { top, bottom }) => sum + bottom - top, 0);
-      assert.ok(shown > 50, `${shown}px of the line left`);
-    }
+    await show('gantt\n  title 计划\n  dateFormat YYYY-MM-DD\n  section 发布\n  界面 :a1, 2026-12-01, 4d\n  今天的里程碑 :milestone, m1, 2026-12-09, 0d\n  接口联调 :2026-12-07, 5d\n  收尾 :2026-12-12, 4d');
+    const { lines, words } = await page.evaluate(() => Object.fromEntries(Object.entries({ lines: '.today > line', words: 'text' }).map(([name, selector]) =>
+      [name, window.harness.inside(selector).map(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { text: node.textContent, left, right, top, bottom }; })])));
+    const x = lines[0].left, under = words.filter(word => word.left < x && word.right > x);
+    for (const name of [/^今天的里程碑$/, /^接口联调$/, /^2026-12-/]) assert.ok(under.some(({ text }) => name.test(text)), `${name}: ${JSON.stringify({ x, words })}`);
+    // A word's box has about 2px of air over and under its letters.
+    assert.deepEqual(under.filter(word => lines.some(line => line.top < word.bottom - 2 && line.bottom > word.top + 2)).map(({ text }) => text), []);
+    const shown = lines.reduce((sum, { top, bottom }) => sum + bottom - top, 0);
+    assert.ok(shown > 50, `${shown}px of the line left`);
   });
 });

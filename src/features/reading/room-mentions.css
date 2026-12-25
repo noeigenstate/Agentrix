@@ -5,7 +5,7 @@
 .reading-member > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-member-mark { position: relative; flex: none; display: inline-flex; }
 .reading-member-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg-menu); background: var(--success); }
-/* The status in words at the row's right end, grey (text-2 keeps 4.5:1 on a hovered or chosen row in both themes), cut short before the name is. The mark's
+/* The status in words at the row's right end, grey (text-2 keeps 4.5:1 on a hovered or chosen row), cut short before the name is. The mark's
    label already says it to a screen reader, so the drawn words have empty alternative text and are not heard twice. ::after is the chosen row's bar (reading.css). */
 .reading-member::before { content: attr(data-state) / ""; order: 1; flex: 1 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   text-align: end; color: var(--text-2); }

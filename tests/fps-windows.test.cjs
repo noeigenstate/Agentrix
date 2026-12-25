@@ -46,7 +46,7 @@ class FakeWindow extends EventEmitter {
 for (const name of ['focus', 'restore', 'setBackgroundColor', 'setContentSize', 'setMinimumSize']) FakeWindow.prototype[name] = noop;
 
 function opened(create, extra = {}) {
-  const made = [], settings = { theme: 'light', language: 'zh', uiZoom: 100 };
+  const made = [], settings = { language: 'zh', uiZoom: 100 };
   const given = { BrowserWindow: class extends FakeWindow { constructor() { super(); made.push(this); } }, getSettings: () => settings, getMainWindow: () => null,
     t: text => text, platform: 'win32', ...extra };
   return { made, window: create(given) };
@@ -205,7 +205,7 @@ test('the dashboard draws only the charts with new numbers, and the pointer over
   const summary = { generatedAt: 1, query: {}, projects: [], minTasks: 5, models: [row], kinds: [{ ...row, kind: 'core' }],
     trend: { unit: 'day', buckets, points: buckets.map(bucket => ({ bucket, model, tasks: 3, passed: 2, passRate: 2 / 3 })) } };
   let changed;
-  const bridge = { ...actions, summary: async () => ok(summary), appearance: async () => ok({ theme: 'light', language: 'zh', uiZoom: 100 }), onAppearance: () => noop,
+  const bridge = { ...actions, summary: async () => ok(summary), appearance: async () => ok({ language: 'zh', uiZoom: 100 }), onAppearance: () => noop,
     onChanged: run => { changed = run; return noop; } };
   const view = mount(t, 'src/features/dashboard/Dashboard.tsx');
   await view.draw(React.createElement(view.exported.Dashboard, { bridge }));
@@ -241,7 +241,7 @@ async function lab(t, experiments) {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1e6 });
   let push;
   const bridge = { ...actions, list: async () => ok(experiments), projects: async () => ok([]), sources: async () => ok([]),
-    appearance: async () => ok({ theme: 'light', language: 'zh', uiZoom: 100 }),
+    appearance: async () => ok({ language: 'zh', uiZoom: 100 }),
     onAppearance: () => noop, onChange: run => { push = run; return noop; } };
   const view = mount(t, 'src/features/lab/Lab.tsx');
   await view.draw(React.createElement(view.exported.Lab, { bridge }));
@@ -338,7 +338,7 @@ test('a settings page is not drawn again when the window around it is', t => {
   for (const section of ['about', 'runtime', 'shortcuts']) {
     const view = hookHarness('src/features/settings/SettingsDialog.tsx', {
       '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text },
-      './VoiceSettings': {}, './AgentsSettings': {}, './platform': { commandShortcut: noop }, './TerminalFontSettings': {}, './UserAvatarSetting': {}, './ThemeSetting': {},
+      './VoiceSettings': {}, './AgentsSettings': {}, './platform': { commandShortcut: noop }, './TerminalFontSettings': {}, './UserAvatarSetting': {},
       './Select': {}, './ProjectImagesSettings': {}, './cli-names': { cliNames: noop }, ...pages });
     t.after(() => view.dispose());
     const draw = id => find(view.render('SettingsDialog', { settings, updates: null, agents: null, initialSection: section, update: () => {},

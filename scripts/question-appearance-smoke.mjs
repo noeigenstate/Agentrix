@@ -1,4 +1,4 @@
-// Measure the live app-server question in both themes, with the same isolated fixture as the interaction smoke.
+// Measure the live app-server question with the same isolated fixture as the interaction smoke.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -7,7 +7,6 @@ import { withGuiLock } from './gui-lock.mjs';
 import { runNativeQuestion } from './native-question-smoke.mjs';
 
 const output = await testRun('question-appearance');
-const THEMES = ['mono', 'light'];
 const SIZES = [14, 13, 12], WEIGHTS = [400, 600], SPACING = [0, 2, 4, 8, 12, 16, 24, 32];
 const LEVELS = ['.reading-question-title', '.reading-choice-label b', '.reading-question-input input'];
 
@@ -64,7 +63,5 @@ async function inspectQuestion({ page, question, composer, dir }) {
   await fs.writeFile(path.join(dir, 'appearance.json'), JSON.stringify({ levels, named, composerHeight: height, files, widths }, null, 2));
 }
 
-await withGuiLock('question-appearance', async () => {
-  for (const theme of THEMES) await runNativeQuestion(theme, output, inspectQuestion);
-});
-console.log('PASS: native question and file-card appearance in both themes. Evidence: ' + output);
+await withGuiLock('question-appearance', () => runNativeQuestion(output, inspectQuestion));
+console.log('PASS: native question and file-card appearance. Evidence: ' + output);

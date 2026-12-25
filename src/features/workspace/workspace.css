@@ -10,8 +10,8 @@
 .focus-mode .grid-area { padding: 0; }
 .app-shell[data-focus-motion] .grid-area { overflow: visible; }
 .empty-area { display: flex; align-items: center; justify-content: center; }
-/* --edge-clear: the edge that alone tells a lifted or unread card, a split's lines at its grip and an empty place. --border-hover is 2.9:1 on the light canvas; a touch of the
-   ink makes it 3:1 on the canvas, the sidebar's and the card's colour in both themes. */
+/* --edge-clear: the edge that alone tells a lifted or unread card, a split's lines at its grip and an empty place. --border-hover with a touch of the ink,
+   3:1 or more on the canvas, the sidebar's and the card's colour. */
 .agentrix { --edge-clear: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); position: relative; display: grid;
   grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(140px, 1fr)); gap: 12px; height: 100%; min-height: 0; }
 .focus-mode .agentrix { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
@@ -85,7 +85,7 @@
 .app-shell:not(.focus-mode) .panel-header { transition: background-color var(--hover-ms) ease; }
 .app-shell:not(.focus-mode) .panel-header:hover { background: var(--bg-hover); transition-duration: 0s; }
 .app-shell:not(.focus-mode) .panel-header:active:not(:has(button:not(.panel-name):active)) { background: var(--bg-selected); --text-3: var(--text-2); }
-/* A step above the hovered header: in the light theme the tag's own fill is that same hover grey. */
+/* A step above the hovered header. */
 .app-shell:not(.focus-mode) .panel-header:hover .panel-name small { color: var(--text-2); background: var(--bg-selected); }
 .panel-index { display: inline-grid; place-items: center; min-width: 24px; height: 20px; font: var(--fw-regular) var(--fs-meta) var(--font-mono);
   font-variant-numeric: tabular-nums; color: var(--text-3); }

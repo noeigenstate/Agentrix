@@ -7,7 +7,7 @@ with the reliability overview, the reliability trend and the model × task kind 
 Outcomes take the semantic tokens only (passed `--success`, failed `--danger`, untested and unfinished neutral grey), and each also has its own
 swatch shape and its words. A pass is the role's own check, and the page says so under the overview.
 
-One named exception to "the interface uses only theme tokens": the six model colours (`--m-0..5` in `dashboard.css`, a pair of sets for dark and light). They are
+One named exception to "the interface uses only theme tokens": the six model colours (`--m-0..5` in `dashboard.css`). They are
 content, not interface; a model is also told apart by its shape and its name, so colour is never the only cue.
 
 ## Owns
@@ -33,7 +33,7 @@ content, not interface; a model is also told apart by its shape and its name, so
 - The page reads only the dashboard bridge and imports only `src/shared` — the dashboard window has no main preload and the page must not depend on it — test: `tests/dashboard-ui.test.cjs` › "the page reads only the dashboard bridge and never the main window’s"
 - Every model keeps one colour and one shape across the whole page, whichever models a filter leaves, and no two models share both — test: `tests/dashboard-ui.test.cjs` › "every model keeps one colour and one shape for the whole page, whichever models are shown"
 - The stylesheet keeps the product scale and takes every colour from the theme tokens apart from the model series — the page must read as one product with the app — test: `tests/dashboard-ui.test.cjs` › "the dashboard stylesheet keeps the product scale and takes every colour from the theme tokens but the model series"
-- `dashboard.html` permits only its own scripts, styles, images and fonts, inline styles and the development socket — test: `tests/dashboard-ui.test.cjs` › "the dashboard CSP allows its own assets and dev socket without external images or embedded pages". Until the owner's theme and language are known, `dashboard.html` is see-through over the window's colour with a spinner sized by the window — a guessed theme or a late zoom would flash — test: `tests/dashboard-window.test.cjs` › "the dashboard page draws and picks a theme only once it knows the owner’s, and waits a moment for the numbers"; test: `tests/lab-engine-window.test.cjs` › "both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion"
+- `dashboard.html` permits only its own scripts, styles, images and fonts, inline styles and the development socket — test: `tests/dashboard-ui.test.cjs` › "the dashboard CSP allows its own assets and dev socket without external images or embedded pages". `dashboard.html` has the app's dark colour from the first frame and, until the owner's language is known, a spinner sized by the window — a white page, a guessed language or a late zoom would flash — test: `tests/dashboard-window.test.cjs` › "the dashboard page draws and picks a theme only once it knows the owner’s, and waits a moment for the numbers"; test: `tests/lab-engine-window.test.cjs` › "both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion"
 
 ## Not ours
 - The window, its IPC and the summary — Dashboard records (`electron/features/dashboard`)

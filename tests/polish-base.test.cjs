@@ -13,10 +13,9 @@ const seats = readCss('src/features/agents/seats-dialog.css'), popup = readCss('
 const own = { styles, select, settings, runtime, seats, popup };
 const control = { 'border-radius': 'var(--radius-control)' }, panel = { 'border-radius': 'var(--radius-panel)' };
 
-test('the shadows, the scrim and the two short times are defined once, the light theme with its own ink', () => {
+test('the shadows, the scrim and the two short times are defined once', () => {
   assertRule(themes, ':root', { '--shadow-pop': '0 8px 24px rgb(0 0 0 / .45)', '--shadow-dialog': '0 16px 40px rgb(0 0 0 / .45)',
     '--scrim': 'color-mix(in srgb, var(--bg-app) 72%, transparent)', '--press-ms': '90ms', '--hover-ms': '120ms' });
-  assertRule(themes, ':root[data-theme="light"]', { '--shadow-pop': '0 8px 24px rgb(36 39 45 / .14)', '--shadow-dialog': '0 16px 40px rgb(36 39 45 / .18)' });
   for (const [name, css] of Object.entries(own)) {
     assert.deepEqual(css.declarations.filter(({ value }) => /(?<![\d.])(\.12s|120ms)/.test(value)), [], `${name} writes no hover time of its own`);
   }
@@ -52,7 +51,6 @@ test('a pressed button sinks and a pressed row only fills, except the row alread
   const pressed = ['.dropdown button', '.select-menu li', '.seats-menu-item', '.settings-nav button', '.home-nav button', '.seats-btn[role="tab"]'];
   for (const name of pressed) assert.ok(rows[0].selector.includes(name), name);
   for (const chosen of ['[aria-current]', '[aria-selected="true"]', '[aria-checked="true"]', ':disabled']) assert.ok(rows[0].selector.split(':active')[1].includes(chosen), chosen);
-  assert.ok(themes.rule(':root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active)'), 'the light hover gives way to the press');
 });
 
 test('no press effect sets a transform: it would take the place of the one a button is centred by, and move it from under the pointer', () => {
@@ -64,16 +62,14 @@ test('no press effect sets a transform: it would take the place of the one a but
   }
 });
 
-test('four layers step up in both themes: canvas, sidebar, body panel, then inputs and menus', () => {
+test('four layers step up: canvas, sidebar, body panel, then inputs and menus', () => {
   const light = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
     .reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
-  for (const theme of [':root', ':root[data-theme="light"]']) {
-    const set = themes.rule(theme), layers = ['--bg-app', '--bg-sidebar', '--bg-card', '--bg-input'].map(name => light(set[name]));
-    assert.ok(layers.every((value, at) => at === 0 || value > layers[at - 1]), `${theme}: ${layers}`);
-    assert.ok(light(set['--bg-menu']) >= layers[3], `${theme}: a menu is raised too`);
-    for (const name of ['--hairline', '--edge-light', '--raised', '--focus-soft']) assert.ok(set[name], `${theme} ${name}`);
-    assert.ok(set['--raised'].startsWith('var(--edge-light), '));
-  }
+  const set = themes.rule(':root'), layers = ['--bg-app', '--bg-sidebar', '--bg-card', '--bg-input'].map(name => light(set[name]));
+  assert.ok(layers.every((value, at) => at === 0 || value > layers[at - 1]), `${layers}`);
+  assert.ok(light(set['--bg-menu']) >= layers[3], 'a menu is raised too');
+  for (const name of ['--hairline', '--edge-light', '--raised', '--focus-soft']) assert.ok(set[name], name);
+  assert.ok(set['--raised'].startsWith('var(--edge-light), '));
 });
 
 test('a hover shows at once and fades out, every control answers a press, and the current tab casts no shadow', () => {

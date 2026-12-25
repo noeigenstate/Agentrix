@@ -36,7 +36,7 @@ async function lab(t, extra = {}) {
   const created = [], records = new DashboardRecords(directory), main = new FakeWindow();
   const ipcMain = new EventEmitter(); ipcMain.handle = () => {}; ipcMain.removeHandler = () => {};
   const dashboard = createDashboard({ userData: directory, records, getProjects: () => [{ id: 'p', name: 'P', kind: 'local', path: directory }],
-    getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 100 }), getMainWindow: () => main, ipcMain, t: value => value,
+    getSettings: () => ({ language: 'zh', uiZoom: 100 }), getMainWindow: () => main, ipcMain, t: value => value,
     BrowserWindow: class extends FakeWindow { constructor() { super(); created.push(this); } }, ...extra });
   t.after(async () => { dashboard.dispose(); await records.flush(); await fs.rm(directory, { recursive: true, force: true }); });
   return { directory, dashboard, records, created };

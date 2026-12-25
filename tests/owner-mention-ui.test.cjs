@@ -97,7 +97,7 @@ test('a message main marked shows its @主人 paragraph set apart with the @ mar
     assert.doesNotMatch(plain, /reading-owner-ask|reading-room-mark/, 'a message main did not mark is drawn as before');
     assert.equal((plain.match(/class="reading-markdown"/g) || []).length, 1);
   }
-  // The warning colour of the other waiting states, from the theme tokens, so both themes draw it.
+  // The warning colour of the other waiting states, from the theme tokens.
   assertRule(readCss('src/features/reading/owner-ask.css'), '.reading-owner-ask', {
     'border-radius': 'var(--radius-control)', background: 'rgb(from var(--warning) r g b / .1)', 'box-shadow': 'inset 3px 0 0 var(--warning)' });
   assertRule(readCss('src/features/reading/room-mentions.css'), '.reading-room-mark', { color: 'var(--accent-text)', 'font-weight': 'var(--fw-regular)' },
@@ -326,7 +326,7 @@ async function cardsPage(t, cards, viewport = { width: 960, height: 920 }) {
   const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport });
-  await page.setContent('<!doctype html><html lang="zh" data-theme="light" data-motion="off"><body><div id="root" style="display:flex;flex-wrap:wrap;gap:12px"></div></body></html>');
+  await page.setContent('<!doctype html><html lang="zh" data-motion="off"><body><div id="root" style="display:flex;flex-wrap:wrap;gap:12px"></div></body></html>');
   for (const sheet of ['shared/styles/themes', 'shared/styles/styles', 'features/workspace/workspace', 'features/reading/reading-flow', 'features/reading/reading', 'features/reading/room-mentions',
     'features/reading/reading-quote', 'features/reading/pending-prompts', 'features/reading/reading-motion',
     'shared/styles/workbench', 'shared/styles/typography']) await page.addStyleTag({ path: path.join(__dirname, '../src', `${sheet}.css`) });

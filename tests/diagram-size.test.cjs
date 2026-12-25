@@ -46,10 +46,9 @@ async function harness(dir) {
   fs.writeFileSync(path.join(dir, 'entry.tsx'), [
     `import { flushSync } from ${at('node_modules/react-dom/index.js')};`, `import { createRoot } from ${at('node_modules/react-dom/client.js')};`,
     `import { createElement } from ${at('node_modules/react/index.js')};`, `import { Markdown } from ${at('src/features/reading/Markdown.tsx')};`,
-    `import { applyTheme } from ${at('src/shared/themes.ts')};`,
     ...['src/shared/styles/themes.css', 'src/shared/styles/typography.css', 'src/features/reading/reading.css'].map(file => `import ${at(file)};`),
     'const view = createRoot(document.getElementById("root"));',
-    '(window as any).harness = { applyTheme, show: (text: string) => flushSync(() => view.render(createElement(Markdown, { text }))) };',
+    '(window as any).harness = { show: (text: string) => flushSync(() => view.render(createElement(Markdown, { text }))) };',
   ].join('\n'));
   const { build } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
   await build({ configFile: false, root: dir, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' },
@@ -68,10 +67,10 @@ const measure = column => {
   return { inside: picture.closest('.reading-code').getBoundingClientRect().right <= column && document.documentElement.scrollWidth <= innerWidth,
     fits: picture.scrollWidth <= picture.clientWidth, scale: svg.getBoundingClientRect().width / svg.viewBox.baseVal.width,
     titled: !title || (title.left >= view.left && title.right <= view.right), dates: dates.length,
-    clear: dates.every((date, at) => !at || date.left > dates[at - 1].right), ink: getComputedStyle(svg.querySelector('text')).fill };
+    clear: dates.every((date, at) => !at || date.left > dates[at - 1].right) };
 };
 
-test('Chromium shows charts whole in a reply\'s card and at full size in a narrow one, in both themes', {
+test('Chromium shows charts whole in a reply\'s card and at full size in a narrow one', {
   skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 90000,
 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diagram-size-'));
@@ -85,24 +84,17 @@ test('Chromium shows charts whole in a reply\'s card and at full size in a narro
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   await page.goto(url);
-  const drawnIn = theme => page.waitForFunction(theme => document.querySelector('.reading-code')?.dataset.drawn?.startsWith(`${theme}\n`), theme);
   const show = async text => {
-    await page.evaluate(text => { window.harness.applyTheme('mono'); window.harness.show(text); }, '```mermaid\n' + text + '\n```');
-    await drawnIn('mono');
+    await page.evaluate(text => window.harness.show(text), '```mermaid\n' + text + '\n```');
+    await page.waitForFunction(text => document.querySelector('.reading-code')?.dataset.drawn?.includes(text.trim()), text);
   };
   for (const [kind, text] of Object.entries({ ...charts, 'two-week gantt': gantt(5, 9), 'two-year gantt': gantt(300, 400) })) await t.test(kind, async () => {
     await show(text);
-    const dark = {};
     for (const column of [360, CARD + 34, 1100]) {
-      const seen = dark[column] = await page.evaluate(measure, column);
-      assert.deepEqual({ ...seen, fits: column === 360 || seen.fits, dates: 0, ink: '' },
-        { inside: true, fits: true, scale: 1, titled: true, dates: 0, clear: true, ink: '' }, `${column}: ${JSON.stringify(seen)}`);
+      const seen = await page.evaluate(measure, column);
+      assert.deepEqual({ ...seen, fits: column === 360 || seen.fits, dates: 0 },
+        { inside: true, fits: true, scale: 1, titled: true, dates: 0, clear: true }, `${column}: ${JSON.stringify(seen)}`);
       assert.ok(!/gantt/.test(kind) || seen.dates >= 3, `${seen.dates} dates`);
     }
-    await page.evaluate(() => window.harness.applyTheme('light'));
-    await drawnIn('light');
-    const light = await page.evaluate(measure, 1100);
-    assert.notEqual(light.ink, dark[1100].ink);
-    assert.deepEqual({ ...light, ink: '' }, { ...dark[1100], ink: '' });
   });
 });

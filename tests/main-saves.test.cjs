@@ -91,7 +91,7 @@ test('Case 2: no background fsp.rename can overwrite a newer synchronous save', 
     if (target === file && fspRenameCalls === 0) {
       fspRenameCalls++;
       // Newer synchronous edits complete while the stale background rename is in flight.
-      store.updateSettings({ theme: 'light', codexPermissions: 'ask' });
+      store.updateSettings({ language: 'zh', codexPermissions: 'ask' });
       store.remove(p1.id);
       const res = await origRename(src, target);
       diskAfterRename = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -103,13 +103,13 @@ test('Case 2: no background fsp.rename can overwrite a newer synchronous save', 
   store.setRestore(p1.id, { terminal: true, codex: true });
   await store.flushRestore();
   if (fspRenameCalls === 0) {
-    store.updateSettings({ theme: 'light', codexPermissions: 'ask' });
+    store.updateSettings({ language: 'zh', codexPermissions: 'ask' });
     store.remove(p1.id);
     diskAfterRename = JSON.parse(fs.readFileSync(file, 'utf8'));
   }
 
   assert.equal(fspRenameCalls, 0, 'WorkspaceStore must not run background fsp.rename');
-  assert.equal(diskAfterRename.settings.theme, 'light');
+  assert.equal(diskAfterRename.settings.language, 'zh');
   assert.equal(diskAfterRename.settings.codexPermissions, 'ask');
   assert.equal(diskAfterRename.projects.length, 1);
 });

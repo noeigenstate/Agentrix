@@ -6,7 +6,6 @@ const { Terminal } = require('@xterm/xterm');
 const jsx = require('react/jsx-runtime');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
-const { terminalColorReply } = require('../src/features/terminal/terminal-theme.ts');
 const { registerTerminalIpc, detachTerminalViews } = require('../electron/features/terminal/ipc.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
@@ -39,7 +38,7 @@ function shell(remote, written, outputs) {
   return { sessions, session, print, resizes, log, exit: () => exits.forEach(fn => fn({ exitCode: 0 })), advance: time => { now += time; } };
 }
 
-// Keep xterm's real parser, input events and the light theme's colour handler. Only drawing needs a window.
+// Keep xterm's real parser, input events and answers. Only drawing needs a window.
 function pane(t, remote = false) {
   const noop = () => {}, observer = class { observe() {} disconnect() {} };
   // room: the size that fits every pane, none while they are hidden; undefined leaves xterm's size alone. A terminal's own room goes first.
@@ -60,7 +59,7 @@ function pane(t, remote = false) {
       if (held) held.push(deliver); else deliver();
     } });
   stubGlobals(t, {
-    document: { documentElement: { dataset: { theme: 'light' } } }, MutationObserver: observer,
+    document: { documentElement: { dataset: {} } }, MutationObserver: observer,
     ResizeObserver: class extends observer { constructor(changed) { super(); hosts.push(changed); } },
     requestAnimationFrame: () => 0, cancelAnimationFrame: noop,
     // The pane settles at once after a size change.
@@ -86,6 +85,8 @@ function pane(t, remote = false) {
     '@xterm/xterm': { Terminal: class extends Terminal {
       open() {
         terminal = this;
+        // xterm answers a colour question from the theme service that its real open() makes of these options.
+        this._core._themeService = { colors: { background: { rgba: parseInt(this.options.theme.background.slice(1), 16) } } };
         // Run capture then xterm's focus report in the same dispatch, as in the browser.
         const capture = {};
         this.area = {
@@ -331,7 +332,7 @@ test('a split cursor query with extra parameters holds keys and drops only its l
 for (const remote of [false, true]) test((remote ? 'SSH' : 'local') + ' reload answers live queries once and never types replay replies into the shell', async t => {
   const { mount, close, written, session, send, print } = pane(t, remote);
   const queries = '\x1b[c\x1b[6n\x1b]11;?\x07\x1b[?1004h\x1b[?1004$p';
-  const replies = column => ['\x1b[?1;2c', '\x1b[1;' + column + 'R', terminalColorReply(11), '\x1b[O', '\x1b[?1004;1$y'];
+  const replies = column => ['\x1b[?1;2c', '\x1b[1;' + column + 'R', '\x1b]11;rgb:0000/0000/0000\x1b\\', '\x1b[O', '\x1b[?1004;1$y'];
   print('PS' + queries + '\x1b[');
   await parsed(mount());
   assert.deepEqual(written.splice(0), replies(3), 'queries printed before the first view opened still need an answer');

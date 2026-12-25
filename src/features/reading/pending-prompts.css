@@ -18,7 +18,7 @@
 .reading-user-images .reading-user-image-remove { position: absolute; top: -4px; right: -4px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; color: var(--text-1); background: var(--bg-selected); cursor: pointer; }
 .reading-user-images .reading-user-image-remove:hover { background: var(--bg-hover); }
 
-/* A message main keeps for an offline member: its 撤回 under the quiet receipt, as small chips on the bubble (the card's white, the blue words). */
+/* A message main keeps for an offline member: its 撤回 under the quiet receipt, as small chips on the bubble (the card's colour, the blue words). */
 .reading-receipt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
 :is(.reading-receipt-actions, .reading-undelivered) > .text-button { flex: none; height: 24px; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--bg-card);
   font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 24px; color: var(--accent-text); }

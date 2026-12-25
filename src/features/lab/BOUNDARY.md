@@ -4,7 +4,7 @@ The page of the Virtual Lab window (`lab.html`, loaded by `electron/features/lab
 wizard, the live board and the results charts. It talks only to `window.agentrixLab`, whose shapes are the contract in `src/shared/lab-types.ts`; every
 unknown number shows as a dash, never as 0.
 
-One named exception to "the interface uses only theme tokens": the four approach colours (`--lab-arm-*` in `lab.css`, Okabe-Ito, a set for dark and light).
+One named exception to "the interface uses only theme tokens": the four approach colours (`--lab-arm-*` in `lab.css`, Okabe-Ito).
 They are content, not interface; each approach also keeps one shape everywhere, so colour is never the only cue.
 
 Results can display roundtable timing from older saved experiments.
@@ -29,7 +29,7 @@ Results can display roundtable timing from older saved experiments.
 - Sources are chosen from what the bridge reports: an unavailable one is disabled with its reason and never ticked, and the form names the source that lacks a scope or a task — the page never offers what the engine cannot run — test: `tests/lab-ui.test.cjs` › "the source step offers every source the bridge reports to be chosen together; a source that cannot run is disabled with its reason and never ticked"
 - Every scrolling region is labelled and focusable and is drawn through one component — long results stay reachable without a pointer — test: `tests/lab-ui.test.cjs` › "every scrolling region is labelled and focusable"
 - The stylesheet keeps the product scale and takes every colour from the theme tokens apart from the four approach colours — the lab reads as one product with the app — test: `tests/lab-ui.test.cjs` › "the lab stylesheet keeps the product scale"
-- `lab.html` permits only its own assets and the development socket, and the build lists three pages — the lab has no external image or embedded-page access — test: `tests/lab-ui.test.cjs` › "the lab CSP allows its own assets and dev socket without external images or embedded pages". Until the owner's theme and language are known, `lab.html` is see-through over the window's colour with a spinner sized by the window — a guessed theme or a late zoom would flash — test: `tests/lab-engine-window.test.cjs` › "the lab page draws and picks a theme only once it knows the owner’s, and waits a moment for the experiments"; test: `tests/lab-engine-window.test.cjs` › "both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion"
+- `lab.html` permits only its own assets and the development socket, and the build lists three pages — the lab has no external image or embedded-page access — test: `tests/lab-ui.test.cjs` › "the lab CSP allows its own assets and dev socket without external images or embedded pages". `lab.html` has the app's dark colour from the first frame and, until the owner's language is known, a spinner sized by the window — a white page, a guessed language or a late zoom would flash — test: `tests/lab-engine-window.test.cjs` › "the lab page draws and picks a theme only once it knows the owner’s, and waits a moment for the experiments"; test: `tests/lab-engine-window.test.cjs` › "both pages open see-through with a spinner that leaves as the page draws and rests under reduced motion"
 
 ## Not ours
 - The window, its IPC and the experiment engine — Lab engine (`electron/features/lab`)

@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect } from 'react';
 import type { Workspace } from '../../shared/types';
 import { setUserAvatar } from '../../shared/UserAvatar';
 import { applyMotion } from '../../shared/motion';
-import { applyTheme } from '../../shared/themes';
 import { setTerminalRenderer, warmGpuRenderer } from '../terminal/terminal-renderer';
 import { terminalFontFamily } from '../terminal/terminal-font';
 import { warmProjectFrame } from './frame-warmup.ts';
@@ -24,7 +23,6 @@ export function useWorkspaceAppearance(workspace: Workspace | null) {
     if (shell) return followWindowSize(shell);
   }, [loaded]);
   useEffect(() => { applyMotion(settings?.focusAnimation || 'smooth'); }, [settings?.focusAnimation]);
-  useEffect(() => { applyTheme(settings?.theme); }, [settings?.theme]);
   // The reading view's moving diagrams stay still with the compatible renderer: they read this attribute.
   useEffect(() => { setTerminalRenderer(settings?.terminalRenderer || 'gpu'); document.documentElement.dataset.renderer = settings?.terminalRenderer || 'gpu'; }, [settings?.terminalRenderer]);
   useEffect(() => { document.documentElement.dataset.terminalWeight = String(settings?.terminalFontWeight || 400); }, [settings?.terminalFontWeight]);

@@ -20,7 +20,6 @@ await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ versio
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(profile), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 const packaged = process.argv.includes('--packaged'); let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
-const theme = 'grey';
 const errors = [], performanceSamples = [], materials = [], typography = [], edges = [];
 const layoutGap = 12;
 // Every card keeps the same gap to its neighbours, the title bar and the bottom of the window. In an expanded project the explorer and the project are
@@ -140,33 +139,35 @@ try {
   }
   assert.ok(cells.find(cell => cell.label === 'DIM_RED').fill[0] > cells.find(cell => cell.label === 'DIM_RED').fill[1]);
   assert.ok(cells.find(cell => cell.label === 'DIM_GREEN').fill[1] > cells.find(cell => cell.label === 'DIM_GREEN').fill[0]);
-  await page.screenshot({ path: path.join(output, `${theme}-bright-text.png`) });
+  await page.screenshot({ path: path.join(output, 'bright-text.png') });
   await first.locator('textarea.xterm-helper-textarea').first().focus(); await page.keyboard.press('Control+Shift+a');
   await waitFor(async () => (await readCells(first.locator('.xterm-rows').first())).every(cell => cell.selected), 'selection rendered');
   const selected = await readCells(first.locator('.xterm-rows').first());
   for (const cell of selected) {
     if (['INVERSE', 'DIM_INVERSE'].includes(cell.label)) {
-      assert.ok(cell.fill.every(value => value >= 240), `${theme}: selected default inverse stays readable`);
+      assert.ok(cell.fill.every(value => value >= 240), 'selected default inverse stays readable');
     }
     else {
       // xterm may brighten RGB against the selection background to meet its
       // contrast setting. The glyph must keep that resolved color, not turn white.
-      assert.ok(cell.fill.slice(0, 3).every((value, index) => Math.abs(value - cell.color[index]) <= 2), `${theme}: selection keeps ${cell.label} resolved RGB`);
+      assert.ok(cell.fill.slice(0, 3).every((value, index) => Math.abs(value - cell.color[index]) <= 2), `selection keeps ${cell.label} resolved RGB`);
       if (['DIM_RED', 'DIM_GREEN', 'DIM_256', 'DIM_RGB'].includes(cell.label)) {
         const original = cells.find(original => original.label === cell.label).fill;
         assert.ok(Math.max(...cell.fill.slice(0, 3)) - Math.min(...cell.fill.slice(0, 3)) > 50, `${cell.label} remains colored`);
-        for (let channel = 0; channel < 2; channel++) assert.equal(Math.sign(cell.fill[channel] - cell.fill[channel + 1]), Math.sign(original[channel] - original[channel + 1]), `${cell.label} preserves hue ordering`);
+        for (let channel = 0; channel < 2; channel++) {
+          assert.equal(Math.sign(cell.fill[channel] - cell.fill[channel + 1]), Math.sign(original[channel] - original[channel + 1]), `${cell.label} preserves hue ordering`);
+        }
       }
     }
   }
-  await page.screenshot({ path: path.join(output, `${theme}-split-selection.png`) });
+  await page.screenshot({ path: path.join(output, 'split-selection.png') });
   await page.keyboard.press('Escape');
   await waitFor(async () => (await readCells(first.locator('.xterm-rows').first())).every(cell => !cell.selected), 'selection cleared');
   // xterm may repaint dim cells a frame after the selection flag clears; wait for the colours to settle.
   await waitFor(async () => JSON.stringify(await readCells(first.locator('.xterm-rows').first())) === JSON.stringify(cells), 'colours restored after selection').catch(() => {});
   const cleared = await readCells(first.locator('.xterm-rows').first());
   assert.deepEqual(cleared, cells, 'clearing selection restores original inverse and ANSI colors');
-  typography.push({ theme, cells, selected, cleared });
+  typography.push({ cells, selected, cleared });
   assert.deepEqual((await state()).projects[0].terminals.map(terminal => terminal.sessionId), sessions);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
@@ -175,8 +176,8 @@ try {
     return { className: node.className, backdrop: style.backdropFilter, alpha: values.length === 4 ? values[3] : 1 };
   }));
   assert.ok(surfaces.every(surface => surface.backdrop === 'none' && surface.alpha === 1), JSON.stringify(surfaces));
-  materials.push({ theme, surfaces });
-  await page.screenshot({ path: path.join(output, `${theme}-reduced-transparency.png`) });
+  materials.push({ surfaces });
+  await page.screenshot({ path: path.join(output, 'reduced-transparency.png') });
   await cdp.send('Emulation.setEmulatedMedia', { features: [] }); await cdp.detach();
   assert.deepEqual(errors, []);
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ packaged, performanceSamples, materials, typography, edges, errors }, null, 2));

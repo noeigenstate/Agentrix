@@ -416,13 +416,13 @@ test('createStateBroadcaster coalesces bursts, deduplicates unchanged state and 
   broadcaster.dispose();
 });
 
-test('themedProjectImage caches themed SVG output per theme without mixing dark and light inks', () => {
-  const svg = sanitizeProjectSvg(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16" stroke="currentColor"/></svg>'));
-  const dark1 = themedProjectImage(svg, 'mono'), dark2 = themedProjectImage(svg, 'mono');
-  const light1 = themedProjectImage(svg, 'light'), light2 = themedProjectImage(svg, 'light');
-  assert.equal(dark1, dark2);
-  assert.equal(light1, light2);
-  assert.notEqual(dark1, light1);
+test('themedProjectImage caches normalized SVG output and maps saved light ink to #f2f2f2', () => {
+  const dark = sanitizeProjectSvg(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16" stroke="currentColor"/></svg>'));
+  const lightXml = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16" stroke="var(--agentrix-project-ink, #181818)"/></svg>';
+  const light = `data:image/svg+xml;base64,${Buffer.from(lightXml).toString('base64')}`;
+  assert.equal(themedProjectImage(dark), dark);
+  assert.equal(themedProjectImage(light), dark);
+  assert.equal(themedProjectImage(light), themedProjectImage(light));
 });
 
 test('agent:saveImage returns newly written file immediately and prunes expired attachments in background', async t => {

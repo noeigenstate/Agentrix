@@ -181,7 +181,7 @@ async function coveredPane(t, renderer) {
         }
       } }, '@xterm/addon-webgl': { WebglAddon: window.WebglAddon.WebglAddon },
       'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
-      'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) }, 'terminal-contrast': { keepTerminalContrast: noop },
+      'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) },
       'terminal-font': { terminalFontFamily: () => 'monospace' }, 'i18n': { t: text => text }, 'platform': { isWindows: false, isMac: false },
     };
     const load = name => {

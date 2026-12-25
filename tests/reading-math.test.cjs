@@ -397,27 +397,24 @@ function browserMathFixture(page, rendered, wideMath, paths, displays) {
 async function checkDisplayScroll(page, displays) {
   for (const viewport of [{ width: 1600, height: 1000 }, { width: 1280, height: 800 }]) {
     await page.setViewportSize(viewport);
-    for (const theme of ['light', 'dark']) {
-      const results = await page.evaluate(async ({ displays, theme }) => {
-        document.documentElement.dataset.theme = theme;
-        const reply = document.createElement('section');
-        reply.className = 'reading-markdown';
-        reply.style.width = '40vw';
-        reply.innerHTML = displays.join('');
-        document.body.replaceChildren(reply);
-        await document.fonts.ready;
-        return [...reply.querySelectorAll('.reading-math-display')].map(box => {
-          const { overflowX, overflowY } = getComputedStyle(box);
-          box.scrollLeft = box.scrollWidth;
-          return {
-            overflowX, overflowY, verticalFit: box.scrollHeight <= box.clientHeight,
-            horizontalScroll: box.scrollLeft > 0, rendered: !!box.querySelector('.katex-display'),
-          };
-        });
-      }, { displays, theme });
-      assert.deepEqual(results, [false, false, true].map(horizontalScroll => ({
-        overflowX: 'auto', overflowY: 'hidden', verticalFit: true, horizontalScroll, rendered: true,
-      })), theme + ' ' + viewport.width);
-    }
+    const results = await page.evaluate(async displays => {
+      const reply = document.createElement('section');
+      reply.className = 'reading-markdown';
+      reply.style.width = '40vw';
+      reply.innerHTML = displays.join('');
+      document.body.replaceChildren(reply);
+      await document.fonts.ready;
+      return [...reply.querySelectorAll('.reading-math-display')].map(box => {
+        const { overflowX, overflowY } = getComputedStyle(box);
+        box.scrollLeft = box.scrollWidth;
+        return {
+          overflowX, overflowY, verticalFit: box.scrollHeight <= box.clientHeight,
+          horizontalScroll: box.scrollLeft > 0, rendered: !!box.querySelector('.katex-display'),
+        };
+      });
+    }, displays);
+    assert.deepEqual(results, [false, false, true].map(horizontalScroll => ({
+      overflowX: 'auto', overflowY: 'hidden', verticalFit: true, horizontalScroll, rendered: true,
+    })), String(viewport.width));
   }
 }

@@ -470,15 +470,10 @@ async function panelStage({ app, page, view, box, emit, event, output, checks, a
   // A quota below 100%: no alert line.
   await configure({ status: codexFacts('status', 40) }); await open('status'); await ready(); await record('codex-status-dark-week40'); await close();
 
-  // Light theme and the narrow window for Codex /status.
+  // Narrow window for Codex /status.
   await configure({ status: codexFacts('status') });
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
-  await open('status'); await ready(); await record('codex-status-light'); await close();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'mono'; });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(820, 640)); await page.waitForTimeout(400);
-  await open('status'); await ready(); await record('codex-status-dark-narrow');
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await record('codex-status-light-narrow');
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'mono'; }); await close();
+  await open('status'); await ready(); await record('codex-status-dark-narrow'); await close();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900)); await page.waitForTimeout(400);
 
   } else {
@@ -509,21 +504,18 @@ async function panelStage({ app, page, view, box, emit, event, output, checks, a
   await page.waitForTimeout(300); await shot('claude-toast-dark');
   await toast.waitFor({ state: 'detached', timeout: 4000 }); measures.toast.visibleMs = Date.now() - shown;
   measures.toastBubbles = await view.locator('.reading-user').count();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   await box.click(); await box.fill('/effort max'); await page.keyboard.press('Enter'); await toast.waitFor({ timeout: 4000 });
   await seats.waitFor({ timeout: 4000 });
   assert.match(await toast.innerText(), /模型由模型路由决定|Model routing decides/);
   await page.keyboard.press('Escape'); await seats.waitFor({ state: 'detached', timeout: 4000 });
-  await shot('claude-toast-light');
   await toast.waitFor({ state: 'detached', timeout: 4000 });
   await box.fill('/fast'); await box.press('Enter'); await seats.waitFor({ timeout: 4000 });
   await checkRoutingCardControls(seats, team.seats.length);
   await page.keyboard.press('Escape'); await seats.waitFor({ state: 'detached', timeout: 4000 });
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'mono'; });
 
   }
   await fs.writeFile(path.join(output, `panel-measures-${agent}.json`), JSON.stringify(measures, null, 2));
-  checks.push('result panel: every command, loading, failure, toast, light and narrow captured and measured');
+  checks.push('result panel: every command, loading, failure, toast and narrow captured and measured');
 }
 
 // The dialog and its menu open with a short scale (.97 to 1): their controls have their size once it has ended.
@@ -659,7 +651,7 @@ async function recheckApp(output, stages) {
     measures.freshStatus = await page.evaluate(() => ({ text: document.querySelector('dialog.native-panel .native-panel-body').innerText, rows: [...document.querySelectorAll('dialog.native-panel dd')].map(e => e.textContent) }));
     await shot('claude-status-fresh'); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 
-    // ---- 2. scrim: dark and light, contrast of the conversation text behind it, and not over the composer ----
+    // ---- 2. scrim: contrast of the conversation text behind it, and not over the composer ----
     const scrimNumbers = () => page.evaluate(() => {
       const parse = value => { const m = value.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m[3] ?? 1 }; };
       const lum = c => { const f = v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }; return .2126 * f(c.r) + .7152 * f(c.g) + .0722 * f(c.b); };
@@ -671,14 +663,15 @@ async function recheckApp(output, stages) {
       while (node && !back) { const c = parse(getComputedStyle(node).backgroundColor); if (c.a > 0.99) back = c; node = node.parentElement; }
       const cover = parse(getComputedStyle(scrim).backgroundColor), area = scrim.getBoundingClientRect(), box = view.querySelector('textarea').getBoundingClientRect();
       const covered = !!document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('.native-panel-scrim');
-      return { scrimColour: getComputedStyle(scrim).backgroundColor, ink: getComputedStyle(text).color, back: `rgb(${back.r},${back.g},${back.b})`, contrastWithout: +ratio(ink, back).toFixed(2),
-        contrastBehindScrim: +ratio(over(cover, ink), over(cover, back)).toFixed(2), scrimBottom: area.bottom, composerTop: box.y, composerCovered: covered, theme: document.documentElement.dataset.theme };
+      return {
+        scrimColour: getComputedStyle(scrim).backgroundColor, ink: getComputedStyle(text).color,
+        back: `rgb(${back.r},${back.g},${back.b})`, contrastWithout: +ratio(ink, back).toFixed(2),
+        contrastBehindScrim: +ratio(over(cover, ink), over(cover, back)).toFixed(2),
+        scrimBottom: area.bottom, composerTop: box.y, composerCovered: covered,
+      };
     });
     await answers({ usage: claudeUsage(soon, later) }); await open(0, 'usage'); await page.waitForTimeout(400);
-    measures.scrimDark = await scrimNumbers(); await shot('scrim-dark');
-    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await page.waitForTimeout(300);
-    measures.scrimLight = await scrimNumbers(); await shot('scrim-light');
-    await page.evaluate(() => { document.documentElement.dataset.theme = 'mono'; });
+    measures.scrim = await scrimNumbers(); await shot('scrim');
     await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 
     // ---- 4. a step whose result is unknown ----

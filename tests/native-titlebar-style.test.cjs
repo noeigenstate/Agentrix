@@ -13,7 +13,6 @@ function load() {
   const original = mod.require.bind(mod);
   mod.require = name => {
     if (name === '@phosphor-icons/react') return { Stamp: () => null, CirclesFour: () => null };
-    if (name === '../../shared/themes') return { subscribeTheme: () => () => {} };
     return original(name);
   };
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText, filename);

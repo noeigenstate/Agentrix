@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
 import { terminalsSettled, waitFor } from './wait.mjs';
 import { startOwnerTerminal } from './mode-switch.mjs';
+import { openSettings } from './app-menu-helper.mjs';
 import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
@@ -32,7 +33,11 @@ for (const directory of [projects[0].path, ssh.project]) {
   await fs.writeFile(path.join(directory, 'note.txt'), '普通文本打开即可编辑');
 }
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, restoreSessions: false, closeToTray: false } }));
+// Seed the retired light theme to prove a saved light profile silently drops theme and opens dark with no theme choice in Settings.
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({
+  version: 2, projects,
+  settings: { language: 'zh', theme: 'light', terminalRenderer: 'dom', autoSave: false, notifications: false, restoreSessions: false, closeToTray: false },
+}));
 const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: profile,
   CODEX_HOME: await fs.mkdtemp(path.join(output, 'codex-home-')), AGENTRIX_TEST_SSH_CONFIG: ssh.configFile };
 // Windows OpenSSH exits before connecting if ProgramData is absent, even with the fixture's explicit config.
@@ -50,7 +55,25 @@ async function launch() {
 }
 try {
   await launch();
-  assert.equal((await state()).settings.theme, 'mono');
+  const loaded = await state();
+  assert.equal('theme' in loaded.settings, false, 'a saved light theme is dropped silently on load');
+  assert.equal(loaded.settings.autoSave, false, 'dropping theme leaves the rest of the profile intact');
+  assert.equal(loaded.projects.length, projects.length);
+  assert.equal(await page.locator('.error-toast').count(), 0);
+  const darkLook = () => page.evaluate(() => {
+    const style = getComputedStyle(document.querySelector('.app-shell'));
+    return { ground: style.backgroundColor, ink: style.color };
+  });
+  assert.deepEqual(await darkLook(), { ground: 'rgb(16, 16, 16)', ink: 'rgb(242, 242, 242)' });
+  await openSettings(page);
+  const settingsDialog = page.locator('dialog.settings-dialog');
+  await settingsDialog.getByRole('combobox', { name: '终端字重', exact: true }).waitFor();
+  assert.equal(await settingsDialog.locator('#settings-appearance input[type="radio"], #settings-appearance fieldset.theme-setting').count(), 0,
+    'Appearance offers no theme choice');
+  assert.equal(await settingsDialog.getByRole('group', { name: '主题', exact: true }).count(), 0);
+  assert.equal(await settingsDialog.getByRole('combobox', { name: '主题', exact: true }).count(), 0);
+  await settingsDialog.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await settingsDialog.waitFor({ state: 'hidden' });
   const first = page.locator(`[data-project-id="${projects[0].id}"]`);
   const terminalId = await startOwnerTerminal(page, projects[0].id);
   const split = first.locator(`[data-terminal-id="${terminalId}"]`);
@@ -72,7 +95,7 @@ try {
   }));
   await waitFor(async () => (await colors()).every(Boolean), 'three ANSI labels rendered');
   assert.deepEqual(await colors(), ansiColors);
-  await split.locator('.terminal-host').evaluate(node => { globalThis.originalThemeTerminal = node; });
+  await split.locator('.terminal-host').evaluate(node => { globalThis.originalTerminal = node; });
   await write("Write-Output 'PENDING_APPEARANCE_DRAFT'");
   const draftVisible = async () => (await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId)).value.data.includes('PENDING_APPEARANCE_DRAFT');
   await waitFor(draftVisible, 'the PowerShell draft was echoed');
@@ -84,14 +107,14 @@ try {
   assert.equal(wallpaper.online, false); assert.equal(wallpaper.image, 'none'); assert.equal(wallpaper.ground, 'rgb(16, 16, 16)');
   wallpaperChecks.push(wallpaper);
   assert.equal((await terminalState()).sessionId, sessionId);
-  assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalThemeTerminal));
+  assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalTerminal));
   assert.deepEqual(await colors(), ansiColors);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
   assert.ok(signal.endsWith(' 0px 0px 32px 2px inset') && !signal.includes('rgb('), `a soft white glow, not a ring: ${signal}`);
-  await page.screenshot({ path: path.join(output, 'catalina-overview.png') });
+  await page.screenshot({ path: path.join(output, 'overview.png') });
   await fs.writeFile(path.join(output, 'wallpapers.json'), JSON.stringify(wallpaperChecks, null, 2));
   await page.context().setOffline(false);
   assert.ok(await draftVisible());
@@ -119,7 +142,7 @@ try {
   assert.equal(await markdown.locator('pre code').count(), 1);
   assert.equal(await markdown.locator('input[type="checkbox"][disabled]').count(), 2);
   await waitFor(async () => markdown.getByAltText('项目图标').evaluate(image => image.complete && image.naturalWidth === 256), 'relative Markdown image');
-  await page.screenshot({ path: path.join(output, 'markdown-catalina.png') });
+  await page.screenshot({ path: path.join(output, 'markdown.png') });
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   const dirtyContent = content.replace('# Agentrix', '# 未保存的预览');
   await editor.fill(dirtyContent);
@@ -156,9 +179,10 @@ try {
   await waitFor(async () => (await fs.readFile(path.join(ssh.project, 'docs/README.md'), 'utf8')) === '# SSH 保存成功', 'SSH Markdown edit saves');
   await app.close(); app = null;
   await launch();
-  assert.equal((await state()).settings.theme, 'mono');
+  assert.equal('theme' in (await state()).settings, false);
+  assert.deepEqual(await darkLook(), { ground: 'rgb(16, 16, 16)', ink: 'rgb(242, 242, 242)' });
   await fs.writeFile(path.join(output, 'wallpapers.json'), JSON.stringify(wallpaperChecks, null, 2));
-  console.log('PASS: the grey design preserves ANSI colors, the needs-you edge, terminal identity and drafts');
+  console.log('PASS: dark look drops saved light theme, offers no theme in Settings, preserves ANSI colors, the needs-you edge, terminal identity and drafts');
   console.log('PASS: automatic editing, local/SSH Markdown render and save, GFM, relative resources and links, and sanitized HTML');
   console.log(`Screenshots: ${output}`);
 } catch (error) { if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {}); throw error; }

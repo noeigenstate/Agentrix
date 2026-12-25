@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { WorkspaceStore, cleanSettings } = require('../electron/state.cjs');
-const { THEMES } = require('../src/shared/themes.ts');
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-test-'));
@@ -346,7 +345,7 @@ test('G2 a newer workspace version stays read-only and leaves the original untou
   const store = new WorkspaceStore(file);
   assert.equal(store.readOnly, true);
   assert.match(store.warnings[0], /42/);
-  store.updateSettings({ theme: 'light' });
+  store.updateSettings({ fontSize: 14 });
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
   assert.deepEqual(fs.readdirSync(directory), before);
 });
@@ -359,9 +358,9 @@ test('G3 a workspace save requests a flush before replacing the file', t => {
     return result;
   });
   t.mock.method(fs, 'renameSync', (source, target) => { steps.push(['rename', target]); return rename(source, target); });
-  store.updateSettings({ theme: 'light' });
+  store.updateSettings({ fontSize: 14 });
   assert.deepEqual(steps, [['write', true], ['rename', file]]);
-  assert.equal(new WorkspaceStore(file).settings.theme, 'light');
+  assert.equal(new WorkspaceStore(file).settings.fontSize, 14);
 });
 
 test('B4 a failed restore save reports once and the scheduled retry persists the latest state', t => {
@@ -384,77 +383,42 @@ test('B4 a failed restore save reports once and the scheduled retry persists the
   assert.equal(new WorkspaceStore(file).projects[0].restore.terminal, true);
 });
 
-test('new workspaces and settings start on the first theme', t => {
-  const { store, file } = fixture(t);
-  assert.equal(store.settings.theme, 'mono');
-  assert.equal(cleanSettings().theme, 'mono');
-  assert.equal(new WorkspaceStore(file).settings.theme, 'mono');
-});
-
-test('a profile with no workspace file follows the system theme without writing one', t => {
-  const file = path.join(fixture(t).directory, 'fresh.json');
-  for (const [systemTheme, theme] of [['light', 'light'], ['dark', 'mono'], [undefined, 'mono'], ['sepia', 'mono']]) {
-    assert.equal(new WorkspaceStore(file, { systemTheme }).settings.theme, theme);
-    assert.equal(fs.existsSync(file), false);
-  }
-  assert.equal(new WorkspaceStore(file, {}).settings.theme, 'mono');
-  const store = new WorkspaceStore(file, { systemTheme: 'light' });
-  store.updateSettings({ fontSize: 14 });
-  assert.equal(new WorkspaceStore(file, { systemTheme: 'dark' }).settings.theme, 'light', 'the first saved theme stays');
-});
-
-test('an existing workspace file keeps its theme whatever the system theme is', t => {
-  const file = path.join(fixture(t).directory, 'existing.json');
-  const projects = [];
-  const cases = [
-    [{ version: 2, projects }, 'mono'],
-    [{ version: 2, projects, settings: {} }, 'mono'],
-    [{ version: 2, projects, settings: { language: 'zh', fontSize: 16 } }, 'mono'],
-    [{ version: 2, projects, settings: { theme: 'mono' } }, 'mono'],
-    [{ version: 2, projects, settings: { theme: 'light' } }, 'light'],
-    [{ version: 2, projects, settings: { theme: 'retired' } }, 'mono'],
-  ];
-  for (const [workspace, theme] of cases) {
-    const saved = JSON.stringify(workspace);
-    for (const systemTheme of ['light', 'dark']) {
-      fs.writeFileSync(file, saved);
-      const store = new WorkspaceStore(file, { systemTheme });
-      assert.equal(store.settings.theme, theme, `${saved} on a ${systemTheme} system`);
-      assert.deepEqual(store.warnings, []);
-      assert.equal(fs.readFileSync(file, 'utf8'), saved);
-      store.updateSettings({ closeToTray: false });
-      assert.equal(new WorkspaceStore(file, { systemTheme: 'light' }).settings.theme, theme, 'saving settings keeps it');
-    }
-  }
-  fs.writeFileSync(file, '{ invalid');
-  assert.equal(new WorkspaceStore(file, { systemTheme: 'light' }).settings.theme, 'mono', 'an unreadable file is not a fresh profile');
-});
-
-test('every theme offered in Settings survives saving, loading and switching', t => {
-  const { store, file } = fixture(t);
-  for (const { id } of [...THEMES, THEMES[0]]) {
-    assert.equal(cleanSettings({ theme: id }).theme, id);
-    store.updateSettings({ theme: id });
-    assert.equal(new WorkspaceStore(file).settings.theme, id);
-    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).settings.theme, id);
-  }
-});
-
-test('legacy theme values fall back to the first theme on load and on settings updates', t => {
+test('a profile saved with theme: light opens with everything else intact and writes no theme at its next save', t => {
   const { file } = fixture(t);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const theme of ['retired', 'catalina', 'mono-amber', '', null, 42, { id: 'retired' }]) {
-    fs.writeFileSync(file, JSON.stringify({ ...saved, settings: { ...saved.settings, theme, fontSize: 16 } }));
+  for (const theme of ['light', 'mono', 'retired', '', null, 42, { id: 'retired' }]) {
+    const raw = JSON.stringify({ ...saved, settings: { ...saved.settings, theme, language: 'zh', fontSize: 16, closeToTray: false } });
+    fs.writeFileSync(file, raw);
     const restored = new WorkspaceStore(file);
     assert.deepEqual(restored.warnings, []);
-    assert.equal(restored.settings.theme, 'mono');
-    assert.equal(restored.settings.fontSize, 16);
+    assert.equal(Object.hasOwn(restored.settings, 'theme'), false);
+    assert.deepEqual([restored.settings.language, restored.settings.fontSize, restored.settings.closeToTray], ['zh', 16, false]);
     assert.deepEqual(restored.projects.map(project => project.id), saved.projects.map(project => project.id));
-    restored.updateSettings({ theme, fontSize: 14 });
-    assert.equal(new WorkspaceStore(file).settings.theme, 'mono');
-    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).settings.theme, 'mono');
-    assert.equal(restored.settings.fontSize, 14);
+    assert.equal(fs.readFileSync(file, 'utf8'), raw, 'loading drops theme silently without rewriting the file');
+    restored.updateSettings({ fontSize: 14 });
+    const written = JSON.parse(fs.readFileSync(file, 'utf8')).settings;
+    assert.equal(Object.hasOwn(written, 'theme'), false);
+    assert.deepEqual([written.language, written.fontSize, written.closeToTray], ['zh', 14, false]);
   }
+});
+
+test('an update that sends theme is ignored and fresh profiles carry no theme', t => {
+  const { directory, store, file } = fixture(t);
+  const fresh = path.join(directory, 'fresh.json');
+  assert.equal(Object.hasOwn(cleanSettings(), 'theme'), false);
+  assert.equal(Object.hasOwn(new WorkspaceStore(fresh, { systemTheme: 'light' }).settings, 'theme'), false);
+  assert.equal(fs.existsSync(fresh), false);
+  const before = { ...store.settings };
+  store.updateSettings({ theme: 'light' });
+  assert.equal(Object.hasOwn(store.settings, 'theme'), false);
+  assert.deepEqual(store.settings, before);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file, 'utf8')).settings, 'theme'), false);
+  store.updateSettings({ theme: 'light', fontSize: 15 });
+  assert.equal(Object.hasOwn(store.settings, 'theme'), false);
+  assert.equal(store.settings.fontSize, 15);
+  const written = JSON.parse(fs.readFileSync(file, 'utf8')).settings;
+  assert.equal(Object.hasOwn(written, 'theme'), false);
+  assert.equal(written.fontSize, 15);
 });
 
 test('an old workspace with desktop notification settings loads without warnings and drops them on save', t => {
@@ -471,7 +435,7 @@ test('an old workspace with desktop notification settings loads without warnings
 test('settings reject invalid layout and font values', () => {
   assert.deepEqual(cleanSettings({ columns: 999, fontSize: -2 }), {
     startView: 'decisions', fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
-    focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono',
+    focusAnimation: 'smooth', uiZoom: null, language: 'en',
     terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell',
     closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
     voiceModel: 'sensevoice', voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
@@ -494,8 +458,7 @@ test('settings reject invalid layout and font values', () => {
   assert.deepEqual(cleanSettings({ shortcuts: { search: 'Ctrl+Shift+K', addProject: 'A', voice: 'Alt+V', overview: 'F6', settings: 'Ctrl+rm', nextProject: 'Ctrl+Tab', unknown: 'Ctrl+Q' } }).shortcuts, { search: 'Ctrl+Shift+K', voice: 'Alt+V', overview: 'F6', nextProject: 'Ctrl+Tab' }, 'only valid combinations for known actions are kept');
   assert.deepEqual(cleanSettings({ shortcuts: { projectAbove: 'Ctrl+Shift+Up', projectBelow: 'Shift+Down', previousProject: 'Alt+Left' } }).shortcuts, { projectAbove: 'Ctrl+Shift+Up', previousProject: 'Alt+Left' }, 'an arrow needs Ctrl or Alt with it');
   assert.equal(cleanSettings({ language: 'en' }).language, 'en');
-  for (const theme of [undefined, 'catalina', 'mono-amber', 7]) assert.equal(cleanSettings({ theme }).theme, 'mono');
-  assert.equal(cleanSettings({ theme: 'mono' }).theme, 'mono');
+  for (const theme of [undefined, 'mono', 'light', 'catalina', 7]) assert.equal(Object.hasOwn(cleanSettings({ theme }), 'theme'), false);
   assert.equal(cleanSettings({ focusAnimation: 'invalid' }).focusAnimation, 'smooth');
   assert.equal(cleanSettings({ focusAnimation: 'system' }).focusAnimation, 'system');
   assert.equal(cleanSettings({ focusAnimation: 'off' }).focusAnimation, 'off');
@@ -638,11 +601,11 @@ test('retired glass settings load without error, are dropped and are not persist
   const cleaned = cleanSettings(legacy);
   for (const key of Object.keys(legacy)) assert.equal(Object.hasOwn(cleaned, key), false, key);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  saved.settings = { ...saved.settings, ...legacy, theme: 'light' };
+  saved.settings = { ...saved.settings, ...legacy, fontSize: 16 };
   fs.writeFileSync(file, JSON.stringify(saved));
   const store = new WorkspaceStore(file);
   assert.deepEqual(store.warnings, []);
-  assert.equal(store.settings.theme, 'light');
+  assert.equal(store.settings.fontSize, 16);
   for (const key of Object.keys(legacy)) assert.equal(Object.hasOwn(store.settings, key), false, key);
   store.updateSettings({ ...legacy, fontSize: 14 });
   const written = JSON.parse(fs.readFileSync(file, 'utf8')).settings;
@@ -659,7 +622,7 @@ test('interface zoom defaults to auto and preserves only supported percentages a
   assert.equal(new WorkspaceStore(file).settings.uiZoom, null, 'old workspaces without a zoom setting use auto');
   for (const value of [80, 90, 100, 110, 125, 150, null]) {
     store.updateSettings({ uiZoom: value });
-    store.updateSettings({ theme: 'light' });
+    store.updateSettings({ language: 'zh' });
     assert.equal(new WorkspaceStore(file).settings.uiZoom, value);
     assert.equal(store.settings.fontSize, 12, 'page zoom does not rewrite terminal font settings');
   }

@@ -170,7 +170,7 @@ test('a role report keeps its width at every list depth and a table breaks no st
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1400, height: 1500 } });
   await page.addInitScript(() => { window.agentrix = new Proxy({}, { get: (_, name) => String(name).startsWith('on') ? () => () => {} : async () => null }); });
-  await page.setContent('<!doctype html><html data-theme="dark"><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>');
+  await page.setContent('<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>');
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: js, type: 'module' });
   await page.waitForFunction(() => typeof window.renderFixture === 'function');

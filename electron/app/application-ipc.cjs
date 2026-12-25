@@ -112,7 +112,7 @@ function registerAppWorkspace(host, handle) {
       store.setProjectImage(id, image, mode);
       if (mode === 'auto' && !image) projectImageAuto.enqueue(store.projects.find(project => project.id === id));
     },
-    listProjectImageCandidates: folder => projectImageCandidates(folder, 6, store.settings.theme),
+    listProjectImageCandidates: folder => projectImageCandidates(folder, 6),
     getSettings: () => store.settings, updateStoreSettings,
     clearRestorePlans: () => restorePlans.clear(), chooseVoiceModel: model => { voiceManager.configure(store.settings); voiceManager.choose(model); } });
 }

@@ -1,6 +1,5 @@
 import type { IDecoration, IDisposable, IMarker, Terminal } from '@xterm/xterm';
-import { currentTheme, subscribeTheme } from '../../shared/themes.ts';
-import { terminalColorReply, terminalDecorationColors, terminalTheme } from './terminal-theme.ts';
+import { terminalDecorationColors } from './terminal-theme.ts';
 
 // A light touch of the reading view inside the real terminal. Claude Code and Codex print Markdown already
 // rendered: no "##", no backticks are left, only attributes. So the visible rows are read for those:
@@ -30,7 +29,6 @@ export function styleTerminal(terminal: Terminal): IDisposable {
     try { draw(); } catch { /* Decorations are an experimental xterm API; without them the terminal is simply unstyled. */ }
   };
   const draw = () => {
-    const colors = terminalDecorationColors();
     const buffer = terminal.buffer.active;
     if (buffer.type !== 'normal') { clear(); return; }
     const cellBuffer = buffer.getNullCell();
@@ -52,9 +50,9 @@ export function styleTerminal(terminal: Terminal): IDisposable {
       }
       if (first < 0) continue;
       const lead = line.getCell(first, cellBuffer)!;
-      if (BULLETS.has(lead.getChars()) && lead.isFgDefault()) wanted.push({ row, x: first, width: 1, foregroundColor: colors.bullet });
+      if (BULLETS.has(lead.getChars()) && lead.isFgDefault()) wanted.push({ row, x: first, width: 1, foregroundColor: terminalDecorationColors.bullet });
       else if (allBold && !line.isWrapped && last > first && !BULLETS.has(lead.getChars()) && blank(row - 1)) {
-        wanted.push({ row, x: first, width: Math.min(terminal.cols - first, last - first + 2), foregroundColor: colors.heading });
+        wanted.push({ row, x: first, width: Math.min(terminal.cols - first, last - first + 2), foregroundColor: terminalDecorationColors.heading });
       }
     }
     // Rows are counted from the top of the buffer, so the same marks on the same lines compare equal.
@@ -66,17 +64,6 @@ export function styleTerminal(terminal: Terminal): IDisposable {
   };
   const later = () => { if (!timer && !disposed) timer = window.setTimeout(scan, 160); };
   const subscriptions = [terminal.onWriteParsed(later), terminal.onScroll(later), terminal.onResize(later)];
-  // Reply through the normal PTY input path, for every renderer. The clear canvas must advertise the
-  // light card's actual RGB; other OSC commands and the dark theme keep xterm's native behaviour.
-  for (const slot of [10, 11] as const) subscriptions.push(terminal.parser.registerOscHandler(slot, data => {
-    if (currentTheme() !== 'light' || data !== '?') return false;
-    terminal.input(terminalColorReply(slot), false);
-    return true;
-  }));
-  const unsubscribeTheme = subscribeTheme(() => {
-    terminal.options.theme = terminalTheme();
-    clearTimeout(timer); scan();
-  });
   later();
-  return { dispose() { disposed = true; clearTimeout(timer); unsubscribeTheme(); subscriptions.forEach(item => item.dispose()); clear(); } };
+  return { dispose() { disposed = true; clearTimeout(timer); subscriptions.forEach(item => item.dispose()); clear(); } };
 }

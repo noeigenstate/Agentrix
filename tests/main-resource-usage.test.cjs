@@ -23,7 +23,7 @@ const { createNativeSessions } = require('../electron/features/native-session/in
 test('updateIndicators caches tray icons and skips redundant window and tray updates', () => {
   let reads = 0, resizes = 0, titles = 0, trayImages = 0, trayTips = 0;
   let lastTitle = null, lastImage = null, fullScreen = false;
-  const store = { settings: { language: 'zh', theme: 'mono', shortcuts: {} }, projects: [{ id: 'p1', unread: 0 }] };
+  const store = { settings: { language: 'zh', shortcuts: {} }, projects: [{ id: 'p1', unread: 0 }] };
   const window = { isDestroyed: () => false, isFullScreen: () => fullScreen, setTitle: v => { titles++; lastTitle = v; }, flashFrame() {} };
   const tray = { isDestroyed: () => false, setImage: img => { trayImages++; lastImage = img; }, setToolTip: () => { trayTips++; } };
   const nativeImage = { createFromPath: file => { reads++; return { file, resize: () => { resizes++; return { file, small: true }; } }; } };

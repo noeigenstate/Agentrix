@@ -1,12 +1,11 @@
 // The dashboard window's page. It reads only through window.agentrixDashboard (electron/features/dashboard/preload.cjs) and answers one
 // question: how reliably each model's tasks come back tested. Three charts, top to bottom, and two filters: project and time range.
-import { memo, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { memo, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { Minus, Square, X } from '@phosphor-icons/react';
 import type { DashboardBridge, DashboardQuery, DashboardRange, DashboardSummary } from '../../shared/dashboard-types';
 import { applyLanguage, currentLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { Select } from '../../shared/Select';
-import { applyTheme } from '../../shared/themes';
 import { useSlow } from '../../shared/useSlow';
 import { modelLooks } from './chart-math';
 import { createDashboardStore } from './dashboard-store';
@@ -90,9 +89,8 @@ export function Dashboard({ bridge }: { bridge: DashboardBridge }) {
   const store = useMemo(() => createDashboardStore(bridge), [bridge]);
   const { query, summary, error, appearance, loading } = useSyncExternalStore(store.subscribe, store.getState);
   useEffect(() => { store.start(); return () => store.stop(); }, [store]);
-  const theme = appearance?.theme, reading = !summary && !error, slow = useSlow(reading && appearance !== null);
-  useLayoutEffect(() => { if (theme) applyTheme(theme); }, [theme]);
-  // The spinner of dashboard.html stays until the owner's theme and language are known and, for a moment, until the numbers are in.
+  const reading = !summary && !error, slow = useSlow(reading && appearance !== null);
+  // The spinner of dashboard.html stays until the owner's language is known and, for a moment, until the numbers are in.
   if (!appearance || reading && !slow) return null;
   // The language is set while rendering, before the children read it, as the main window does.
   applyLanguage(appearance.language);
