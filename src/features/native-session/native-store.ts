@@ -3,7 +3,8 @@
 // epoch asks for one new snapshot. Entries outlive the view, so a card collapsed or remounted loses nothing.
 // Streamed and replayed events are folded a frame at a time, one frame for all terminals, so a burst of them renders once however many answer. An event that
 // changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
-// brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame.
+// brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame. A session shown in one of the
+// overview's small cards is told of more words of a reply it already shows only once a CARD_PACE; all else it is told as any other (news).
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
@@ -25,12 +26,16 @@ export type NativeEntry = {
 const RESYNC_DELAY = 250, SNAPSHOT_RETRIES = 3;
 // What waits is folded with the next frame. A window that draws none (hidden, minimized) folds after BATCH_DELAY, and one whose frame is late after FRAME_LIMIT.
 const BATCH_DELAY = 16, FRAME_LIMIT = 50;
-// The milliseconds of drawing after which a frame leaves the other terminals' views to the next: four turns that end together would hold the window for all four.
-const FRAME_WORK = 12;
+// The milliseconds of main-thread work a frame budgets for updating session views (240 Hz target).
+const FRAME_WORK = 4.2;
+// How often at most (ms) a small card is told of more words: the pace its reply is drawn at (PACE of src/features/reading/card-turns.ts; a test holds them equal).
+export const CARD_PACE = 100;
 // The events that change what the owner can do or sees as the session's state: they never wait to be folded.
 const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'input.receipt', 'path.changed', 'error']);
 // Of these, the ones a view draws at once: a question to answer, an input that shuts or opens, a failure.
 const URGENT_EVENTS = new Set(['request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'path.changed', 'error']);
+// Work the conversation does not show: a sign that the turn still moves, and no more.
+const QUIET_EVENTS = new Set(['usage.updated', 'turn.diff', 'plan.updated']);
 // Events that mean the account's numbers may have changed, so the usage panel reads them again.
 // A switch moving changes how many sessions Settings says are waiting.
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
@@ -46,7 +51,8 @@ type Listener = () => void;
 const readers = new Set<Listener>(), usageReaders = new Set<Listener>(), terminalReaders = new Map<string, Set<Listener>>();
 // Each terminal's subscribe, one function for all its renders (a new one would subscribe its readers anew each time).
 const terminalSubscribes = new Map<string, (listener: Listener) => () => void>();
-const tell = (group: ReadonlySet<Listener> | undefined) => group?.forEach(listener => listener());
+// One that throws is reported as the uncaught error it is and keeps no other from the news.
+const tell = (group: ReadonlySet<Listener> | undefined) => group?.forEach(listener => { try { listener(); } catch (error) { reportError(error); } });
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, AgentEvent[]>(), historyAsks = new Map<string, Promise<boolean>>();
 // Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there. With it, the session
@@ -68,8 +74,11 @@ function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
 }
 
 const put = (terminalId: string, entry: NativeEntry) => { entries = new Map(entries).set(terminalId, followMain(terminalId, entry)); };
-// Terminals whose entry changed and whose views are told with the next frame.
-const untold = new Set<string>();
+// Terminals whose entry changed and whose views are told with the next frame, plus each terminal's last draw time (ms).
+const untold = new Set<string>(), drawCosts = new Map<string, number>();
+// Of these, the ones with more to tell than words a small card may wait for; when each was last told; and where the view of each stands (placeSession).
+const news = new Set<string>(), toldAt = new Map<string, number>(), views = new Map<string, Element>();
+let storeGeneration = 0;
 // Who asked for a refresh and waits to hear whether the terminal's session shows: told after its views, or once no read is left that could bring it.
 const showingWaits = new Map<string, ((shown: boolean) => void)[]>();
 function answerWaits(terminalId: string, shown: boolean) {
@@ -80,7 +89,7 @@ function answerWaits(terminalId: string, shown: boolean) {
 // Each terminal's own readers, and the readers of every entry once however many terminals changed.
 function announce(terminalIds: readonly string[]) {
   if (!terminalIds.length) return;
-  for (const id of terminalIds) untold.delete(id);
+  for (const id of terminalIds) { untold.delete(id); news.delete(id); toldAt.set(id, Date.now()); }
   for (const id of terminalIds) tell(terminalReaders.get(id));
   tell(readers);
   for (const id of terminalIds) if (nativeShown(entries.get(id))) answerWaits(id, true);
@@ -113,7 +122,7 @@ function withTaken(model: TakenModel, events: readonly AgentEvent[]): TakenModel
 }
 
 // The one frame every terminal's events and views wait for.
-let frameTimer: ReturnType<typeof setTimeout> | undefined, frame = 0;
+let frameTimer: ReturnType<typeof setTimeout> | undefined, paceTimer: ReturnType<typeof setTimeout> | undefined, frame = 0;
 const draws = () => typeof requestAnimationFrame === 'function' && !document.hidden;
 function awaitFrame() {
   if (frameTimer !== undefined) return;
@@ -121,7 +130,7 @@ function awaitFrame() {
   frameTimer = setTimeout(flushAll, frame ? FRAME_LIMIT : BATCH_DELAY);
 }
 function stopFrame() {
-  clearTimeout(frameTimer); frameTimer = undefined;
+  clearTimeout(frameTimer); clearTimeout(paceTimer); frameTimer = undefined;
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
 }
@@ -188,18 +197,44 @@ function flushAll() {
   try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
 }
 
-// Tells one terminal's views after another's have drawn (React draws them before the await returns), as long as the frame has time. Whoever is left is
-// first in the next one, since a terminal told goes to the end of the line.
-async function tellInTurn() {
-  const start = performance.now();
-  for (const id of [...untold]) {
-    if (!untold.has(id)) continue;
-    announce([id]);
-    await null;
-    if (performance.now() - start >= FRAME_WORK) break;
-  }
-  if (untold.size) awaitFrame();
+// How long (ms) an untold terminal still waits: only a small card with nothing but more words to tell does. A clock set back lets it go at once.
+function waitOf(terminalId: string) {
+  if (news.has(terminalId) || !views.get(terminalId)?.closest('.app-shell:not(.focus-mode) .project-slot')) return 0;
+  const left = (toldAt.get(terminalId) ?? 0) + CARD_PACE - Date.now();
+  return left > CARD_PACE ? 0 : Math.max(0, left);
 }
+
+// Announces together all sessions whose views fit into this frame's budget, judged by each one's last drawing, in one
+// commit without yielding between them. Whoever does not fit stays first for the next frame; the first waiting session
+// always goes so nobody is left out, and a session not measured yet counts as fitting. No frame is asked for while all that is untold waits for its pace.
+async function tellInTurn() {
+  if (!untold.size) return;
+  const picked: string[] = [];
+  let used = 0;
+  for (const id of untold) {
+    if (waitOf(id)) continue;
+    const cost = drawCosts.get(id) ?? 0;
+    if (picked.length && used + cost > FRAME_WORK) continue;
+    picked.push(id);
+    used += cost;
+  }
+  if (picked.length) {
+    const generation = storeGeneration, start = performance.now();
+    announce(picked);
+    await null;
+    if (generation !== storeGeneration) return;
+    const share = Math.max(0, performance.now() - start) / picked.length;
+    for (const id of picked) if (entries.has(id)) drawCosts.set(id, share);
+  }
+  if (!untold.size) return;
+  const wait = Math.min(...[...untold].map(waitOf));
+  clearTimeout(paceTimer);
+  if (wait) paceTimer = setTimeout(awaitFrame, wait); else awaitFrame();
+}
+
+// Whether an event only adds to words the model already has (a reply's first ones are news), or shows nothing at all.
+const adds = ({ items }: NativeModel, { type, itemId, payload }: AgentEvent) => QUIET_EVENTS.has(type) || type === 'item.delta'
+  && (payload.channel === 'reasoning-summary' || !!items[itemId ?? '']?.deltas[payload.channel]);
 
 // Folds one terminal's waiting events in one go; its views are still to be told.
 function fold(terminalId: string) {
@@ -208,11 +243,30 @@ function fold(terminalId: string) {
   const { model, resync: again } = applyEvents(known.model, events);
   put(terminalId, { ...known, model: withTaken(model, events) });
   untold.add(terminalId);
+  if (!events.every(event => adds(known.model, event))) news.add(terminalId);
   // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
   if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
     stopResync(terminalId);
     void load(terminalId);
   } else if (again) resync(terminalId);
+}
+
+// Tells a terminal's views all there is of its session now.
+function tellAll(terminalId: string) {
+  fold(terminalId);
+  if (untold.has(terminalId)) announce([terminalId]);
+}
+
+// Where a terminal's view stands, until the returned function is called. A click on its card may open it: the view is told all first, so the reply has every
+// word by the opening's commit and none comes into the first frames of the motion.
+export function placeSession(terminalId: string, view: Element) {
+  const card = view.closest('.project-slot'), pressed = () => tellAll(terminalId);
+  views.set(terminalId, view);
+  card?.addEventListener('click', pressed, { capture: true });
+  return () => {
+    card?.removeEventListener('click', pressed, { capture: true });
+    if (views.get(terminalId) === view) views.delete(terminalId);
+  };
 }
 
 function listen() {
@@ -358,7 +412,7 @@ function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
     takeBatch(id); stopResync(id); answerWaits(id, false);
-    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold]) held.delete(id);
+    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold, news, toldAt, drawCosts]) held.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
   const kept = new Map([...entries].filter(([id]) => !closed.has(id)));
@@ -375,7 +429,7 @@ export function disposeNativeStore() {
   for (const timer of resyncing.values()) clearTimeout(timer);
   stopFrame();
   for (const id of [...showingWaits.keys()]) answerWaits(id, false);
-  batches.clear(); untold.clear(); historyAsks.clear();
+  batches.clear(); untold.clear(); news.clear(); toldAt.clear(); views.clear(); drawCosts.clear(); historyAsks.clear(); storeGeneration++;
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
   pendingRefresh.clear(); snapshotFailures.clear();
   for (const group of [readers, usageReaders, terminalReaders, terminalSubscribes]) group.clear();

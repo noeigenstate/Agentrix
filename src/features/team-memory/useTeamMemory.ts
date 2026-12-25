@@ -3,9 +3,11 @@
 // back what was there, the form with its words included, and says why.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { currentLanguage, t } from '../../shared/i18n';
+import { keepUnchanged } from '../../shared/keep-unchanged.ts';
 import type { LockedEntry, MemoryEntry, MemoryReceipt, OwnerRule, TeamMemoryApi } from '../../shared/team-memory-types';
+import { relativeTime } from '../../shared/time';
 import { projectGone, onWorkspaceGone } from '../../shared/workspace-gone.ts';
-import { groupEntries, groupRules, moveEntry, nextRule, parsePaths, refusalText, type Action, type Change } from './team-memory';
+import { groupEntries, groupRules, moveEntry, nextRule, parsePaths, refusalText, type Action, type Change, type RuleLine } from './team-memory';
 
 type Loaded = {
   ready: boolean; loading: boolean; entries: MemoryEntry[]; hasMore: boolean; rules: OwnerRule[];
@@ -48,7 +50,9 @@ async function read(projectId: string) {
 
 function readLists(projectId: string) {
   const reading: Promise<Loaded> = read(projectId).then(lists => {
-    const next = { ...lists, ready: true, loading: false }, newest = reads.get(projectId);
+    // An entry main sent before keeps its object, so its card is not drawn again.
+    const { entries = lists.entries, rules = lists.rules } = last.get(projectId) ?? {};
+    const next = { ...lists, entries: keepUnchanged(entries, lists.entries), rules: keepUnchanged(rules, lists.rules), ready: true, loading: false }, newest = reads.get(projectId);
     if (newest !== reading) return newest ?? next;
     if (!projectGone(projectId) && !next.entriesError && !next.rulesError) last.set(projectId, next);
     return next;
@@ -58,19 +62,21 @@ function readLists(projectId: string) {
 }
 
 // The cards as drawn last. React leaves an element it already has alone, so a card is made anew only when something it shows or acts on changed:
-// anything in `scope` for all of them, the open form only for the card it stands in.
-function useCards(scope: readonly unknown[], form: MemoryForm | null) {
-  const held = useRef({ scope, cards: new Map<string, { form: MemoryForm | null; card: ReactElement }>() });
-  if (scope.some((value, at) => !Object.is(value, held.current.scope[at]))) held.current = { scope, cards: new Map() };
+// anything in `scope` for all of them, and for each its own `facts`.
+function useCards(scope: readonly unknown[]) {
+  const held = useRef({ scope, cards: new Map<string, { facts: readonly unknown[]; card: ReactElement }>() });
+  const differ = (now: readonly unknown[], before: readonly unknown[]) => now.length !== before.length || now.some((value, at) => !Object.is(value, before[at]));
+  if (differ(scope, held.current.scope)) held.current = { scope, cards: new Map() };
   const { cards } = held.current;
-  return (id: string, make: () => ReactElement) => {
-    const own = form?.id === id ? form : null, last = cards.get(id);
-    if (last && last.form === own) return last.card;
+  return (id: string, facts: readonly unknown[], make: () => ReactElement) => {
+    const last = cards.get(id);
+    if (last && !differ(facts, last.facts)) return last.card;
     const card = make();
-    cards.set(id, { form: own, card });
+    cards.set(id, { facts, card });
     return card;
   };
 }
+const timeWords = (moments: readonly Parameters<typeof relativeTime>[0][]) => moments.map(at => relativeTime(at, Date.now())).join();
 
 export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat: string) => string) {
   const [held, setHeld] = useState(() => startOf(projectId));
@@ -153,17 +159,26 @@ export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat
       ? run(id, 'invalidate', moveEntry(id, 'invalidated', 'owner_invalidate', at, reason), api => api.invalidate(projectId, { entryId: id, reason }), t('已作废，这条移到了历史里。'))
       : run(id, 'revoke', nextRule(id, { status: 'revoked', reason }, at), api => api.revokeRule(projectId, { ruleId: id, reason }), t('规则已撤销，角色不再读到它。'));
   };
-  const card = useCards([held, busy, failure, folded, projectId, seatName, currentLanguage()], form);
+  const card = useCards([projectId, seatName, currentLanguage()]), isOpen = (id: string, byDefault: boolean) => folded[id] ?? byDefault;
+  // An action under way locks the buttons of every card that shows some; the form and a failure stand in their own card alone.
+  const factsOf = (id: string, buttons: boolean) => [form?.id === id ? form : null, failure?.target === id ? failure : null, buttons || busy?.target === id ? busy : null];
+  const entryCard = (entry: MemoryEntry, byDefault: boolean, make: () => ReactElement) => {
+    const open = isOpen(entry.id, byDefault), moments = [entry.created_at, ...open ? (entry.events ?? []).map(event => event.occurred_at) : []];
+    return card(entry.id, [entry, open, timeWords(moments), ...factsOf(entry.id, open)], make);
+  };
+  const ruleCard = ({ current, older }: RuleLine, make: () => ReactElement) => card(current.id, [isOpen('rule-history:' + current.key, false),
+    timeWords([current, ...older].map(rule => rule.confirmedAt ?? rule.createdAt)), ...factsOf(current.id, true), current, ...older], make);
   const entryAction = (action: 'confirm' | 'lock' | 'unlock', done: string) => (entry: MemoryEntry) =>
     run(entry.id, action, moveEntry(entry.id, action === 'lock' ? 'locked' : 'verified', `owner_${action}`, Date.now()), api => api[action](projectId, { entryId: entry.id }), done);
 
   return {
-    ...data, unavailable: data.unavailable && refusalText(data.unavailable), groups: groupEntries(data.entries), ruleLines: groupRules(data.rules), busy, failure, notice, form, kind, root, card,
+    ...data, unavailable: data.unavailable && refusalText(data.unavailable), groups: groupEntries(data.entries), ruleLines: groupRules(data.rules),
+    busy, failure, notice, form, kind, root, entryCard, ruleCard,
     reload, setKind, setForm, submit,
     openForm: (next: MemoryForm) => { setFailure(null); setForm(next); },
     // returnTo: the selector of the control that opened the form, which takes the focus back.
     closeForm: (returnTo: string) => { setForm(null); setFailure(null); focusNext.current = returnTo; },
-    isOpen: (id: string, byDefault: boolean) => folded[id] ?? byDefault,
+    isOpen,
     toggle: (id: string, byDefault: boolean) => setFolded(previous => ({ ...previous, [id]: !(previous[id] ?? byDefault) })),
     confirm: entryAction('confirm', t('已确认，这条现在在「已核实」里。')),
     lock: entryAction('lock', t('已钉住，自动流程不会替换或丢弃它。')),

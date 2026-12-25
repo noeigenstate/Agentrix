@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { Microphone, SpinnerGap } from '@phosphor-icons/react';
-import { getVoiceLevel, toggleDictation, useVoice } from './voice-input';
+import { getVoiceLevel, onVoiceLevel, toggleDictation, useVoice, type VoiceSnapshot } from './voice-input';
 import { easeVoiceLevel } from './voice-level';
 import './voice-overlay.css';
 import { t } from '../../shared/i18n';
@@ -8,10 +8,18 @@ import { shortcut } from '../shortcuts/shortcuts';
 import { motionReduced, observeMotion } from '../../shared/motion';
 import { observeBounds } from '../../shared/observeBounds';
 
+// The voice state as a button outside the dictation sees it, one object for all of them: another terminal's dictation and its words draw only that terminal's button again.
+let aside: VoiceSnapshot | null = null;
+const seenBy = (terminalId: string) => (voice: VoiceSnapshot) => {
+  if (voice.recording === terminalId || voice.busy === terminalId) return voice;
+  if (aside?.model !== voice.model || aside.microphone !== voice.microphone) aside = { ...voice, recording: null, busy: null, opening: false, draft: '' };
+  return aside;
+};
+
 // Blue: a microphone is connected. Red: none is connected. Plain until the first dictation has looked for one,
 // and the title then claims nothing about the microphone either. Pulsing: recording this terminal.
 export function VoiceButton({ terminalId, sessionId, name, size = 14, disabled = false, onError }: { terminalId: string; sessionId: string | null; name: string; size?: number; disabled?: boolean; onError: (message: string) => void }) {
-  const voice = useVoice();
+  const voice = useVoice(seenBy(terminalId));
   const recording = voice.recording === terminalId, busy = voice.busy === terminalId;
   const model = voice.model, known = voice.microphone === true;
   const status = recording ? (voice.opening ? t('正在准备麦克风…') : t('正在录音 · Enter 或再次点击插入文字（Esc 取消）'))
@@ -44,6 +52,8 @@ function useCardBox(terminalId: string | null) {
   return anchor;
 }
 
+// A step too small to see on the tallest bar: the meter rests there and takes no frames until the level moves again.
+const LEVEL_STEP = .002;
 function useVoiceLevel(recording: string | null) {
   const stage = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -51,11 +61,15 @@ function useVoiceLevel(recording: string | null) {
     if (!node || !recording) return;
     let frame = 0, level = 0, last: number | null = null;
     const tick = (now: number) => {
-      level = easeVoiceLevel(level, getVoiceLevel(), last === null ? 0 : now - last); last = now;
+      const measured = getVoiceLevel();
+      level = easeVoiceLevel(level, measured, last === null ? 0 : now - last); last = now;
+      const resting = Math.abs(measured - level) < LEVEL_STEP;
+      if (resting) { level = measured; last = null; }
       const value = level.toFixed(4);
       if (node.style.getPropertyValue('--voice-level') !== value) node.style.setProperty('--voice-level', value);
-      frame = requestAnimationFrame(tick);
+      frame = resting ? 0 : requestAnimationFrame(tick);
     };
+    const wake = () => { if (!frame && !motionReduced() && Math.abs(getVoiceLevel() - level) >= LEVEL_STEP) frame = requestAnimationFrame(tick); };
     const sync = () => {
       const active = !motionReduced();
       if (active && frame) return;
@@ -63,8 +77,8 @@ function useVoiceLevel(recording: string | null) {
       node.style.removeProperty('--voice-level');
       if (active) frame = requestAnimationFrame(tick);
     };
-    const stop = observeMotion(sync); sync();
-    return () => { stop(); cancelAnimationFrame(frame); node.style.removeProperty('--voice-level'); };
+    const stop = observeMotion(sync), unheard = onVoiceLevel(wake); sync();
+    return () => { stop(); unheard(); cancelAnimationFrame(frame); node.style.removeProperty('--voice-level'); };
   }, [recording]);
   return stage;
 }

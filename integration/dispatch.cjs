@@ -8,7 +8,7 @@ const { StringDecoder } = require('node:string_decoder');
 const { homedir, tmpdir, userInfo, constants: { signals } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
-// Plain Node cannot read app.asar. Packaged and SSH helpers carry their runtime modules beside them.
+// Packaged and SSH helpers carry their runtime modules beside them.
 const bundled = module.agentrixRuntimeLayout === 'bundled';
 const runtime = path.join(__dirname, bundled || fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { TokenRates } = require(path.join(runtime, 'features/agents/token-rate.cjs'));
@@ -83,7 +83,7 @@ function runtimeFiles() {
     'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
     ...shimRuntimeFiles(),
   };
-  // Local packaging enumerates the files. The SSH projection leaves desktop memory, run steps and pane role ownership out.
+  // SSH leaves desktop memory, run steps and pane role ownership out.
   const files = { ...shared };
   for (const file of LOCAL_RUNTIME_FILES) {
     Object.defineProperty(files, file, { enumerable: true, get: () => fs.readFileSync(path.join(runtime, file), 'utf8') });
@@ -129,18 +129,13 @@ const memoryAdmissionFailures = new Map([
   ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
 ]);
 
-// The plain-reply section of an English brief; a Chinese brief carries the same rules in Chinese.
 const PLAIN_REPLIES = reportRules('en');
 
 const START_TIMEOUT = 30000;
 const RATE_INTERVAL = 5000;
 const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
 const PINNED_SEATS = Symbol('pinned dispatch seats');
-// How long a Codex worker's blocking request (a question, a form, an approval) waits for an answer before it is declined.
-// How often a Codex worker's session file is read until its start is confirmed, and how long a worker's last output may
-// take to arrive after it exits before the helper decides from what it has.
 const POLL_INTERVAL = 250, EXIT_SETTLE = 500;
-// Twice a launcher's 60 s start wait.
 const HELPER_START_WINDOW = 120_000;
 const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500;
 const LIMIT = 4 * 1024 * 1024;
@@ -176,8 +171,21 @@ function seatChoice(seats, seat) {
   return id ? seats[id] : null;
 }
 
+const ROLE_CARD_LIMIT = 262144, SSH_GUIDE_LIMIT = 4194304, PROMPT_CHAR_LIMIT = 262144;
+
+function roleCardSection(guide) {
+  const lines = guide.replace(/\r?\n$/, '').split(/\r?\n/);
+  if (lines.at(-1) === '<!-- /agentrix:role-cards -->') {
+    const start = lines.lastIndexOf('<!-- agentrix:role-cards -->');
+    if (start >= 0) return lines.slice(start + 1, -1).join('\n');
+  }
+  let i = lines.length;
+  while (i > 0 && /^<!-- agentrix:role:[a-f0-9]{32} [A-Za-z0-9+/=]+ -->$/.test(lines[i - 1])) i--;
+  return lines.slice(i).join('\n');
+}
+
 function readRoleCard({ card }, roleDir, remote) {
-  if (!/^[a-f0-9]{32}$/.test(card)) return '';
+  if (!/^[a-f0-9]{32}$/.test(card)) return null;
   const read = (file, limit) => {
     try {
       const info = fs.lstatSync(file);
@@ -186,22 +194,60 @@ function readRoleCard({ card }, roleDir, remote) {
   };
   const matches = text => createHash('sha256').update(text).digest('hex').startsWith(card);
   if (typeof roleDir === 'string' && path.isAbsolute(roleDir)) {
-    const text = read(path.join(roleDir, card + '.md'), 16384);
-    if (matches(text)) return text;
+    const file = path.join(roleDir, card + '.md'), text = read(file, ROLE_CARD_LIMIT);
+    if (matches(text)) return { text, path: file };
   }
-  if (!remote) return '';
+  if (!remote) return null;
   const dir = path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-routing');
-  const marker = new RegExp('^<!-- agentrix:role:' + card + ' ([A-Za-z0-9+/=]+) -->$', 'm');
+  const marker = new RegExp('^<!-- agentrix:role:' + card + ' ([A-Za-z0-9+/=]+) -->$', 'gm');
   let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return ''; }
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
-    const encoded = marker.exec(read(path.join(dir, entry.name, 'model-routing.md'), 524288))?.[1];
-    if (!encoded) continue;
-    const text = Buffer.from(encoded, 'base64').toString('utf8');
-    if (matches(text)) return text;
+    const guidePath = path.join(dir, entry.name, 'model-routing.md');
+    const section = roleCardSection(read(guidePath, SSH_GUIDE_LIMIT));
+    for (const [, encoded] of section.matchAll(marker)) {
+      const text = Buffer.from(encoded, 'base64').toString('utf8');
+      if (matches(text)) return { text, path: path.join(dir, entry.name, card + '.md'), guidePath };
+    }
   }
-  return '';
+  return null;
+}
+
+function trimChars(text, max) {
+  if (max <= 0) return '';
+  let cut = text.slice(0, max);
+  if (cut.length && (cut.charCodeAt(cut.length - 1) & 0xfc00) === 0xd800) cut = cut.slice(0, -1);
+  return cut;
+}
+
+function materializeRoleCard(card, cardPath, guidePath) {
+  if (!cardPath || !guidePath) return cardPath || '';
+  const same = () => {
+    const info = fs.lstatSync(cardPath, { throwIfNoEntry: false });
+    return info?.isFile() && info.size === Buffer.byteLength(card) && fs.readFileSync(cardPath, 'utf8') === card;
+  };
+  try {
+    if (same()) return cardPath;
+    const temp = cardPath + '.' + randomUUID().slice(0, 8) + '.tmp';
+    try {
+      fs.writeFileSync(temp, card, { flag: 'wx', mode: 0o600 });
+      try { fs.renameSync(temp, cardPath); }
+      catch (error) { if (!same()) throw error; }
+    } finally { try { fs.unlinkSync(temp); } catch {} }
+    return cardPath;
+  } catch { return ''; }
+}
+
+function shortenRoleCard(card, maxChars, cardPath) {
+  if (card.length <= maxChars) return card;
+  const note = `[Role card shortened to fit the prompt limit.${cardPath ? ` Read the full text at: ${cardPath}` : ''}]`;
+  const permAt = card.lastIndexOf('\n\n## Permissions\n');
+  const perms = permAt >= 0 ? card.slice(permAt) : '', head = permAt >= 0 ? card.slice(0, permAt) : card;
+  const gap = head.indexOf('\n\n'), title = gap >= 0 ? head.slice(0, gap + 2) : '', body = gap >= 0 ? head.slice(gap + 2) : head;
+  const room = maxChars - title.length - note.length - perms.length - 3;
+  // Never cut the notice or permissions.
+  return room > 0 ? title + trimChars(body, room) + '…\n\n' + note + perms : title + note + perms;
 }
 
 function applySeatDefaults(options, env, pinnedLive, explicitFast) {
@@ -215,8 +261,11 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
   if (rawAccess !== undefined) {
     options.roleAccess = rawAccess === 'all' || rawAccess === 'scoped' ? rawAccess : 'read';
     options.freshRole = choice.fresh;
-    options.roleCard = readRoleCard(choice, (live || baseline)?.orchestrator?.roleDir, isSshDispatch(env));
-    if (!options.roleCard) throw new Error('The accepted role definition is unavailable. Reopen the conductor session and retry.');
+    const card = readRoleCard(choice, (live || baseline)?.orchestrator?.roleDir, isSshDispatch(env));
+    if (!card) throw new Error('The accepted role definition is unavailable. Reopen the conductor session and retry.');
+    options.roleCard = card.text;
+    options.roleCardPath = card.path;
+    if (card.guidePath) options.roleCardGuidePath = card.guidePath;
   }
   options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast ?? false };
   const agent = agentOfModel(choice.model);
@@ -440,33 +489,30 @@ function readPrivateFile(file, maxBytes, { readBytes = null, platform = process.
   } finally { files.closeSync(fd); }
 }
 
+const badImages = (code = 'invalid_images') => Object.assign(new Error('Invalid room attachments'), { code });
+function checkImageFiles(files) {
+  if (!Array.isArray(files) || !files.length || files.length > ROOM_IMAGE_LIMIT || !files.every(validRoomImagePath)) {
+    throw badImages(Array.isArray(files) && files.length > ROOM_IMAGE_LIMIT ? 'too_many_images' : 'invalid_images');
+  }
+}
+
 function readSshRoomImages(filename, options = {}) {
   if (!filename) return null;
-  if (typeof filename !== 'string' || filename.length > 4096 || !path.isAbsolute(filename) || /[\x00-\x1f\x7f]/.test(filename)) {
-    throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
-  }
+  if (typeof filename !== 'string' || filename.length > 4096 || !path.isAbsolute(filename) || /[\x00-\x1f\x7f]/.test(filename)) throw badImages();
   const { buf } = readPrivateFile(filename, 64 * 1024, options);
   let parsed;
-  try { parsed = JSON.parse(buf.toString('utf8')); }
-  catch { throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' }); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  try { parsed = JSON.parse(buf.toString('utf8')); } catch { throw badImages(); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw badImages();
   const { imageFiles, brokerImageRef } = parsed;
   const hasFiles = imageFiles !== undefined, hasRef = brokerImageRef !== undefined;
-  if (hasFiles === hasRef) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
-  if (hasFiles) {
-    if (!Array.isArray(imageFiles) || !imageFiles.length || imageFiles.length > ROOM_IMAGE_LIMIT || !imageFiles.every(validRoomImagePath)) {
-      throw Object.assign(new Error('Invalid room attachments'), { code: Array.isArray(imageFiles) && imageFiles.length > ROOM_IMAGE_LIMIT ? 'too_many_images' : 'invalid_images' });
-    }
-    return { imageFiles, brokerImageRef: null, manifestFile: filename };
-  }
-  if (!runId(brokerImageRef)) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  if (hasFiles === hasRef) throw badImages();
+  if (hasFiles) { checkImageFiles(imageFiles); return { imageFiles, brokerImageRef: null, manifestFile: filename }; }
+  if (!runId(brokerImageRef)) throw badImages();
   return { imageFiles: null, brokerImageRef, manifestFile: filename };
 }
 
 function loadRoomImageFiles(files, { asDataUrl = false, platform = process.platform, uid = process.getuid?.(), files: fsApi = fs } = {}) {
-  if (!Array.isArray(files) || !files.length || files.length > ROOM_IMAGE_LIMIT || !files.every(validRoomImagePath)) {
-    throw Object.assign(new Error('Invalid room attachments'), { code: Array.isArray(files) && files.length > ROOM_IMAGE_LIMIT ? 'too_many_images' : 'invalid_images' });
-  }
+  checkImageFiles(files);
   let totalBytes = 0;
   const loaded = [];
   for (const file of files) {
@@ -493,8 +539,7 @@ function claudeStreamInput(brief, images) {
   return JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }) + '\n';
 }
 
-// Over SSH the run's record stays on the server and main's memory holds none of it, so the role's words for its card in the
-// group chat ride on its end: cut to what a signed frame (16 KiB) holds beside the end's other fields.
+// Over SSH the role's end answer rides in the 16 KiB signed frame.
 const END_ANSWER_CHARS = 3800, END_ANSWER_BYTES = 6 * 1024;
 function endAnswer(text) {
   let answer = String(text ?? '').trim().slice(0, END_ANSWER_CHARS);
@@ -576,8 +621,7 @@ function readSshHandoff(filename) {
   } catch { return ''; }
 }
 
-// Every brief says how to hand back. One for a wider task the lead takes back adds what the lead needs from it, and one passed
-// through to the owner says first whom its answer reaches; finish_role's own schema repeats the details for every role.
+// Handback instructions; lead tasks add lead rules, toOwner names the owner first.
 const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
   + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected '
   + 'repo path for a temp script' : '') + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
@@ -592,12 +636,12 @@ const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n
 const HANDING_BACK_SECTION = handingBack(true);
 
 const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
-// The task's own words choose the language a role reports in. A task of code or images alone falls back to the role card,
-// which the app writes in its interface language, and then to English, the interface's default.
-const reportLanguage = (brief, roleCard) => briefLanguage(brief) ?? briefLanguage(roleCard) ?? 'en';
+const ownerWords = text => String(text ?? '')
+  .replace(/(?:^|\r?\n\r?\n)Go on with the current task\.$/, '').replace(/(^|\r?\n\r?\n)The owner says: /g, '$1');
+const reportLanguage = (brief, roleCard) => briefLanguage(ownerWords(brief)) ?? briefLanguage(roleCard) ?? 'en';
 
 const SNAPSHOT_FILE_BYTES = 2048, SNAPSHOT_BYTES = 8192;
-// The files the scope names one by one, as they are at launch, so a role need not spend its first step reading them.
+// Inline explicitly named scope files at launch.
 function allowedSnapshots(cwd, allow) {
   let left = SNAPSHOT_BYTES;
   const sections = [];
@@ -618,18 +662,18 @@ function allowedSnapshots(cwd, allow) {
   return sections.length ? `# Allowed file snapshots\n\nAs at launch; read one again only after it changes.\n\n${sections.join('\n\n')}` : '';
 }
 
-// What one turn's roles read alike comes first, byte for byte, for prompt caches (rules, --shared, role card): `prefix`, which a
-// Claude role gets as its system prompt's addition. The role's own part (`body`) follows, ending with its task.
+// Shared batch prefix comes first for prompt caching; role-specific body ends with the task.
 function briefSections(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
   const handsBack = !!(options.ledger || team || options.small || options.toOwner);
   let shared;
-  try { if (options.shared) shared = fs.readFileSync(options.shared, 'utf8').trim(); } catch { /* An unreadable shared part is none. */ }
+  try { if (options.shared) shared = fs.readFileSync(options.shared, 'utf8').trim(); } catch {}
+  const lang = options.language ?? reportLanguage(brief, options.roleCard);
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
-      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : []),
-    reportRules(options.language ?? reportLanguage(brief, options.roleCard), options.roleCard, shared)];
+      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : [])];
+  const rulesAt = fixed.push(reportRules(lang, options.roleCard, shared)) - 1;
   if (shared !== undefined) fixed.push(shared);
-  if (options.roleCard) fixed.push(options.roleCard);
+  const cardIndex = options.roleCard ? fixed.push(options.roleCard) - 1 : -1;
   const parts = [];
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
@@ -639,7 +683,6 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (ledger) parts.push(`# Shared context for this task\n\n${ledger}`);
   }
   if (memoryContext) {
-    // A context that holds only the owner's locked entries is delivered whatever the role card leaves.
     const locked = memoryContext.startsWith(loadDispatchMemory().LOCKED_CONTEXT);
     if (!options.roleCard || locked || Buffer.byteLength(memoryContext) <= contextBudget) parts.push(memoryContext);
   }
@@ -651,7 +694,6 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
     const boundaries = boundariesFor(options.cwd, options.declaredAllow ?? options.allow, repo);
-    // A wide scope matches most modules; their full text would outgrow the brief main accepts at launch.
     const inline = !options.small && boundaries.reduce((sum, { text }) => sum + Buffer.byteLength(text.trim()), 0) <= BOUNDARY_LIMIT;
     for (const boundary of boundaries) {
       const text = inline ? boundary.text.trim() : 'Read this file from the repository root before editing.';
@@ -668,10 +710,24 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (snapshots) parts.push(snapshots);
   }
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
-  // Last, after the task: a task that names the exact reply ("only reply ok") left a role answering in plain text.
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
-  return { prefix: fixed.join('\n\n'), body };
+  let prefix = fixed.join('\n\n');
+  if (cardIndex >= 0) {
+    const over = prefix.length + 2 + body.toString('utf8').length - PROMPT_CHAR_LIMIT;
+    if (over > 0) {
+      const cardPath = materializeRoleCard(options.roleCard, options.roleCardPath, options.roleCardGuidePath);
+      const shorten = cut => shortenRoleCard(options.roleCard, Math.max(0, options.roleCard.length - cut), cardPath);
+      fixed[cardIndex] = shorten(over);
+      const rules = reportRules(lang, fixed[cardIndex], shared);
+      if (rules !== fixed[rulesAt]) {
+        fixed[cardIndex] = shorten(over + rules.length - fixed[rulesAt].length);
+        fixed[rulesAt] = rules;
+      }
+      prefix = fixed.join('\n\n');
+    }
+  }
+  return { prefix, body };
 }
 
 const joinBrief = ({ prefix, body }) => Buffer.concat([Buffer.from(prefix + '\n\n'), body]);
@@ -1176,9 +1232,7 @@ class CodexRollout {
     await this.tail?.read(record => this.output.rollout(record));
     this.output.changed();
   }
-  // Codex writes sessions/<year>/<month>/<day>/rollout-*-<id>.jsonl under the local date it started. Today's and
-  // yesterday's folders are read directly on every poll, so a new file is found at once; the shared listing (kept
-  // current by a watcher, walked again every 10 s) covers any other folder.
+  // Check today's and yesterday's rollout folders first, then fall back to the full listing.
   async files(id) {
     const suffix = `-${id}.jsonl`, found = [];
     for (const at of [Date.now(), Date.now() - 86400000]) {
@@ -1190,17 +1244,12 @@ class CodexRollout {
   }
 }
 
-// The helper never uses the version `codex --version` prints, so its locator's probe answers at once with none and runs no Codex.
 const helperLocator = createCodexLocator({ probe: (_file, _args, _options, done) => { done(null, ''); } });
 const helperClaudeLocator = createLocator();
-// The Codex file a worker runs: the one the terminal was told (AGENTRIX_CODEX_EXECUTABLE) while it is there, resolved
-// to its program the way main's locator resolves it, else codex-runtime's own search; null when there is none.
 const locateCodex = (env, locator = helperLocator) => locator.locate({ env,
   prefer: Object.entries(env).find(([key]) => key.toUpperCase() === 'AGENTRIX_CODEX_EXECUTABLE')?.[1] || undefined }).then(found => found.file);
-// The Claude Code file a terminal would run, outside the shim folder; null when there is none.
 const locateClaude = async env => (await helperClaudeLocator.locate({ env })).terminal?.file || null;
-
-// CLI lookup belongs to the shared locators. Never resolve a bare Claude against the worker's shim-prefixed PATH.
+// Never resolve a bare Claude against the worker's shim-prefixed PATH.
 function executable(agent, args, _env, file) { return { file: file || agent, args }; }
 
 function readWorkerOutput(child, log, output, onStderr = () => {}) {
@@ -1338,26 +1387,20 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   let live = store.board ? runLiveness(store.board, id, { missing: registered ? false : null })
     : hasHelper ? await alive(helperPid, entry) : null;
   if (live === null && !registered && hasHelper && store.board) live = await alive(helperPid, entry);
-  // A run its helper has not begun is over once that helper is gone or the start window has passed. Only a helper that keeps the
-  // run's fate (`fenced`) stops at a settled one: an earlier version's live helper runs on, so its window never ends the run.
+  // An unbegun run ends when its helper dies or the start window expires (only fenced helpers stop on settled).
   const late = Date.now() - entry.createdAt > HELPER_START_WINDOW && (entry.fenced === true || !hasHelper);
   const unbegun = !registered && (live === false || late);
   if (!unbegun && live !== false || !observing()) return entry;
   const latest = read(id, { fresh: true });
   if (!latest) return entry;
   if (store.isEnded(latest)) return { ...latest, legacy: latest.legacy, settled: true };
-  // Judged on an older copy: the next look judges the receipt as it is now.
   if (latest.helperPid !== helperPid || !registered && (latest.admitted || latest.started)) return latest;
   const endedAt = Date.now();
   const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
   const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
-  // A helper gone before its worker was confirmed leaves its log's account as a failed start, whoever settles its run; an app
-  // restart that interrupted it is its account.
   const exit = live === false && !restarted && !(latest.started || legacyLine(latest, 'started') || latest.startFailed)
     && helperExit('helper ended before confirmation', null, latest, store, env);
   const lostStart = exit && { ...exit.receipt, ...receiptEvent('startFailed', { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }) };
-  // It ends as a failed start only when its fate is settled, by this look or by a settler that died before writing the end: a
-  // helper that began it keeps it.
   if (unbegun && store.decide(id, 'settled')) {
     const failure = lostStart?.startFailed ?? startFailed(id, live === false ? 'helper-exit' : 'timeout', live === false
       ? 'helper ended before confirmation' : `run not begun within ${HELPER_START_WINDOW / 1000} s`);
@@ -1425,8 +1468,7 @@ const releaseWriter = (team, id) => team?.locked(() => {
   if (team.live().some(r => r.id === id && r.pid === process.pid)) team.release(id);
 }).catch(() => {});
 
-// Why a helper stopped before its run was admitted: its exit and its log's last line as one scrubbed message of at most 300
-// characters, with the exit and the log's last lines for the event (`fields`) and the receipt.
+// Scrubbed pre-admission helper exit message (<=300 chars) plus structured log fields.
 function helperExit(message, exit, entry, store, env) {
   const tail = readHelperLogTail(entry?.helperLog ?? store.file(entry.id) + '.log', { env });
   const code = Number.isInteger(exit?.code) ? exit.code : null, signal = typeof exit?.signal === 'string' ? exit.signal : null;
@@ -1448,8 +1490,7 @@ function reportSilentStart(env, id, o, reason, exitCode) {
     reportedCostUsd: null, outputTokens: null, totalOutputTokens: null, activeMs: null, verdict: 'unverified', endedAt: at });
 }
 
-// Writes a launcher's failed start. `tell`: its own end landed, or its write failed with no other end on the receipt; a settler that
-// ended the run first (reconcileDetachedRun, its fate already settled) is the one the app hears.
+// Writes a launcher's failed start unless a settler already ended the run.
 async function settleUnbegun(store, read, id, changes) {
   const written = await store.update(id, changes, { unlessEnded: true }).catch(() => null), current = written || read(id, { fresh: true });
   return { current, tell: written ? written.startFailed === changes.startFailed : !current?.settled };
@@ -2007,7 +2048,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.refusals?.(refused);
   }
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
-  const nonOwnerControls = new Set(), controlImages = new Map(), controlImageRefs = new Map(), earlyRoomInputs = [];
+  const nonOwnerControls = new Set(), internalControls = new Set(), controlImages = new Map(), controlImageRefs = new Map(), earlyRoomInputs = [];
   const stagedImageFiles = new Set(), stagedImageDirs = new Set();
   const deferredControlIds = [];
   let resumeControlIds = [], resumeInputId, resumeImages, resumeImageRefs;
@@ -2344,6 +2385,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       for (const control of controls) {
         const internal = !isSshDispatch(env) && control.text?.startsWith('[Agentrix] ');
+        if (internal) internalControls.add(control.id);
         if (control.room || internal) nonOwnerControls.add(control.id);
         if (ending) {
           if (control.type !== 'stop') {
@@ -2587,8 +2629,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    // An owner's words added on a resume do not change the language the task set.
-    options.language = reportLanguage(taskBrief, options.roleCard);
+    options.language = briefLanguage(ownerWords(taskBrief));
     let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     let brief = joinBrief(sections);
     stage('prompt_built', { snapshotMs, dirty: before?.status?.length ?? 0, briefBytes: Buffer.byteLength(brief) });
@@ -2607,7 +2648,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         send.refreshEndpoint?.();
         if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
         bootstrap = send.bootstrap || JSON.parse(fs.readFileSync(env.AGENTRIX_BOOTSTRAP, 'utf8').replace(/^\uFEFF/, ''));
-        // Over SSH the worker's control socket serves only a role whose model runs through main; any other role has none, as before.
+        // Over SSH only broker-backed models use main's control socket.
         if (!bootstrap?.controlAddress || isSshDispatch(env) && !needsBroker) { controlFailure = 'bootstrap/missing_address'; return; }
         if (!bootstrap.controlCapability) { controlFailure = 'bootstrap/missing_capability'; return; }
         if (!bootstrap.sessionKey) { controlFailure = 'bootstrap/missing_session_key'; return; }
@@ -2615,8 +2656,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
         cwd: options.cwd, agent: options.agent, allow: options.allow,
         readOnly: options.readOnly,
-        // Over SSH registration crosses the network both ways and waits for the run's declaration to arrive first; on this computer
-        // several roles starting at once share main's event loop.
         timeout: isSshDispatch(env) ? 10000 : 5000,
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
         onEvent: event => acceptNative(event) });
@@ -2642,7 +2681,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
     stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
-    // A seat already running a task refuses every new run of it, Codex on this computer included, which otherwise starts without control.
+    // Busy seats refuse new runs, including local Codex.
     if (!controlClient && (needsBroker || controlFailure === 'control_register/dispatch.seat_busy')) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
     // The in-memory Lab helper cannot spawn its own MCP script.
     if (fs.existsSync(__filename)) {
@@ -2932,9 +2971,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
           ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
-        const additions = messages.splice(0).map((text, index) => nonOwnerControls.has(resumeControlIds[index])
-          ? text : `业主插话：${text}`).join('\n\n');
-        sections = briefSections(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
+        const queued = messages.splice(0), ownerText = queued.filter((_, i) => !internalControls.has(resumeControlIds[i])).join('\n\n');
+        const additions = queued.map((text, i) => nonOwnerControls.has(resumeControlIds[i]) ? text : `The owner says: ${text}`).join('\n\n');
+        const resumed = options.language ? options : { ...options, language: reportLanguage(ownerText, options.roleCard) };
+        sections = briefSections(resumed, Buffer.from(additions + '\n\nGo on with the current task.'), team,
           { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
         brief = joinBrief(sections);
       }

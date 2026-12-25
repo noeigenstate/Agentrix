@@ -1,5 +1,6 @@
 /* The dashboard window. Tokens come from themes.css and the buttons, title bar and Select from the shared styles; this file only lays the page out.
-   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for tips and banners, 0 for bars. Type: 20/600 a model's pass rate (the page's figure),
+   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for tips and banners; a bar of shares is 8px (4 in a table)
+   with its two ends round. Type: 20/600 a model's pass rate (the page's figure),
    14/600 panel titles, model names and buttons, 13/400 body, 12/400 labels, hints, counts and axes. Controls are 32px high.
    Outcomes use the semantic tokens only: passed --success, failed --danger, untested and unfinished neutral grey; each also has its own
    shape (filled, filled, hollow, hatched) and its words, so it reads in grayscale. Named exception to "tokens only", content rather than
@@ -7,7 +8,7 @@
 .dash { --m-0: #3987e5; --m-1: #d95926; --m-2: #199e70; --m-3: #c98500; --m-4: #d55181; --m-5: #9085e9;
   --panel-line: var(--bg-card);
   display: flex; flex-direction: column; height: 100%; background: var(--bg-app); font: 400 13px/20px var(--font-ui); }
-:root[data-theme="light"] .dash { --m-0: #2a78d6; --m-1: #eb6834; --m-2: #1baf7a; --m-3: #eda100; --m-4: #e87ba4; --m-5: #6250d6;
+:root[data-theme="light"] .dash { --m-0: #2a78d6; --m-1: #eb6834; --m-2: #1aa775; --m-3: #c68700; --m-4: #e56a99; --m-5: #6250d6;
   --panel-line: var(--hairline); }
 .dash :is(h2, p) { margin: 0; }
 .dash b, .dash strong { font-weight: 600; }
@@ -58,19 +59,23 @@
 :is(.swatch, .seg).untested { border: 1px solid var(--text-3); background: var(--bg-card); }
 :is(.swatch, .seg).unfinished { background: repeating-linear-gradient(135deg, var(--text-3) 0 2px, var(--bg-card) 2px 4px); }
 
-/* The reliability list: model, figure, bar with its counts, task count. A small sample keeps its words but weaker ink and a lighter bar. */
+/* The reliability list: model, figure, bar with its counts, task count. A small sample keeps its words but weaker ink and a lighter bar,
+   which still stands out 3:1 from the card; its model mark keeps the full colour. */
 .rel-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .rel-row { display: grid; grid-template-columns: minmax(120px, 200px) 64px minmax(0, 1fr) 88px; align-items: start; gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--divider); }
 .rel-row:first-child { border-top: 0; padding-top: 0; }
 .rel-row .who { height: 32px; }
 .rel-row .name { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
 .rel-row .rate { font-size: 20px; line-height: 32px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
-.rel-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-top: 8px; }
-.rel-bar { display: flex; gap: 2px; height: 16px; background: var(--bg-input); }
-.rel-bar .seg { display: block; height: 16px; min-width: 2px; box-sizing: border-box; }
+.rel-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-top: 12px; }
+.rel-bar { display: flex; gap: 2px; height: 8px; border-radius: var(--radius-control); overflow: hidden; background: var(--bg-input); }
+.rel-bar .seg { display: block; height: 8px; min-width: 2px; box-sizing: border-box; }
+/* An outlined end part follows the bar's round end, so its line is not cut. */
+.rel-bar .seg:first-child { border-start-start-radius: var(--radius-control); border-end-start-radius: var(--radius-control); }
+.rel-bar .seg:last-child { border-start-end-radius: var(--radius-control); border-end-end-radius: var(--radius-control); }
 .rel-row .tasks { color: var(--text-3); font-size: 12px; line-height: 32px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rel-row.is-small :is(.name, .rate) { color: var(--text-3); }
-.rel-row.is-small :is(.rel-bar, .mk) { opacity: 0.5; }
+.rel-row.is-small .rel-bar { opacity: 0.85; }
 .rel-caption { padding: 12px 0 0; border-top: 1px solid var(--divider); color: var(--text-3); font-size: 12px; }
 .rel-caption + .rel-row { border-top: 0; }
 
@@ -89,10 +94,10 @@ table.kinds :is(th, td) { white-space: nowrap; }
 .kind-cell { min-width: 96px; }
 .kind-value { display: inline-flex; align-items: baseline; gap: 8px; }
 .kind-value small { color: var(--text-3); font-size: 12px; }
-.kind-bar { display: block; height: 4px; margin-top: 4px; background: var(--bg-input); }
+.kind-bar { display: block; height: 4px; margin-top: 4px; border-radius: var(--radius-control); overflow: hidden; background: var(--bg-input); }
 .kind-bar b { display: block; height: 4px; background: var(--success); }
 .kind-cell.is-small b { color: var(--text-3); }
-.kind-cell.is-small .kind-bar { opacity: 0.5; }
+.kind-cell.is-small .kind-bar { opacity: 0.85; }
 /* The kind column stays in view while the model columns scroll, and scrolling lands on column edges beside it (ScrollRegion sets --pin and --last-min). */
 .sticky tr { background: var(--bg-card); }
 .sticky :is(th, td):first-child { position: sticky; left: 0; z-index: 1; background: inherit; }
@@ -120,7 +125,7 @@ details.data summary::-webkit-details-marker { display: none; }
 details.data summary:hover { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }
 details.data[open] summary { border-color: var(--border-hover); background: var(--bg-selected); color: var(--text-1); }
 details.data .scroll { margin-top: 8px; }
-.tip { position: fixed; z-index: 60; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: 8px;
+.tip { position: fixed; top: 0; left: 0; z-index: 60; box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: 8px;
   background: var(--bg-menu); box-shadow: var(--shadow-pop); color: var(--text-1); font-size: 12px; pointer-events: none; }
 
 /* Narrow window (the minimum is 820): the task count moves under the bar and the toolbar starts at the left. */

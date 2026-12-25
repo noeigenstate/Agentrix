@@ -1528,7 +1528,7 @@ test('org chart uses fixture order and gives each seat its own model, effort and
   assert.deepEqual(findAll(group, node => node.props['data-seat']).map(node => node.props['data-seat']), SEATS.filter(id => id !== 'orchestrator'));
   const add = byAttr(tree, 'data-add-role');
   assert.equal(byAttr(group, 'data-add-role'), undefined, 'the add button sits below the team box');
-  assert.match(textOf(add), /^Add role\d+\/\d+$/);
+  assert.match(textOf(add), /^Add role\d+$/);
   const at = attr => levels.findIndex(node => node.props[attr] !== undefined);
   assert.ok(at('data-owner') < at('data-team-group') && at('data-team-group') < at('data-add-role'));
   for (const id of SEATS) {
@@ -1996,21 +1996,20 @@ test('添加角色 hands the focus to the library tab, and any other control tha
   assert.equal(h.closed.length, 1);
 });
 
-test('派遣同角色 is disabled with the reason once project roles or enabled roles reach their limit', t => {
-  const customs = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: false }]));
-  const library = Array.from({ length: 16 - SEATS.length }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
+test('派遣同角色 stays usable past 16 enabled roles and 8 project roles', t => {
+  const customs = Object.fromEntries(Array.from({ length: 12 }, (_, i) => ['x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: true }]));
+  const library = Array.from({ length: 10 }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
   const joined = Object.fromEntries(library.map(role => [role.id, { enabled: true }]));
-  for (const [roles, config, limit] of [[[], customs, /8 project roles|项目角色/], [library, joined, /16/]]) {
-    const h = dialogHarness(t, seatsInfo({ roles: [...team.roles.map(role => shipped(role)), ...library.filter(role => roles.includes(role))], config: { roles: config } }));
-    byAttr(h.render(), 'data-role-more', 'reviewer').props.onClick(pickButton('reviewer'));
-    const item = byAttr(liveMenu(h), 'data-spawn-same-role', 'reviewer');
-    assert.equal(item.props['aria-disabled'], true);
-    assert.match(textOf(byAttr(liveMenu(h), 'id', item.props['aria-describedby'])), limit);
-    item.props.onClick();
-    assert.equal(h.render() && h.calls.length, 0);
-    byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
-    assert.equal(byAttr(h.render(), 'data-spawn-same-role', 'reviewer').props.disabled, true);
-  }
+  const h = dialogHarness(t, seatsInfo({ roles: [...team.roles.map(role => shipped(role)), ...library], config: { roles: { ...customs, ...joined } } }));
+  const beforeCount = findAll(h.render(), node => node.props['data-seat']).length;
+  assert.ok(beforeCount > 16);
+  byAttr(h.render(), 'data-role-more', 'reviewer').props.onClick(pickButton('reviewer'));
+  const item = byAttr(liveMenu(h), 'data-spawn-same-role', 'reviewer');
+  assert.equal(item.props['aria-disabled'], undefined);
+  item.props.onClick();
+  assert.equal(findAll(h.render(), node => node.props['data-seat']).length, beforeCount + 1);
+  byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
+  assert.equal(byAttr(h.render(), 'data-spawn-same-role', 'reviewer').props.disabled, undefined);
 });
 
 for (const action of ['disable', 'delete']) test(`role menu ${action} keeps Escape and the Tab trap after removing the card`, t => {
@@ -2294,28 +2293,29 @@ test('English localizes every shipped role library field and the copy suffix', (
   assert.equal(en['副本'], ' copy');
 });
 
-test('the library displays both limits and the orchestrator lock beside their controls', t => {
-  // The shipped team, every project role and one library role fill the sixteen places.
-  const custom = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [
+test('the library shows plain counts with no limit notes, keeps add buttons usable, and keeps the orchestrator lock', t => {
+  const custom = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [
     'x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: true },
   ]));
-  const joined = Array.from({ length: 16 - 8 - SEATS.length }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
+  const joined = Array.from({ length: 10 }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
   for (const role of joined) custom[role.id] = { enabled: true };
   const libraryRole = shipped({ id: 'a11y', name: '无障碍', duty: '无障碍验证', detail: '', outputs: '' }, 'library');
   const info = seatsInfo({ roles: [...team.roles.map(role => shipped(role)), ...joined, libraryRole], config: { roles: custom } });
   const h = dialogHarness(t, info, { language: 'zh' });
   const teamChart = h.render();
+  const totalEnabled = SEATS.length + 10 + 10;
+  assert.equal(textOf(byAttr(teamChart, 'data-add-role')), `添加角色${totalEnabled}`);
   assert.equal(byAttr(openMenu(h, 'reviewer'), 'data-role-lock', 'fresh'), undefined);
   assert.match(textOf(byAttr(teamChart, 'data-scope', 'project')), /本项目 \.agentrix\/routing\.json/);
   byAttr(teamChart, 'data-routing-tab', 'library').props.onClick();
   const library = h.render();
-  assert.match(textOf(byAttr(library, 'data-role-limit', 'enabled')), /已启用 16 个角色（上限 16）；停用一个后才能再启用/);
-  assert.match(textOf(byAttr(library, 'data-role-limit', 'custom')), /已创建 8 个项目角色/);
-  assert.equal(byAttr(library, 'data-new-role').props.disabled, true);
+  assert.match(textOf(library), new RegExp(`自定义 10 · 已启用 ${totalEnabled}`));
+  assert.equal(byAttr(library, 'data-role-limit', 'enabled'), undefined);
+  assert.equal(byAttr(library, 'data-role-limit', 'custom'), undefined);
+  assert.equal(byAttr(library, 'data-new-role').props.disabled, undefined);
   const join = byAttr(library, 'data-toggle-role', 'a11y');
   assert.equal(textOf(join), '加入团队');
-  assert.equal(join.props.disabled, true);
-  assert.match(textOf(byAttr(library, 'id', join.props['aria-describedby'])), /停用一个后才能再启用/);
+  assert.equal(join.props.disabled, false);
   assert.equal(textOf(byAttr(library, 'data-toggle-role', 'developer')), '移出团队');
   for (const [id, reason] of [['orchestrator', /总指挥必须保留/]]) {
     const card = byAttr(library, 'data-library-role', id);

@@ -9,7 +9,8 @@ import { terminalColorReply, terminalDecorationColors, terminalTheme } from './t
 // coloured itself (Claude's green or red "⏺" for a tool that worked or failed) keeps its colour.
 // The rows are read again a moment after output settles or the view scrolls, and the marks are redrawn
 // from what the rows say then, so a redrawn screen never keeps a stale mark. A working agent redraws its
-// screen ten times a second while the marks stay the same; then nothing is redrawn.
+// screen ten times a second while the marks stay the same; then nothing is redrawn. A row is read only
+// as far as it can still be marked: one plain character settles most rows.
 const BULLETS = new Set(['•', '●']);
 
 export function styleTerminal(terminal: Terminal): IDisposable {
@@ -34,12 +35,10 @@ export function styleTerminal(terminal: Terminal): IDisposable {
     if (buffer.type !== 'normal') { clear(); return; }
     const cellBuffer = buffer.getNullCell();
     const wanted: { row: number; x: number; width: number; foregroundColor: string }[] = [];
-    let previousBlank = false;
+    const blank = (row: number) => row >= buffer.viewportY && !buffer.getLine(row)?.translateToString(true).trim();
     for (let row = buffer.viewportY; row < buffer.viewportY + terminal.rows; row++) {
       const line = buffer.getLine(row);
       if (!line) continue;
-      const afterBlank = previousBlank;
-      previousBlank = !line.translateToString(true).trim();
       let first = -1, last = -1, allBold = true;
       for (let x = 0; x < terminal.cols; x++) {
         const cell = line.getCell(x, cellBuffer);
@@ -48,12 +47,15 @@ export function styleTerminal(terminal: Terminal): IDisposable {
         if (!chars || chars === ' ') continue;
         if (first < 0) first = x;
         last = x;
-        if (!cell.isBold()) allBold = false;
+        // A heading is short and bold from start to end; a bullet is told by its first character.
+        if (!cell.isBold() || last - first >= 60) { allBold = false; break; }
       }
       if (first < 0) continue;
       const lead = line.getCell(first, cellBuffer)!;
       if (BULLETS.has(lead.getChars()) && lead.isFgDefault()) wanted.push({ row, x: first, width: 1, foregroundColor: colors.bullet });
-      else if (allBold && afterBlank && !line.isWrapped && last - first >= 1 && last - first < 60 && !BULLETS.has(lead.getChars())) wanted.push({ row, x: first, width: Math.min(terminal.cols - first, last - first + 2), foregroundColor: colors.heading });
+      else if (allBold && !line.isWrapped && last > first && !BULLETS.has(lead.getChars()) && blank(row - 1)) {
+        wanted.push({ row, x: first, width: Math.min(terminal.cols - first, last - first + 2), foregroundColor: colors.heading });
+      }
     }
     // Rows are counted from the top of the buffer, so the same marks on the same lines compare equal.
     const signature = wanted.map(item => `${item.row}:${item.x}:${item.width}:${item.foregroundColor}`).join('|');

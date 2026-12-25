@@ -17,12 +17,13 @@ function checkQuery(query) {
 function createDashboard({ app, userData = app.getPath('userData'), root = path.resolve(__dirname, '../../..'), getProjects, getSettings,
   getMainWindow, BrowserWindow, ipcMain, devUrl = null, getUiZoom, backgroundColor, records = new DashboardRecords(userData),
   now = Date.now, t = (source, values) => translate(getSettings().language, source, values), platform = process.platform }) {
-  let timer = null, minuteTimer = null, disposed = false;
+  let timer = null, minuteTimer = null, disposed = false, held = false;
   const push = () => {
     clearTimeout(timer); timer = null;
     const window = dashboardWindow.getWindow();
     if (disposed || !window || window.isDestroyed()) return;
-    window.webContents.send('dashboard:changed');
+    held = !dashboardWindow.seen();
+    if (!held) window.webContents.send('dashboard:changed');
   };
   const changed = () => {
     if (disposed || timer || !dashboardWindow.getWindow()) return;
@@ -31,10 +32,10 @@ function createDashboard({ app, userData = app.getPath('userData'), root = path.
   };
   const stop = () => {
     clearTimeout(timer); clearInterval(minuteTimer);
-    timer = null; minuteTimer = null;
+    timer = null; minuteTimer = null; held = false;
   };
   const dashboardWindow = createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom, backgroundColor,
-    root, devUrl, platform, t, onClosed: stop });
+    root, devUrl, platform, t, onClosed: stop, onSeen: () => { if (held) push(); } });
   const unsubscribe = records.subscribe(kind => { if (kind === 'runs') changed(); });
   async function summary(input) {
     const query = checkQuery(input);

@@ -25,6 +25,7 @@ the owner's own shell: every CLI typed there (claude, codex, agy) runs as in any
 - `electron/features/agents/dispatch-events.cjs` (session bootstrap and shell event formats)
 - `electron/features/agents/lead-runs.cjs` (shared end notice text)
 - `electron/prompt-queue.cjs` (the mark a message of pictures alone waits in line under)
+- `electron/delivery-summary.mjs` (what a reply's closing summary says the round was about)
 
 ## Invariants
 - A message the owner sent waits in line from its sending, whether it holds words or pictures alone, so the receipt that it was taken up always finds it and a finished round leaves nothing waiting — test: `tests/native-router-main.test.cjs` › "a message of pictures alone leaves the line once it is taken up, whether the CLI echoes it before or after that"

@@ -393,7 +393,7 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   const literal = declarations.filter(({ property, value }) => /#[0-9a-f]{3,8}\b/i.test(value) && !/^--m-[0-5]$/.test(property));
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only the six model colours are literal');
   assertRule(css, '.dash', { '--m-0': '#3987e5', '--m-1': '#d95926', '--m-2': '#199e70', '--m-3': '#c98500', '--m-4': '#d55181', '--m-5': '#9085e9' });
-  assertRule(css, ':root[data-theme="light"] .dash', { '--m-0': '#2a78d6', '--m-1': '#eb6834', '--m-2': '#1baf7a', '--m-3': '#eda100', '--m-4': '#e87ba4', '--m-5': '#6250d6' });
+  assertRule(css, ':root[data-theme="light"] .dash', { '--m-0': '#2a78d6', '--m-1': '#eb6834', '--m-2': '#1aa775', '--m-3': '#c68700', '--m-4': '#e56a99', '--m-5': '#6250d6' });
   assertRule(css, ':is(.swatch, .seg).passed', { background: 'var(--success)' });
   assertRule(css, ':is(.swatch, .seg).failed', { background: 'var(--danger)' });
   assertRule(css, ':is(.swatch, .seg).untested', { border: '1px solid var(--text-3)' }, 'untested is hollow');
@@ -402,13 +402,16 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
 });
 
-test('the model colours hold 3:1 on the dark card, and on white the three that do not are always paired with a mark and a name', () => {
+test('the model colours hold 3:1 on the card, dark and light', () => {
   const css = readCss('src/features/dashboard/dashboard.css');
   const luminance = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
   const dark = css.rule('.dash'), light = css.rule(':root[data-theme="light"] .dash');
-  for (let slot = 0; slot < 6; slot++) assert.ok(ratio(dark[`--m-${slot}`], '#262626') >= 3, `dark model colour ${slot} on the card`);
-  assert.deepEqual([0, 1, 2, 3, 4, 5].filter(slot => ratio(light[`--m-${slot}`], '#ffffff') < 3), [2, 3, 4]);
+  const card = readCss('src/shared/styles/themes.css').rule(':root[data-theme="light"]')['--bg-card'];
+  for (let slot = 0; slot < 6; slot++) {
+    assert.ok(ratio(dark[`--m-${slot}`], '#262626') >= 3, `dark model colour ${slot} on the card`);
+    assert.ok(ratio(light[`--m-${slot}`], card) >= 3, `light model colour ${slot} on the card ${card}`);
+  }
 });
 
 test('the page reads only the dashboard bridge and never the main window’s', () => {

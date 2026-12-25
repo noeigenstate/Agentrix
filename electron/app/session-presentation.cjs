@@ -147,11 +147,29 @@ function createSessionPresentation(host) {
     }
   }
 
+  function syncBootstrapSidecars(s, project, info, lead, seatsByProject, moving, changing) {
+    const { routing, report, updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead } = host;
+    try {
+      let seats = seatsByProject.get(project.id);
+      if (seats === undefined) {
+        seats = routing.dispatchSeats(project.id) ?? {};
+        seatsByProject.set(project.id, seats);
+      }
+      updateDispatchSeats(s.bootstrapFile, seats);
+      if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) {
+        const leaving = !!(moving || changing);
+        deliverMode(s, leaving, () => tellMode(s, project, leaving));
+      }
+    } catch (error) { report(error); }
+    if (lead && adapterOf(s.agent)?.nativePolicy?.bootstrapLead) {
+      try { updateBootstrapLead(s.bootstrapFile, lead); } catch (error) { report(error); }
+    }
+  }
+
   // A routing save reaches every running native lead: its model, its mode and the seats its role tools read.
   function refreshRoutingNotes(leadMoves = new Set(), savedProjectId, reconnected) {
-    const { sessions, store, nativeSessions, routing, report,
-      updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead } = host;
-    const remoteWrites = [], reconcile = new Map(), seatsByProject = new Map();
+    const { sessions, store, nativeSessions, routing, report, adapterOf } = host;
+    const remoteWrites = [], reconcile = new Map(), seatsByProject = new Map(), infoByProject = new Map();
     if (savedProjectId && !reconnected) updateStoppedPreferences(savedProjectId);
     const panes = new Map(sessions);
     for (const spec of nativeSessions?.pendingStarts?.() ?? []) {
@@ -159,6 +177,7 @@ function createSessionPresentation(host) {
         panes.set(spec.terminalId, { ...spec, nativeSpec: spec, nativeStructured: true, cliActive: true });
       }
     }
+    const projectsById = panes.size > 1 ? new Map(store.projects.map(project => [project.id, project])) : null;
     for (const s of panes.values()) {
       if (!s.nativeStructured || reconnected && s.terminalId !== reconnected) continue;
       const saved = savedProjectId === s.projectId || leadMoves.has(s.projectId);
@@ -169,10 +188,14 @@ function createSessionPresentation(host) {
       const refresh = saved ? () => refreshRoutingNotes(leadMoves, savedProjectId, s.terminalId) : null;
       const reconnecting = nativeSessions?.deferReconnectRouting?.(s.terminalId, refresh, checkRouting);
       if (reconnecting ? !saved : s.status === 'exited') continue;
-      const project = store.projects.find(project => project.id === s.projectId);
+      const project = projectsById ? projectsById.get(s.projectId) : store.projects.find(item => item.id === s.projectId);
       if (!project) continue;
       const remoteSeat = project.kind === 'ssh' && adapterOf(s.agent)?.nativePolicy?.rememberModelOptions;
-      const info = routing.seatsInfo(project.id);
+      let info = infoByProject.get(project.id);
+      if (info === undefined) {
+        info = routing.seatsInfo(project.id);
+        infoByProject.set(project.id, info);
+      }
       // The orchestrator seat is the lead's CLI and model in either mode: nothing else can change them (a /model in the
       // conversation is refused), so a seat that did not reach the running lead would leave the settings and the session apart.
       // A lead on the seat's CLI takes its model; one on another CLI moves there, below.
@@ -200,23 +223,7 @@ function createSessionPresentation(host) {
         if (update) remoteWrites.push(update);
         continue;
       }
-      if (s.bootstrapFile) {
-        try {
-          let seats = seatsByProject.get(project.id);
-          if (seats === undefined) {
-            seats = routing.dispatchSeats(project.id) ?? {};
-            seatsByProject.set(project.id, seats);
-          }
-          updateDispatchSeats(s.bootstrapFile, seats);
-          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) {
-            const leaving = !!(moving || changing);
-            deliverMode(s, leaving, () => tellMode(s, project, leaving));
-          }
-        } catch (error) { report(error); }
-        if (lead && adapterOf(s.agent)?.nativePolicy?.bootstrapLead) {
-          try { updateBootstrapLead(s.bootstrapFile, lead); } catch (error) { report(error); }
-        }
-      }
+      if (s.bootstrapFile) syncBootstrapSidecars(s, project, info, lead, seatsByProject, moving, changing);
     }
     for (const [projectId, terminals] of reconcile) nativeSessions?.reconcileLead?.(projectId, terminals).catch(report);
     return remoteWrites.length ? Promise.allSettled(remoteWrites) : null;

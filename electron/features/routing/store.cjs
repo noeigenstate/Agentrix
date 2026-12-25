@@ -5,10 +5,14 @@ const { isDeepStrictEqual } = require('node:util');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
-const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast, validModel, EFFORT } = require('./seat-rules.mjs');
-const { cleanConfig, compactConfig, emptyConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
+const { adapterOfModel, agentOfModel, allowsUltracode, validModel, EFFORT } = require('./seat-rules.mjs');
+const { buildSeatSnapshot, cleanConfig, compactConfig, dispatchChoice, emptyConfig, expandV1Team,
+  hasConfiguredV1Team, maxSeatSnapshotBytes, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { roleIds } = require('./role-defaults.cjs');
-const { canonicalJSON, readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
+const { ROLE_CARD_MAX_BYTES } = require('./role-definition.mjs');
+const { MAX_BYTES: ROUTING_MAX_BYTES, canonicalJSON, readRouting, writeRouting, serializeRouting,
+  routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
+const { SEAT_BYTES } = require('../agents/call-seat.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
 const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
 const { ModelCatalog, modelRow, trackModelRuntime } = require('./model-catalog.cjs');
@@ -47,7 +51,17 @@ const isTrustV2 = (stored, id, trust) => Boolean(
   && typeof stored?.v2?.trust?.[id] === 'string'
   && stored.v2.trust[id] === trustDigest(trust.digest, trust.config),
 );
-const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
+const MAX_SSH_GUIDE_BYTES = 4 * 1024 * 1024;
+const MAX_SSH_GUIDE_JSON_BYTES = 5 * 1024 * 1024;
+// Worst-case weights for .slice(0, 8192): 3 UTF-8 bytes/code-unit raw, 6 JSON bytes/code-unit if control-escaped (\u00xx).
+const WORST_WEIGHTS_UTF8 = '汉'.repeat(8192);
+const WEIGHTS_JSON_ESCAPE_DELTA = 8192 * 6 - Buffer.byteLength(WORST_WEIGHTS_UTF8);
+const worstSessionLead = () => ({
+  cli: adapters().reduce((best, { manifest }) => manifest.label.length > best.length ? manifest.label : best, 'Claude Code'),
+  model: 'm'.repeat(160), effort: 'e'.repeat(32), fast: 'ultrafast', ultracode: true,
+});
+const kbText = bytes => `${Math.ceil(bytes / 1024)} KB`;
+const mbText = bytes => `${(Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1)} MB`;
 // Whether a conductor's role tools read the owner's message of its turn (mode-notes.cjs passThrough). The notes made here go
 // only to native sessions (native-session host, session-presentation), and a local native lead's router records its turn;
 // an SSH lead has no record. A terminal lead takes none of these notes.
@@ -61,11 +75,6 @@ const canonical = file => {
   const resolved = path.resolve(file);
   return process.platform === 'win32' ? resolved.replace(/\\/g, '/').toLowerCase() : resolved;
 };
-
-function dispatchChoice(choice, catalog, remote) {
-  if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
-  return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
-}
 
 // A saved seat or an SSH team receipt cannot confirm a model change. Keep launch details only for that same model.
 function currentLead(confirmed, launch) {
@@ -88,23 +97,10 @@ function guideLead(agent, spec) {
     ultracode: spec.ultracode === true && cli.models.ultracodeLead };
 }
 
-function launchSeatMap(map, catalog, roles, localCard, remote) {
-  if (!map) return null;
-  const byId = new Map(roles?.map(role => [role.id, role]));
-  return Object.fromEntries(Object.entries(map).map(([id, choice]) => {
-    choice = dispatchChoice(choice, catalog, remote);
-    const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
-      : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
-    if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
-    const text = roleDefinitionText(role), card = roleCardKey(text);
-    localCard?.(card, text);
-    return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card }];
-  }));
-}
-
 const routingFailure = (code, error = {}) => ({
   ok: false, code, message: error.message ?? code,
   ...(error.role && { role: error.role }), ...(error.seat && { seat: error.seat }), ...(error.field && { field: error.field }),
+  ...(error.bytes !== undefined && { bytes: error.bytes }), ...(error.limit !== undefined && { limit: error.limit }),
 });
 
 function loadOptions(file, report) {
@@ -414,13 +410,14 @@ class RoutingStore {
 
   roleSeats(map, info, remote) {
     let folder;
-    const seats = launchSeatMap(map, info?.catalog, info?.roles, remote ? undefined : (key, text) => {
-      try {
-        this.writeRendered(key, text);
-        folder = this.renderedDir;
-      } catch (error) { this.report(error); }
-    }, remote);
-    if (folder && seats[info.lead]) seats[info.lead].roleDir = folder;
+    const seats = buildSeatSnapshot(map, info?.catalog, info?.roles, {
+      remote, lead: info?.lead,
+      localCard: remote ? undefined : (key, text) => {
+        try { this.writeRendered(key, text); folder = this.renderedDir; }
+        catch (error) { this.report(error); }
+      },
+    });
+    if (folder && seats?.[info.lead]) seats[info.lead].roleDir = folder;
     return seats;
   }
 
@@ -720,6 +717,46 @@ class RoutingStore {
     } catch (error) { this.report(error); return false; }
   }
 
+  checkSaveCeilings(team, config, context, { remote = false, checkSshGuide = false } = {}) {
+    const { entry, installed, catalog, remoteRefusals } = context, lead = entry.seats[0];
+    for (const role of team.roles) {
+      if (!role.enabled && role.source !== 'custom' && !Object.hasOwn(config.roles, role.id)) continue;
+      const bytes = Math.max(
+        role.definition ? Buffer.byteLength(roleDefinitionText(role)) : 0,
+        role.definitionEnglish ? Buffer.byteLength(roleDefinitionText({ ...role, definition: role.definitionEnglish })) : 0,
+      );
+      if (bytes > ROLE_CARD_MAX_BYTES) {
+        return routingFailure('role-card-too-large', { role: role.id, field: 'definition.description', bytes, limit: ROLE_CARD_MAX_BYTES,
+          message: `Role "${role.name}" description is too large (${kbText(bytes)}; limit 256 KB). Shorten the role description.` });
+      }
+    }
+    const fileBytes = Buffer.byteLength(serializeRouting(config));
+    if (fileBytes > ROUTING_MAX_BYTES) {
+      return routingFailure('too-large', { bytes: fileBytes, limit: ROUTING_MAX_BYTES,
+        message: `Routing settings are too large (${mbText(fileBytes)}; limit 4 MB). Shorten role descriptions or remove some roles.` });
+    }
+    const leadConfig = modelSeats.leadConfiguration(team.effective, lead, installed, catalog, remote, remoteRefusals);
+    const seatBytes = maxSeatSnapshotBytes(team.effective, catalog, team.roles, {
+      lead, leads: leadConfig.leads, roleDir: this.renderedDir, remote, includeRemote: checkSshGuide,
+    });
+    if (seatBytes > SEAT_BYTES) {
+      return routingFailure('seat-map-too-large', { bytes: seatBytes, limit: SEAT_BYTES,
+        message: `Enabled team seat map is too large (${kbText(seatBytes)}; limit 15 KB). Disable some roles or shorten role IDs or model names.` });
+    }
+    if (remote || checkSshGuide) {
+      const guide = this.renderedGuide({ ...team, lead, installed, catalog, routing: { remote: true } }, team.effective, worstSessionLead(), true, WORST_WEIGHTS_UTF8);
+      const guideBytes = Buffer.byteLength(guide.text);
+      const guideJsonBytes = Buffer.byteLength(JSON.stringify(guide.text)) + WEIGHTS_JSON_ESCAPE_DELTA;
+      if (guideBytes > MAX_SSH_GUIDE_BYTES || guideJsonBytes > MAX_SSH_GUIDE_JSON_BYTES) {
+        const overRaw = guideBytes > MAX_SSH_GUIDE_BYTES;
+        const measured = overRaw ? guideBytes : guideJsonBytes;
+        return routingFailure('ssh-guide-too-large', { bytes: measured, limit: overRaw ? MAX_SSH_GUIDE_BYTES : MAX_SSH_GUIDE_JSON_BYTES,
+          message: `SSH routing guide is too large (${mbText(measured)}; limit 4 MB). Disable some roles or shorten role descriptions.` });
+      }
+    }
+    return null;
+  }
+
   setRouting(scope, projectId, raw, base) {
     const project = this.getProjects().find(item => item.id === projectId);
     if (scope !== 'template' && (scope !== 'project' || !project)) throw new Error('Invalid routing scope or project.');
@@ -728,7 +765,7 @@ class RoutingStore {
     const { entry, catalog, defaults, stored } = context;
     const current = scope === 'project' ? this.routingSelection(context, project) : null;
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
-    let config;
+    let config, team;
     try {
       ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh' }));
       // The dialog omits library roles set to their shipped default (disabled).
@@ -736,7 +773,7 @@ class RoutingStore {
         const role = config.roles[id];
         if (role?.enabled === undefined) config.roles[id] = { ...role, enabled: false };
       }
-      const team = resolveTeam(entry, config, defaults);
+      team = resolveTeam(entry, config, defaults);
       const invalid = validateTeam(team, entry);
       if (invalid) return invalid;
       config = compactConfig(entry, config, defaults);
@@ -744,6 +781,11 @@ class RoutingStore {
       const code = ['unknown-key', 'bad-format'].includes(error.code) ? 'invalid-role' : error.code || 'invalid-role';
       return routingFailure(code, error);
     }
+    const ceiling = this.checkSaveCeilings(team, config, context, {
+      remote: scope === 'project' && project.kind === 'ssh',
+      checkSshGuide: scope === 'template',
+    });
+    if (ceiling) return ceiling;
     if (scope === 'template') {
       const v2 = readV2Markers(stored);
       v2.template = configDigest(config);
@@ -774,6 +816,9 @@ class RoutingStore {
       const previous = Object.hasOwn(trust, projectId) && isRecord(trust[projectId]) ? trust[projectId] : {};
       return this.saveRoutingOptions(context, { trust: { ...trust, [projectId]: { ...previous, rejected: digest, at: this.now() } } });
     }
+    const team = resolveTeam(entry, file.config, context.defaults);
+    const ceiling = this.checkSaveCeilings(team, file.config, context);
+    if (ceiling) return ceiling;
     return this.acceptProjectRouting(context, project, file);
   }
 
@@ -786,7 +831,7 @@ class RoutingStore {
         const card = roleDefinitionText(role);
         return roleCardMarker(roleCardKey(card), card);
       });
-      if (markers.length) text = text.trimEnd() + '\n\n' + markers.join('\n') + '\n';
+      if (markers.length) text = text.trimEnd() + '\n\n<!-- agentrix:role-cards -->\n' + markers.join('\n') + '\n<!-- /agentrix:role-cards -->\n';
     }
     if (remote) return { path: '{AGENTRIX_ROUTING}', text };
     try { return { path: this.writeRendered(digest(text).slice(0, 32), text), text }; }
@@ -801,15 +846,40 @@ class RoutingStore {
       const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
       if (stat && !stat.isDirectory()) throw new Error('Invalid routing guide directory.');
     }
-    const file = path.join(this.renderedDir, key + '.md');
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) throw new Error('Invalid rendered routing guide.');
-    if (stat?.size === Buffer.byteLength(text) && fs.readFileSync(file, 'utf8') === text) {
-      const now = new Date(this.now());
-      fs.utimesSync(file, now, now);
-    } else {
-      if (stat) fs.chmodSync(file, 0o600);
-      writeFile(file, text);
+    const file = path.join(this.renderedDir, key + '.md'), size = Buffer.byteLength(text);
+    const inspect = () => {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new Error('Invalid rendered routing guide.');
+      if (!stat || stat.size !== size) return { stat, same: false };
+      try { return { stat, same: fs.readFileSync(file, 'utf8') === text }; }
+      catch (error) {
+        if (['ENOENT', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) return { stat, same: false };
+        throw error;
+      }
+    };
+    for (let attempt = 0; ; attempt++) {
+      const { stat, same } = inspect();
+      if (same) {
+        const now = new Date(this.now());
+        try {
+          if (process.platform === 'win32') fs.chmodSync(file, 0o600);
+          fs.utimesSync(file, now, now);
+        } catch (error) {
+          if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        }
+        break;
+      }
+      try {
+        if (stat) try { fs.chmodSync(file, 0o600); } catch {}
+        writeFile(file, text);
+        break;
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        // Another writer may have just created and marked the same content read-only (Windows rename onto 0o444 fails EPERM).
+        if (inspect().same) break;
+        if (attempt >= 4) throw error;
+        try { fs.chmodSync(file, 0o600); } catch {}
+      }
     }
     try { fs.chmodSync(file, 0o444); } catch { /* A read-only mode is best effort. */ }
     return file;
@@ -910,6 +980,21 @@ class RoutingStore {
     return { conductor: !!info.conductor, team, settings: guideLead(spec?.agent, spec) };
   }
 
+  guidePathFor(project, sessionId, agent, spec, info, freeze = false) {
+    if (!info?.conductor) return null;
+    const remote = project.kind === 'ssh';
+    const full = info.leads ? info : { ...this.seatsInfo(project.id), ...info };
+    if (!remote && freeze && !this.sessionSnapshot(project.id, sessionId)) {
+      return this.launch(project, false, sessionId, { agent, started: true, spec }).guide?.path ?? null;
+    }
+    const weights = String(this.routingNote() || '').slice(0, 8192);
+    const guide = this.launchSnapshot(remote, full, agent, weights, guideLead(agent, spec)).guide;
+    if (!guide) return null;
+    if (remote) return `~/.local/state/agentrix/ssh-routing/${digest(guide.text)}/model-routing.md`;
+    this.sessionSnapshot(project.id, sessionId)?.files.add(guide.path);
+    return guide.path;
+  }
+
   // A missing receipt is not evidence of delivery, even when the launch snapshot has been retired.
   teamChange(project, sessionId, told, spec, info = this.seatsInfo(project.id), state = this.noticeState(project.id, spec, info)) {
     if (!state?.conductor) return null;
@@ -918,13 +1003,13 @@ class RoutingStore {
     const settingsChanged = !!told?.settings && !isDeepStrictEqual(told.settings, state.settings);
     if (known === team && (!team || !settingsChanged)) return { team, note: null };
     const remote = project.kind === 'ssh', rules = !known || settingsChanged;
-    const guidePath = !remote && rules && team ? this.launch(project, false, sessionId, { agent: spec?.agent, spec }).guide?.path : null;
+    const guidePath = team ? this.guidePathFor(project, sessionId, spec?.agent, spec, info) : null;
     return { team, note: routingChangeNote(info.roles, { remote, guidePath, rules, ownerWords: ownerWords(remote) }) };
   }
 
   modeNote(project, sessionId, agent, stopped = false, spec, info = this.seatsInfo(project.id)) {
     const remote = project.kind === 'ssh';
-    const guidePath = !remote && info?.conductor ? this.launch(project, false, sessionId, { agent, started: true, spec }).guide?.path : null;
+    const guidePath = this.guidePathFor(project, sessionId, agent, spec, info, true);
     return modeNote(!!info?.conductor, guidePath, remote, stopped, info?.roles ?? false, ownerWords(remote));
   }
 
@@ -973,8 +1058,10 @@ class RoutingStore {
 
 function remoteGuide(guide) {
   if (!guide) return null;
-  if (Buffer.byteLength(guide.text) > MAX_SSH_GUIDE_BYTES) throw new Error('Routing guide exceeds the SSH size limit.');
+  if (Buffer.byteLength(guide.text) > MAX_SSH_GUIDE_BYTES || Buffer.byteLength(JSON.stringify(guide.text)) > MAX_SSH_GUIDE_JSON_BYTES) {
+    throw new Error('Routing guide exceeds the SSH size limit.');
+  }
   return { key: digest(guide.text), text: guide.text };
 }
 
-module.exports = { RoutingStore, MAX_SSH_GUIDE_BYTES, remoteGuide, modelRow, probeCodex, probeClaude };
+module.exports = { RoutingStore, MAX_SSH_GUIDE_BYTES, MAX_SSH_GUIDE_JSON_BYTES, remoteGuide, modelRow, probeCodex, probeClaude };

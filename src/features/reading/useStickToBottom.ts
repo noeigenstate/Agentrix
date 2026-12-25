@@ -6,14 +6,34 @@ type FollowState = { stuck: boolean; unseen: number };
 const bottomDistance = (node: ScrollMetrics) => Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
 const metrics = (node: HTMLElement): ScrollMetrics => ({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight });
 
+// Content that shrank, or a view that grew, moves the top up by at most as much; the rest of an upward move in that frame is the reader's.
+// Content that only grew (a reply being written) moves nobody, so all of it is theirs.
+const movedUp = (current: ScrollMetrics, previous: ScrollMetrics) => current.scrollTop < previous.scrollTop
+  - Math.max(0, previous.scrollHeight - current.scrollHeight) - Math.max(0, current.clientHeight - previous.clientHeight);
+
+// The view as last drawn, with the last message in it and that message's place in the content: what lands or loads above moves the message, a reply
+// growing under its first line does not.
+type Drawn = ScrollMetrics & { last?: Element; place?: number };
+const placeOf = (last: Element, view: ScrollMetrics) => last.getBoundingClientRect().top + view.scrollTop;
+function drawn(view: ScrollMetrics, body: HTMLElement, known?: Element): Drawn {
+  const last = known?.isConnected ? known : [...body.querySelectorAll?.('[data-reading-entry]') ?? []].at(-1);
+  return { ...view, last, place: last && placeOf(last, view) };
+}
+
+// The reader is back at the end: as it is now, or as it was last drawn where more was written before the view was read. For the second nothing above may
+// have moved, or the view was kept in place under them (an earlier page, a late picture): that is nobody's return.
+function returned(current: ScrollMetrics, previous: Drawn) {
+  if (movedUp(current, previous)) return false;
+  if (bottomDistance(current) <= 40) return true;
+  const { last, place } = previous, left = previous.scrollHeight - previous.clientHeight - current.scrollTop;
+  return left <= 40 && left >= -1 && !!last?.isConnected && Math.abs(placeOf(last, current) - place!) <= 1;
+}
+
 // Layout changes and our own writes must not look like the reader scrolling up.
 export function shouldStickToBottom(stuck: boolean, current: ScrollMetrics, previous: ScrollMetrics, ours: boolean, userInitiated: boolean): boolean {
   if (ours) return stuck;
   if (bottomDistance(current) <= 40) return true;
-  // Content that shrank, or a view that grew, moves the top up by at most as much; the rest of an upward move in that frame is the reader's.
-  // Content that only grew (a reply being written) moves nobody, so all of it is theirs.
-  const resized = Math.max(0, previous.scrollHeight - current.scrollHeight) + Math.max(0, current.clientHeight - previous.clientHeight);
-  return userInitiated && current.scrollTop < previous.scrollTop - resized ? false : stuck;
+  return userInitiated && movedUp(current, previous) ? false : stuck;
 }
 
 const PAGING = ['PageUp', 'PageDown', 'Home', 'End'], SCROLLING = [...PAGING, 'ArrowUp', 'ArrowDown', ' '];
@@ -65,13 +85,18 @@ export function scrollToLatest(node: HTMLElement) {
   node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
 }
 
+// What is known of the view's scroll, new for each conversation. frame: our own write is in it; looking: the frame that reads the view after a scroll or a
+// fold; fold: what the reader folds or unfolds in it, as it stood. selecting: the button is down on the content; moved: a scroll has not ended yet.
+const newMotion = () => ({ frame: 0, looking: 0, fold: null as { button: Element; top: number; height: number } | null, userUntil: 0, dragging: false,
+  selecting: false, moved: false, touchY: null as number | null, previous: null as Drawn | null });
+
 export function useStickToBottom(container: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, entries: readonly { id: string }[], conversation: unknown) {
   const [state, setState] = useState<FollowState>({ stuck: true, unseen: 0 });
   const [readyFor, setReadyFor] = useState<unknown>(null);
   const owner = useRef(conversation);
   // The ids already seen, and the list they were read from (seeEntries).
   const current = useRef(state), seen = useRef(new Set<string>()), shown = useRef<readonly { id: string }[]>([]);
-  const motion = useRef({ frame: 0, userUntil: 0, dragging: false, moved: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
+  const motion = useRef(newMotion());
   const update = useCallback((next: FollowState) => {
     if (next.stuck === current.current.stuck && next.unseen === current.current.unseen) return;
     current.current = next; setState(next);
@@ -88,27 +113,15 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight - 1 };
   }, [container]);
   const toBottom = useCallback(() => { update({ stuck: true, unseen: 0 }); pin(); }, [pin, update]);
-  // The reader folds or unfolds something: the view stays on it, where following the end would take what was just opened away. Read in the frame that
-  // draws it, before its new size is reported (pin). Folded, its button stays under the pointer; the end is followed only while it is in view.
-  const heldByFold = useCallback((event: Event) => {
-    const node = container.current, button = (event.target as Element).closest?.(FOLDS);
-    if (!node || !button || !content.current?.contains(button)) return;
-    const top = button.getBoundingClientRect().top, height = node.scrollHeight;
-    requestAnimationFrame(() => {
-      if (container.current !== node) return;
-      const { stuck, unseen } = current.current;
-      const moved = !stuck && button.isConnected && node.scrollHeight < height ? button.getBoundingClientRect().top - top : 0;
-      if (moved) node.scrollTo({ top: node.scrollTop + moved, behavior: 'instant' });
-      const atEnd = bottomDistance(metrics(node)) <= 40;
-      update({ stuck: atEnd, unseen: atEnd ? 0 : unseen });
-    });
-  }, [container, content, update]);
   // Whether the end is followed right now, also before the view is drawn again.
   const following = useCallback(() => current.current.stuck, []);
   const holdPosition = useCallback(() => {
     const scroll = motion.current;
     if (scroll.frame) cancelAnimationFrame(scroll.frame);
     scroll.frame = requestAnimationFrame(() => { scroll.frame = 0; });
+    // Only what the reader does from here on takes the view back to the end.
+    if (scroll.looking) cancelAnimationFrame(scroll.looking);
+    scroll.looking = 0; scroll.fold = null;
     update({ stuck: false, unseen: current.current.unseen });
   }, [update]);
 
@@ -120,36 +133,77 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     update({ stuck: true, unseen: 0 });
     scroll.previous = metrics(node);
     pin();
-    const observer = new ResizeObserver(() => pin());
+    // For a reader who has left the end, the size just drawn is kept (the layout is done here); one a look is still to compare with stays.
+    const observer = new ResizeObserver(() => { if (current.current.stuck) pin(); else if (!scroll.looking) scroll.previous = drawn(metrics(node), body, scroll.previous?.last); });
     observer.observe(body); observer.observe(node);
 
-    const userInput = (interrupt: boolean) => {
-      scroll.userUntil = performance.now() + 1000;
-      if (!interrupt) return;
-      if (scroll.frame) { cancelAnimationFrame(scroll.frame); scroll.frame = 0; }
+    const recent = () => { scroll.userUntil = performance.now() + 1000; };
+    const userInput = (up: boolean) => {
+      recent();
+      scroll.selecting = false;
+      // After holdPosition any gesture is the reader's next move, also one back down in the same frame.
+      if (scroll.frame && (up || !current.current.stuck)) { cancelAnimationFrame(scroll.frame); scroll.frame = 0; }
+    };
+    const lookSoon = () => { scroll.looking ||= requestAnimationFrame(look); };
+    // The end coming back into view for a reader who has left it. Read once in the frame, after what the frame itself changes: read in each scroll event it
+    // laid the page out there and, in every frame of a reply being written, once more after it.
+    const look = () => {
+      const { fold } = scroll, previous = scroll.previous!;
+      scroll.looking = 0; scroll.fold = null;
+      if (fold) { keepFold(fold); return; }
+      if (current.current.stuck) return;
+      const next = metrics(node), back = returned(next, previous);
+      scroll.previous = drawn(next, body);
+      if (!back) return;
+      update({ stuck: true, unseen: 0 });
+      // A scroll still going on takes the view the rest of the way as it ends (scrollend, which the browser always tells).
+      if (!scroll.moved) pin();
+    };
+    // The reader folds or unfolds something: the view stays on it, where following the end would take what was just opened away. Read in the frame that
+    // draws it, before its new size is reported (pin). Folded, its button stays under the pointer; the end is followed only while it is in view.
+    const onClick = (event: Event) => {
+      const button = (event.target as Element).closest?.(FOLDS);
+      if (!button || !body.contains(button)) return;
+      scroll.fold = { button, top: button.getBoundingClientRect().top, height: node.scrollHeight };
+      lookSoon();
+    };
+    const keepFold = ({ button, top, height }: NonNullable<typeof scroll.fold>) => {
+      const { stuck, unseen } = current.current;
+      const moved = !stuck && button.isConnected && node.scrollHeight < height ? button.getBoundingClientRect().top - top : 0;
+      if (moved) node.scrollTo({ top: node.scrollTop + moved, behavior: 'instant' });
+      const next = metrics(node), atEnd = bottomDistance(next) <= 40;
+      scroll.previous = drawn(next, body);
+      update({ stuck: atEnd, unseen: atEnd ? 0 : unseen });
     };
     const onScroll = () => {
       const user = scroll.dragging || scroll.touchY !== null || performance.now() < scroll.userUntil;
       // The jump of our own pin, whose end is known: reading it here laid the page out once more in every frame of a reply being written.
-      if (!user && scroll.frame && current.current.stuck) return;
+      if (!user && !scroll.selecting && scroll.frame && current.current.stuck) return;
       scroll.moved = true;
+      if (user) recent(); // Touchpad/touch inertia is still user scrolling.
+      if (!current.current.stuck) { if (!scroll.frame) lookSoon(); return; }
       const next = metrics(node), previous = scroll.previous || next;
-      const stuck = shouldStickToBottom(current.current.stuck, next, previous, !!scroll.frame, user);
-      if (stuck !== current.current.stuck) update({ stuck, unseen: stuck ? 0 : current.current.unseen });
-      if (user) scroll.userUntil = performance.now() + 1000; // Touchpad/touch inertia is still user scrolling.
-      scroll.previous = next;
+      // Selecting upward scrolls a few pixels a frame and tells no gesture: the first of them lets go, or each would be taken back to the end.
+      const stuck = scroll.selecting ? !movedUp(next, previous) : shouldStickToBottom(true, next, previous, !!scroll.frame, user);
+      scroll.previous = stuck ? next : drawn(next, body);
+      update({ stuck, unseen: current.current.unseen });
     };
     const onWheel = (event: WheelEvent) => { if (event.deltaY) userInput(event.deltaY < 0); };
     const onKey = (event: KeyboardEvent) => { const key = scrollKey(event); if (key) userInput(key === 'up'); };
-    const onPointer = (event: PointerEvent) => { if (onScrollbar(node, event)) { scroll.dragging = true; userInput(true); } };
-    const endPointer = () => { if (scroll.dragging) userInput(false); scroll.dragging = false; };
+    const onPointer = (event: PointerEvent) => {
+      if (onScrollbar(node, event)) { scroll.dragging = true; userInput(true); } else scroll.selecting = !event.button && event.pointerType !== 'touch';
+    };
+    const endPointer = () => {
+      if (scroll.dragging) recent();
+      scroll.dragging = false; scroll.selecting = false;
+    };
     const onTouchStart = (event: TouchEvent) => { scroll.touchY = event.touches[0]?.clientY ?? null; };
     const onTouchMove = (event: TouchEvent) => {
       const y = event.touches[0]?.clientY;
       if (y !== undefined && scroll.touchY !== null) userInput(y > scroll.touchY);
       scroll.touchY = y ?? null;
     };
-    const endTouch = () => { userInput(false); scroll.touchY = null; };
+    const endTouch = () => { recent(); scroll.touchY = null; };
     const onJump = () => userInput(true);
     // Our own pin ends in this event too, in every frame of a reply being written: it is at the end already, and reading that lays the page out.
     const onScrollEnd = () => {
@@ -161,7 +215,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     node.addEventListener('scrollend', onScrollEnd);
     node.addEventListener('wheel', onWheel, { passive: true });
     node.addEventListener('keydown', onKey);
-    node.addEventListener('click', heldByFold);
+    node.addEventListener('click', onClick);
     node.addEventListener(MESSAGE_JUMP, onJump);
     node.addEventListener('pointerdown', onPointer);
     node.addEventListener('touchstart', onTouchStart, { passive: true });
@@ -172,13 +226,13 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     window.addEventListener('pointercancel', endPointer);
     return () => {
       observer.disconnect();
-      if (scroll.frame) cancelAnimationFrame(scroll.frame);
-      scroll.frame = 0; scroll.userUntil = 0; scroll.dragging = false; scroll.touchY = null;
+      for (const id of [scroll.frame, scroll.looking]) if (id) cancelAnimationFrame(id);
+      Object.assign(scroll, newMotion());
       node.removeEventListener('scroll', onScroll);
       node.removeEventListener('scrollend', onScrollEnd);
       node.removeEventListener('wheel', onWheel);
       node.removeEventListener('keydown', onKey);
-      node.removeEventListener('click', heldByFold);
+      node.removeEventListener('click', onClick);
       node.removeEventListener(MESSAGE_JUMP, onJump);
       node.removeEventListener('pointerdown', onPointer);
       node.removeEventListener('touchstart', onTouchStart);
@@ -188,7 +242,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       window.removeEventListener('pointerup', endPointer);
       window.removeEventListener('pointercancel', endPointer);
     };
-  }, [container, content, conversation, heldByFold, pin, update]);
+  }, [container, content, conversation, pin, update]);
 
   // What grows after the first layout is pinned by the ResizeObserver before paint; only the first layout of a conversation's entries pins here,
   // before it is revealed, so a change to the list never forces a layout of its own.

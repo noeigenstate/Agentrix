@@ -1,5 +1,3 @@
-export const MAX_CUSTOM_ROLES = 8;
-export const MAX_ENABLED_ROLES = 16;
 export const ROLE_TEXT_LIMITS = Object.freeze({ name: [1, 12], duty: [1, 160], outputs: [0, 60] });
 
 export const validRoleId = id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(id);
@@ -85,9 +83,6 @@ export function checkTeamRules(roles, reservedNames = []) {
   const enabled = roles.filter(role => role.enabled);
   const leads = roles.filter(role => role.kind === 'lead');
   if (leads.length !== 1 || !leads[0].enabled) return { code: /** @type {const} */ ('lead-locked'), role: leads[0]?.id };
-  if (roles.filter(role => role.source === 'custom').length > MAX_CUSTOM_ROLES || enabled.length > MAX_ENABLED_ROLES) {
-    return { code: /** @type {const} */ ('role-limit') };
-  }
   const names = new Set();
   const reserved = new Set([...reservedNames, ...roles.filter(role => role.source !== 'custom').map(role => role.name)].map(nameKey));
   const collision = roles.find(role => role.source === 'custom' && reserved.has(nameKey(role.name)));

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { RoutingStore, MAX_SSH_GUIDE_BYTES, remoteGuide } = require('../electron/features/routing/store.cjs');
 const { OWNER_CHAT_RULE } = require('../electron/features/agents/role-definition.cjs');
-const { launchNote, modeNote, routingChangeNote } = require('../electron/features/routing/mode-notes.cjs');
+const { launchNote, modeNote, routingChangeNote, roleTable, REMOTE_TABLE_CHARS, LOCAL_TABLE_CHARS } = require('../electron/features/routing/mode-notes.cjs');
 const { ensureHandoff, startupNote, withoutEmptyHandoff } = require('../electron/features/agents/handoff.cjs');
 const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs');
 
@@ -40,7 +40,7 @@ test('a local note does not send the lead to an empty handoff, but a takeover st
   ensureHandoff(file, true);
   const trimmed = withoutEmptyHandoff(note, file);
   assert.doesNotMatch(trimmed, /pane\.md|read the file|Owner rules first/);
-  assert.match(trimmed, /^Reading\. When you finish a task.*with these labels exactly\.$/);
+  assert.match(trimmed, /^Reading\. When you finish a task.*with these labels exactly, either set\.$/);
   fs.writeFileSync(file, '# Earlier work in this folder\n\nRound one.\n');
   assert.equal(withoutEmptyHandoff(note, file), note, 'a handoff with earlier work is read');
 
@@ -170,13 +170,13 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
   for (const [name, note] of Object.entries(others)) {
     assert.doesNotMatch(note, /start_roles|ownerMessage|ownerSections|wakeAlone|Auto-check|no brief|While roles run|At each handback/, name);
     assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
-    assert.match(note, /Put every start_role in one reply, heaviest part first\. Brief in the owner's language\./, name);
+    assert.match(note, /Put every start_role in one reply, heaviest part first\. Give only the part, interfaces and exact allowed files\./, name);
     assert.doesNotMatch(note, /in shared|shared on/, name);
     assert.match(note, /Give only the part, interfaces and exact allowed files\. Quote needed owner text verbatim\./, name);
     assert.match(note, /verbatim\. Assign separate test files\. Omit test commands\. Forbid reading peers' files\./, name);
   }
   for (const [name, note] of Object.entries(local)) {
-    assert.match(note, /Put what roles share \(interfaces, rules\) once in shared; the whole turn gets it\. Brief in the owner's language\./, name);
+    assert.match(note, /Put what roles share \(interfaces, rules\) once in shared; the whole turn gets it\. Give only the part, interfaces and exact allowed files\./, name);
   }
 });
 
@@ -246,7 +246,7 @@ test('the SSH lead note of the largest team fits the server limit for every lead
     enabled: true, name: '角'.repeat(11) + i, definition: { description: '文'.repeat(4000), access: 'scoped' } }]));
   f.save({ ...Object.fromEntries(shipped.map(id => [id, { enabled: true }])), ...custom });
   const workers = f.store.seatsInfo(f.ssh.id).roles.filter(role => role.enabled && role.kind !== 'lead');
-  assert.equal(workers.length, 15, 'the most workers a team can enable');
+  assert.equal(workers.length, 15, '15 max-length workers still fit stage 3 on SSH');
   const lengths = {};
   for (const agent of ['claude', 'codex', 'agy']) {
     const launch = f.store.launch(f.ssh, true, 'ssh-' + agent, { agent, started: true });
@@ -264,4 +264,96 @@ test('the SSH lead note of the largest team fits the server limit for every lead
     for (const id of Object.keys(custom)) assert.match(launch.guide.text, new RegExp('^<!-- agentrix:role:' + f.store.dispatchSeats(f.ssh.id)[id].card + ' ', 'm'));
   }
   t.diagnostic(`SSH startup characters and guide bytes: ${JSON.stringify(lengths)}`);
+});
+
+test('roleTable degrades gradually (80 -> 40 -> 40-short -> 20-short -> 0 -> compact -> count+guide) and keeps published 8-worker SSH duties', t => {
+  const f = fixture(t);
+  const shipped = ['product', 'architect', 'developer', 'frontend', 'backend', 'reviewer'];
+  const baseSix = Object.fromEntries(shipped.map(id => [id, { enabled: true }]));
+  const extra = n => Object.fromEntries(Array.from({ length: n }, (_, i) => [
+    `x-extra-${i}`,
+    { enabled: true, name: `Worker ${i}`, definition: { description: 'Verify API contracts and error cases carefully.', access: i % 2 ? 'read' : 'scoped' } },
+  ]));
+  assert.equal(REMOTE_TABLE_CHARS, 780);
+  f.save({ ...baseSix, ...extra(2) });
+  const eight = f.store.launch(f.ssh, true, 'ssh-8', { agent: 'claude', started: true });
+  assert.match(eight.note, /product = 产品 \(read-only\): Turn owner goals/);
+  assert.match(eight.note, /x-extra-1 = Worker 1 \(project role\) \(read-only\): Verify API contracts/);
+
+  // A larger team exceeding 40-char full duties keeps duties by shortening labels/rights first, then 20-char duties.
+  f.save({ ...baseSix, ...extra(4) });
+  const ten = f.store.launch(f.ssh, true, 'ssh-10', { agent: 'claude', started: true });
+  assert.match(ten.note, /product = 产品 \(read\): Turn owner goals/);
+  assert.match(ten.note, /x-extra-3 = Worker 3 \(read\): Verify API contracts/);
+  f.save({ ...baseSix, ...extra(6) });
+  const twelve = f.store.launch(f.ssh, true, 'ssh-12', { agent: 'claude', started: true });
+  assert.match(twelve.note, /product = 产品 \(read\): Turn owner goals…/);
+  assert.match(twelve.note, /x-extra-5 = Worker 5 \(read\): Verify API contracts…/);
+
+  const make = (n, dutyText = 'Implement a detailed workflow covering validation, storage, reporting, retries, diagnostics and edge cases') =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `x-role-${String(i).padStart(2, '0')}`, name: `Role ${i}`, enabled: true, kind: 'author', source: 'custom',
+      definition: { description: dutyText, access: i % 2 ? 'read' : 'scoped' },
+    }));
+  const roles = make(4);
+  const full = roleTable(roles, Infinity, '/g/model-routing.md');
+  assert.match(full, /x-role-00 = Role 0 \(project role\) \(scoped writes\): Implement a detailed workflow/);
+  const short40 = roleTable(roles, full.length - 1, '/g/model-routing.md');
+  assert.ok(short40.length < full.length && short40.includes('…') && short40.includes('x-role-00 = Role 0 (project role)'));
+  const compact40 = roleTable(roles, short40.length - 1, '/g/model-routing.md');
+  assert.ok(compact40.length < short40.length && compact40.includes('x-role-00 = Role 0 (scoped): Implement'));
+  const short20 = roleTable(roles, compact40.length - 1, '/g/model-routing.md');
+  assert.ok(short20.length < compact40.length && short20.includes('x-role-00 = Role 0 (scoped): Implement a…'));
+  const noDuty = roleTable(roles, short20.length - 1, '/g/model-routing.md');
+  assert.ok(!noDuty.includes('Implement') && noDuty.includes('x-role-00 = Role 0 (scoped)'));
+  const compact = roleTable(roles, noDuty.length - 1, '/g/model-routing.md');
+  assert.ok(!compact.includes(' = ') && compact.includes('x-role-00 (scoped); x-role-01 (read)'));
+  const summary = roleTable(roles, compact.length - 1, '/g/model-routing.md');
+  assert.match(summary, /^4 enabled worker roles; read \/g\/model-routing\.md for every seat ID, name, permissions and duty\./);
+  assert.ok(REMOTE_TABLE_CHARS > 0 && LOCAL_TABLE_CHARS <= 16000);
+  // A local terminal lead with hundreds of roles still falls back inside a safe Windows CreateProcessW command-line budget.
+  const huge = make(700);
+  const localNote = launchNote({ conductor: true, remote: false, guidePath: 'C:/team/dir = 1/model-routing.md', roles: huge });
+  assert.ok(localNote.length < 24000, `local terminal note ${localNote.length} chars stays well under Windows 32767 limit`);
+  assert.match(localNote, /Your team: 700 enabled worker roles; read C:\/team\/dir = 1\/model-routing\.md/);
+  // Without a guidePath, roleTable fits compact seat IDs inside budget instead of referring to a guide with no path.
+  const noGuide = roleTable(make(60), REMOTE_TABLE_CHARS, null);
+  assert.ok(noGuide.length <= REMOTE_TABLE_CHARS);
+  assert.doesNotMatch(noGuide, /read the rendered routing guide/);
+  assert.match(noGuide, /x-role-00 \(scoped\).*more enabled worker roles/);
+});
+
+test('SSH conductor note always names the guide path even when a role duty quotes it', () => {
+  const guidePath = '/srv/guide/model-routing.md';
+  const roles = [{
+    id: 'x-quote', name: 'Quoter', enabled: true, kind: 'author', source: 'custom',
+    definition: { description: `Never ignore ${guidePath} when checking rules.`, access: 'read' },
+  }];
+  for (const note of [
+    launchNote({ conductor: true, remote: true, guidePath, roles }),
+    modeNote(true, guidePath, true, false, roles),
+  ]) {
+    assert.ok(note.includes(`For details, read ${guidePath} when you need them.`), note);
+    assert.doesNotMatch(note, /read the same guide/);
+  }
+});
+
+test('large-team teamChange and modeNote always include a concrete guide path locally and over SSH', t => {
+  const f = fixture(t);
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [
+    `x-many-${String(i).padStart(2, '0')}`,
+    { enabled: true, name: `Role ${i}`, definition: { description: 'Handle scoped module work.', access: 'scoped' } },
+  ]));
+  f.save(many);
+  const sshChange = f.store.teamChange(f.ssh, 'ssh-live', 'earlier team');
+  const sshMode = f.store.modeNote(f.ssh, 'ssh-live', 'claude');
+  for (const note of [sshChange.note, sshMode]) {
+    assert.doesNotMatch(note, /read the rendered routing guide/);
+    assert.match(note, /~\/\.local\/state\/agentrix\/ssh-routing\/[a-f0-9]{64}\/model-routing\.md/);
+  }
+  const localChange = f.store.teamChange(f.project, 'local-live', 'earlier team');
+  assert.doesNotMatch(localChange.note, /read the rendered routing guide/);
+  // Over SSH stage 5 does not repeat {AGENTRIX_ROUTING} a second time in the trailing details sentence.
+  const sshLaunch = f.store.launch(f.ssh, true, 'ssh-launch', { agent: 'claude', started: true });
+  assert.equal(sshLaunch.note.split('{AGENTRIX_ROUTING}').length, 2);
 });

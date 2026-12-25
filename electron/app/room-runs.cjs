@@ -2,7 +2,7 @@ const { agentOfModel } = require('../features/routing/seat-rules.mjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
-const { roomSeatName } = require('./room-launch.cjs');
+const { roomSeatName, missingCli, authFailure, permissionFailure } = require('./room-launch.cjs');
 
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 // A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
@@ -82,7 +82,7 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
     if (!run.restored && run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
   }
   const savedById = new Map(savedRuns.map(run => [run.id, run]));
-  const runs = new Map(records.map(run => [run.id, run]));
+  const runs = new Map(records.filter(run => !run.launchFailed).map(run => [run.id, run]));
   for (const call of room.session?.calls?.calls?.values() ?? []) {
     const owned = ownerRuns.get(call.key);
     const paneOwned = owned?.terminalId === room.terminalId ? owned : null;
@@ -128,13 +128,41 @@ function listed(json, limit, length) {
 }
 const CHECK_STATES = new Set(['pass', 'fail', 'skipped', 'error', 'running']);
 
+function failureSummary(failure, event, { remote = false, agent } = {}) {
+  if (!failure) return '';
+  const reason = failure.reason ?? event?.reason ?? null;
+  const exitCode = failure.exitCode !== undefined ? failure.exitCode : event?.exitCode;
+  const detail = String(failure.detail ?? event?.detail ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const stoppedBy = failure.stoppedBy ?? (reason === 'killed' ? event?.stoppedBy : undefined);
+  if (settledState({ reason, exitCode, detail, stoppedBy }) !== 'failed') return '';
+  if (detail) {
+    if (/[一-鿿]/.test(detail)) return detail;
+    const cliAgent = agent ?? failure.agent ?? event?.agent ?? null;
+    if (reason === 'unconfirmed') {
+      if (missingCli(detail, cliAgent)) return remote ? '找不到这个角色需要的 CLI，请先在远程服务器上安装。' : '找不到这个角色需要的 CLI，请先安装。';
+      if (remote && authFailure('', detail)) return '这个角色使用的 CLI 在远程服务器上尚未登录，请先登录后重试。';
+      if (remote && permissionFailure('', detail, cliAgent)) return '远程角色启动被拒绝，请检查权限后再试。';
+      return `角色未能启动。${detail}`;
+    }
+    return `执行失败。${detail}`;
+  }
+  const refusal = failure.refusal ?? event?.refusal ?? event?.refused?.[0]?.reason ?? null;
+  if (reason === 'unconfirmed') return remote ? '远程角色未能确认启动，请重试。' : '角色未能确认启动。';
+  if (reason === 'permission') return refusal ? `未完成：操作被拒绝（${refusal}）。` : '未完成：操作被拒绝';
+  if (reason === 'restart-interrupted') return '应用重启时中断';
+  if (reason === 'capacity') return '角色未能启动。达到容量上限。';
+  if (reason === 'no-result') return '执行失败。角色未交回结果。';
+  return '执行失败。';
+}
+
 // `remoteAnswer` is the role's words as an SSH run's end brought them: main's memory holds no record of a run on a server.
-function handback(result, event, remoteAnswer) {
+function handback(result, event, remoteAnswer, failure, options) {
   const run = result?.run;
   let decisions;
   try { decisions = JSON.parse(run?.needs_decision_json ?? 'null'); } catch { decisions = null; }
   const count = status => result?.checks?.find(check => check.status === status)?.count ?? 0;
-  const summary = run?.answer_text ?? (typeof remoteAnswer === 'string' ? remoteAnswer : '');
+  const raw = run?.answer_text ?? (typeof remoteAnswer === 'string' ? remoteAnswer : '');
+  const summary = raw.trim() ? raw : failureSummary(failure, event, options);
   const mention = detectOwnerMention(summary);
   const mentionsOwner = !!(mention || event?.mentionsOwner === true);
   // The role's own fields, apart from its words: what it found or changed, each check it ran and what it left unchecked.
@@ -149,4 +177,4 @@ function handback(result, event, remoteAnswer) {
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
 }
 
-module.exports = { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding };
+module.exports = { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, failureSummary, ownerRunBinding, passThroughBinding };

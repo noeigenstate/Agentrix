@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type SetStateAction } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowsInLineVertical, ArrowClockwise,
   CaretDown, CaretRight, FolderOpen,
@@ -21,11 +22,11 @@ const gitTitle = (title: string) => title.split(' · ').map(part => t(part)).joi
 
 function FileIcon({ entry, open = false }: { entry: FileEntry; open?: boolean }) {
   if (entry.kind === 'directory') return folderIcon(open);
-  if (entry.kind === 'link') return <LinkSimple className="file-icon" size={15} />;
+  if (entry.kind === 'link') return <LinkSimple className="file-icon" size={16} />;
   return fileIcon(entry.name);
 }
 
-function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, directory: boolean, toggle: () => void) {
+function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, directory: boolean, toggle: () => void, setStop: (path: string) => void) {
   const tree = event.currentTarget.closest('[role="tree"]');
   const rows = [...(tree?.querySelectorAll<HTMLButtonElement>('[role="treeitem"]') || [])];
   const index = rows.indexOf(event.currentTarget);
@@ -44,7 +45,11 @@ function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, di
   } else return;
   event.preventDefault();
   event.stopPropagation();
-  target?.focus();
+  if (!target) return;
+  // The row is drawn as the Tab stop before it takes the focus: away from the view it is not.
+  const path = target.getAttribute('data-node-path')!;
+  flushSync(() => setStop(path));
+  target.focus();
 }
 
 // With the focus on the tree itself (a click beside its rows) these keys go to the row that is its Tab stop.
@@ -64,7 +69,9 @@ export function keepTools(tools: HTMLElement | null, { clientX: x, clientY: y, m
   if (right * movementX + down * movementY > 0) for (const part of stay) part.currentTime = 0;
 }
 
-const indent = (depth: number) => 8 + depth * 14;
+// A row: its indent, a 12px chevron, a 16px icon and the name, 6px apart; a folder's guide runs down from the middle of its chevron.
+const indent = (depth: number) => 8 + depth * 14, iconAt = (depth: number) => indent(depth) + 18, nameAt = (depth: number) => indent(depth) + 40;
+const guide = (depth: number) => ({ '--tree-guide': `${indent(depth) + 6}px` }) as CSSProperties;
 
 // Only SSH projects open it, so its code is a chunk of its own.
 const RemoteFilesDialog = readyView(() => import('./RemoteFilesDialog'), module => module.RemoteFilesDialog, { place: 'overlay', close: dialog => dialog.onClose() });
@@ -87,6 +94,8 @@ type NodeProps = {
   onListingChanged: () => void;
   // The tree is one Tab stop: the row last focused, or its first row (first) while there is none (null). The root tells whether it has rows (setFilled).
   tabStop: string | null; setTabStop: Dispatch<SetStateAction<string | null>>; first?: boolean; setFilled?: (filled: boolean) => void;
+  // Its place among the rows of its folder and how many they are: a screen reader cannot count rows that are not drawn.
+  place?: number; count?: number;
 };
 
 // What a folder holds, as last read; a read that fails keeps it, beside the error.
@@ -151,23 +160,66 @@ function useListing({ projectId, entry, revision, enabled, onListingChanged }: N
 
 // What a row with nothing open below it draws. While all of it stays the same the row keeps its element, and React skips it: in a folder of a
 // thousand files a poll, an arrow key or a click redraws the rows it changes and not every one.
-function rowLook({ projectId, entry, depth, decorations, selected, selectedFile, reveal, tabStop, setTabStop, first, onToggle, onSelect, choose, contextMenu, onRevealed }: NodeProps) {
+function rowLook({ projectId, entry, depth, place, count, decorations, selected, selectedFile, reveal, tabStop, setTabStop, first, onToggle, onSelect, choose, contextMenu, onRevealed }: NodeProps) {
   const decoration = decorations.get(entry.path);
-  return [projectId, entry.name, entry.kind, depth, decoration?.code, decoration && gitTitle(decoration.title), selected.has(entry.path),
+  return [projectId, entry.name, entry.kind, depth, place, count, decoration?.code, decoration && gitTitle(decoration.title), selected.has(entry.path),
     !selected.size && selectedFile === entry.path, reveal?.path === entry.path && reveal, tabStop === entry.path || first && tabStop === null,
     setTabStop, onToggle, onSelect, choose, contextMenu, onRevealed];
 }
+// The rows stand in blocks of this many, drawn or not together (useFarRows). A block may go undrawn (can-rest) unless a folder is open in it, whose height
+// it does not know, or it holds the Tab stop or the row being shown. A row stays in its block for as long as it is listed, as
+// one moved to another would lose the focus and what is open in it: a new row joins the block it comes in, and only rows after all others start new ones.
+const BLOCK_ROWS = 20;
 function useRows(rows: NodeProps[]) {
-  const kept = useRef(new Map<string, { look: unknown[] | null; element: ReactNode }>());
-  const next: typeof kept.current = new Map();
-  for (const row of rows) {
-    const { entry, expanded } = row, last = kept.current.get(entry.path);
+  const kept = useRef(new Map<string, { look: unknown[] | null; element: ReactNode; block: number }>());
+  const next: typeof kept.current = new Map(), blocks = new Map<number, { rows: ReactNode[]; rests: boolean }>();
+  const lastKept = rows.map(row => kept.current.has(row.entry.path)).lastIndexOf(true);
+  let block = 0;
+  rows.forEach((row, index) => {
+    const { entry, expanded, tabStop, reveal } = row, last = kept.current.get(entry.path);
     const look = entry.kind === 'directory' && expanded.has(entry.path) ? null : rowLook(row);
-    const same = look && last?.look && look.every((value, index) => Object.is(value, last.look![index]));
-    next.set(entry.path, same ? last : { look, element: <TreeNode key={entry.path} {...row} /> });
-  }
+    const same = look && last?.look && look.every((value, part) => Object.is(value, last.look![part]));
+    if (last) block = Math.max(block, last.block);
+    else if (index > lastKept && (blocks.get(block)?.rows.length ?? 0) >= BLOCK_ROWS) block++;
+    const element = same ? last.element : <TreeNode key={entry.path} {...row} />, held = blocks.get(block) ?? { rows: [], rests: true };
+    next.set(entry.path, { look, element, block });
+    held.rows.push(element); held.rests &&= !!look && tabStop !== entry.path && !(row.first && tabStop === null) && reveal?.path !== entry.path;
+    blocks.set(block, held);
+  });
   kept.current = next;
-  return [...next.values()].map(row => row.element);
+  return [...blocks].map(([key, { rows, rests }]) =>
+    <div key={key} className={`tree-block${rests ? ' can-rest' : ''}`} style={{ '--rows': rows.length } as CSSProperties}>{rows}</div>);
+}
+
+// Marks the blocks more than this many views away from the view, which then keep their height alone (files.css): at each scroll the browser walks every row it
+// has laid out. Their rows stay in the page for the keys and a selection over them. The blocks' places are read only as the rows or the view change size, so
+// a scroll reads no layout and draws a block at a time.
+const FAR_VIEWS = 3;
+function useFarRows(tree: RefObject<HTMLElement | null> | undefined) {
+  useEffect(() => {
+    const node = tree?.current;
+    if (!node) return;
+    let height = 0, places: { block: Element; top: number; bottom: number }[] = [];
+    const mark = () => {
+      const top = node.scrollTop - FAR_VIEWS * height, bottom = node.scrollTop + (FAR_VIEWS + 1) * height;
+      for (const place of places) place.block.toggleAttribute('data-far', place.bottom < top || place.top > bottom);
+    };
+    const measure = () => {
+      const view = node.getBoundingClientRect(), start = view.top - node.scrollTop;
+      if (!view.height) return;
+      height = view.height;
+      places = Array.from(node.querySelectorAll('.tree-block'), block => {
+        const { top, bottom } = block.getBoundingClientRect();
+        return { block, top: top - start, bottom: bottom - start };
+      });
+      mark();
+    };
+    // The tree itself, and all its rows: a folder opened, closed or read again.
+    const resize = new ResizeObserver(measure);
+    resize.observe(node); if (node.firstElementChild) resize.observe(node.firstElementChild);
+    node.addEventListener('scroll', mark);
+    return () => { resize.disconnect(); node.removeEventListener('scroll', mark); };
+  }, [tree]);
 }
 
 export function TreeNode(props: NodeProps) {
@@ -191,7 +243,7 @@ export function TreeNode(props: NodeProps) {
   const holds = (child: FileEntry, path?: string | null) => path === child.path || !!path?.startsWith(`${child.path}/`);
   const hidden = (child: FileEntry) => hideNoise && isCache(child) && !props.decorations.has(child.path) && !holds(child, selectedFile) && !holds(child, reveal?.path);
   const shown = listing?.entries.filter(child => !hidden(child)) ?? [];
-  const filled = shown.length > 0, rows = useRows(shown.map((child, index) => ({ ...props, entry: child, depth: depth + 1, first: root && index === 0 })));
+  const filled = shown.length > 0, rows = useRows(shown.map((child, index) => ({ ...props, entry: child, depth: depth + 1, first: root && index === 0, place: index + 1, count: shown.length })));
   useEffect(() => { if (root) props.setFilled?.(filled); }, [root, filled]);
   // Empty only once read to its last page with no row to show: nothing in it at all, or only the caches hidden.
   const empty = !error && listing && !shown.length && listing.nextOffset === null && (listing.entries.length ? t('缓存和临时文件已隐藏') : t('空文件夹'));
@@ -201,28 +253,30 @@ export function TreeNode(props: NodeProps) {
   return <div className="tree-node" data-directory-path={isDirectory ? entry.path : undefined}>
     {!root && <button ref={row} className={`tree-row ${selected.has(entry.path) || !selected.size && !isDirectory && selectedFile === entry.path ? 'file-selected' : ''} ${isQuiet(entry) ? 'is-quiet' : ''}${revealed && reveal.found ? ' is-revealed' : ''}`}
       role="treeitem" aria-expanded={isDirectory ? open : undefined} aria-selected={selected.has(entry.path)}
-      aria-level={depth + 1} aria-label={entry.name} title={`${entry.path || entry.name}${decoration ? ` · ${gitTitle(decoration.title)}` : ''}`} data-node-path={entry.path} data-node-kind={entry.kind} data-git-tone={decoration ? gitMark(decoration.code).tone : undefined}
+      aria-level={depth + 1} aria-posinset={props.place} aria-setsize={props.count}
+      aria-label={entry.name} title={`${entry.path || entry.name}${decoration ? ` · ${gitTitle(decoration.title)}` : ''}`} data-node-path={entry.path} data-node-kind={entry.kind} data-git-tone={decoration ? gitMark(decoration.code).tone : undefined}
       style={{ paddingLeft: indent(depth) }} tabIndex={holdsStop || props.first && props.tabStop === null ? 0 : -1} onFocus={() => props.setTabStop(entry.path)}
       onClick={event => { if (choose(entry, event)) return; if (isDirectory) onToggle(entry.path); else onSelect(entry.path); }}
       onContextMenu={event => contextMenu(entry, event)}
-      onKeyDown={event => navigateTree(event, open, isDirectory, () => onToggle(entry.path))}>
+      onKeyDown={event => navigateTree(event, open, isDirectory, () => onToggle(entry.path), props.setTabStop)}>
       <span className="tree-chevron">{isDirectory && (open ? <CaretDown size={12} /> : <CaretRight size={12} />)}</span>
       <FileIcon entry={entry} open={open} />
-      <span className="tree-filename">{entry.name}</span>
-      {decoration && (isDirectory ? <span className={`git-badge git-${gitMark(decoration.code).tone}`} aria-hidden="true" title={gitTitle(decoration.title)}>•</span> : <GitBadge code={decoration.code} />)}
+      <span className="tree-name">{entry.name}</span>
+      {decoration && (isDirectory ? <span className={`git-badge git-${gitMark(decoration.code).tone}`} aria-hidden="true" title={gitTitle(decoration.title)} /> : <GitBadge code={decoration.code} />)}
       {loading && !listing && <SpinnerGap size={12} className="loading-spinner" />}
     </button>}
-    {open && <div role="group" className="tree-children">
-      {error && <div className="tree-error" role="status" style={{ marginLeft: indent(depth + 1) + 18 }}>{error}</div>}
+    {open && <div role="group" className="tree-children" style={guide(depth)}>
+      {error && <div className="tree-error" role="status" style={{ marginLeft: iconAt(depth + 1) }}>{error}</div>}
       {(!error || listing) && <>
         {rows}
-        {empty && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{empty}</div>}
+        {empty && <div className="tree-placeholder" style={{ paddingLeft: nameAt(depth + 1) }}>{empty}</div>}
         {/* The project's first read is one quiet 28px row (a folder's own row turns instead); a read again keeps the tree as it is. */}
         {!listing && (root
-          ? <div className="tree-placeholder tree-loading" role="status" style={{ paddingLeft: indent(0) + 18 }}><SpinnerGap size={12} className="loading-spinner" />{t('正在读取目录…')}</div>
-          : !loading && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{t('正在读取目录…')}</div>)}
-        {unseen && <div className="tree-placeholder" role="status" style={{ paddingLeft: indent(depth + 1) + 36 }}>{unseen}</div>}
-        {listing?.nextOffset != null && <button className="tree-load-more" disabled={loading} onClick={() => setPages(p => p + 1)} style={{ marginLeft: indent(depth + 1) + 18 }}>{t('加载更多（{shown} / {total}）', { shown: listing.entries.length, total: listing.total })}</button>}
+          ? <div className="tree-placeholder tree-loading" role="status" style={{ paddingLeft: iconAt(0) }}><SpinnerGap size={12} className="loading-spinner" />{t('正在读取目录…')}</div>
+          : !loading && <div className="tree-placeholder" style={{ paddingLeft: nameAt(depth + 1) }}>{t('正在读取目录…')}</div>)}
+        {unseen && <div className="tree-placeholder" role="status" style={{ paddingLeft: nameAt(depth + 1) }}>{unseen}</div>}
+        {listing?.nextOffset != null && <button className="tree-load-more" disabled={loading} onClick={() => setPages(p => p + 1)}
+          style={{ marginLeft: iconAt(depth + 1) }}>{t('加载更多（{shown} / {total}）', { shown: listing.entries.length, total: listing.total })}</button>}
       </>}
     </div>}
   </div>;
@@ -280,6 +334,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     reread();
     if (directory !== undefined) expand([directory]);
   }, onSelectFile, onFilesRemoved, onPathRenamed);
+  useFarRows(files.tree);
   useEffect(() => { if (changeRevision) { reread(); setGitRevision(value => value + 1); } }, [changeRevision]);
   // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.
   const closeMore = () => { setMoreOpen(false); more.current?.querySelector<HTMLButtonElement>('[aria-haspopup]')?.focus(); };

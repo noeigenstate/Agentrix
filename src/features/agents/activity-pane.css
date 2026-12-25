@@ -2,6 +2,9 @@
   --flow-inset: var(--bg-aside-well);
   --flow-ink: var(--text-1); --flow-muted: var(--text-2); --flow-faint: var(--text-3);
 }
+/* What the task lists lie on, for the soft edges below: the left bar's colour, or the narrow window's popover's. */
+.activity-calls, .activity-main { --flow-ground: var(--bg-sidebar); }
+.subagent-menu .activity-calls { --flow-ground: var(--bg-menu); }
 .activity-pane { container: activity / size; gap: 8px; padding: 8px 12px; overflow: hidden; }
 .activity-card { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .activity-pane .activity-card { gap: 4px; }
@@ -18,19 +21,31 @@
 /* Each task, and each called model and its calls, is a 32px row on a 16 | text | end grid, rows touching: the icon is the state (the spinner the only colour; a queued task an empty circle, a finished one its check),
    the subject is one line with an ellipsis, the time or state is quiet at the right. The hover fill reaches 8px past the text, into the group's own padding, so the left edge never moves. */
 .activity-call-rows { display: grid; margin: 0; padding: 0; list-style: none; }
-.activity-call-groups { gap: 16px; }
+.activity-call-groups > li + li { margin-top: 16px; }
 /* Leave space for row hover and reserve the same scrollbar gutter on the Orchestrator rows and the role list. */
 .activity-main > .activity-call-rows, .activity-call-groups {
   overflow: hidden; scrollbar-gutter: stable; margin: 0 -8px; padding: 0 8px; list-style: none;
 }
-/* A soft fade shows where more rows are hidden: at the top once scrolled, at the bottom until the end. */
-@property --fade-top { syntax: '<length>'; inherits: false; initial-value: 0px; }
-@property --fade-bottom { syntax: '<length>'; inherits: false; initial-value: 0px; }
-@keyframes activity-fade { 0% { --fade-top: 0px; --fade-bottom: 16px; } 4% { --fade-top: 16px; } 96% { --fade-bottom: 16px; } 100% { --fade-top: 16px; --fade-bottom: 0px; } }
+/* A soft edge shows where more rows are hidden: at the top once scrolled, at the bottom until the end. Each is a strip of the ground's colour that lies still over the
+   list's edge while only its opacity follows the scroll, so the rows are not drawn again (a mask over the list was, at every step). A list that fits has no scroll: no strip shows.
+   The strips take no room, so the list is a block: a grid would hold each in a row of its own, where it cannot stick. */
+@keyframes activity-edge-top { from { opacity: 0; } 4%, to { opacity: 1; } }
+@keyframes activity-edge-bottom { from, 96% { opacity: 1; } to { opacity: 0; } }
 .activity-main > .activity-main-tasks[data-expanded], .activity-call-groups {
   flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  display: grid; align-content: start;
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent); animation: activity-fade linear both; animation-timeline: scroll(self); }
+  display: block; }
+:is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::before,
+:is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::after {
+  content: ''; position: sticky; z-index: 1; display: block; height: 16px; margin: 0 -8px; opacity: 0; pointer-events: none; animation: linear both; animation-timeline: scroll(nearest); }
+:is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::before {
+  top: 0; margin-bottom: -16px; background: linear-gradient(var(--flow-ground), transparent); animation-name: activity-edge-top; }
+:is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::after {
+  bottom: 0; margin-top: -16px; background: linear-gradient(transparent, var(--flow-ground)); animation-name: activity-edge-bottom; }
+/* With motion off or reduced the edges still follow the scroll, which is the reader's own: styles.css stops every animation there, and these strips would stay unseen for good. */
+:root[data-motion] :is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::before {
+  animation: activity-edge-top linear both !important; animation-timeline: scroll(nearest) !important; }
+:root[data-motion] :is(.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups)::after {
+  animation: activity-edge-bottom linear both !important; animation-timeline: scroll(nearest) !important; }
 .activity-call-rows li { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; height: 32px; }
 .activity-call-rows li::before { content: ''; position: absolute; inset: 0 -8px; border-radius: var(--radius-control); }
 .activity-call-rows li:hover::before { background: var(--bg-hover); }
@@ -42,7 +57,7 @@
 .activity-call-rows li :is(time, .activity-row-end) { font-size: 12px; line-height: 16px; color: var(--flow-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-call-rows li:is(.is-running, .is-working) .activity-row-icon { color: var(--running); }
 .activity-call-rows li.is-reviewing .activity-row-icon { color: var(--flow-muted); }
-.activity-call-rows li.is-failed :is(.activity-row-icon, .activity-row-end, .activity-call-sub, .activity-call-role) { color: var(--danger); }
+.activity-call-rows li.is-failed :is(.activity-row-icon, .activity-row-end, .activity-call-sub, .activity-call-role) { color: var(--danger-text); }
 .activity-call-rows li.is-done .activity-row-icon { color: var(--success); }
 
 
@@ -86,18 +101,22 @@
 .activity-call-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
 .activity-call-rows li:has(> .activity-call-open:active)::before { background: var(--bg-selected); }
 .activity-call-rows li:has(> .activity-call-open[aria-pressed="true"])::before { background: var(--bg-selected); }
+/* The tertiary grey is 4.1:1 on the selected fill, so what is quiet there (the time, the role) takes the secondary one. */
+.activity-call-rows li:has(> .activity-call-open:is(:active, [aria-pressed="true"])) { --flow-faint: var(--flow-muted); }
 .activity-call-open[aria-pressed="true"]::before { content: ''; position: absolute; top: 8px; bottom: 8px; left: -8px; width: 2px; background: var(--select-bar); }
 .activity-call-open[aria-pressed="true"] .activity-call-sub { color: var(--flow-ink); }
-/* A called model's call is two lines in the narrow bar: what it does (13px, the primary ink), then its role and state (12px, quiet), the state's icon level with the first line. */
+/* A called model's call is two lines in the narrow bar: what it does (13px, the primary ink), then its role and state (12px, quiet; it wraps, so a long reason is
+   read whole), the state's icon level with the first line. */
 .activity-call-rows li.activity-call-item { display: block; height: auto; }
 .activity-call-rows li.activity-call-item > .activity-call-body { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; align-items: start; width: 100%; height: auto; padding: 4px 0; }
 .activity-call-item .activity-row-icon { height: 20px; }
 .activity-call-text { display: grid; min-width: 0; }
 .activity-call-rows li.activity-call-item p { color: var(--flow-ink); }
-.activity-call-sub { overflow: hidden; font-size: 12px; line-height: 16px; color: var(--flow-faint); text-overflow: ellipsis; white-space: nowrap; }
+.activity-call-sub { min-width: 0; font-size: 12px; line-height: 16px; color: var(--flow-faint); overflow-wrap: anywhere; }
 .activity-call-rows li:not(.activity-call-head) > .activity-call-open[aria-pressed="true"] p { color: var(--flow-ink); }
 
-/* A metric: label | meter | figure on one 32px line, its caption (a reset time, how much is left, the tokens in and out) under the meter; blocks 8px apart.
+/* Three inks, the same in both sections: a label is secondary, its value (a figure, a model) primary, what only qualifies it (a reset time, a setting) tertiary and 12px.
+   A metric: label | meter | figure on one 32px line, its caption (a reset time, how much is left, the tokens in and out) under the meter; blocks 8px apart.
    Meter and figure turn to the warning colour from 90%. */
 .activity-metrics { display: grid; gap: 8px; }
 .activity-metric { display: grid; grid-template-columns: 88px minmax(0, 1fr) 48px; grid-template-rows: 32px; column-gap: 8px; align-items: center; }
@@ -106,10 +125,13 @@
 /* English labels are longer ("This conversation"): the label column is 112px there, the same for the 通道 rows below, so both stay aligned. Chinese keeps 88px. */
 .activity-metric:lang(en) { grid-template-columns: 112px minmax(0, 1fr) 48px; }
 .activity-metric > .activity-meter { grid-area: 1 / 2; }
-.activity-metric > b { grid-area: 1 / 3; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--flow-ink); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.activity-metric > b { grid-area: 1 / 3; font-size: 13px; line-height: 20px; font-weight: var(--fw-regular); color: var(--flow-ink); text-align: right;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-metric > small { grid-area: 2 / 2 / auto / -1; font-size: 12px; line-height: 16px; color: var(--flow-faint); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-meter { position: relative; display: block; height: 4px; border-radius: 999px; overflow: hidden; background: var(--flow-inset); }
-.activity-meter.is-expired { opacity: .5; }
+.activity-meter { position: relative; display: block; height: 3px; border-radius: 999px; overflow: hidden; background: var(--flow-inset); }
+/* An unknown share: a dashed line (3:1 on the pane), so it reads neither as empty nor as full. */
+.activity-meter.is-expired { --edge: color-mix(in srgb, var(--border-hover) 95%, var(--text-1));
+  background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px); }
 .activity-meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--flow-faint); }
 /* The round's and the conversation's tokens: one line, the label in its column and the breakdown from the meters' x; a long breakdown ends in an ellipsis (its hover has the exact counts). */
 .activity-metric.activity-tokens > small { grid-area: 1 / 2 / auto / -1; line-height: 20px; }
@@ -118,7 +140,7 @@
 /* The usage title is 12px above its first line, as the routing title is (its 8px gap + the 4px a 28px row leaves above its 20px line): the card's 4px gap + 8px. */
 .activity-pane .activity-api > .activity-card-title { margin-bottom: 8px; }
 /* Each agent's connection rows and meters share the same label column. */
-.api-agents { display: grid; gap: 8px; }
+.api-agents { display: grid; gap: 12px; }
 /* Its rows stand 2px apart, whichever list they are in; its name 4px above the first. */
 .api-agent { display: grid; gap: 2px; min-width: 0; }
 .api-agent-title { margin: 0 0 2px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
@@ -137,7 +159,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .api-agent .activity-metrics { gap: 2px; }
 .api-agent .activity-metric { grid-template-rows: 20px; }
 .api-quota-group { display: grid; gap: 2px; }
-.api-quota-group-title { margin: 0; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-muted); }
+.api-quota-group-title { margin: 0; font-size: 12px; font-weight: var(--fw-regular); line-height: 20px; color: var(--flow-faint); }
 /* The link to the console's billing page under the API spend: a quiet text button on the label column's left edge. */
 .api-agent .api-billing { justify-self: start; min-height: 32px; padding: 0; }
 
@@ -195,12 +217,12 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* Like every other animation, the hammer follows the app's motion setting: Windows' reduced motion stops it only under "system"
    (the global rule in styles.css handles "off"); the default "smooth" keeps it tapping. */
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-routing-hammer { animation: none; } }
-.activity-routing-setting { overflow: hidden; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.activity-routing-setting { overflow: hidden; font-size: 12px; color: var(--flow-faint); font-variant-numeric: tabular-nums; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .activity-routing-fast-icon { display: none; }
 .activity-routing-key strong { color: var(--flow-ink); font-weight: var(--fw-regular); }
 
 /* A half-width row gives the model a full line. The lead's restart note keeps the full width. */
-.activity-routing-rows[data-compact] { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+.activity-routing-rows[data-compact] { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
 .activity-routing-rows[data-compact] .activity-routing-row[data-lead-pending] { grid-column: 1 / -1; }
 .activity-routing-rows[data-compact] .activity-routing-row:not([data-lead-pending]) {
   grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: auto auto;

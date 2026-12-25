@@ -197,7 +197,7 @@ export function AssistantReply({ entry, agent, who, projectId, result = false, p
   const words = shown ? <>{parts.map(({ ask, text }, index) => <Fragment key={index}>
     {ask && <ReplyQuote asks={[ask]} projectId={projectId} />}
     {(text || !ask) && <Markdown text={text} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing && index === parts.length - 1}
-      lead={several && lead ? null : tags} names={plain} />}
+      lead={several && lead ? null : tags} names={plain} quiet={progress} />}
   </Fragment>)}{several && tags && <div className="reading-proof is-whole">{tags}</div>}</> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.

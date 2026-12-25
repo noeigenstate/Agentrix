@@ -14,21 +14,28 @@
 .git-empty { color: var(--text-2); }.git-error { color: var(--danger); }
 .git-change-group { margin-bottom: var(--space-1); }
 .git-file { display: flex; gap: var(--space-2); align-items: center; width: 100%; min-height: 28px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); border: 0;
-  border-radius: var(--radius-control); background: transparent; text-align: left; font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; font-size: var(--fs-ui); line-height: var(--lh-ui); }
 button.git-file:hover { background: var(--bg-hover); }
-button.git-file:active { background: var(--bg-selected); transition-duration: 0s; }
-.git-file-deleted .git-file-path { text-decoration: line-through; }
-.git-file-path { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A pressed row is not dimmed too (styles.css), and its quiet words step up: --text-3 is 4.1:1 on the selected grey. */
+button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2); opacity: 1; transition-duration: 0s; }
+.git-file-deleted .git-file-name { text-decoration: line-through; }
+/* The name in the main ink, its folder smaller and greyer after it: the folder has only the room the name leaves and is cut first.
+   With less than 32px left it wraps out of sight whole, so no half letter is left of it. */
+.git-file-path { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); min-width: 0; height: var(--lh-ui); overflow: hidden; }
+.git-file-name, .git-file-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-file-dir { flex: 1 1 var(--space-8); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-3); }
 .git-badge { flex-shrink: 0; min-width: var(--space-3); text-align: center; font: var(--fw-strong) var(--fs-meta)/var(--lh-meta) var(--font-mono); }
-.git-added { color: #b4f0c6; }.git-modified { color: #ffe0a8; }.git-deleted, .git-conflict { color: #ffb1ac; }.git-renamed { color: #b7ddff; }
-.tree-row[data-git-tone="modified"] .tree-filename { color: #ffe0a8; }.tree-row[data-git-tone="added"] .tree-filename { color: #b4f0c6; }
-.tree-row[data-git-tone="deleted"] .tree-filename, .tree-row[data-git-tone="conflict"] .tree-filename { color: #ffb1ac; }.tree-row[data-git-tone="renamed"] .tree-filename { color: #b7ddff; }
+/* A folder of the tree has a dot in the letters' own column. */
+.git-badge:empty::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; vertical-align: middle; }
+/* Git's colours, on letters, dots and counts alone. */
+.git-added { color: var(--success-text); }.git-modified { color: var(--warning); }.git-deleted, .git-conflict { color: var(--danger-text); }.git-renamed { color: var(--accent-text); }
 .tree-row > .git-badge { margin-left: auto; }
 /* A commit is 58px, the height its lines of the graph are drawn for: the subject over two meta lines. */
 .git-commit-row { display: flex; width: 100%; height: 58px; align-items: center; gap: var(--space-1); padding: 0 var(--space-1) 0 0; border: 0; border-radius: var(--radius-control);
   background: transparent; text-align: left; }
 .git-commit-row:hover, .git-commit-row[aria-expanded="true"] { background: var(--bg-hover); }
-.git-commit-row:active:not([aria-expanded="true"]) { background: var(--bg-selected); transition-duration: 0s; }
+.git-commit-row:active:not([aria-expanded="true"]) { background: var(--bg-selected); opacity: 1; transition-duration: 0s; }
+.git-commit-row:active:not([aria-expanded="true"]) .git-commit-copy { --text-3: var(--text-2); }
 .git-graph { height: 58px; flex-shrink: 0; overflow: hidden; }
 .git-graph path { fill: none; stroke: currentColor; stroke-width: 1.6; }.git-graph circle { fill: currentColor; stroke: var(--bg-sidebar); stroke-width: 1; }
 .git-lane-0 { color: var(--text-1); }.git-lane-1 { color: var(--text-2); }.git-lane-2 { color: var(--text-3); }.git-lane-3 { color: var(--text-disabled); }
@@ -50,7 +57,8 @@ button.git-file:active { background: var(--bg-selected); transition-duration: 0s
 .git-history-pages button:disabled { cursor: default; }
 
 /* One file's changes: each hunk is a card whose bar decides it (keep = stage, revert = undo). Lines that went
-   away are red with their old number, lines that came are green with their new number, as git shows them. */
+   away lie on a faint red with their old number, lines that came on a faint green with their new number, each with a
+   2px edge in the full colour; the words that changed inside a line (word-marks.ts) lie on a deeper step of the same fill. */
 .git-diff-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3) var(--space-3) var(--space-6); font: var(--fw-regular) var(--fs-meta)/var(--lh-ui) var(--font-mono);
   background: var(--bg-app); }
 .git-diff-note { margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui);
@@ -60,23 +68,38 @@ button.git-file:active { background: var(--bg-selected); transition-duration: 0s
 .git-hunk-bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); color: var(--text-2); background: var(--bg-input);
   font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); }
 .git-hunk-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.git-hunk-bar b { font-weight: var(--fw-regular); }
-.git-hunk-action { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 1px solid var(--hairline);
-  border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; white-space: nowrap; }
-.git-hunk-action:hover:not(:disabled) { background: var(--bg-hover); }.git-hunk-action:disabled { opacity: .5; cursor: default; }
+.git-hunk-action { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-2); border: 1px solid transparent;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-2); font: inherit; white-space: nowrap; }
+/* A hunk's buttons are plain words until the pointer or the focus is in the hunk, or their own step is on its way. */
+.git-hunk:is(:hover, :focus-within) .git-hunk-action, .git-hunk-action[aria-busy="true"] { border-color: var(--hairline); background: var(--bg-card); color: var(--text-1); }
+@media (hover: none) { .git-hunk-action { border-color: var(--hairline); background: var(--bg-card); color: var(--text-1); } }
+.git-hunk .git-hunk-action:hover:not(:disabled) { background: var(--bg-selected); }.git-hunk-action:disabled { color: var(--text-1); opacity: .5; cursor: default; }
 :is(.git-hunk-action, .git-history-pages button) { transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 :is(.git-hunk-action, .git-history-pages button):hover { transition-duration: 0s, 0s, var(--press-ms); }
 :is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { scale: .97; transition-duration: 0s; }
 /* The button whose step is on its way keeps its full ink while the others wait. */
 :is(.git-hunk-action, .git-diff-view .preview-option)[aria-busy="true"]:disabled { opacity: 1; }
-.git-hunk-lines { overflow-x: auto; background: var(--bg-card); }
-.git-line { display: grid; grid-template-columns: 46px 46px 16px minmax(0, 1fr); min-width: max-content; }
-.git-line > span { padding: 0 var(--space-2) 0 0; text-align: right; color: var(--text-3); user-select: none; }.git-line > span:nth-child(3) { text-align: center; padding: 0; color: var(--text-3); }
+.git-hunk-lines { container-type: inline-size; overflow-x: auto; background: var(--bg-card); }
+/* A block of lines (GitDiffView.tsx, --rows): away from the view the browser neither styles, lays out nor paints it, and it keeps its height. A block cuts what is wider
+   than itself, so it grows with its longest line while a line stays as wide as the hunk (100cqw). The hunk's own longest line, never drawn, keeps the way sideways as
+   long as it is wherever the view is: 110px of numbers and sign before its words. */
+.git-block { width: max-content; min-width: 100%; content-visibility: auto; contain-intrinsic-height: calc(var(--rows) * var(--lh-ui)); }
+.git-hunk-lines::after { content: attr(data-widest); display: block; width: max-content; height: 0; padding-right: var(--space-4); border-left: 110px solid transparent;
+  white-space: pre; tab-size: 2; overflow: hidden; visibility: hidden; }
+.git-line { display: grid; grid-template-columns: 46px 46px 16px minmax(0, 1fr); width: 100cqw; min-width: max-content; border-left: 2px solid transparent; }
+.git-line > span { padding: 0 var(--space-2) 0 0; text-align: right; color: var(--text-3); user-select: none; }.git-line > span:nth-child(3) { text-align: center; padding: 0; }
 .git-line > pre { margin: 0; padding-right: var(--space-4); font: inherit; white-space: pre; tab-size: 2; color: var(--text-1); }
-.git-line-removed { background: rgba(255, 86, 86, .2); }.git-line-removed > pre { color: #ffd4d4; }.git-line-removed > span:nth-child(3) { color: #ff9d9d; }
-.git-line-added { background: rgba(70, 205, 125, .2); }.git-line-added > pre { color: #d2f7e0; }.git-line-added > span:nth-child(3) { color: #8fe0b2; }
-/* The numbers of a changed line take its band's hue: the grey --text-3 is under 4.5:1 on the red and green bands in both themes, these are 5:1 or more. */
-.git-line-removed > span { color: #e0a3a3; }.git-line-added > span { color: #9fd4b1; }
-:root[data-theme="light"] .git-line-removed > span { color: #b31d28; }:root[data-theme="light"] .git-line-added > span { color: #116329; }
+.git-line-removed { background: rgba(255, 86, 86, .09); border-left-color: var(--danger); }
+.git-line-added { background: rgba(70, 205, 125, .09); border-left-color: var(--success); }
+.git-line-removed .git-word { background: rgba(255, 86, 86, .3); }.git-line-added .git-word { background: rgba(70, 205, 125, .28); }
+/* The numbers of a changed line are a grey with a little of its band's hue, 4.5:1 or more on it in both themes. */
+.git-line-removed > span { color: #a89494; }.git-line-added > span { color: #90a497; }
+:root[data-theme="light"] .git-line-removed > span { color: #865a5e; }:root[data-theme="light"] .git-line-added > span { color: #4f6b58; }
+.git-hunk-lines .git-line-removed > span:nth-child(3) { color: var(--danger-text); }.git-hunk-lines .git-line-added > span:nth-child(3) { color: var(--success-text); }
+:root[data-theme="light"] .git-hunk-lines .git-line-removed { background: rgb(207 34 46 / .06); }
+:root[data-theme="light"] .git-hunk-lines .git-line-added { background: rgb(26 127 55 / .07); }
+:root[data-theme="light"] .git-line-removed .git-word { background: rgb(207 34 46 / .18); }
+:root[data-theme="light"] .git-line-added .git-word { background: rgb(26 127 55 / .2); }
 .git-line-note > pre { color: var(--text-2); font-style: italic; }
 /* Git change groups use a drawn chevron instead of the browser's triangle. */
 .git-change-group summary { display: flex; align-items: center; gap: var(--space-2); min-height: var(--h-control); padding: 0 var(--space-2); border-radius: var(--radius-control);
@@ -86,5 +109,5 @@ button.git-file:active { background: var(--bg-selected); transition-duration: 0s
   border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .7; transform: rotate(-45deg); }
 .git-change-group[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 .git-change-group summary:hover { background: var(--bg-hover); }
-.git-change-group summary:active { background: var(--bg-selected); }
+.git-change-group summary:active { background: var(--bg-selected); --text-3: var(--text-2); opacity: 1; }
 .git-change-group summary span { margin-left: auto; color: var(--text-3); }

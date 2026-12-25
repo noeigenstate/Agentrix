@@ -39,6 +39,8 @@ const FilePopup = readyView(() => import('./features/files/FilePopup'), module =
 const GitDiffView = readyView(() => import('./features/git/GitDiffView'), module => module.GitDiffView, { place: 'page', close: view => view.onClose() });
 // The views' code loads ahead in idle moments this long after the window shows its projects, which has its own work to do first.
 const VIEWS_DELAY = 1000;
+// Mounted all the time for the screen reader; the same element while no switch is announced.
+const NO_SWITCH = <ProjectSwitchHud target={null} />;
 
 const api = window.agentrix;
 type NextFrame = (run: () => void) => void;
@@ -314,11 +316,12 @@ export function App() {
   // 工作台 from the overview expands the project last expanded, or the first one; with no project the overview stays.
   const lastFocused = useRef<string | null>(null);
   useEffect(() => { if (focusedId) lastFocused.current = focusedId; }, [focusedId]);
+  const latestProjects = useRef(workspace?.projects); latestProjects.current = workspace?.projects;
   const openWorkbench = useCallback(() => {
-    const ids = workspace?.projects.map(project => project.id) ?? [];
+    const ids = latestProjects.current?.map(project => project.id) ?? [];
     const id = ids.find(known => known === lastFocused.current) ?? ids[0];
     if (!focusedId && id) void focusProject(id);
-  }, [workspace?.projects, focusedId, focusProject]);
+  }, [focusedId, focusProject]);
   const installUpdate = useCallback(() => { perform(api.installUpdate()); }, [perform]);
 
   // The main process hands a sub-agent's intervention to the planner's terminal through this window, for the app's whole life.
@@ -342,14 +345,65 @@ export function App() {
     const show = (target: TitlebarView) => { if (target === 'workspace') openWorkbench(); else void returnToGrid(); };
     return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, show));
   }, [nativeTitlebar, openWorkbench, returnToGrid]);
+  // Set before the parts below and the children render, so every t() in this render uses the chosen language.
+  if (workspace) { applyLanguage(workspace.settings.language); applyShortcuts(workspace.settings.shortcuts); }
+  const setPreference = useCallback((patch: Partial<Settings>, failed?: (message: string) => string) => { perform(api.settings(patch), failed); }, [perform]);
+
+  // Main sends a state many times a second while projects work, and each renders this window. The parts below are kept as elements while nothing they show
+  // changes, which React then skips; the words and key labels in them follow the language and the shortcuts.
+  const { language, shortcuts, activityPane, autoSave, hideTreeNoise } = workspace?.settings ?? {} as Partial<Settings>;
+  const focus = workspace?.projects.find(p => p.id === focusedId);
+  const expanded = !!focusedId, updateReady = updates?.status === 'ready', paneToggle = !!focus && !previewFile;
+  const searchShown = !expanded && (searchOpen || !!query);
+  // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.
+  const bareTitlebar = isMac && fullScreen && !searchShown;
+  const titlebar = useMemo(() => !bareTitlebar && <div className="titlebar">
+    {!isMac && <AppMenu fullScreen={fullScreen} canReturn={expanded} updateReady={updateReady}
+      onAddProject={() => setAddOpen(true)} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()} onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
+    {!nativeTitlebar && <nav className="home-nav" aria-label={t('页面')}>
+      <button type="button" aria-current={expanded ? undefined : 'page'} aria-label={t('返回总览')} title={t('返回总览 · {key}', { key: shortcut('overview') })} onClick={() => void returnToGrid()}><SquaresFour size={NAV_ICON_SIZE} />{t('总览')}</button>
+      <button type="button" aria-current={expanded ? 'page' : undefined} onClick={openWorkbench}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
+    </nav>}
+    <div className="titlebar-space" />
+    <div className="titlebar-tools">
+      {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
+          the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
+      {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={12} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
+      {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
+    </div>
+    <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={14} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={11} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={14} /></IconButton></div>
+  </div>,
+  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, paneToggle, activityPane, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
+  const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
+    {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running}
+    hideNoise={!!hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
+    onFilesRemoved={paths => setPreviewFile(current => current?.projectId === focus.id && paths.some(path => current.path === path || current.path.startsWith(path + '/')) ? null : current)}
+    onPathRenamed={(oldPath, newPath) => setPreviewFile(current => current?.projectId === focus.id && (current.path === oldPath || current.path.startsWith(oldPath + '/')) ? { projectId: focus.id, path: newPath + current.path.slice(oldPath.length) } : current)}
+    expandedPaths={expandedByProject[focus.id] ?? ['']} selectedFile={previewFile?.projectId === focus.id ? previewFile.path : null} changeRevision={changeRevision}
+    onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
+    onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
+    onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>,
+  [focus, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
+  const openFile = useMemo(() => !focusedId || previewFile?.projectId !== focusedId ? null : previewFile.diff
+    ? <GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`}
+      projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)}
+      onOpenFile={() => setPreviewFile({ projectId: focusedId, path: previewFile.path })} onError={reportError} onChanged={() => setChangeRevision(value => value + 1)} />
+    : <FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId}
+      filePath={previewFile.path} onClose={() => void leave(() => setPreviewFile(null))} autoSave={!!autoSave}
+      onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} />,
+  [focusedId, previewFile, autoSave, leave, openTerminalLink, reportError, registerEditorGuard, language, shortcuts]);
+  const filePopup = useMemo(() => popup && <FilePopup target={popup} onError={reportError} />, [popup, reportError, language, shortcuts]);
+  const seatsHost = useMemo(() => <SeatsHost onError={reportError} />, [reportError, language, shortcuts]);
+  const voiceOverlay = useMemo(() => <VoiceOverlay />, [language, shortcuts]);
+  // No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded.
+  const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
+  const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
+    [addOpen, reportError, language, shortcuts]);
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Agentrix 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
   if (!workspace) return startupError
     ? <div className="startup-message is-failed" role="alert"><WarningCircle size={34} /><h1>{t('工作区没能打开')}</h1><p>{startupError}</p></div>
     : <div className="startup-message" role="status"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
   const { projects, settings } = workspace;
-  // Set before the children render, so every t() in this render uses the chosen language.
-  applyLanguage(settings.language);
-  applyShortcuts(settings.shortcuts);
   const projectRecords = new Map(projects.map(project => [project.id, project]));
   const orderedProjects = reorder.order ? reorder.order.flatMap(id => projectRecords.get(id) || []) : projects;
   const normalizedQuery = query.toLowerCase();
@@ -357,11 +411,9 @@ export function App() {
   const visibleIds = new Set(visible.map(p => p.id));
   const columns = gridColumns(visible.length);
   const rows = Math.max(1, Math.ceil(visible.length / columns));
-  const focus = projects.find(p => p.id === focusedId);
   navigation.current = (focusedId ? orderedProjects : orderedProjects.filter(project => visibleIds.has(project.id))).map(project => project.id);
   const switchProject = projectSwitch && projectRecords.get(projectSwitch.id);
   const switchPosition = projectSwitch ? navigation.current.indexOf(projectSwitch.id) + 1 : 0;
-  const setPreference = (patch: Partial<Settings>, failed?: (message: string) => string) => { perform(api.settings(patch), failed); };
   const closeGuide = () => { setGuide(null); if (settings.guideVersion !== workspace.version) setPreference({ guideVersion: workspace.version }); };
   // Shown inside the settings while they are open: a modal dialog covers everything outside it and takes it from the pointer and the screen reader.
   const errorToast = error && <div className="notice-toast error-toast" role="alert"><Info size={18} />
@@ -369,48 +421,18 @@ export function App() {
     <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>
   </div>;
 
-  const searchShown = !focusedId && (searchOpen || !!query);
-  // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.
-  const bareTitlebar = isMac && fullScreen && !searchShown;
   const autoHideTitlebar = fullScreen && !isMac && workspace.autoHideTitlebar;
   return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
-    {!bareTitlebar && <div className="titlebar">
-      {!isMac && <AppMenu fullScreen={fullScreen} canReturn={!!focusedId} updateReady={updates?.status === 'ready'}
-        onAddProject={() => setAddOpen(true)} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()} onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
-      {!nativeTitlebar && <nav className="home-nav" aria-label={t('页面')}>
-        <button type="button" aria-current={focusedId ? undefined : 'page'} aria-label={t('返回总览')} title={t('返回总览 · {key}', { key: shortcut('overview') })} onClick={() => void returnToGrid()}><SquaresFour size={NAV_ICON_SIZE} />{t('总览')}</button>
-        <button type="button" aria-current={focusedId ? 'page' : undefined} onClick={openWorkbench}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
-      </nav>}
-      <div className="titlebar-space" />
-      <div className="titlebar-tools">
-        {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
-            the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
-        {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={12} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
-        {focus && !previewFile && <IconButton label={settings.activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${settings.activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !settings.activityPane })}><ListChecks size={16} /></IconButton>}
-      </div>
-      <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={14} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={11} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={14} /></IconButton></div>
-    </div>}
+    {titlebar}
     <div className="workspace-layout">
-      {focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
-        {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running}
-        hideNoise={settings.hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
-        onFilesRemoved={paths => setPreviewFile(current => current?.projectId === focus.id && paths.some(path => current.path === path || current.path.startsWith(path + '/')) ? null : current)}
-        onPathRenamed={(oldPath, newPath) => setPreviewFile(current => current?.projectId === focus.id && (current.path === oldPath || current.path.startsWith(oldPath + '/')) ? { projectId: focus.id, path: newPath + current.path.slice(oldPath.length) } : current)}
-        expandedPaths={expandedByProject[focus.id] ?? ['']} selectedFile={previewFile?.projectId === focus.id ? previewFile.path : null} changeRevision={changeRevision}
-        onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
-        onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
-        onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>}
+      {sidebar}
       <main className="main-workspace">
-        <ProjectSwitchHud target={projectSwitch && switchProject && switchPosition > 0 ? { name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition, total: navigation.current.length, sequence: projectSwitch.sequence } : null} />
+        {projectSwitch && switchProject && switchPosition > 0 ? <ProjectSwitchHud target={{ name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition,
+          total: navigation.current.length, sequence: projectSwitch.sequence }} /> : NO_SWITCH}
         {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={15} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={14} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={15} />{t(workspace.warning)}</div>}
-        {focusedId && previewFile?.projectId === focusedId && previewFile.diff && <GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`}
-          projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)}
-          onOpenFile={() => setPreviewFile({ projectId: focusedId, path: previewFile.path })} onError={reportError} onChanged={() => setChangeRevision(value => value + 1)} />}
-        {focusedId && previewFile?.projectId === focusedId && !previewFile.diff && <FilePreview key={`${focusedId}:${previewFile.path}`} projectId={focusedId}
-          filePath={previewFile.path} onClose={() => void leave(() => setPreviewFile(null))} autoSave={settings.autoSave}
-          onOpenLink={target => openTerminalLink(focusedId, target)} onError={reportError} registerGuard={registerEditorGuard} />}
+        {openFile}
         <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>
           {!projects.length ? <div className="empty-workspace">
             <span className="eyebrow">{t('你的多项目工作台')}</span><h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>
@@ -421,15 +443,17 @@ export function App() {
             {!focusedId && !visible.length && <div className="no-results"><MagnifyingGlass size={30} weight="light" /><h2>{t('没有找到匹配项目')}</h2><p>{t('试试其他项目名称或目录。')}</p><button className="button secondary small" onClick={() => setQuery('')}>{t('重置搜索')}</button></div>}
             <div className={`agentrix ${reorder.drag ? 'is-reordering' : ''}`} onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture} style={{ '--columns': columns, '--rows': rows, display: !focusedId && !visible.length ? 'none' : undefined } as CSSProperties}>
               {orderedProjects.map((project, index) => {
-                const hidden = focusedId ? focusedId !== project.id : !visibleIds.has(project.id);
+                const hidden = focusedId ? focusedId !== project.id : !visibleIds.has(project.id), focused = focusedId === project.id && !previewFile;
                 return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
-                  hidden={hidden} focused={focusedId === project.id && !previewFile} installations={agents}
+                  hidden={hidden} focused={focused}
+                  // Only the expanded card has the pane, which shows what is installed: the others are not drawn for either.
+                  activityOpen={focused && settings.activityPane} installations={focused ? agents : undefined}
                   // Another project is expanded: this card's conversation and clocks rest until it shows again (a card a search hides keeps them).
                   paused={Boolean(focusedId && focusedId !== project.id)}
                   roleNotice={cardNotice?.projectId === project.id ? cardNotice : undefined}
                   navTarget={projectSwitch?.id === project.id ? projectSwitch.sequence : undefined}
                   navPosition={projectSwitch?.id === project.id && switchPosition > 0 ? t('{position} / {total}', { position: switchPosition, total: navigation.current.length }) : undefined}
-                  fontSize={settings.fontSize} language={settings.language} shortcuts={settings.shortcuts} activityOpen={settings.activityPane} onFocus={focusProject} onAction={perform} onError={reportError} onOpenLink={openLinkInPopup} onRevealProject={revealProject}
+                  fontSize={settings.fontSize} language={settings.language} shortcuts={settings.shortcuts} onFocus={focusProject} onAction={perform} onError={reportError} onOpenLink={openLinkInPopup} onRevealProject={revealProject}
                   dragging={reorder.drag?.id === project.id} /> </div>;
               })}
               {reorder.drag && <div className="reorder-hint" role="status">{t('拖动项目排序 · 松开完成')}<span>{t('Esc 取消')}</span></div>}
@@ -438,17 +462,16 @@ export function App() {
         </div>
       </main>
     </div>
-    {popup && <FilePopup target={popup} onError={reportError} />}
-    <SeatsHost onError={reportError} />
-    {/* No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded. */}
-    {!focus && <OverviewMemberWindow projects={projects} />}
+    {filePopup}
+    {seatsHost}
+    {memberWindow}
     {!settingsOpen && errorToast}
     {guide === 'tour' && <GuideTour projects={projects} focusedId={focusedId} withAdd={tourWithAdd.current} onClose={closeGuide} />}
     {guide && guide !== 'tour' && <UsageGuide version={workspace.version} start={guide} onTour={startTour} onClose={closeGuide} />}
     {settingsOpen && <SettingsDialog notice={errorToast}
       settings={settings} projects={workspace.projects} projectId={focus?.id} uiZoom={workspace.uiZoom} localShell={workspace.localShell ?? null} agents={agents} onAgents={setAgents} initialSection={settingsSection} focusOnOpen={settingsFocus} updates={updates} onGuide={() => { setSettingsOpen(false); setSettingsSection('appearance'); startTour(); }} onCheckUpdate={() => { perform(api.checkForUpdates()); }} onInstallUpdate={installUpdate} onDownloadPage={() => { perform(api.openDownloadPage()); }} close={() => { setSettingsOpen(false); setSettingsSection('appearance'); setSettingsFocus(false); }} update={setPreference} quit={() => perform(api.quit())} />}
-    {addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />}
+    {addProject}
     {sshAuth[0] && <SSHAuthDialog key={sshAuth[0].id} request={sshAuth[0]} />}
-    <VoiceOverlay />
+    {voiceOverlay}
   </div>;
 }

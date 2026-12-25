@@ -159,7 +159,9 @@ function holdPlace(node: HTMLElement) {
     // quiet for 300 ms, 2 s at most, and a move of the reader's ends the hold.
     commit: (drawn: boolean) => {
       const landing = drawn && arriving;
-      if (watching || landing) changed(mutations?.takeRecords?.());
+      // Nothing in the view changed with this commit: the layout is not read for it.
+      const records = watching || landing ? mutations?.takeRecords?.() : undefined;
+      if (landing || watching && records?.length !== 0) changed(records);
       if (!landing || !held) return;
       arriving = false; deadline = setTimeout(settled, 2000); settle();
     },

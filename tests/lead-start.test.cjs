@@ -168,6 +168,15 @@ test('an empty box sends nothing, and the send button sends the words as Enter d
   } finally { view.done(); }
 });
 
+test('the words never go through React’s value, which would restyle the whole app at each key', async () => {
+  const view = leadStart([], { armed: false });
+  try {
+    await view.run(); view.type('hello');
+    assert.equal(view.box().props.value, 'hello');
+    assert.match(view.text(), /<textarea[^>]*><\/textarea>/, 'PlacedWords puts them into the box (tests/fps-typing.test.cjs)');
+  } finally { view.done(); }
+});
+
 test('a small card’s first message waits for the split it starts in', async () => {
   const calls = [], view = leadStart(calls, { armed: false, split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
   try {

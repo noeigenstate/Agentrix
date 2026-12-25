@@ -7,6 +7,14 @@
 .lead-start-actions .text-button { display: inline-flex; align-items: center; gap: 4px; }
 .lead-start-actions .text-button, .lead-start-running { min-height: var(--h-control); font-size: var(--fs-meta); }
 .lead-start-running { align-self: center; color: var(--text-2); }
+/* A card whose conversation has not begun: the mark of the CLI that will lead it (or the project's picture), faint in the empty middle. It leaves with the owner's first message or a
+   notice, gives way to the room's earlier conversations, and waits a moment before it shows so that those come first. */
+.lead-start-mark { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; opacity: .16; pointer-events: none; user-select: none;
+  animation: lead-start-mark-in var(--motion-enter) var(--ease-out) var(--motion-enter) backwards; }
+.lead-start-mark > :is(svg, img) { width: 64px; height: 64px; border-radius: var(--radius-panel); object-fit: cover; }
+@keyframes lead-start-mark-in { from { opacity: 0; } }
+.reading-scroll:has(> .room-history.has-history) + .lead-start-mark { display: none; }
+@container project-slot (max-height: 220px) { .lead-start-mark { display: none; } }
 /* The owner's own terminal before its shell: its one button, centred where the terminal will be. */
 .owner-terminal-start { box-sizing: border-box; display: flex; align-items: center; justify-content: safe center; height: 100%; padding: 16px; }
 .owner-terminal-start .text-button { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }

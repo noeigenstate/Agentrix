@@ -701,7 +701,7 @@ test('the lab stylesheet keeps the product scale and takes every colour from the
     if (name === 'border-radius') radii.add(value);
   }
   assert.deepEqual([...sizes].sort(), ['12px', '13px', '14px', '16px', '48px']); assert.deepEqual([...weights].sort(), ['400', '600']);
-  assert.deepEqual([...radii].sort(), ['12px', '8px', '999px']);
+  assert.deepEqual([...radii].sort(), ['8px', '999px', 'var(--radius-control)', 'var(--radius-panel)']);
   const literal = declarations.filter(({ property, value }) => /#[0-9a-f]{3,8}\b/i.test(value) && !/^--lab-arm-(orchestrated|opus|sol|sonnet)$/.test(property));
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only --lab-arm-* are literal');
   assertRule(sheet, '.lab', { '--lab-arm-orchestrated': '#009e73', '--lab-arm-opus': '#e69f00', '--lab-arm-sol': '#56b4e9', '--lab-arm-sonnet': '#cc79a7' });

@@ -101,6 +101,9 @@
 /* What the agent said on the way to a round's answer is told apart at a glance: in the secondary ink, its answer in the primary. */
 .reading-assistant.is-progress { color: var(--flow-muted); }
 .reading-assistant.is-progress .reading-markdown :is(strong, a, mark.reading-mark) { color: inherit; }
+/* What becomes the answer keeps the quiet ink for some frames where it is out of view (quiet-ink.ts), in the words that had it; a block with an ink of its own has that. */
+.reading-markdown[data-quiet], :where(.reading-markdown > [data-quiet]) { color: var(--flow-muted); }
+:is(.reading-markdown[data-quiet], .reading-markdown > [data-quiet]) :is(strong, a, mark.reading-mark) { color: inherit; }
 .reading-assistant .reading-markdown > :first-child { margin-top: 0; }
 .reading-assistant > :not(:first-child) { margin-top: 12px; }
 /* What a turn's steps wrote (documents, pages, videos), on the answer's edge: part of the answer in the main conversation, which shows no step. */

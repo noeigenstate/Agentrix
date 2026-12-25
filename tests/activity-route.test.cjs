@@ -606,10 +606,16 @@ test('the inactive pane shows its usage and routing hint; only the sidebar lists
   });
   const selector = '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups';
   assertRule(css, selector, {
-    flex: '0 1 auto', 'min-height': '0', 'overflow-y': 'auto', 'animation-timeline': 'scroll(self)',
+    flex: '0 1 auto', 'min-height': '0', 'overflow-y': 'auto', display: 'block',
   });
-  assert.ok(Object.hasOwn(css.rule(selector), 'mask-image'));
-  assert.ok(css.atRules.includes('@keyframes activity-fade'));
+  // Its soft edges are two strips that lie still over it and take no room; the scroll moves only their opacity.
+  for (const [end, edge, room] of [['::before', 'top', 'margin-bottom'], ['::after', 'bottom', 'margin-top']]) {
+    const strip = `:is(${selector})${end}`;
+    assertRule(css, strip, { position: 'sticky', [edge]: '0', height: '16px', [room]: '-16px', opacity: '0', 'pointer-events': 'none',
+      'animation-timeline': 'scroll(nearest)', 'animation-name': `activity-edge-${edge}` });
+    const moves = css.blocks.filter(({ context }) => context.includes(`@keyframes activity-edge-${edge}`));
+    assert.ok(moves.length && moves.every(({ properties }) => Object.keys(properties).join() === 'opacity'), edge);
+  }
   assertRule(css, '.activity-call-rows li p', { overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' });
 });
 

@@ -1,9 +1,9 @@
 // The home screen: the saved experiments as cards with a small chart each, or an empty state that explains the lab and starts the first one.
 // The one strong action is "新建实验"; deleting an experiment is a quiet action on its card that shows on hover or focus.
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Plus, SpinnerGap, Trash } from '@phosphor-icons/react';
 import type { LabArm, LabExperiment } from '../../shared/lab-types';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { ArmMark, ArmName } from './Marks';
 import { friendlyError, outOf, percent, stateLabel, taskCount } from './format';
@@ -32,12 +32,14 @@ function MiniChart({ experiment }: { experiment: LabExperiment }) {
   </div>;
 }
 
-function Card({ experiment, onOpen, onRemove }: { experiment: LabExperiment; onOpen: () => void; onRemove: () => Promise<string | null> }) {
+type CardProps = { experiment: LabExperiment; onOpen: (id: string) => void; onRemove: (id: string) => Promise<string | null>; language: string };
+// language: what t() reads, so a card also follows it.
+const Card = memo(function Card({ experiment, onOpen, onRemove }: CardProps) {
   const [confirm, setConfirm] = useState(false), [removing, setRemoving] = useState(false), [error, setError] = useState<string | null>(null);
-  const remove = async () => { setRemoving(true); setError(await onRemove()); setRemoving(false); setConfirm(false); };
+  const remove = async () => { setRemoving(true); setError(await onRemove(experiment.id)); setRemoving(false); setConfirm(false); };
   return <article className="exp-card">
     <div className="card-head">
-      <h2><button type="button" className="card-open" onClick={onOpen}>{experiment.name}</button></h2>
+      <h2><button type="button" className="card-open" onClick={() => onOpen(experiment.id)}>{experiment.name}</button></h2>
       <span className={`status tone-${TONES[experiment.state]}`}><i />{stateLabel(experiment.state)}</span>
       <IconButton label={experiment.state === 'running' ? t('先停止实验') : t('删除')} className="card-delete" disabled={experiment.state === 'running'} onClick={() => setConfirm(true)}><Trash size={16} /></IconButton>
     </div>
@@ -51,7 +53,7 @@ function Card({ experiment, onOpen, onRemove }: { experiment: LabExperiment; onO
       <button type="button" className="button small" disabled={removing} onClick={() => setConfirm(false)}>{t('取消')}</button>
     </div>}
   </article>;
-}
+});
 
 export function Home({ experiments, onNew, onOpen, onRemove }: {
   experiments: LabExperiment[] | null; onNew: () => void; onOpen: (id: string) => void; onRemove: (id: string) => Promise<string | null>;
@@ -65,6 +67,7 @@ export function Home({ experiments, onNew, onOpen, onRemove }: {
   </section>;
   return <>
     <div className="toolbar"><h2>{t('实验')}</h2><button type="button" className="button primary" onClick={onNew}><Plus size={16} />{t('新建实验')}</button></div>
-    <div className="cards">{[...experiments].sort((a, b) => b.createdAt - a.createdAt).map(experiment => <Card key={experiment.id} experiment={experiment} onOpen={() => onOpen(experiment.id)} onRemove={() => onRemove(experiment.id)} />)}</div>
+    <div className="cards">{[...experiments].sort((a, b) => b.createdAt - a.createdAt).map(experiment =>
+      <Card key={experiment.id} experiment={experiment} onOpen={onOpen} onRemove={onRemove} language={currentLanguage()} />)}</div>
   </>;
 }

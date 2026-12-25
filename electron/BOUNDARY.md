@@ -7,6 +7,7 @@ their receipts, and keeps the in-memory list of prompts sent and not yet finishe
 - `electron/completion-work.cjs`
 - `electron/completion-history.cjs`
 - `electron/prompt-queue.cjs`
+- `electron/delivery-summary.mjs`
 - `electron/features/completion/status.cjs`
 
 ## Interface
@@ -20,6 +21,7 @@ their receipts, and keeps the in-memory list of prompts sent and not yet finishe
 - `promptKey` (`electron/prompt-queue.cjs`) — the comparable form of a prompt
 - `promptCommand` (`electron/prompt-queue.cjs`) — the slash command a prompt runs
 - `ownMessage` (`electron/prompt-queue.cjs`) — messages the CLI writes as the user
+- `deliveryTitle` (`electron/delivery-summary.mjs`) — what a reply's closing summary says the round was about; the file is the one reader of such a summary, for the window too
 
 ## May import
 - `electron/features/cli-adapters/registry.cjs`

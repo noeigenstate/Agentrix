@@ -1,12 +1,12 @@
 import type { RoleAccess, RoleDefinition } from '../../shared/types';
-import { normalizeRoleDefinition, ROLE_ACCESS, ROLE_DEFINITION_LIMITS } from '../../../electron/features/routing/role-definition.mjs';
+import { normalizeRoleDefinition, ROLE_ACCESS, ROLE_CARD_MAX_BYTES, roleCardBytes } from '../../../electron/features/routing/role-definition.mjs';
 
 // A role's definition as the editor reads and checks it: one free description and one of three access tiers. The limits and
 // the text check are main's own (role-definition.mjs); main validates the saved file again and its refusal is shown as is.
 type Words = (text: string, values?: Record<string, string | number>) => string;
-export type DescriptionIssue = { code: 'empty' | 'control' } | { code: 'long'; max: number; count: number };
+export type DescriptionIssue = { code: 'empty' | 'control' } | { code: 'too-large'; bytes: number; limit: number };
 
-export const DESCRIPTION_LIMIT = ROLE_DEFINITION_LIMITS.description[1];
+export { ROLE_CARD_MAX_BYTES, roleCardBytes };
 export const charCount = (text: string) => [...text.normalize('NFC').trim()].length;
 
 // The three tiers in main's order, each with its short name and what it lets the role do.
@@ -33,9 +33,11 @@ export const SHARED_RULES = [
 // What a save writes, as main stores it: line breaks made plain, trimmed, the line breaks inside kept.
 export const normalizeDefinition = (definition: RoleDefinition): RoleDefinition => normalizeRoleDefinition(definition).definition ?? definition;
 
-export function descriptionIssue(text: string): DescriptionIssue | undefined {
-  const count = charCount(text);
-  if (!count) return { code: 'empty' };
-  if (count > DESCRIPTION_LIMIT) return { code: 'long', max: DESCRIPTION_LIMIT, count };
-  if (normalizeRoleDefinition({ description: text, access: ROLE_ACCESS[0] }).error) return { code: 'control' };
+export function descriptionIssue(text: string, name = '', access: RoleAccess = ROLE_ACCESS[0]): DescriptionIssue | undefined {
+  if (!charCount(text)) return { code: 'empty' };
+  const checked = normalizeRoleDefinition({ description: text, access }, { name });
+  if (!checked.error) return;
+  return checked.error.code === 'role-card-too-large'
+    ? { code: 'too-large', bytes: checked.error.bytes, limit: checked.error.limit }
+    : { code: 'control' };
 }

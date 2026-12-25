@@ -313,7 +313,7 @@ export type SeatIssue = { slot: string } & ({ code: 'model-unlisted' | 'effort-u
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
 export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
-export type RoleRuleCode = 'invalid-role' | 'role-text' | 'role-limit' | 'lead-locked';
+export type RoleRuleCode = 'invalid-role' | 'role-text' | 'lead-locked';
 export type RoutingFlag = {
   code: 'expensive-model' | 'fast-on' | 'high-effort' | 'unlisted-model' | 'custom-text';
   role: SeatId; text?: string;
@@ -338,7 +338,11 @@ export type RoutingSource = {
   raw?: string; actions: RoutingAction[]; notice?: 'file-deleted' | 'invalid-template' | 'invalid-local';
   error?: {
     code: 'too-large' | 'too-deep' | 'bad-utf8' | 'bad-json' | 'unknown-key' | 'newer-version' | 'link' | 'not-file' | 'bad-format'
-      | 'chain-limit' | RoleRuleCode;
+      | 'chain-limit' | 'role-definition' | 'role-card-too-large' | 'seat-map-too-large' | 'ssh-guide-too-large' | RoleRuleCode;
+    field?: string;
+    role?: SeatId;
+    bytes?: number;
+    limit?: number;
     message: string;
   };
   review?: RoutingReview;
@@ -378,6 +382,9 @@ export type SeatsSaveError = {
     | NonNullable<RoutingSource['error']>['code'] | 'file-changed' | 'file-unwritable' | 'action-unavailable';
   seat?: string;
   role?: SeatId;
+  field?: string;
+  bytes?: number;
+  limit?: number;
   message: string;
 };
 // Where the Claude Code a session runs was found (claude-runtime/BOUNDARY.md); `fileShown` writes home as ~.

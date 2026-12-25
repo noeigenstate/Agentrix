@@ -60,8 +60,9 @@
    is a layer inside the same layout, so the layout is left out while that layer is shown. */
 .workspace-layout:not(:has(> .home-layer)) { --bg-aside: var(--bg-sidebar); --bg-aside-well: #242424; }
 /* Inside the workbench a menu's items hover to the selected step, one clear of the menu's own.
-   Menus drawn on the page body (the explorer's, the terminal's, dropdowns) are outside the layout and keep the standard hover. */
-.workspace-layout:not(:has(> .home-layer)) :is(.dropdown, .editor-find, .reading-commands) { --bg-hover: var(--bg-selected); }
+   A menu drawn on the page body (the app's, the explorer's, the terminal's) hovers to the same step. */
+.workspace-layout:not(:has(> .home-layer)) .dropdown, .workspace-layout:not(:has(> .home-layer)) .editor-find,
+.workspace-layout:not(:has(> .home-layer)) .reading-commands, body > .dropdown { --bg-hover: var(--bg-selected); }
 
 /* 白底黑字: the light theme (id "light" in src/shared/themes.ts).
    The same four layers (L*): the canvas 96 (#f3f5f7) < the sidebar 98 (#f9fafb) < the body panel 99 (#fdfdfe) < inputs and menus 100 (white, told by --raised and a hairline).
@@ -97,7 +98,7 @@
 }
 
 /* On a selected row text-3 is the secondary text colour in the dark theme (#999999 is 4.1:1 on the selected fill). */
-:root :is(.tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), .settings-nav button[aria-current="page"]) { --text-3: var(--text-2); }
+:root .tree-row.file-selected, :root .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), :root .settings-nav button[aria-current="page"] { --text-3: var(--text-2); }
 /* In the light theme it is the main one: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
    A disabled Select option has no fill and keeps text-3 (4.9:1 on the menu), so it still reads differently from the enabled selected one. */
 :root[data-theme="light"] :is(
@@ -118,16 +119,21 @@
    and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
    which is also the user's message and a tool group in every layout (--flow-card), with the selected grey for the chips inside them. A hovered well steps to the selected grey. */
 :root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--hairline); }
-:root[data-theme="light"] :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
+:root[data-theme="light"] .reading-view, :root[data-theme="light"] .conversation-feed { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
 :root[data-theme="light"] .reading-tools-head:hover { background: var(--bg-selected); }
 /* --bg-input is white, lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
 :root[data-theme="light"] .settings-nav button:hover:not([aria-current], :active) { background: var(--bg-hover); }
-:root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background-color: var(--bg-hover); }
+:root[data-theme="light"] .markdown-body blockquote, :root[data-theme="light"] .markdown-body pre, :root[data-theme="light"] .markdown-body th,
+:root[data-theme="light"] .git-diff-note, :root[data-theme="light"] .editor-message, :root[data-theme="light"] .workspace-warning { background-color: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
-:root[data-theme="light"] :is(.decision-option, .file-card-name,
-  .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
-  .voice-halo.is-near, .voice-overlay-keys kbd, .theme-option, .panel-name small, .panel-error, .explorer-tab-count, .git-hunk-bar, .markdown-body :not(pre) > code) { --bg-input: var(--bg-hover); }
-:root[data-theme="light"] :is(.decision-option, .file-card-name, .theme-option, .reading-jump.icon-button):hover { --bg-hover: var(--bg-selected); }
+:root[data-theme="light"] .decision-option, :root[data-theme="light"] .file-card-name, :root[data-theme="light"] .reading-jump.icon-button,
+:root[data-theme="light"] .reading-unseen, :root[data-theme="light"] .reading-markdown :not(pre) > code, :root[data-theme="light"] .reading-question-tab,
+:root[data-theme="light"] .reading-question-review > div, :root[data-theme="light"] .reading-generating-bar, :root[data-theme="light"] .voice-halo.is-near,
+:root[data-theme="light"] .voice-overlay-keys kbd, :root[data-theme="light"] .theme-option, :root[data-theme="light"] .panel-name small,
+:root[data-theme="light"] .panel-error, :root[data-theme="light"] .explorer-tab-count, :root[data-theme="light"] .git-hunk-bar,
+:root[data-theme="light"] .markdown-body :not(pre) > code { --bg-input: var(--bg-hover); }
+:root[data-theme="light"] .decision-option:hover, :root[data-theme="light"] .file-card-name:hover, :root[data-theme="light"] .theme-option:hover,
+:root[data-theme="light"] .reading-jump.icon-button:hover { --bg-hover: var(--bg-selected); }
 
 /* The completion glow of a finished, not yet seen grid card: the same inset vignette from the edge inward, no line, in the blue accent at .18 alpha
    (the dark theme's white would be invisible on white, and ink reads as a grey smudge there). Same selector as the rule in workspace.css, behind the theme attribute. */
@@ -138,34 +144,17 @@
 .home-layer { --compose-border: var(--border); --compose-shadow: none; --compose-accent: #5686c4; --compose-accent-hover: #4a77b4; --compose-accent-press: #3f6aa3; }
 :root[data-theme="light"] .home-layer { --compose-border: #cbd5e1; --compose-shadow: 0 4px 18px rgb(20 30 50 / .04); }
 /* The secondary text is 4.1:1 on the selected grey, so a helper line or a label on a selected row is primary text. */
-/* Success as text is --success-text (#35725c, 4.5:1 on every light surface); its dot and outline stay --success (#438f73). workspace.css's state tag takes it here. */
-:root[data-theme="light"] :is(.status-badge.is-complete, .status-badge.is-review) { color: var(--success-text); }
-:root[data-theme="light"] :is(.status-badge.is-complete, .status-badge.is-review) .status-dot { color: var(--success); }
+/* Success as text is --success-text (#35725c, 4.5:1 on every light surface); its dot stays --success (#438f73). */
+:root[data-theme="light"] .status-badge.is-review .status-dot { color: var(--success); }
 
 /* Colours that live outside the tokens, each restated for the light surfaces. */
 /* styles.css: the window's close button hover is red; its glyph must stay white. */
 :root[data-theme="light"] .window-actions .window-close:hover { color: var(--bg-app); }
 
-/* git.css: file names by Git state (dark: pastel tints of white), the diff bands and the sign column. */
-:root[data-theme="light"] .git-added { color: #116329; }
-:root[data-theme="light"] .git-modified { color: #8a5700; }
-:root[data-theme="light"] :is(.git-deleted, .git-conflict) { color: #b31d28; }
-:root[data-theme="light"] .git-renamed { color: #0550ae; }
-:root[data-theme="light"] .tree-row[data-git-tone="modified"] .tree-filename { color: #8a5700; }
-:root[data-theme="light"] .tree-row[data-git-tone="added"] .tree-filename { color: #116329; }
-:root[data-theme="light"] .tree-row:is([data-git-tone="deleted"], [data-git-tone="conflict"]) .tree-filename { color: #b31d28; }
-:root[data-theme="light"] .tree-row[data-git-tone="renamed"] .tree-filename { color: #0550ae; }
-:root[data-theme="light"] .git-line-removed { background: rgb(207 34 46 / .12); }
-:root[data-theme="light"] .git-line-removed > pre { color: var(--text-1); }
-:root[data-theme="light"] .git-line-removed > span:nth-child(3) { color: #b31d28; }
-:root[data-theme="light"] .git-line-added { background: rgb(26 127 55 / .12); }
-:root[data-theme="light"] .git-line-added > pre { color: var(--text-1); }
-:root[data-theme="light"] .git-line-added > span:nth-child(3) { color: #116329; }
-
 /* files.css: change bars in the editor gutter, merge-conflict bands and the find bands. */
 :root[data-theme="light"] .editor-gutter .git-added::before { background: #1a7f37; }
 :root[data-theme="light"] .editor-gutter .git-modified::before { background: #0969da; }
-:root[data-theme="light"] .editor-gutter :is(.git-deleted-after, .git-deleted-before)::after { border-left-color: #cf222e; }
+:root[data-theme="light"] .editor-gutter .git-deleted-after::after, :root[data-theme="light"] .editor-gutter .git-deleted-before::after { border-left-color: #cf222e; }
 :root[data-theme="light"] .conflict-current { background: #1a7f3722; }
 :root[data-theme="light"] .conflict-incoming { background: #0969da22; }
 :root[data-theme="light"] .conflict-base { background: #6e778122; }

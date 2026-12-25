@@ -3,10 +3,17 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "点了就有反应", text: "打开项目、文件、改动和成员窗口快了好几倍，按下就有反应，真要等的会马上显示进行中。", group: "new", highlight: true },
-  { title: "界面更精致", text: "背景、边框、文字和按钮的层次重新调过，深色和浅色主题都更干净清楚。", group: "new" },
-  { title: "改动处理更快", text: "查看改动、暂存、撤销和翻提交历史都更快，编码特殊的文件会先说明，不会写坏内容。", group: "new" },
-  { title: "第一条不丢", text: "会话还没启动好就发的消息会一直保留，启动失败时原样回到输入框，不会重复发送。", group: "new" },
+  { title: "画面更流畅", text: "画面跟随显示器的刷新率，几个项目同时输出、翻长对话和看大文件时都更顺。", group: "new", highlight: true },
+  { title: "团队不设上限", text: "角色的数量、名称和说明不再有上限，团队大到启动不了时会在保存时先说明。", group: "new" },
+  { title: "旧消息不盖草稿", text: "按上方向键找回旧消息或命令再发送，没发出去的草稿和图片都还在。", group: "new" },
+  { title: "启动失败会说明", text: "成员刚启动就失败时，对话里会写明原因，不再没有下文。", group: "new" },
+  { title: "更新失败有提示", text: "更新的安装程序打不开时会说明原因，软件保持打开，可以再试一次。", group: "new" },
+  { title: "浅色更易读", text: "浅色主题下的改动面板、代码颜色和模型颜色都更容易看清。", group: "new" },
+  { title: "语言由你决定", text: "内置提示词不再规定用哪种语言回答，你用什么语言聊都可以。", group: "new" },
+  { title: "点了就有反应", text: "打开项目、文件、改动和成员窗口快了好几倍，按下就有反应，真要等的会马上显示进行中。" },
+  { title: "界面更精致", text: "背景、边框、文字和按钮的层次重新调过，深色和浅色主题都更干净清楚。" },
+  { title: "改动处理更快", text: "查看改动、暂存、撤销和翻提交历史都更快，编码特殊的文件会先说明，不会写坏内容。" },
+  { title: "第一条不丢", text: "会话还没启动好就发的消息会一直保留，启动失败时原样回到输入框，不会重复发送。" },
   { title: "成员和总指挥同款", text: "成员的消息和总指挥一个样：头像、名字、时间在上，正文直接写在下面，不再套框。" },
   { title: "额度打开就有", text: "打开软件就能看到上次的用量，随后自己刷新，换账号后也不会混进另一个账号的数字。" },
   { title: "文件自己更新", text: "打开的文件被成员或别的程序改了会自己更新，你还没保存的内容不会被盖掉。" },

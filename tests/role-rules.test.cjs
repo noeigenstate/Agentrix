@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, validRoleId, validCustomRoleId, nextRoleId,
+  validRoleId, validCustomRoleId, nextRoleId,
   roleKind, roleLocks, normalizeRoleText, validateCustomRole, checkTeamRules,
 } = require('../electron/features/routing/role-rules.mjs');
 
@@ -73,12 +73,10 @@ test('enabled names compare after normalization and case folding', () => {
   }
 });
 
-test('team limits count all custom roles and only enabled roles', () => {
-  const roles = [lead, reviewer, ...Array.from({ length: MAX_ENABLED_ROLES - 2 }, (_, index) => role('role-' + index, 'member'))];
-  const customs = Array.from({ length: MAX_CUSTOM_ROLES }, (_, index) => role('x-custom-' + index, 'member', { enabled: false, source: 'custom' }));
-  assert.equal(checkTeamRules([...roles, ...customs]), null);
-  assert.deepEqual(checkTeamRules([...roles, ...customs, role('x-extra', 'member', { enabled: false, source: 'custom' })]), { code: 'role-limit' });
-  assert.deepEqual(checkTeamRules([...roles, { ...customs[0], enabled: true }]), { code: 'role-limit' });
+test('team rules place no cap on enabled or custom roles', () => {
+  const shipped = Array.from({ length: 8 }, (_, index) => role('role-' + index, 'member'));
+  const customs = Array.from({ length: 30 }, (_, index) => role('x-custom-' + index, 'member', { enabled: true, source: 'custom' }));
+  assert.equal(checkTeamRules([lead, reviewer, ...shipped, ...customs]), null);
 });
 
 test('reserved names use compatibility folding and role text accepts at most two combining marks', () => {

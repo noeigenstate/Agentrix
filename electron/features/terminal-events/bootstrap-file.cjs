@@ -26,14 +26,15 @@ function updateBootstrapLead(file, lead) {
   const next = lead && writeKeyValue({ format: 'agentrix.lead-seat', version: '1', model: lead.model, effort: lead.effort,
     fast, ultracode: ultra ? '1' : '0', seats: bounded });
   const legacy = lead ? [lead.model, lead.effort, fast, bounded, ...(ultra ? ['ultracode'] : []), ''].join('\n') : '';
-  if (next) writeFileAtomic(file + '.lead.env', next);
-  writeFileAtomic(file + '.lead', legacy);
+  if (next && readOptionalText(file + '.lead.env') !== next) writeFileAtomic(file + '.lead.env', next);
+  if (readOptionalText(file + '.lead') !== legacy) writeFileAtomic(file + '.lead', legacy);
   if (!next) fs.rmSync(file + '.lead.env', { force: true });
 }
 
 function writeSeatSnapshot(file, seats) {
   const snapshot = writeSeatMap(seats);
   const bounded = Buffer.byteLength(snapshot) <= SEAT_BYTES ? snapshot : writeSeatMap(null);
+  if (readOptionalText(file) === bounded) return bounded;
   for (let attempt = 0; ; attempt++) {
     try { writeFileAtomic(file, bounded); break; }
     catch (error) {

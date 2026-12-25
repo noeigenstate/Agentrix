@@ -1552,7 +1552,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the owner formats ask for plain prose).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['2c18c512f99a02eeb2e09c7de2140e7c50cb37200765b2f47fab944bccbffda1', '6058e0c8bfd03f069f00aee2af3576322ddcfc927d83228982f2071a1621487a']);
+    ['1ac34650b32c03bbade51d052963dd2ff507ca6e6d4c4713e43c5128bb8f2d08', 'a7414708fe8c8b183d3ac2f064b3a0a2f8a3e4b5fa985cd7c13a7d23ffce1548']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1589,7 +1589,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, roomReplyRule);
       assert.match(text, verifyRule);
       assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);
-      assert.match(text, /^- Write in the task's language; code and comments follow the project\.$/m);
+      assert.match(text, /^- Code and comments follow the project\.$/m);
       // A small brief drops what guides a wider task; the account line goes with it.
       assert.equal(/^- Take the smaller option, note the other; add nothing unasked\. /m.test(text), !small);
       assert.equal(/^- Skip a named skill only if it is neither installed nor in the repository's skills\/ folder\.$/m.test(text), !small);
@@ -1647,7 +1647,8 @@ test('standing rules inline bounded standards for normal briefs and keep referen
 test('a read-only Claude headless role disables writing tools and detects tracked and new writes without allow globs', async t => {
   const lines = [{ record: { type: 'system', subtype: 'init', session_id: 'read-only-session', model: 'claude-sonnet-5-5' } },
     { write: 'src/a.js', text: 'changed' }, { write: 'src/new.js', text: 'created' }];
-  const f = await fixture(t, lines, { agent: 'claude', isolated: true, setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': 'original' }) });
+  const f = await fixture(t, lines, { agent: 'claude', isolated: true, hold: 0,
+    setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': 'original' }) });
   const result = await f.finished;
   const { args } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
   const value = flag => args[args.indexOf(flag) + 1];
@@ -1988,4 +1989,55 @@ test('dispatch preserves failure detail on broker error, disconnect and abnormal
     assert.equal(signedEnd.detail, expectedDetail, label);
     assert.equal(Object.hasOwn(signedEnd, 'stoppedBy'), false, label);
   }
+});
+
+test('dispatch reads role cards up to 256 KiB and shortens cards that would push a prompt past 262,144 characters with the full-text path', async t => {
+  const { argumentsOf, briefSections } = require('../integration/dispatch.cjs');
+  const { roleDefinitionText, roleCardKey } = require('../electron/features/agents/role-definition.cjs');
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agx-card-limit-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const cardDir = path.join(dir, 'cards');
+  await fs.mkdir(cardDir, { mode: 0o700 });
+  const bigDesc = 'Long detailed instructions. '.repeat(8800); // ~246 KiB ASCII role card
+  const cardText = roleDefinitionText({ name: 'Big Role', definition: { description: bigDesc, access: 'scoped' } });
+  assert.ok(Buffer.byteLength(cardText) > 200 * 1024 && Buffer.byteLength(cardText) <= 256 * 1024);
+  const key = roleCardKey(cardText), cardFile = path.join(cardDir, key + '.md');
+  await fs.writeFile(cardFile, cardText, { mode: 0o600 });
+
+  const opts = argumentsOf(['claude', '--seat', 'x-big', '--role', 'exec', '--permission', 'acceptEdits', '--title', 'Big',
+    '--cwd', dir, '--allow', 'src/**', '--out', 'out.md', '--brief', 'brief.md'], {},
+  { orchestrator: { roleDir: cardDir }, 'x-big': { model: 'sonnet', effort: 'high', access: 'scoped', card: key, fresh: false } });
+  assert.equal(opts.roleCard, cardText);
+  assert.equal(opts.roleCardPath, cardFile);
+
+  // A short task fits with the full card untouched.
+  const fits = briefSections(opts, Buffer.from('Short task.'), null, {});
+  assert.ok(fits.prefix.includes(cardText));
+  assert.ok(fits.prefix.length + 2 + fits.body.toString('utf8').length <= 262144);
+
+  // A task that pushes the combined prompt over 262,144 chars shortens the card in place and gives its full-text path.
+  const pushed = briefSections(opts, Buffer.from('T'.repeat(30000)), null, {});
+  assert.ok(pushed.prefix.length + 2 + pushed.body.toString('utf8').length <= 262144);
+  assert.ok(pushed.prefix.includes('# Role: Big Role'));
+  assert.ok(pushed.prefix.includes('## Permissions\nscoped writes.'));
+  assert.ok(pushed.prefix.includes(cardFile), 'shortened card includes the path of its full text');
+  assert.match(pushed.prefix, /Read the full text at:/);
+
+  // Over 256 KiB on disk is rejected by readRoleCard.
+  const overCard = roleDefinitionText({ name: 'Too Big', definition: { description: 'X'.repeat(262145), access: 'read' } });
+  const overKey = roleCardKey(overCard);
+  await fs.writeFile(path.join(cardDir, overKey + '.md'), overCard, { mode: 0o600 });
+  assert.throws(() => argumentsOf(['codex', '--seat', 'x-over', '--role', 'investigate', '--title', 'Over',
+    '--cwd', dir, '--out', 'out.md', '--brief', 'brief.md'], {},
+  { orchestrator: { roleDir: cardDir }, 'x-over': { model: 'gpt-5.4', effort: 'high', access: 'read', card: overKey, fresh: false } }),
+  /unavailable/);
+
+  // Even when shared/brief text alone fills or exceeds 262,144 chars, permissions and shortening notice are never cut.
+  const smallCard = roleDefinitionText({ name: 'Guard', definition: { description: 'Never touch production.', access: 'read' } });
+  const hugeShared = path.join(dir, 'huge-shared.md');
+  await fs.writeFile(hugeShared, 'S'.repeat(262100), { mode: 0o600 });
+  const crowded = briefSections({ agent: 'claude', cwd: dir, allow: [], readOnly: true, shared: hugeShared, roleCard: smallCard, roleCardPath: cardFile },
+    Buffer.from('Task.'), { context: () => [] }, {});
+  assert.ok(crowded.prefix.includes(`[Role card shortened to fit the prompt limit. Read the full text at: ${cardFile}]`));
+  assert.ok(crowded.prefix.includes('## Permissions\nread-only.'));
 });

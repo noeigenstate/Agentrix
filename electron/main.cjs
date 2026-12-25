@@ -361,7 +361,7 @@ function send(channel, ...args) {
   window.webContents.send(channel, ...args);
   return true;
 }
-let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '', voicePrepareTimer, voiceSegments;
+let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = null, lastWindowAppearance = '', voicePrepareTimer, voiceSegments;
 function refreshMemberPresence() {
   if (!window || quitting || presenceTimer) return;
   presenceTimer = setTimeout(() => {
@@ -394,12 +394,27 @@ const cliUpdates = createCliUpdates({ agents, translate: t, onChange: state => s
   busy: agent => [...sessions.values()].some(s => s.agent === agent && s.cliActive && s.status !== 'exited' && store.findTerminal(s.terminalId)?.project.kind !== 'ssh'),
   roles: agent => AgentCalls.runningRole(sessions, agent) });
 function checkLeadPresence() {
-  const leadStates = JSON.stringify([...sessions].map(([id, session]) => {
+  let changed = !leadPresence || sessions.size !== leadPresence.size;
+  if (!changed) {
+    for (const [id, session] of sessions) {
+      const remote = session.remoteConnection || session.terminal;
+      const open = remote?.connected === true && !remote.closed;
+      const prev = leadPresence.get(id);
+      if (!prev || prev.agent !== session.agent || prev.cliActive !== session.cliActive
+        || prev.exited !== (session.status === 'exited') || prev.bootstrap !== !!session.bootstrapFile || prev.open !== open) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
+  const next = new Map();
+  for (const [id, session] of sessions) {
     const remote = session.remoteConnection || session.terminal;
-    return [id, session.agent, session.cliActive, session.status === 'exited', !!session.bootstrapFile, remote?.connected === true && !remote.closed];
-  }));
-  if (leadStates === leadPresence) return;
-  leadPresence = leadStates;
+    const open = remote?.connected === true && !remote.closed;
+    next.set(id, { agent: session.agent, cliActive: session.cliActive, exited: session.status === 'exited', bootstrap: !!session.bootstrapFile, open });
+  }
+  leadPresence = next;
   refreshMemberPresence();
   for (const [id, session] of sessions) {
     const remote = session.remoteConnection || session.terminal;
@@ -408,12 +423,19 @@ function checkLeadPresence() {
     }
   }
 }
+function syncSecondaryWindows() {
+  const appearance = `${store?.settings?.theme ?? ''}\0${store?.settings?.language ?? ''}\0${windowZoom?.percent ?? 100}`;
+  if (appearance === lastWindowAppearance) return;
+  lastWindowAppearance = appearance;
+  dashboardWindow?.sync();
+  labWindow?.sync();
+}
 const stateBroadcaster = createStateBroadcaster({
   send,
   publicState,
   report,
   checkLeadStates: checkLeadPresence,
-  syncWindows: () => { dashboardWindow?.sync(); labWindow?.sync(); },
+  syncWindows: syncSecondaryWindows,
   syncWatchers: () => { if (!routing) return false; routing.syncWatchers(); return true; },
   projectKey: () => JSON.stringify((store?.projects || []).map(p => [p.id, p.kind, p.path])),
   updateIndicators: () => updateIndicators(),

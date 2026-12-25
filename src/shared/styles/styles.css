@@ -1,5 +1,7 @@
 /* The app's chrome: base, title bar, buttons, menus. The tokens are in themes.css; the workbench is in
-   workspace.css, the file views in files.css and Settings in settings.css. */
+   workspace.css, the file views in files.css and Settings in settings.css.
+   A rule for several things names each to its end (.a:hover, .b:hover). Chromium files a rule by the class or tag its selector ends in; one that ends in a list,
+   :is(.a, .b):hover, has none and is tried on every element that is styled (tests/fps-styles.test.cjs). */
 :root { font-family: var(--font-ui); color: var(--text-1); background: var(--bg-app); font-synthesis: none; }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -22,6 +24,9 @@ input { color: var(--text-1); }
    Chromium repaints a scrollbar only when its scroller's own style changes, so the scroller carries the state in a registered property (not inherited: nothing inside is restyled). */
 @property --scroll-use { syntax: '<number>'; inherits: false; initial-value: 0; }
 :is(:hover, :focus-visible) { --scroll-use: 1; }
+/* Never on the page itself or a reply's words, which are no scrollers: on these two Chromium restyles all they hold with any change of their own. With six long replies
+   on the page, the pointer coming into the window took 60 ms that way. */
+html:root, :root .reading-markdown { --scroll-use: 0; }
 ::-webkit-scrollbar-thumb { --scroll-use: inherit; background: color-mix(in srgb, var(--text-3) calc(18% + 37% * var(--scroll-use)), transparent); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:is(:hover, :active) { background: var(--text-3); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
@@ -92,17 +97,30 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* The pointer's fill and ink come at once and fade out softly when it leaves; a press shows whole in the next frame and only its release eases. None of this has weight,
    so a view's own transition wins. */
 :where(button) { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease, color var(--hover-ms) ease; }
-:where(.button, .icon-button, .seats-btn) { transition-property: background-color, border-color, color, scale;
+:where(.button), :where(.icon-button), :where(.seats-btn) { transition-property: background-color, border-color, color, scale;
   transition-duration: var(--hover-ms), var(--hover-ms), var(--hover-ms), var(--press-ms); transition-timing-function: ease, ease, ease, var(--ease-out); }
 :where(button:hover) { transition-duration: 0s, 0s, 0s, var(--press-ms); }
 /* Whatever answers a click dims while pressed, unless its own rules below or in its view say more. A press inside an open menu's or a row's button is that button's alone. */
-:where(button, summary, [role="tab"], [role="menuitem"], [role="option"]):where(:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)) { opacity: .72; }
+:where(button:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)),
+:where(summary:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)),
+:where([role="tab"]:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)),
+:where([role="menuitem"]:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)),
+:where([role="option"]:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)) { opacity: .72; }
 /* A button sinks a little: by scale, so nothing moves around it and one placed by its transform (centred over a pane) stays under the pointer. The window's buttons fill the bar's edge and stay still. */
 :is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { scale: .97; transition-duration: 0s; }
 .window-actions .icon-button:active { background: var(--bg-selected); }
 /* A whole row (a menu's item, a category, a tab) only fills when pressed, and the chosen one stays as it is. :root lifts it over each row's own hover. */
-:root :is(.dropdown button, .select-menu li, .settings-nav button, .home-nav button, .titlebar-brand, .seats-menu-item, .seats-gem, .seats-btn[role="tab"], .file-popup-folder button,
-  .about-row, .about-link):active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]) {
+:root .dropdown button:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .select-menu li:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .settings-nav button:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .home-nav button:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .titlebar-brand:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .seats-menu-item:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .seats-gem:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .seats-btn[role="tab"]:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .file-popup-folder button:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .about-row:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
+:root .about-link:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]) {
   background: var(--bg-selected); transition-duration: 0s; }
 .text-button { display: inline-flex; gap: 5px; align-items: center; padding: 4px 0; border: 0; background: transparent; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .text-button:hover:not(:disabled) { color: var(--text-1); }
@@ -147,19 +165,23 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 /* A row reaches the menu's edge: its focus ring lies inside it. */
 .dropdown button:focus-visible { outline-offset: -2px; }
 .dropdown button:hover:not(:disabled) { background: var(--bg-hover); }
-.menu-divider { height: 1px; margin: 4px 0; background: var(--border); }
+/* A row's icon is a step quieter than its words, and what stands at its end (a shortcut) another; on the hovered row both step up, where the weakest grey is under 4.5:1. */
+.dropdown button:not(.danger-text) > svg { color: var(--text-2); }
+.dropdown button:hover:not(:disabled, .danger-text) > svg { color: var(--text-1); }
+.menu-divider { height: 1px; margin: var(--space-1) var(--space-3); background: var(--border); }
 /* These menus are as wide as their longest row, on one line in either language, and never wider than the window less its 8px edges. Each is placed by its drawn width
    as it opens; a card's 更多 menu by ProjectPanel.tsx, to either side, under or over its button. */
 .panel-menu, .app-menu, .terminal-context-menu, .explorer-context-menu { width: max-content; max-width: calc(100vw - 16px); }
 .panel-menu button, .app-menu button, .terminal-context-menu button, .explorer-context-menu button { white-space: nowrap; }
-.dropdown .menu-shortcut { margin-left: auto; padding-left: var(--space-6); font-size: 11px; white-space: nowrap; color: var(--text-3); }
+.dropdown .menu-shortcut { margin-left: auto; padding-left: var(--space-6); font-size: var(--fs-meta); white-space: nowrap; color: var(--text-3); }
 /* The app menu hangs from the logo and title (AppMenu.tsx); it is drawn on the page body above everything. */
 .app-menu { position: fixed; z-index: 500; min-width: 224px; }
 .terminal-context-menu { position: fixed; z-index: 120; min-width: 218px; }
 .terminal-context-menu button { justify-content: space-between; }
-.terminal-context-menu button > span { font-size: 11px; color: var(--text-3); }
+.terminal-context-menu button > span { font-size: var(--fs-meta); color: var(--text-3); }
 .explorer-context-menu { position: fixed; z-index: 130; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; }
-.explorer-context-menu button > span { margin-left: auto; font-size: 11px; color: var(--text-3); }
+.explorer-context-menu button > span { margin-left: auto; font-size: var(--fs-meta); color: var(--text-3); }
+.dropdown button:hover:not(:disabled) > span:last-child:not(:first-child) { color: var(--text-2); }
 
 /* Messages: the popup colour, the text in primary ink; the icon says what it is.
    Place, one rule for every view: above the chat input, never over it. The conversation area ends where the input area begins (pictures, unsent
@@ -172,8 +194,9 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 .notice-toast {
   position: fixed; z-index: 100; display: flex; align-items: center; gap: 12px;
   right: max(12px, anchor(--chat-input right, 22px)); bottom: clamp(16px, calc(anchor(--conversation-end bottom, 0px) + 56px), calc(100vh - 120px));
-  max-width: min(520px, anchor-size(--chat-input width, 520px), calc(100vw - 24px)); padding: 12px 12px 12px 16px; border: 1px solid var(--hairline); border-radius: 16px;
-  font-size: 12px; color: var(--text-1); background: var(--bg-menu); animation: notice-toast-in var(--motion-enter) var(--ease-out);
+  max-width: min(520px, anchor-size(--chat-input width, 520px), calc(100vw - 24px));
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-panel);
+  font-size: var(--fs-ui); color: var(--text-1); background: var(--bg-menu); animation: notice-toast-in var(--motion-enter) var(--ease-out);
 }
 @keyframes notice-toast-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
 .notice-toast > svg { flex-shrink: 0; color: var(--text-2); }

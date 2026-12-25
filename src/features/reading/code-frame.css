@@ -1,4 +1,6 @@
 /* A code block's bar and its folding (code-frame.ts); the block itself is reading.css's, as other sheets build on it. */
+/* The head: a hairline under it and room before the first line of code. A drawn diagram's buttons float over its card and take neither. */
+.reading-code:not(.is-diagram:not(.is-source)) > .reading-code-bar { margin-bottom: var(--space-2); border-bottom: 1px solid var(--hairline); }
 /* At the left the language in quiet words with the count of its lines, or a diff's file in the code's own face with its counts; a long path gives way first. */
 .reading-code-title { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .reading-code-title > * { flex: none; }

@@ -196,8 +196,8 @@ test('an oversized role list leaves an exact omission count and room for three s
 test('the startup note with a handoff and the plain note keep their exact text', () => {
   // D:\w\skills holds no skill, so a local note names no skills folder (its sentence is pinned in handoff.test.cjs).
   assert.equal(digest(startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills', { note: 'Launch note.' }, 'C:\\a\\dispatch.cjs')),
-    '69953015795ae63de44bfaaf216188445a1b9baf120e89b3391668bea1521d30');
-  assert.equal(digest(startupNote('R.', null)), '8caaa68fd9767db208fdcc3358cdc8b767a36399abbe0e2fec104bffd3d6d04b');
+    '39e71892339b7a81b54b1c541620915d335f2dbba420d53d6c59b8ff93cc7066');
+  assert.equal(digest(startupNote('R.', null)), '9863710d3a797c864fdd8a7db6235f8834ea6ba5b36da3017225def5376136cc');
   // The 16 KiB file budgets three bytes for its UTF-8 BOM on Windows.
   const characters = process.platform === 'win32' ? 5459 : 5460;
   assert.equal(boundedContext('汉'.repeat(7000)), '汉'.repeat(characters) + '…\n');

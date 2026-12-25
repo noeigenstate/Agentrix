@@ -1,11 +1,11 @@
 ---
 name: plain-reply
-description: Use before every task in every session to reply in the user's language, lead with the answer and any action they need to take, and explain what happens in everyday words.
+description: Use before every task in every session to lead with the answer and any action the user needs to take, and explain what happens in everyday words.
 trigger: always
 when: 每个会话的每个任务开始前生效。
 requires: none
 title: 大白话回复
-summary: 用用户的语言和日常的话回复，先说结论和需要用户做什么，再说细节。
+summary: 用日常的话回复，先说结论和需要用户做什么，再说细节。
 ---
 
 # Plain replies
@@ -17,7 +17,7 @@ Read and follow this skill before every task in every session, across all projec
 ## What to do
 
 1. Start with the result and any action the user needs to take. Give the details afterward.
-2. Explain what happened in the user's language and in everyday words.
+2. Explain what happened in everyday words.
 3. Explain unfamiliar technical terms in the same sentence where they first appear. Use product and tool names the user already uses, such as Claude Code and Git, as they are.
 
 ## Rules
@@ -33,6 +33,6 @@ Read and follow this skill before every task in every session, across all projec
 ## Done when
 
 - The reply opens with the result and any action the user needs to take.
-- It uses the user's language and everyday words.
+- It uses everyday words.
 - It explains unfamiliar technical terms where they first appear.
 - It follows the project's reply format.

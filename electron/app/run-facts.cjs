@@ -9,6 +9,7 @@ const scopeOf = (project, terminalId) => JSON.stringify(project ? [project.kind,
 
 function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096 }) {
   const recent = [];
+  const recentByScope = new Map();
   const usedSeats = new WeakMap();
   const pendingUsedSeats = new WeakMap();
   async function bounded(request) {
@@ -21,7 +22,21 @@ function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096
     if (!accepted.length) return { project: null, accepted };
     const project = projectOf(terminalId);
     const scope = scopeOf(project, terminalId);
-    recent.push(...accepted.map(fact => ({ scope, fact }))); recent.splice(0, Math.max(0, recent.length - limit));
+    let bucket = recentByScope.get(scope);
+    if (!bucket) recentByScope.set(scope, bucket = []);
+    for (const fact of accepted) {
+      recent.push({ scope, fact });
+      bucket.push(fact);
+    }
+    const overflow = recent.length - limit;
+    if (overflow > 0) {
+      for (const evicted of recent.splice(0, overflow)) {
+        const list = recentByScope.get(evicted.scope);
+        if (!list) continue;
+        list.shift();
+        if (!list.length) recentByScope.delete(evicted.scope);
+      }
+    }
     return { project, accepted };
   }
   function record(terminalId, cwd, facts) {
@@ -40,15 +55,23 @@ function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096
     const query = { runId, sessionId, messageIds, types };
     const result = project && await bounded(() => memory.openProjectMemory(project, 'run-facts', query, cwd || project.path));
     const stored = result?.available && Array.isArray(result.facts) ? result.facts.filter(validFact) : [];
-    const cached = recent.filter(entry => entry.scope === scope).map(entry => entry.fact);
-    const runs = new Set([runId, ...[...stored, ...cached].filter(fact => sessionId && fact.sessionId === sessionId)
-      .map(fact => fact.id)]);
-    const messages = new Set(messageIds);
+    const cached = recentByScope.get(scope);
+    const runs = new Set([runId]);
+    if (sessionId) {
+      for (const fact of stored) if (fact.sessionId === sessionId) runs.add(fact.id);
+      if (cached) for (const fact of cached) if (fact.sessionId === sessionId) runs.add(fact.id);
+    }
+    const messages = messageIds.length ? new Set(messageIds) : null;
     const seen = new Set(), facts = [];
-    for (const fact of [...stored, ...cached.filter(fact => runs.has(fact.id) || messages.has(fact.messageId))]) {
+    const collect = fact => {
+      if (types && !types.includes(fact.type)) return;
       const key = keyOf(fact);
-      if (types && !types.includes(fact.type) || seen.has(key)) continue;
+      if (seen.has(key)) return;
       seen.add(key); facts.push(fact);
+    };
+    for (const fact of stored) collect(fact);
+    if (cached) {
+      for (const fact of cached) if (runs.has(fact.id) || messages?.has(fact.messageId)) collect(fact);
     }
     return facts.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   }

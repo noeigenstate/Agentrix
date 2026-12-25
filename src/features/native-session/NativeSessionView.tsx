@@ -2,8 +2,9 @@
 // data; the view is the reading view's own: the conversation is native-entries.ts's ConversationEntry[] drawn by ConversationFeed, with the same
 // scroll, working line, result card and message box. Only what a terminal session does not have is added at the end of the timeline: the requests
 // waiting on the owner and the question about a run-mode change.
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent,
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent,
   type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
 import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -29,15 +30,16 @@ import type { AgentProvider } from '../../shared/agent-events';
 import { nativeBridge, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
   leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeOut, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
-  type Sent } from './draft-handoff.ts';
+  type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
+import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type RoutingNotice } from './native-model.ts';
 import { NativeCutOff } from './NativeCutOff';
 import { MAX_PICTURES, readPictures } from './native-pictures.ts';
-import { dismissNative, loadEarlierNativeHistory, nativeShown, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
+import { dismissNative, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
 import { NativePanel } from './NativePanel';
@@ -57,6 +59,8 @@ const failure = (error: unknown) => ({ ok: false as const, error: error instance
 // A stop the owner asked for, by the round it was for, and how long it waits for main's answer before it can be asked again.
 type StopAsk = { round: string; answered?: true };
 const STOP_MS = 10_000;
+// A press this soon after the one that ran a command is the second one of a double press.
+const DOUBLE_PRESS_MS = 500;
 // The routing notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
 const toldRouting = new Map<string, number>();
 
@@ -220,18 +224,27 @@ const quoted = ({ quote, text }: Pick<Draft, 'quote' | 'text'>) => withQuote(quo
 const unquoted = (words: string) => { const { quote, who, rest } = splitQuote(words); return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: words, quote: null }; };
 
 // The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn. The team names the members a
-// draft goes to by their seats.
+// draft goes to by their seats. What is drawn is always the newest, but a key that only changes ordinary words (type) asks for no drawing here: the box shows
+// it by itself (composer-text.ts).
 function useDrafts(terminalId: string, handoff: Handoff, readTeam: () => Promise<RoomMember[] | null>) {
-  const read = () => draftsOf(terminalId), drafts = useSyncExternalStore(watchDrafts, read, read), unnamed = needsTeam(drafts);
+  const told = useRef<TerminalDrafts | null>(null), typing = useRef(false);
+  const read = () => {
+    const now = draftsOf(terminalId), before = told.current;
+    return before && typing.current && onlyWords(before, now) ? before : told.current = now;
+  };
+  useSyncExternalStore(watchDrafts, read, read);
+  const drafts = draftsOf(terminalId), unnamed = needsTeam(drafts);
+  const type = (text: string) => { typing.current = true; try { writeBox(terminalId, { text }); } finally { typing.current = false; } };
   useLayoutEffect(() => {
     const copy = handoff.incoming && handoff.take();
     if (copy) restoreDrafts(terminalId, copy);
   }, [handoff.incoming]);
   useEffect(() => { if (unnamed) void readTeam().then(team => { if (team) nameTargets(terminalId, team); }); }, [unnamed]);
-  return drafts;
+  return { drafts, type };
 }
 
-const seatsOf = ({ targets }: Draft) => targets.map(wayOf).join('\n');
+// The lead's way is empty, so a draft marked for the lead alone still differs from one with no mark.
+const seatsOf = ({ targets }: Draft) => JSON.stringify(targets.map(wayOf));
 // A draft a mark was put on and taken back from is the message it was before again, with the send it came back from and why, as long as nothing else of it
 // changed and main's word on that send still leaves it to the same ones.
 function restoreSend(terminalId: string, before: Draft) {
@@ -258,9 +271,9 @@ function useTypingPlace(terminalId: string, input: RefObject<HTMLTextAreaElement
   }, []);
 }
 
-// Says when a dictation into this terminal's box begins, on its own, so the voice's news never draws the session view.
+// Says when a dictation into this terminal's box begins, on its own, so the voice's news never draws the session view; one elsewhere draws nothing here.
 function DictationStart({ terminalId, onStart }: { terminalId: string; onStart: () => void }) {
-  const recording = useVoice().recording === terminalId;
+  const recording = useVoice(voice => voice.recording === terminalId);
   useLayoutEffect(() => { if (recording) onStart(); }, [recording]);
   return null;
 }
@@ -281,10 +294,19 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
-  const drafts = useDrafts(terminalId, handoff, () => mentions.readTeam());
+  const { drafts, type } = useDrafts(terminalId, handoff, () => mentions.readTeam());
   const { box, unsent, hidden, rooms } = drafts, { images: carried, quote, targets } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
   // A sent message ↑ brought is shown over the draft's own words, which stay until it is edited or sent.
-  const [walked, setWalked] = useState<string | null>(null), text = walked ?? box.text;
+  const [walked, drawWalked] = useState<string | null>(null), text = walked ?? box.text, walk = useRef<string | null>(null);
+  // Any change of the shown words comes by here, also one that is undone again: a send still waiting for a member's mark was for the words before it.
+  const setWalked = (value: string | null) => { if (newestSend.current) newestSend.current.dropped = true; walk.current = value; drawWalked(value); };
+  // The words as they are at a key or a click: those typed, brought or sent since this was drawn are in them (useDrafts).
+  const textNow = () => walk.current ?? draftsOf(terminalId).box.text, [, redraw] = useState(0);
+  // A command that is taken leaves the box without its words: typed ones go, those ↑ brought go from over the draft, which stays as it is. The next Enter
+  // or send button within DOUBLE_PRESS_MS is that press's second one and does nothing to what is left. pressAt: when the newest press was, by its event;
+  // commanded: when the one that ran the command was, and the draft it left once the command was taken.
+  const pressAt = useRef(0), commanded = useRef<{ at: number; left: Draft | null }>({ at: 0, left: null });
+  const takeCommand = () => { if (walk.current === null) edit(''); else settle(); commanded.current.left = draftsOf(terminalId).box; };
   const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
   // A file is being dragged over the view (the box takes it as a picture).
   const [dropping, setDropping] = useState(false);
@@ -294,7 +316,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const caret = useRef<number | null>(null);
   useLayoutEffect(() => { if (caret.current !== null) { input.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
-  const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''),
+  const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: takeCommand,
     restore: (words, here, reason) => {
       if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
     }, onError: setError });
@@ -331,7 +353,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const drawn = useRef({ entries, prompts: pending.prompts });
   drawn.current = { entries, prompts: pending.prompts };
   // A walk through them changes the box's words as typing does: what was asked to open over the box before it is void.
-  const recall = useComposerHistory({ messages: () => sentTexts(drawn.current.entries, drawn.current.prompts), draft: text,
+  const sentBefore = () => sentTexts(drawn.current.entries, drawn.current.prompts);
+  const recall = useComposerHistory({ messages: sentBefore, draft: text,
     setDraft: value => { setWalked(recall.recalled() ? value : null); }, input, onRecall: () => actions.forget() });
   // Model routing owns /model, /effort and /fast in a native session, so its list never offers them.
   const listed = useNativeCommands(terminalId, sessionId, open && text.startsWith('/'), model.session?.state);
@@ -340,7 +363,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
   const settle = () => { setWalked(null); palette.dismiss(false); recall.forget(); actions.forget(); };
-  const edit = (value: string) => { write({ text: value }); settle(); };
+  const edit = (value: string) => { write({ text: value }); settle(); }, typed = (value: string) => { type(value); settle(); };
   // The draft as it was before the marks main has not answered for yet.
   const unmarked = useRef<Draft | null>(null);
   const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || isCommandDraft(text), edit, onError: setError, targets,
@@ -355,6 +378,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
   const { stuck, unseen, toBottom, ready, holdPosition, following } = useStickToBottom(scroller, content, entries, sessionId);
+  useLayoutEffect(() => scroller.current ? placeSession(terminalId, scroller.current) : undefined, [terminalId]);
   const atEnd = useSteady(() => stuck), hold = useSteady(() => holdPosition()), reader = useMemo(() => ({ atEnd, hold }), [atEnd, hold]);
   // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
   // pages (an older main has none: the window shows what it holds), and only then the room's history above. The feed draws the same groups, so a
@@ -402,7 +426,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     hearLead(terminalId, leadWord(final, now));
     keepCards(terminalId, sessionId, cardsOf(terminalId, now));
   }, [terminalId, sessionId]);
-  useEffect(() => { handoff.offer(forMain(terminalId, drafts, refused)); }, [box, unsent, refused]);
+  const offer = () => { handoff.offer(forMain(terminalId, draftsOf(terminalId), refused)); };
+  useEffect(offer, [box, unsent, refused]);
 
   // Whether an unsent draft of the send names this way among who refused it: its reason is said there (whyUnsent), so never over the box as well.
   const refusedOnDraft = (sending: Sent, way: string) => draftsOf(terminalId).unsent.some(({ from, why }) => from?.send === sending && !!why && Object.hasOwn(why, way));
@@ -466,35 +491,39 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
   // Pictures alone are a message too.
   // A mark main has not answered for yet is waited for first, the draft still in the box: not borne out, or once the draft is changed or the box shut, nothing
-  // goes. The newest press alone counts.
-  const openNow = useRef(open), newestSend = useRef<object | null>(null);
+  // goes. The newest press alone counts. Words ↑ brought stay over the draft until then, so the draft is there again whenever nothing goes.
+  const openNow = useRef(open), newestSend = useRef<{ dropped?: true } | null>(null);
   useLayoutEffect(() => { openNow.current = open; return () => { openNow.current = false; }; }, [open]);
+  // Everything is read from the box as it is at the press, not as it was drawn: a second Enter before the next drawing finds it empty.
   const send = async () => {
-    const value = text.trim();
-    if (!(value || carried.length) || !open) return;
+    const shown = textNow(), value = shown.trim(), { box: inBox } = draftsOf(terminalId);
+    if (!(value || inBox.images.length) || !open) return;
+    const at = pressAt.current, { at: ranAt, left } = commanded.current;
+    if (left === inBox && at - ranAt <= DOUBLE_PRESS_MS) { commanded.current.left = null; return; }
     const action = composerAction(value, kind);
-    if (action) { void actions.run(action, value); return; }
+    if (action) { commanded.current = { at, left: null }; void actions.run(action, value); return; }
     // The line over the box says it (whom).
-    if (box.nobody) return;
-    // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
-    if (walked !== null) write({ text: walked });
+    if (inBox.nobody) return;
     // What was sent and the reply to it are shown at once, even when the owner had scrolled up to read; refused by everybody, the view goes back to
     // where they were reading, unless they have moved it since (as the view is, not as it was last drawn: a refusal can come before that).
     const readingAt = stuck ? undefined : scroller.current?.scrollTop;
     const goBack = () => { if (readingAt === undefined || !following()) return; hold(); scroller.current?.scrollTo({ top: readingAt, behavior: 'instant' }); };
-    const press = newestSend.current = {}, asked = draftsOf(terminalId).box, proof = asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
+    const press: { dropped?: true } = newestSend.current = {}, asked = inBox, proof = asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
     if (proof) {
       const attached = reads.current.get(asked.id), pasted = pastes.current;
       toBottom();
       const borne = await proof, now = draftsOf(terminalId).box;
       if (newestSend.current !== press) return;
       // A picture the box was already reading goes with it; one attached or taken off since is a change like any other.
-      const changed = now.id !== asked.id || now.text !== asked.text || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
+      const changed = press.dropped || now.id !== asked.id || now.text !== asked.text || textNow() !== shown || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
         || pastes.current !== pasted || asked.images.some(picture => !now.images.includes(picture));
       if (!borne || !openNow.current || attached?.failed || changed) { goBack(); return; }
     }
-    const { box: draft } = draftsOf(terminalId), lead = draft.targets.some(target => target.lead), roles = draft.targets.filter(target => !target.lead), words = quoted({ quote, text: value });
-    const marked = quoted({ quote, text: leadMarked(lead ? [...draft.targets.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
+    // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
+    if (walk.current !== null) write({ text: walk.current });
+    const { box: draft } = draftsOf(terminalId), lead = draft.targets.some(target => target.lead), roles = draft.targets.filter(target => !target.lead);
+    const words = quoted({ quote: draft.quote, text: value });
+    const marked = quoted({ quote: draft.quote, text: leadMarked(lead ? [...draft.targets.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
     const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)], reading = reads.current.get(draft.id);
     if (reading) setAside(terminalId, [draft]);
     emptyBox(terminalId); settle(); setError(null);
@@ -589,7 +618,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (result && !result.ok) setError(result.error);
   };
   const stop = () => interrupt();
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const keyed = useSteady((event: KeyboardEvent<HTMLTextAreaElement>) => {
+    pressAt.current = event.timeStamp;
     if (event.nativeEvent.isComposing) return;
     if (mentions.keys(event) || palette.keys(event)) return;
     if (!palette.open) {
@@ -597,8 +627,24 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       if (recall.keys(event)) return;
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
-    event.preventDefault(); void send();
+    event.preventDefault(); if (!event.repeat) void send();
+  });
+  // The walk through what was sent begins from the words drawn here, so the ones typed since are drawn first, at an ↑ that begins it (useComposerHistory) alone.
+  const beginsWalk = ({ key, nativeEvent, shiftKey, ctrlKey, altKey, metaKey, currentTarget: node }: KeyboardEvent<HTMLTextAreaElement>) => key === 'ArrowUp'
+    && !nativeEvent.isComposing && !(shiftKey || ctrlKey || altKey || metaKey) && node.selectionStart === 0 && node.selectionEnd === 0 && sentBefore().length > 0;
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (text !== textNow() && beginsWalk(event)) flushSync(() => redraw(count => count + 1));
+    keyed(event);
   };
+  // The message box and the dictation's listener are drawn again only when something they show changes, never for a piece of a reply: their handlers keep one identity.
+  const heard = useSteady((value: string) => { offer(); voiceBoxChanged(terminalId, value); }), changed = useSteady((event: ChangeEvent<HTMLTextAreaElement>) => typed(event.target.value));
+  const pressed = useSteady(onKeyDown), pasted = useSteady(pasteImage), focused = useSteady(() => mentions.focused());
+  const selected = useSteady(() => { if (textNow().includes('@')) mentions.trackCaret(); }), dictating = useSteady(() => { dictated.current = holdBox(terminalId); });
+  const aria = composerAria(palette, mentions), listener = useMemo(() => <DictationStart terminalId={terminalId} onStart={dictating} />, [terminalId, dictating]);
+  const words = useMemo(() => <BoxWords terminalId={terminalId} walked={walked} input={input} onTyped={heard}>
+    <textarea ref={input} rows={1} value={text} disabled={!writable} aria-label={t('给 {name} 发消息', { name: agent })} {...aria} placeholder={hint}
+      {...fullHint} onChange={changed} onFocus={focused} onKeyDown={pressed} onSelect={selected} onPaste={pasted} />
+  </BoxWords>, [terminalId, walked, text, writable, agent, hint, currentLanguage(), JSON.stringify([aria, fullHint])]); // eslint-disable-line react-hooks/exhaustive-deps -- by value
   // An unsent draft returns to the box whole, by the owner's click; what the box holds then takes its place among the unsent ones.
   const take = (id: string) => { takeUnsent(terminalId, id); settle(); };
 
@@ -628,7 +674,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The handlers the conversation calls keep one identity and run the newest closure, so a key typed in the box gives the conversation nothing new.
   // Only the owner's click on a message's 引用 gets to quoteMessage.
   const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
-  const continueWith = useSteady((prefill?: string) => { if (prefill && !text) edit(prefill); input.current?.focus(); });
+  const continueWith = useSteady((prefill?: string) => { if (prefill && !textNow()) edit(prefill); input.current?.focus(); });
   const retry = useSteady((request: string) => void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) })), resendPrompt = useSteady(resend);
   const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
@@ -710,14 +756,14 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     <div className="reading-composer">
       <MentionPalette mentions={mentions} />
       {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { write({ targets: targets.filter(member => member.seat !== seat) }); input.current?.focus(); }} />}
-      <textarea ref={input} rows={1} value={text} disabled={!writable} aria-label={t('给 {name} 发消息', { name: agent })} {...composerAria(palette, mentions)} placeholder={hint} {...fullHint}
-        onChange={event => edit(event.target.value)} onFocus={mentions.focused} onKeyDown={onKeyDown} onSelect={mentions.trackCaret} onPaste={pasteImage} />
+      {words}
       <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={15} disabled={!writable} onError={setError} />
-      <DictationStart terminalId={terminalId} onStart={() => { dictated.current = holdBox(terminalId); }} />
+      {listener}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
       {working && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
         aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={15} className="loading-spinner" /> : <Stop size={15} weight="fill" />}</button>}
-      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)} onClick={() => void send()}><PaperPlaneRight size={16} weight="fill" /></button>
+      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)}
+        onClick={event => { pressAt.current = event.timeStamp; void send(); }}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;
 }

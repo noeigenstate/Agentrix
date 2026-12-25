@@ -8,7 +8,10 @@ import { routingRoleName } from '../../shared/routing-command.ts';
 const actions = { apply: '应用', keep: '保留当前', overwrite: '用当前设置覆盖文件' } as const;
 const layers = { file: '本项目路由文件', accepted: '上次接受的配置', local: '本机项目设置', template: '我的默认模板' } as const;
 const errors: Record<string, string> = {
-  'too-large': '路由文件太大（不能超过 32 KB），请精简后再试。',
+  'too-large': '路由文件太大（不能超过 4 MB），请精简角色说明或减少角色后再试。',
+  'role-card-too-large': '角色说明太大（不能超过 256 KB），请精简后再保存。',
+  'seat-map-too-large': '已启用团队配置表太大（不能超过 15 KB），请停用部分角色或缩短角色 ID 与模型名后再保存。',
+  'ssh-guide-too-large': 'SSH 路由指南太大（不能超过 4 MB），请停用部分角色或精简角色说明后再保存。',
   'too-deep': '路由文件嵌套过深。',
   'bad-utf8': '路由文件的文字编码不对，无法读取。请用文本编辑器重新保存，或用当前设置覆盖它。',
   'bad-json': '路由文件的格式写错了，无法读取。请检查是否漏了逗号、引号或括号。',
@@ -22,7 +25,6 @@ const errors: Record<string, string> = {
   'invalid-effort': '此模型不支持这个思考强度。',
   'fast-not-allowed': '此模型不支持快速模式。',
   'role-text': '角色文字无效，或已启用角色的名称重复。',
-  'role-limit': '超过角色数量上限。',
   'lead-locked': '总指挥必须保留。',
   'ultracode-not-allowed': 'Ultracode 只支持 Claude 总指挥，而且只能设为开或关。',
   'file-changed': '文件已在磁盘上更改，请重新查看。',
@@ -42,11 +44,23 @@ function valueText(value: string | boolean | undefined) {
   if (value === undefined) return '—';
   return typeof value === 'boolean' ? t(value ? '是' : '否') : value;
 }
+const sizeKb = (bytes: number) => Math.ceil(bytes / 1024);
+const sizeMb = (bytes: number) => (Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1);
 export const routingLayer = (source: RoutingSource) => t(layers[source.layer]);
-export function routingError(error: { code: string; message?: string; field?: string }) {
+export function routingError(error: { code: string; message?: string; field?: string; bytes?: number; limit?: number }) {
   if (error.code === 'role-definition') {
     const field = (error.field ?? '').replace(/^definition\.?/, '') || 'definition';
     return t('角色定义里“{field}”不符合要求，请打开这个角色修改。', { field: t(definitionFields[field] ?? definitionFields.definition) });
+  }
+  if (typeof error.bytes === 'number' && error.bytes > 0) {
+    if (error.code === 'too-large') return t('路由文件太大（当前 {size} MB，上限 4 MB），请精简角色说明或减少角色后再试。', { size: sizeMb(error.bytes) });
+    if (error.code === 'role-card-too-large') return t('角色说明太大（当前 {size} KB，上限 256 KB），请精简后再保存。', { size: sizeKb(error.bytes) });
+    if (error.code === 'seat-map-too-large') {
+      return t('已启用团队配置表太大（当前 {size} KB，上限 15 KB），请停用部分角色或缩短角色 ID 与模型名后再保存。', { size: sizeKb(error.bytes) });
+    }
+    if (error.code === 'ssh-guide-too-large') {
+      return t('SSH 路由指南太大（当前 {size} MB，上限 4 MB），请停用部分角色或精简角色说明后再保存。', { size: sizeMb(error.bytes) });
+    }
   }
   return t(Object.hasOwn(errors, error.code) ? errors[error.code] : error.message || '路由文件无法使用。');
 }

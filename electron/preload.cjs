@@ -21,6 +21,34 @@ const listen = (channel, callback, only) => {
     ipcRenderer.removeListener(channel, listener);
   };
 };
+// Single urgent native events arrive on `native:event`; cross-session batches arrive on `native:events` and are
+// decoded here in order so the renderer bridge keeps one `onEvent(event)` shape.
+const nativeEventSubscribers = new Set();
+// A listener that fails on one event is reported and costs neither the rest of the batch nor the other listeners.
+const deliverNativeEvent = data => {
+  for (const each of [...nativeEventSubscribers]) {
+    if (!nativeEventSubscribers.has(each)) continue;
+    try { each.callback(data); } catch (error) { queueMicrotask(() => { throw error; }); }
+  }
+};
+const onNativeEvent = (_event, data) => deliverNativeEvent(data);
+const onNativeEvents = (_event, batch) => {
+  if (!Array.isArray(batch)) return;
+  for (const data of batch) deliverNativeEvent(data);
+};
+const listenNativeEvents = callback => {
+  const subscriber = { callback };
+  if (!nativeEventSubscribers.size) {
+    ipcRenderer.on('native:event', onNativeEvent);
+    ipcRenderer.on('native:events', onNativeEvents);
+  }
+  nativeEventSubscribers.add(subscriber);
+  return () => {
+    if (!nativeEventSubscribers.delete(subscriber) || nativeEventSubscribers.size) return;
+    ipcRenderer.removeListener('native:event', onNativeEvent);
+    ipcRenderer.removeListener('native:events', onNativeEvents);
+  };
+};
 // A terminal call answers with main's plain boolean, and rejects with main's message when the terminal itself failed it.
 const terminalCall = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
   .then(result => result.ok ? result.value : Promise.reject(new Error(result.error)));
@@ -55,7 +83,7 @@ contextBridge.exposeInMainWorld('agentrix', {
       .then(result => result.ok && result.value?.code === 'routing-owned' ? result.value : result),
     newConversation: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:new-conversation', terminalId, runtimeSessionId),
     shell: (terminalId, runtimeSessionId, clientMessageId, command) => ipcRenderer.invoke('native:shell', terminalId, runtimeSessionId, clientMessageId, command),
-    onEvent: callback => listen('native:event', callback),
+    onEvent: listenNativeEvents,
     onUsageChanged: callback => listen('agents:usage-changed', callback),
     getSettings: () => ipcRenderer.invoke('native:settings-get'),
     setSettings: patch => ipcRenderer.invoke('native:settings-set', patch),

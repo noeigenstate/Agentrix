@@ -1,5 +1,5 @@
 /* The Virtual Lab window. Tokens come from themes.css and the buttons, title bar and window controls from the shared styles; this file lays the page out.
-   Spacing 2 4 8 12 16 24 32. Radius: 8 controls, tiles and small wells; 12 cards; pill for tags. Type: 48/600 the one hero figure, 16/600 the other
+   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for banners, tiles and bars; pill for tags. Type: 48/600 the one hero figure, 16/600 the other
    figures, 14/600 panel titles and buttons, 13/400 body, 12/400 labels, hints and axes. Controls are 32px high.
    One named exception to "tokens only": the four approach colours (--lab-arm-*, Okabe-Ito hues, a pair of sets for dark and light). They are content, not interface;
    each approach is also told apart by its own shape, so colour is never the only cue. */
@@ -20,7 +20,7 @@
 .lab-note { min-width: 0; margin-left: 16px; overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 .lab-main { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; padding: 16px; overflow-y: auto; border-top: 1px solid var(--divider); }
-.lab-main > .empty { border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); }
+.lab-main > .empty { border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
 .content { display: flex; flex-direction: column; gap: 16px; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .toolbar h2 { font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -32,10 +32,10 @@
 .lab :is(.scroll, summary, .card-open, .choice, .steps button, input):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .lab .scroll:focus-visible { outline-offset: -2px; }
 
-.panel, .exp-card, .arm-card, .conclusion { min-width: 0; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); }
+.panel, .exp-card, .arm-card, .conclusion { min-width: 0; border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); }
 /* The raised edge of a card: a layer over it, not its own shadow, which would grey the sub-pixel edges of the words lying right on the card. */
 :is(.panel, .exp-card, .arm-card, .conclusion, .choice, .empty-state, .lab-main > .empty) { position: relative; }
-:is(.panel, .exp-card, .arm-card, .conclusion, .choice, .empty-state, .lab-main > .empty)::after { content: ""; position: absolute; inset: -1px; border-radius: 12px;
+:is(.panel, .exp-card, .arm-card, .conclusion, .choice, .empty-state, .lab-main > .empty)::after { content: ""; position: absolute; inset: -1px; border-radius: var(--radius-panel);
   box-shadow: var(--raised); pointer-events: none; }
 .panel { padding: 16px; }
 .panel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -66,7 +66,7 @@
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .card-head h2 { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 .card-open { padding: 0; border: 0; background: none; color: var(--text-1); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
-.card-open::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.card-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-panel); }
 /* Deleting is quiet: the button shows when the card is hovered or has focus, and sits above the stretched title link. */
 .exp-card .card-delete { position: relative; z-index: 1; margin: -4px -8px -4px 0; opacity: 0; }
 .exp-card:is(:hover, :focus-within) .card-delete { opacity: 1; }
@@ -81,10 +81,10 @@
 .status.tone-danger i { background: var(--danger); }
 .mini { display: flex; flex-direction: column; gap: 8px; }
 .bar-row { display: grid; grid-template-columns: 96px 1fr 40px; align-items: center; gap: 8px; font-size: 12px; }
-.bar-row b { text-align: right; font-variant-numeric: tabular-nums; }
-.track { display: block; height: 8px; overflow: hidden; border-radius: 999px; background: var(--bg-selected); }
+.bar-row b { font-weight: 400; text-align: right; font-variant-numeric: tabular-nums; }
+.track { display: block; height: 4px; overflow: hidden; border-radius: 999px; background: var(--bg-selected); }
 .track i { display: block; height: 100%; background: var(--ink); }
-.empty-state { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 560px; margin: 32px auto; padding: 32px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); text-align: center; }
+.empty-state { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 560px; margin: 32px auto; padding: 32px; border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); text-align: center; }
 .empty-state h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
 .marks { display: flex; gap: 16px; }
 
@@ -110,7 +110,7 @@
 /* `minmax(0, 1fr)`: long words cannot widen one card, so the three source cards stay equal and in one row at any window width. */
 .choices.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .choices.four { grid-template-columns: repeat(4, 1fr); }
-.choice { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--bg-card); color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
+.choice { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px; border: 1px solid var(--panel-line); border-radius: var(--radius-panel); background: var(--bg-card); color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
 .choice:hover:not(:disabled) { border-color: var(--border-hover); }
 /* A card that cannot be chosen dims its icon and words, but not the reason: that is the one thing the owner can act on, so it keeps the muted text colour. */
 .choice:disabled { opacity: 1; color: var(--text-3); cursor: default; }
@@ -135,10 +135,10 @@
 .field p { font-size: 12px; }
 .control { display: flex; flex: none; justify-content: flex-end; width: 200px; }
 .fields { display: flex; flex-direction: column; }
-.stepper { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-control); }
+.stepper { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-control); }
 .stepper output { min-width: 32px; font-size: 16px; line-height: 24px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .stepper .icon-button:disabled { color: var(--text-disabled); }
-.input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; }
+.input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; }
 .input:hover { border-color: var(--border-hover); }
 .lab input.input:focus-visible { outline: none; box-shadow: var(--focus-soft); }
 .check { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
@@ -190,6 +190,8 @@
 .tile-key > span { display: inline-flex; align-items: center; gap: 8px; }
 .tile-key > span:last-child { margin-left: auto; }
 @media (prefers-reduced-motion: no-preference) { .tile.running::after { animation: lab-pulse 1.4s ease-in-out infinite; } }
+/* The window is hidden or minimized: nothing moves in it. */
+:root[data-unseen] .lab *, :root[data-unseen] .lab *::before, :root[data-unseen] .lab *::after { animation-play-state: paused; }
 @keyframes lab-pulse { 50% { opacity: .3; } }
 
 /* Figures. A chart is drawn at the width of its box (see useWidth), so its text is the app's own 12px and never scaled; a table gives the numbers. */
@@ -233,13 +235,13 @@ table.wide :is(th, td) { white-space: nowrap; }
 .lab th.task-title { min-width: 200px; max-width: 320px; color: var(--text-1); font-size: 13px; overflow-wrap: anywhere; }
 table.matrix td { min-width: 128px; }
 .cell { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; }
-.cellbar { grid-column: 1 / -1; display: block; height: 8px; overflow: hidden; border-radius: 999px; background: var(--bg-selected); }
+.cellbar { grid-column: 1 / -1; display: block; height: 4px; overflow: hidden; border-radius: 999px; background: var(--bg-selected); }
 .cellbar i { display: block; height: 100%; background: var(--ink); }
 .celltext { font-weight: 600; }
 .verdict { display: inline-flex; color: var(--text-1); }
 .verdict.fail { color: var(--text-2); }
 details.data { margin-top: 8px; }
-details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px;
+details.data summary { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-control); color: var(--text-2); font: 400 14px/20px var(--font-ui); cursor: pointer; list-style: none; }
 details.data summary::-webkit-details-marker { display: none; }
 details.data summary:hover { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }

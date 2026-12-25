@@ -1,9 +1,9 @@
 // The dashboard window's page. It reads only through window.agentrixDashboard (electron/features/dashboard/preload.cjs) and answers one
 // question: how reliably each model's tasks come back tested. Three charts, top to bottom, and two filters: project and time range.
-import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { Minus, Square, X } from '@phosphor-icons/react';
 import type { DashboardBridge, DashboardQuery, DashboardRange, DashboardSummary } from '../../shared/dashboard-types';
-import { applyLanguage, t } from '../../shared/i18n';
+import { applyLanguage, currentLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { Select } from '../../shared/Select';
 import { applyTheme } from '../../shared/themes';
@@ -39,8 +39,13 @@ function TitleBar({ note, named, actions }: { note: string; named: boolean; acti
   </div>;
 }
 
-function Charts({ summary }: { summary: DashboardSummary }) {
-  const { models, minTasks, trend, kinds } = summary, ids = models.map(row => row.model), empty = !models.length;
+type ChartsProps = Pick<DashboardSummary, 'models' | 'minTasks' | 'trend' | 'kinds'> & { language: string };
+// Drawn again only for new numbers or another language: not while a read is under way, nor when it brought the same.
+const Charts = memo(function Charts({ models, minTasks, trend, kinds, language }: ChartsProps) {
+  const empty = !models.length;
+  const names = models.map(row => row.model).join('\n'), ids = useMemo(() => names ? names.split('\n') : [], [names]);
+  const trendChart = useMemo(() => <TrendChart trend={trend} models={ids} />, [trend, ids, language]);
+  const kindTable = useMemo(() => <KindTable kinds={kinds} models={ids} />, [kinds, ids, language]);
   return <div className="content">
     <Panel title={t('可靠性总览')} hint={t('通过率 = 测试通过的任务 ÷ 全部任务')}>
       {empty ? <Empty>{t('这段时间没有派发给角色的任务。')}</Empty> : <>
@@ -49,16 +54,16 @@ function Charts({ summary }: { summary: DashboardSummary }) {
       </>}
     </Panel>
     <Panel title={t('可靠性走势')} hint={trend.unit === 'week' ? t('每周的测试通过率') : t('每天的测试通过率，按截至当天的 7 天计算')}>
-      {empty ? <Empty>{t('这段时间没有任务，画不出走势。')}</Empty> : <TrendChart trend={trend} models={ids} />}
+      {empty ? <Empty>{t('这段时间没有任务，画不出走势。')}</Empty> : trendChart}
     </Panel>
     <Panel title={t('模型 × 任务类型')} hint={t('测试通过率和任务数；样本少的格子较淡')}>
-      {empty ? <Empty>{t('这段时间没有任务，无法按类型比较。')}</Empty> : <KindTable kinds={kinds} models={ids} />}
+      {empty ? <Empty>{t('这段时间没有任务，无法按类型比较。')}</Empty> : kindTable}
     </Panel>
   </div>;
-}
+});
 
 export function DashboardView({ summary, query, error, loading = false, named, onQuery, actions }: DashboardViewProps) {
-  const looks = useMemo(() => modelLooks(summary ? summary.models.map(row => row.model) : []), [summary]);
+  const names = summary ? summary.models.map(row => row.model).join('\n') : '', looks = useMemo(() => modelLooks(names ? names.split('\n') : []), [names]);
   const project = summary?.projects.find(item => item.id === query.projectId);
   const projects = [{ value: '', label: t('全部项目') }, ...(summary?.projects ?? []).map(item => ({ value: item.id, label: item.name }))];
   const ranges: [DashboardRange, string][] = [['7d', t('7 天')], ['30d', t('30 天')], ['all', t('全部')]];
@@ -75,7 +80,8 @@ export function DashboardView({ summary, query, error, loading = false, named, o
         </div>
       </div>
       {error && <p className="banner" role="alert">{t('读取数据失败：{message}', { message: error })}</p>}
-      {summary ? <Charts summary={summary} /> : !error && <Empty>{t('正在读取…')}</Empty>}
+      {summary ? <Charts models={summary.models} minTasks={summary.minTasks} trend={summary.trend} kinds={summary.kinds}
+        language={currentLanguage()} /> : !error && <Empty>{t('正在读取…')}</Empty>}
     </main>
   </div></ModelLooksProvider>;
 }

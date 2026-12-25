@@ -327,7 +327,7 @@ function workerRules(rules) {
       `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval and never work around them.',
       ...(short ? [] : ['Skip a named skill only if it is neither installed nor in the repository\'s skills/ folder.']),
-      'Write in the task\'s language; code and comments follow the project.',
+      'Code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };
 }

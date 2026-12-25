@@ -17,7 +17,7 @@ const DESCRIPTION_PREFIX = /^\[([^\]]{1,59})\]\s*/;
 const CLAUDE_ALIAS = /^(sonnet|opus|haiku|fable)$/;
 const CLAUDE_EFFORT = /^(low|medium|high|xhigh|max)$/;
 const isClaudeModel = model => agentOfModel(model) === 'claude';
-const SEAT_BYTES = 8192;
+const SEAT_BYTES = 15360;
 const SEAT_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const MODEL = /^[A-Za-z0-9][\w.:@+/[\]-]{0,159}$/;
 const EFFORT = /^[a-z][a-z0-9-]{0,31}$/;

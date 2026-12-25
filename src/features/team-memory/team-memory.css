@@ -1,5 +1,5 @@
 /* The 团队记忆 tab of the routing dialog. Buttons, tags, banners and the notice are the dialog's own (seats-dialog.css); the
-   sizes here are its set: 16/24 section headings, 14/20 text, 12/16 hints; radius 12 for a card, the shared --radius-control for a control.
+   sizes here are its set: 16/24 section headings, 14/20 text, 12/16 hints; the shared --radius-panel for a card, --radius-control for a control.
    The panel and a form's text box scroll: each paints its colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale. */
 .tm-panel { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 24px 24px; background: var(--bg-app); }
 .tm-column { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 1040px; margin-inline: auto; padding-top: 16px; }
@@ -17,7 +17,7 @@
 .tm-filters, .tm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tm-filters { gap: 4px; }
 
-.tm-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-card); }
+.tm-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-card); }
 .tm-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; }
 .tm-card-head > h4 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
 /* A fold is one button, 32px tall on one line: the caret, the kind and the title share the first line's centre. */
@@ -29,7 +29,7 @@
 .tm-fold > * { pointer-events: none; }
 .tm-fold > svg { flex: none; height: 24px; color: var(--text-2); }
 .tm-fold > span { line-height: 24px; }
-.tm-fold > .seats-tag { margin-block: 2px; line-height: 20px; }
+.tm-fold > .seats-tag { margin-block: 1px; line-height: var(--lh-meta); }
 .tm-card-head > .tm-fold { flex: 1; width: auto; min-width: 0; }
 .tm-title { min-width: 0; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
 /* A state is a mark and a word; the colour is on the mark alone. */
@@ -69,7 +69,7 @@
 .tm-row > dt > svg, .tm-count > svg { color: var(--text-2); }
 .tm-row[data-row="proven"]:has(.tm-anchors) > dt > svg, .tm-count.is-proven:not([data-proven="0"]) > svg { color: var(--success); }
 .tm-row[data-row="claimed"]:has(.tm-anchors) > dt > svg, .tm-count.is-claimed:not([data-claimed="0"]) > svg { color: var(--warning); }
-.tm-proof { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border-hover); border-radius: 8px; }
+.tm-proof { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border-hover); border-radius: var(--radius-control); }
 .tm-proof.is-claimed { border-style: dashed; }
 .tm-anchors { display: grid; gap: 4px; list-style: none; }
 .tm-anchors > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
@@ -79,6 +79,7 @@
 .tm-form { display: grid; gap: 8px; min-width: 0; }
 .tm-form > :is(input, textarea) { width: 100%; min-height: 32px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1); font: inherit; resize: vertical; }
+.tm-form > :is(input, textarea):hover:not(:disabled, :focus) { border-color: var(--border-hover); }
 .tm-form > :is(input, textarea):focus { outline: none; box-shadow: var(--focus-soft); }
 .tm-older { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--divider); }
 @media (max-width: 700px) {

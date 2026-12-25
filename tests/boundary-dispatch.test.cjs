@@ -43,7 +43,7 @@ function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
     + 'are decisions; record refusals in needsApproval and never work around them\\.$', 'm'), 'refusals');
   has(/^Call finish_role with answer and deadEnds \(required, \[\] if none[^)]*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\.$/m, 'finish_role');
   assert.ok(text.endsWith(TASK_HANDBACK), `${label}: the handback reminder follows the task`);
-  has(/^- Write in the task's language; code and comments follow the project\.$/m, 'task language');
+  has(/^- Code and comments follow the project\.$/m, 'code follows the project');
   assert.equal(text.split(reportRules('zh')).length, 2, `${label}: the Chinese answer rule once`);
   assert.ok(!text.includes(ROLE_ANSWER_RULE.en), `${label}: no English answer rule`);
   assert.doesNotMatch(text, /ExitPlanMode/, `${label}: the tool layer denies ExitPlanMode`);

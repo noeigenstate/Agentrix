@@ -62,6 +62,7 @@
 /* The state words, and the time on the selected fill (where the tertiary grey is 4.1:1), are the secondary text; failure as words is --danger-text, its dot
    keeps --danger: 4.5:1 or more in both themes. */
 .member-window-task[aria-selected="true"] time { color: var(--text-2); }
+:is(.member-window-task, button.member-window-step):active time { color: var(--text-2); }
 .member-window-task-sub { grid-column: 2 / -1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 12px; }
 .member-window-task-sub.is-waiting { color: var(--warning); }
 .member-window-task-sub.is-failed { color: var(--danger-text); }
@@ -71,12 +72,14 @@
 .member-window-top { flex: none; padding: 16px 24px 12px; border-bottom: 1px solid var(--hairline); }
 .member-window-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .member-window-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 18px; line-height: 24px; font-weight: 600; }
-.member-window-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--bg-selected);
+/* The shown task's state and time: a soft tag (.soft-tag, styles.css) in its state's colour, grey without one. */
+.member-window-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; height: var(--h-tag); padding: 0 8px; border-radius: 999px; background: var(--bg-selected);
   color: var(--text-2); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .member-window-tag.is-running { color: var(--running); }
 .member-window-tag.is-waiting { color: var(--warning); }
 .member-window-tag.is-done { color: var(--success-text); }
 .member-window-tag.is-failed { color: var(--danger-text); }
+.member-window-tag:is(.is-running, .is-waiting, .is-done, .is-failed) { background: color-mix(in srgb, currentColor var(--tag-mix), transparent); }
 .member-window-sub { margin: 4px 0 0; color: var(--text-3); font-size: 12px; }
 
 /* Stages: only the phases this run went through; the report drawn ahead as a hollow end point behind a dashed line. */
@@ -109,8 +112,9 @@
 .member-window-route > span:nth-last-child(5) { flex-shrink: 1e24; }
 .member-window-route > span:nth-last-child(6) { flex-shrink: 1e32; }
 .member-window-route b { color: var(--text-1); font-weight: 600; }
-.member-window-counts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.member-window-counts .is-bad { color: var(--danger); }
+.member-window-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.member-window-counts .is-bad { padding: 0 8px; border-radius: var(--radius-pill); line-height: var(--h-tag); color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger) var(--tag-mix), transparent); }
 
 /* The log: the report on top once the run ended, then the steps by stretch; it follows the newest step unless scrolled up. */
 .member-window-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -119,7 +123,7 @@
 .member-window-log:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The report's words are a reply of the conversation (reading.css), on this card's colour and at the size a project in focus reads in: the rules here take
    the card's own lines only, never what is inside the words. */
-.member-window-report { --reading-surface: var(--bg-input); margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: var(--bg-input); }
+.member-window-report { --reading-surface: var(--bg-input); margin: 0 0 16px; padding: 12px 16px; border-radius: var(--radius-panel); background: var(--bg-input); }
 .member-window-report > h3, .member-window-stage { margin: 0 0 4px; color: var(--text-3); font-size: 12px; font-weight: var(--fw-regular); line-height: 20px; }
 .member-window-report > .member-window-report-text { margin: 0 0 var(--space-3); font-size: calc(var(--fs-body) * var(--reading-text)); }
 .member-window-report > .member-window-reason { margin: 0 0 8px; color: var(--danger); font-size: 14px; line-height: 22px; }

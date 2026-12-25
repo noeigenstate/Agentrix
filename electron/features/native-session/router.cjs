@@ -910,7 +910,7 @@ function createRouter({
     record.releasing = true;
     if (!forReuse) record.disposed = true;
     if (closed) record.stream.discard();
-    else record.stream.drain();
+    else { record.stream.drain(); emit.flush?.(); }
     for (const id of record.notices?.keys() ?? []) settleNotice(record, id, 'unknown');
     modeChanges.observe(record);
     endLeadTurn(record);
@@ -919,7 +919,7 @@ function createRouter({
     if (!record.closing) {
       const closing = closeRuntime(record).finally(() => {
         if (closed) record.stream.discard();
-        else record.stream.drain();
+        else { record.stream.drain(); emit.flush?.(); }
         releaseLock(record);
       }).then(() => {
         record.receive = null;
@@ -2379,6 +2379,7 @@ function createRouter({
     async close() {
       closed = true; unsubscribeAvailability?.();
       for (const record of [...sessions.values(), ...conversations.values()]) record.stream.discard();
+      emit.close?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       for (const run of [...starting.values()]) run.release(true);
       for (const record of conversations.values()) record.abort.abort();

@@ -40,10 +40,14 @@ function createLab({ app, userData = app.getPath('userData'), root = path.resolv
     return new LabEngine({ ...options, prices: require('../dashboard/prices.json'),
       safeStorage: options.safeStorage ?? (process.versions.electron ? require('electron').safeStorage : undefined) });
   } }) {
-  let timer = null, starter = null, disposed = false, instance = engine, initializing = null, unsubscribe = null;
-  const labWindow = createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom, backgroundColor, root, devUrl, platform, t });
+  let timer = null, starter = null, disposed = false, instance = engine, initializing = null, unsubscribe = null, held = false;
+  const labWindow = createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom, backgroundColor, root, devUrl, platform, t,
+    onSeen: () => { if (held) changed(); } });
   const changed = () => {
     if (disposed || timer || !labWindow.getWindow()) return;
+    // The whole list is not read and sent four times a second to a window nobody sees.
+    held = !labWindow.seen();
+    if (held) return;
     timer = setTimeout(async () => {
       timer = null;
       try {

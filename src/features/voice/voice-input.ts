@@ -12,12 +12,15 @@ import { isMac, isLinux } from '../../shared/platform';
 // opening: the recording has been asked for and the microphone is still starting, so nothing is heard yet.
 // draft: what the phrases already recognized while the owner talks say, shown until the words go in.
 // corrected: the box whose last dictation was corrected and may go back to the raw words (seq tells one correction from the next).
-type VoiceSnapshot = { microphone: boolean | null; model: VoiceState | null; recording: string | null; opening: boolean; busy: string | null; label: string | null; draft: string;
+export type VoiceSnapshot = { microphone: boolean | null; model: VoiceState | null; recording: string | null; opening: boolean; busy: string | null; label: string | null; draft: string;
   corrected: { id: string; seq: number } | null };
 let snapshot: VoiceSnapshot = { microphone: null, model: null, recording: null, opening: false, busy: null, label: null, draft: '', corrected: null };
 // Audio messages update the meter without notifying React's voice-state subscribers.
 let measuredLevel = 0;
 export function getVoiceLevel() { return measuredLevel; }
+const levelListeners = new Set<() => void>();
+// Tells a meter at rest that the level moved.
+export function onVoiceLevel(listener: () => void) { levelListeners.add(listener); return () => { levelListeners.delete(listener); }; }
 const listeners = new Set<() => void>();
 const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...patch }; listeners.forEach(listener => listener()); };
 
@@ -296,7 +299,8 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
   // The recognizer is released after a few idle minutes; load it again while the user is speaking.
   void window.agentrix.warmVoice();
   const opened = opening.then(() => target === pending ? capture.open('', level => {
-    if (target === pending) measuredLevel = Math.min(1, level * 5);
+    if (target !== pending) return;
+    measuredLevel = Math.min(1, level * 5); levelListeners.forEach(listener => listener());
   }) : undefined);
   opening = opened.catch(() => {});
   try {

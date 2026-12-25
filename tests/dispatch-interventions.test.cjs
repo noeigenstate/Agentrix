@@ -6,7 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
-const { run, argumentsOf, openDispatchMemory } = require('../integration/dispatch.cjs');
+const { run, argumentsOf, briefOf, openDispatchMemory } = require('../integration/dispatch.cjs');
+const { reportRules, ROLE_ANSWER_RULE, roleDefinitionText } = require('../electron/features/agents/role-definition.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
@@ -82,7 +83,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 })().catch(error => {process.stderr.write(String(error));process.exitCode=1;});
 `;
 
-async function fixture(t, { descendant = false, badSession = false, outsideScope = false, readOnly = false, closeWithSignal = false } = {}) {
+async function fixture(t, { descendant = false, badSession = false, outsideScope = false, readOnly = false, closeWithSignal = false, briefText = 'Original synthetic scope.' } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-dispatch-'))), main = path.join(root, 'repo');
   fs.mkdirSync(path.join(main, 'src'), { recursive: true }); fs.writeFileSync(path.join(main, '.gitignore'), '.dispatch/\n'); fs.writeFileSync(path.join(main, 'src/a.js'), 'base');
   const git = args => execFileSync('git', args, { cwd: main, stdio: 'ignore', windowsHide: true });
@@ -95,7 +96,7 @@ async function fixture(t, { descendant = false, badSession = false, outsideScope
   const calls = new AgentCalls({ terminalId: 'terminal', local: false, facts }); t.after(() => calls.dispose());
   const team = projectTeam(repo, true), events = [], server = await createEventServer(event => { events.push(event); calls.dispatch(event); });
   const worker = path.join(root, 'worker.cjs'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');
-  fs.mkdirSync(path.dirname(out)); fs.writeFileSync(worker, fakeWorker); fs.writeFileSync(brief, 'Original synthetic scope.');
+  fs.mkdirSync(path.dirname(out)); fs.writeFileSync(worker, fakeWorker); fs.writeFileSync(brief, briefText);
   const session = randomUUID(), config = path.join(root, 'fixture.json'), bootstrap = path.join(root, 'bootstrap.json');
   fs.writeFileSync(config, JSON.stringify({ root, session, otherSession: randomUUID(), descendant, badSession, outsideScope,
     rollout: fs.readFileSync(path.join(__dirname, 'fixtures/codex-dispatch-rollout.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) }));
@@ -167,7 +168,7 @@ test('default send leaves the child running and joins ordered messages in same-s
   assert.equal(f.captures()[0].pid, firstPid);
   f.release(1); await until(() => f.captures().length === 2);
   const resumed = f.captures()[1];
-  assert.match(resumed.brief, /业主插话：First change\.[\s\S]*业主插话：第二条\nKeep the scope\.[\s\S]*继续执行当前任务。/);
+  assert.match(resumed.brief, /The owner says: First change\.[\s\S]*The owner says: 第二条\nKeep the scope\.[\s\S]*Go on with the current task\./);
   assert.match(resumed.brief, /src\/\*\*/);
   assert.deepEqual(resumed.args.slice(0, 3), ['app-server', '--listen', 'stdio://']);
   assert.equal(resumed.threadRequest.params.threadId, f.session); assert.equal(resumed.threadRequest.params.serviceTier, 'fast'); assert.equal(resumed.threadRequest.params.config.model_reasoning_effort, 'max');
@@ -298,4 +299,28 @@ test('scope violations stop queued continuation and a resumed session mismatch f
     assert.equal(saved.provider_session_id, mismatch.session);
     assert.equal(saved.end_reason, 'error');
   } finally { memory.close(); }
+});
+
+test('owner interjection wrappers do not decide reply-rule language; only the task and owner words do', async t => {
+  const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-lang-wrap-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const wrappedZh = briefOf({ cwd, agent: 'codex', allow: [] },
+    Buffer.from('The owner says: 改一下 src/app/main.ts\n\nGo on with the current task.')).toString('utf8');
+  assert.ok(wrappedZh.includes(reportRules('zh')) && !wrappedZh.includes(ROLE_ANSWER_RULE.en));
+
+  const zhCard = roleDefinitionText({ name: '后端', definition: { description: '实现服务端接口。', access: 'read' } });
+  const wrappedPath = briefOf({ cwd, agent: 'codex', allow: [], roleCard: zhCard },
+    Buffer.from('The owner says: src/app/main.ts\n\nGo on with the current task.')).toString('utf8');
+  assert.ok(wrappedPath.includes(reportRules('zh')) && !wrappedPath.includes(ROLE_ANSWER_RULE.en));
+
+  const f = await fixture(t, { readOnly: true, briefText: '`npm test`' });
+  await f.api.interveneAgent('terminal', f.target.callId, '改一下 src/app/main.ts');
+  await until(() => f.stdout().includes('改一下 src/app/main.ts'));
+  f.release(1);
+  await until(() => f.captures().length === 2);
+  const resumed = f.captures()[1];
+  assert.match(resumed.brief, /The owner says: 改一下 src\/app\/main\.ts\n\nGo on with the current task\./);
+  assert.ok(resumed.brief.includes(reportRules('zh')) && !resumed.brief.includes(ROLE_ANSWER_RULE.en));
+  f.release(2);
+  assert.equal(await f.result, 0);
 });

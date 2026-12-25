@@ -1,8 +1,8 @@
 /* The workbench: the project grid, a project card (and the one card in use), its terminals and the dialogs that add projects.
    A card is a real card (card colour, radius 16) on the canvas; the terminal takes the card's own colour. Nothing blurs or moves, and only a finished card not yet seen glows;
    a card's state reads from its tag and its edge, by colour and by shape, so it also reads in grayscale:
-     working  running-colour 2px edge, filled tag, filled dot   |   round complete  no edge, plain tag, filled dot
-     finished, not yet seen  white breath from the edge inward, outlined tag, hollow dot   |   error  danger edge, plain tag, square dot. */
+     working  no edge, filled tag, filled dot   |   round complete  no edge, plain grey tag, filled dot
+     finished, not yet seen  a clear edge and a breath from it inward, filled tag, hollow dot   |   error  danger edge, filled tag, square dot. */
 /* The grid and the dialogs' lists scroll: each paints its surface's colour, plain (files.css's tree says why), so their words keep sub-pixel edges from 150% scale,
    where Chromium composites every scroller. The grid's is the main area's own (the card colour in focus, where that area draws its round corners over it). */
 .grid-area { flex: 1; min-height: 0; overflow: auto; padding: 12px; background: var(--bg-app); }
@@ -10,7 +10,10 @@
 .focus-mode .grid-area { padding: 0; }
 .app-shell[data-focus-motion] .grid-area { overflow: visible; }
 .empty-area { display: flex; align-items: center; justify-content: center; }
-.agentrix { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(140px, 1fr)); gap: 12px; height: 100%; min-height: 0; }
+/* --edge-clear: the edge that alone tells a lifted or unread card, a split's lines at its grip and an empty place. --border-hover is 2.9:1 on the light canvas; a touch of the
+   ink makes it 3:1 on the canvas, the sidebar's and the card's colour in both themes. */
+.agentrix { --edge-clear: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); position: relative; display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(140px, 1fr)); gap: 12px; height: 100%; min-height: 0; }
 .focus-mode .agentrix { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
 /* Sizes and offsets a moving card (a flight, a drag) writes on itself, read by its own rules only. Inherited, as custom properties are by default, each
    write restyled every element inside the card: about 9 ms for an open project as its flight started and again as it ended, and on every pointer move of a drag. */
@@ -25,7 +28,8 @@
 .project-slot { position: relative; min-width: 0; min-height: 0; container-type: size; container-name: project-slot; }
 .project-slot:has(> [data-focus-flight]) { z-index: 50; }
 .project-slot > .project-panel { height: 100%; }
-.project-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); border-radius: 16px; pointer-events: none; }
+.project-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--edge-clear); border-radius: var(--radius-panel); background: var(--bg-sidebar);
+  pointer-events: none; }
 .project-panel { --panel-header-height: 40px; --panel-pad: 0px; --pane-top: calc(var(--panel-pad) + var(--panel-header-height)); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; isolation: isolate; border-radius: 16px; background: var(--bg-card); outline: none; }
 .project-panel:has(.panel-menu) { z-index: 20; }
 .focus-mode .project-panel { --panel-pad: 12px; padding: var(--panel-pad); border-radius: 0; background: var(--bg-app); }
@@ -48,40 +52,46 @@
 /* In the overview a card is raised off the canvas: a soft shadow and a lit top edge. They are drawn by a layer over the card, not by the card itself, whose own shadow
    would grey the sub-pixel edges of the words lying right on it. A project in focus is the page and has none. */
 .app-shell:not(.focus-mode) .project-panel::after { content: ''; position: absolute; inset: 0; z-index: 3; border-radius: inherit; box-shadow: var(--raised); pointer-events: none; }
+/* The same layer's edge, in steps: none at rest, a faint line under the pointer, a clear one on a finished card not yet seen. It changes at once: no shadow is ever animated. */
+.app-shell:not(.focus-mode) .project-panel:hover::after { box-shadow: inset 0 0 0 1px rgb(from var(--border-hover) r g b / .55), var(--raised); }
+.app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight])::after { box-shadow: inset 0 0 0 1px var(--edge-clear), var(--raised); }
 /* A card's state is its edge: the signal span is a 2px inset ring in the error colour or a white breath (finished, not yet seen), none at rest; a working card draws no edge. */
 .panel-signal { position: absolute; inset: 0; z-index: 3; border-radius: inherit; pointer-events: none; }
 .project-panel.has-error:not(.is-working, .has-unread) .panel-signal { box-shadow: inset 0 0 0 2px var(--danger); }
 /* A project in focus draws no edge, whatever its state; display none cannot lose to the rings on specificity the way a box-shadow reset did. */
 .focus-mode .project-panel .panel-signal { display: none; }
 /* A finished round that has not been seen breathes a white glow, a soft vignette from the card's edge inward with no line. It stops when the card is viewed; a round-complete card draws nothing.
-   Only the glow's opacity moves, never the card or its terminal. data-motion="off" and "system" with reduced motion stop it in styles.css, leaving the glow still. */
-.app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / .3); animation: signal-breathe 2.5s ease-in-out infinite; }
-@keyframes signal-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+   Only the glow's opacity moves, never the card or its terminal, and in 24 steps a second: each step redraws the whole card, and on a 240 Hz screen a smooth
+   one did so 240 times a second. data-motion="off" and "system" with reduced motion stop it in styles.css, leaving the glow still. */
+.app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal {
+  box-shadow: inset 0 0 32px 2px rgb(from var(--text-1) r g b / .2); animation: signal-breathe 2.5s steps(10, jump-none) infinite; }
+@keyframes signal-breathe { 0%, 100% { opacity: .25; } 16%, 84% { opacity: .45; } 34%, 66% { opacity: .8; } 50% { opacity: 1; } }
 .project-switch-hud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
 .project-panel > .panel-nav-hud { position: absolute; left: 50%; top: 50%; z-index: 5; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px);
-  padding: 12px 16px; border: 1px solid var(--hairline); border-radius: 16px; transform: translate(-50%, -50%); pointer-events: none; font-size: 15px; color: var(--text-1);
+  padding: var(--space-3) var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-panel);
+  transform: translate(-50%, -50%); pointer-events: none; font-size: 15px; color: var(--text-1);
   background: var(--bg-menu); }
 .panel-nav-hud b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; font-weight: 600; }
 .panel-nav-hud small { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .project-switch-index { flex: none; padding: 2px 5px; border-radius: 8px; font-variant-numeric: tabular-nums; }
 
-/* The header: the number, the name (with its branch or host as a tag), the state tag and the buttons. */
+/* The header reads in three steps: the name in the primary ink, then a state that wants something in its soft tag, and the number, the branch or host and a state at rest in greys. */
 .panel-header { position: relative; z-index: 2; display: flex; flex: 0 0 var(--panel-header-height); align-items: center; gap: 8px; height: var(--panel-header-height); padding: 0 8px 0 12px; border-radius: 16px 16px 0 0; background: transparent; }
 .focus-mode .panel-header { padding: 0 12px 0 16px; border-radius: 0; }
 .app-shell:not(.focus-mode) .panel-header, .app-shell:not(.focus-mode) .panel-name { cursor: grab; touch-action: none; user-select: none; }
-/* A press shows on the whole header, but not one on a button in it: that button answers for itself. */
+/* A press shows on the whole header, but not one on a button in it: that button answers for itself. The tertiary grey is 4.1:1 on that fill, so it takes the next one (themes.css). */
 .app-shell:not(.focus-mode) .panel-header { transition: background-color var(--hover-ms) ease; }
 .app-shell:not(.focus-mode) .panel-header:hover { background: var(--bg-hover); transition-duration: 0s; }
-.app-shell:not(.focus-mode) .panel-header:active:not(:has(button:not(.panel-name):active)) { background: var(--bg-selected); }
+.app-shell:not(.focus-mode) .panel-header:active:not(:has(button:not(.panel-name):active)) { background: var(--bg-selected); --text-3: var(--text-2); }
 /* A step above the hovered header: in the light theme the tag's own fill is that same hover grey. */
-.app-shell:not(.focus-mode) .panel-header:hover .panel-name small { background: var(--bg-selected); }
-.panel-index { display: inline-grid; place-items: center; min-width: 24px; height: 20px; padding: 0 5px; border-radius: 999px; font: 400 11px var(--font-mono);
-  font-variant-numeric: tabular-nums; color: var(--text-1); background: var(--bg-selected); }
+.app-shell:not(.focus-mode) .panel-header:hover .panel-name small { color: var(--text-2); background: var(--bg-selected); }
+.panel-index { display: inline-grid; place-items: center; min-width: 24px; height: 20px; font: var(--fw-regular) var(--fs-meta) var(--font-mono);
+  font-variant-numeric: tabular-nums; color: var(--text-3); }
 .panel-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; text-align: left; color: var(--text-1); }
 /* A long name gives way first, down to its first letters; only then does its branch or host tag shrink. Shrunk alike, the name's long basis took the tag's room. */
 .panel-name > span { flex: 0 1000 auto; min-width: 2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-name small { display: block; flex: 0 1 auto; min-width: 0; max-width: 140px; padding: 0 8px; border-radius: 999px; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-size: 12px; font-weight: 400; line-height: 20px; color: var(--text-2); background: var(--bg-input); }
+  white-space: nowrap; font-size: 12px; font-weight: 400; line-height: 20px; color: var(--text-3); }
 .focus-mode .panel-name small { max-width: 280px; }
 .panel-name small svg { vertical-align: -1px; margin-right: 3px; }
 .panel-meta { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-3); }
@@ -90,21 +100,23 @@
 .panel-menu-anchor { position: relative; }
 .session-label { display: flex; align-items: center; gap: 5px; font: 400 11px var(--font-mono); letter-spacing: .3px; color: var(--text-3); }
 .ssh-project-label { max-width: 130px; }
-/* The state tag: one shape in four colours (see the top of this file); the dot says the same by shape. */
-.status-badge { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 400; white-space: nowrap; color: var(--text-2); }
-.status-button { border: 0; background: transparent; font: inherit; font-size: 11px;
+/* The state tag: a soft tag in its colour while it wants something or runs, plain grey words with a coloured dot at rest; the dot says the same by shape. Its tint is mixed into the
+   card's colour, not laid over it: the hovered header would show through and pull the words under 4.5:1. */
+.status-badge { display: flex; align-items: center; gap: 6px; height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  font-size: var(--fs-meta); font-weight: var(--fw-regular); white-space: nowrap; color: var(--text-2); }
+.status-button { border: 0; background: transparent; font: inherit; font-size: var(--fs-meta);
   transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 .status-button:hover { transition-duration: 0s, 0s, var(--press-ms); }
 .status-button:active:not(:disabled) { scale: .97; transition-duration: 0s; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.status-badge.is-working { color: var(--running); background: var(--bg-selected); }
-.status-badge.is-complete { color: var(--success); }
-.status-badge.is-review { color: var(--success); box-shadow: inset 0 0 0 1px var(--success); }
+.status-badge.is-working { color: var(--running); background: color-mix(in srgb, var(--running) var(--tag-mix), var(--bg-card)); }
+.status-badge.is-complete .status-dot { color: var(--success); }
+.status-badge.is-review { color: var(--success-text); background: color-mix(in srgb, var(--success) var(--tag-mix), var(--bg-card)); }
 .status-badge.is-review .status-dot { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
-.status-badge.is-error { color: var(--danger); }
+.status-badge.is-error { color: var(--danger-text); background: color-mix(in srgb, var(--danger) var(--tag-mix), var(--bg-card)); }
 /* Something waits on the owner (a decision, a member's question): the soft tag the member list draws (.soft-tag, styles.css) in the warning colour, with the card's full dot. */
 .status-badge.is-decide { height: var(--h-tag); font-size: var(--fs-meta); font-weight: var(--fw-regular); color: var(--warning);
-  background: color-mix(in srgb, var(--warning) var(--tag-mix), transparent); }
+  background: color-mix(in srgb, var(--warning) var(--tag-mix), var(--bg-card)); }
 .status-badge.is-error .status-dot { border-radius: 2px; }
 @container (max-width: 460px) { .panel-meta, .panel-action > span { display: none; } }
 @container (max-width: 380px) { .panel-name small { display: none; } .panel-header { gap: 4px; padding-left: 8px; } }
@@ -119,6 +131,10 @@
 /* The terminal takes the card's own colour (the app colour in the project in use, where the card is the whole page) and fills the rest of it; the card has no footer. */
 .panel-terminal-area { position: relative; z-index: 0; flex: 1; min-height: 0; overflow: hidden; isolation: isolate; background: var(--bg-card); }
 .focus-mode .panel-terminal-area { background: var(--bg-app); }
+/* On a card the words are gone 4px before the header's edge and come back over the next 20: at the edge itself no line is ever seen cut.
+   The other two layers are reading.css's own, named again since a list of layers is set whole. */
+.app-shell:not(.focus-mode) .reading-scroll-area::before { background-image: linear-gradient(var(--reading-surface) var(--space-1), transparent), linear-gradient(transparent, var(--reading-surface)),
+    linear-gradient(var(--reading-surface) 0 0); background-size: 100% var(--space-6), 100% calc(var(--reading-foot) - var(--space-1)), 100% var(--space-1); }
 .project-panel > :last-child { border-radius: 0 0 16px 16px; }
 .focus-mode .project-panel > :last-child { border-radius: 0; }
 /* The activity pane is docked to the panel's right edge and bottom, from where the output starts, and scrolls only inside its own box. The panel's ::before is the same
@@ -127,7 +143,8 @@
 /* The pane is 340px wide, and narrower with the window down to 260px (34% of the slot), so a 1024px window keeps a usable conversation. */
 .project-panel { --activity-width: clamp(260px, 34cqi, 340px); }
 .project-panel.has-activity .panel-terminal-area { margin-right: calc(var(--activity-width) - var(--panel-pad)); }
-.activity-pane, .project-panel.has-activity::before { position: absolute; right: 0; z-index: 1; box-sizing: border-box; width: var(--activity-width); border-left: 1px solid var(--divider); background: var(--bg-aside); }
+.activity-pane, .project-panel.has-activity::before { position: absolute; right: 0; z-index: 1; box-sizing: border-box; width: var(--activity-width); border-left: 1px solid var(--divider);
+  background: linear-gradient(to right, var(--bg-titlebar), transparent) left / var(--space-2) 100% no-repeat var(--bg-aside); }
 .activity-pane { top: var(--pane-top); bottom: 0; display: flex; flex-direction: column; min-height: 0; }
 .project-panel.has-activity::before { content: ''; top: 0; height: var(--pane-top); }
 /* In focus with the pane open, the pane rises to the header's row: its first line (the 「运行方式与额度」 title) is centred on the 「···」 button (panel pad + 10px padding + half its 20px
@@ -193,23 +210,27 @@
 .terminal-grid.has-splits { gap: 1px; padding: 0; overflow: auto; grid-template-rows: repeat(var(--terminal-rows), minmax(170px, 1fr)); }
 .has-splits > .terminal-slot { box-shadow: 0 0 0 1px var(--divider); }
 .terminal-split { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-card); }
+/* The lines around a split light up while the pointer is at its top edge, where its grip is. */
+.has-splits .terminal-split[data-tools-near] { z-index: 1; box-shadow: 0 0 0 1px var(--edge-clear); }
 .focus-mode .terminal-split { background: var(--bg-app); }
 .terminal-slot { position: relative; display: flex; min-width: 0; min-height: 0; }
 .terminal-slot > .terminal-split { flex: 1; }
 .terminal-split-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .terminal-split-tools { position: absolute; top: 6px; right: 16px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px;
-  border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg-card); opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) linear; }
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-card); box-shadow: var(--raised);
+  opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) linear; }
 .focus-mode .terminal-split-tools { background: var(--bg-app); }
 .terminal-split:is([data-tools-near], .drag-source) > .terminal-split-tools, .terminal-split-tools:has(:focus-visible) { opacity: 1; pointer-events: auto; transition-duration: 0s; }
 .terminal-split-tools .icon-button { width: 24px; height: 24px; }
-.terminal-split-grip { display: grid; place-items: center; width: 20px; height: 24px; color: var(--text-3); cursor: grab; touch-action: none; user-select: none; }
-.terminal-split-grip:hover { color: var(--text-1); }
+.terminal-split-grip { display: grid; place-items: center; width: 20px; height: 24px; border-radius: var(--space-2); color: var(--text-3); cursor: grab; touch-action: none; user-select: none; }
+.terminal-split-grip:hover { color: var(--text-1); background: var(--bg-hover); }
+.terminal-split-grip:active, .drag-source > .terminal-split-tools .terminal-split-grip { color: var(--text-1); background: var(--bg-selected); }
 .terminal-split-restart { position: absolute; left: 50%; bottom: 16px; z-index: 3; transform: translateX(-50%); }
 .terminal-tab { display: flex; gap: 8px; align-items: center; padding: 0 16px; border: 0; border-right: 1px solid var(--divider); font-size: 12px; color: var(--text-2); background: transparent; }
 .terminal-tab:hover { color: var(--text-1); background: var(--bg-hover); }
 .terminal-tab:active { background: var(--bg-selected); transition-duration: 0s; }
 
-/* Reordering by drag: the lifted card is opaque with an edge in the primary text colour, the target a ring of it; nothing is blurred or shadowed. */
+/* Reordering by drag: what is lifted is opaque with one thin edge and a window's shadow, which moves with it and is never animated; the place it left is a dashed well. */
 /* The grid holds the pointer during a drag, so its cursor is the one shown, and the pointer stays over the header or the grip it picked up. Both properties are
    inherited: without a value of their own below the grid and the header, every element of every card was restyled (3,440 with three long conversations, about
    33 ms) as a drag began and again as it ended. */
@@ -219,21 +240,26 @@
 .panel-terminal-area, .terminal-split-body { pointer-events: auto; }
 .agentrix.is-reordering .project-panel.drag-source {
   position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
-  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; outline: 2px solid var(--text-1); will-change: transform;
+  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; will-change: transform;
 }
+.agentrix.is-reordering .project-panel.drag-source::after { box-shadow: inset 0 0 0 1px var(--edge-clear), var(--shadow-dialog); }
+.agentrix.is-reordering .drag-source .panel-name { opacity: 1; }
 .agentrix.is-reordering .project-panel.drop-target { outline: 2px solid var(--text-1); outline-offset: 2px; }
 .terminal-grid.is-reordering .terminal-split.drag-source {
   position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
-  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; border-radius: 8px; outline: 2px solid var(--text-1); background: var(--bg-app);
+  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; border-radius: var(--radius-control);
+  outline: 1px solid var(--edge-clear); background: var(--bg-app); box-shadow: var(--shadow-dialog);
   will-change: transform;
 }
-.terminal-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); pointer-events: none; }
+.terminal-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--edge-clear); background: var(--bg-sidebar); pointer-events: none; }
 .terminal-grid.is-reordering .terminal-split.drop-target { outline: 2px solid var(--text-1); outline-offset: -2px; }
-.reorder-hint { position: fixed; z-index: 110; top: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 40px); padding: 8px 16px;
-  border: 1px solid var(--hairline); border-radius: 999px; pointer-events: none; font-size: 12px; color: var(--text-1); background: var(--bg-menu); }
+.reorder-hint { position: fixed; z-index: 110; top: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 40px); padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--hairline); border-radius: var(--radius-panel); pointer-events: none; font-size: var(--fs-ui); color: var(--text-1); background: var(--bg-menu); }
 .reorder-hint { animation: reorder-hint-in var(--motion-enter) var(--ease-out); }
 @keyframes reorder-hint-in { from { opacity: 0; } }
-.reorder-hint span { margin-left: 16px; font-size: 11px; color: var(--text-3); }
+.reorder-hint span { margin-left: var(--space-4); font-size: var(--fs-meta); color: var(--text-3); }
+/* The two hints that float over the cards cast a menu's shadow, by a ring of their own as a menu's is (styles.css). */
+:is(.project-panel > .panel-nav-hud, .reorder-hint)::after { content: ''; position: absolute; inset: -1px; border-radius: inherit; box-shadow: var(--shadow-pop); pointer-events: none; }
 
 /* The empty workbench and the no-result state: text only, no picture. */
 .empty-workspace { padding: 24px; text-align: center; }

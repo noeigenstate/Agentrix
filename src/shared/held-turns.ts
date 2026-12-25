@@ -13,13 +13,18 @@ let moving = 0;
 let stopSettling = () => {};
 
 // Does `work` on each item in the coming frames: one in each, or as many as make up FRAME_LOAD by `load`. Returns what stops it.
-// The frame that shows what has just changed has work of its own, so the first item waits for the one after it.
-export function spread(items: readonly HTMLElement[], work: (item: HTMLElement) => void,
+// The frame that shows what has just changed has work of its own, so the first item waits for the one after it; items that must be looked for are looked for there.
+// An error ends it, and `done` runs all the same: what waits for the end is not left waiting.
+export function spread(given: readonly HTMLElement[] | (() => readonly HTMLElement[]), work: (item: HTMLElement) => void,
   { load = () => FRAME_LOAD, done = () => {} }: { load?: (item: HTMLElement) => number; done?: () => void } = {}) {
-  let next = 0;
+  let next = 0, items: readonly HTMLElement[] | undefined;
   const run = () => {
-    for (let sum = 0; next < items.length && sum < FRAME_LOAD; next++) { work(items[next]); sum += load(items[next]); }
-    if (next < items.length) frame = requestAnimationFrame(run); else done();
+    let more = false;
+    try {
+      items ??= typeof given === 'function' ? given() : given;
+      for (let sum = 0; next < items.length && sum < FRAME_LOAD; next++) { work(items[next]); sum += load(items[next]); }
+      more = next < items.length;
+    } finally { if (more) frame = requestAnimationFrame(run); else done(); }
   };
   let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(run); });
   return () => cancelAnimationFrame(frame);
@@ -38,8 +43,9 @@ function settle(shell: HTMLElement) {
   const inView = new Set([...shell.querySelectorAll<HTMLElement>(MARKED)].map(part => part.closest<HTMLElement>(STEP)));
   for (const turn of inView) if (turn) turn.dataset.turnSettled = '';
   // A conversation that is not shown has nothing to lay out. Asked of the conversation, not of its turns: asking one inside a held turn lays that turn out.
-  const shown = [...shell.querySelectorAll('.reading-content')].filter(conversation => conversation.checkVisibility());
-  const turns = shown.flatMap(conversation => [...conversation.querySelectorAll<HTMLElement>(HELD)]).filter(turn => !('turnSettled' in turn.dataset));
+  // And asked once, in the frame that settles the first: asked as the card lets go, it had the page restyled within the click or the landing.
+  const turns = () => [...shell.querySelectorAll('.reading-content')].filter(conversation => conversation.checkVisibility())
+    .flatMap(conversation => [...conversation.querySelectorAll<HTMLElement>(HELD)]).filter(turn => !('turnSettled' in turn.dataset));
   stopSettling = spread(turns, turn => { turn.dataset.turnSettled = ''; }, { load: loadOf, done: () => { delete shell.dataset.turnsHeld; unmark(shell.querySelectorAll<HTMLElement>(MARKED)); } });
 }
 
@@ -63,9 +69,10 @@ function nearView(shell: HTMLElement) {
 
 // Holds the window's turns out of sight until the returned function is called; a second call of it does nothing.
 export function holdTurns(shell: HTMLElement) {
+  // Looked for before anything is held or stopped: an error in it leaves all as it was.
+  const near = nearView(shell);
   stopSettling();
   moving++;
-  const near = nearView(shell);
   unmark(shell.querySelectorAll<HTMLElement>(MARKED));
   for (const part of near) part.dataset.turnSettled = '';
   shell.dataset.turnsHeld = '';

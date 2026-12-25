@@ -27,19 +27,24 @@ function indexTyped(typed, id, data) {
   else typed.delete(id);
 }
 
-// Keep only the older typed records and the ids of the journals found at startup.
+// Keep only the older typed records and the ids of the journals and batch folders found at startup.
 async function indexJournals(deps, folder, journals, forgotten, typed) {
-  const ids = [];
+  const ids = new Set(), failed = new Set();
   let files;
   try {
-    if (!(await fs.promises.lstat(folder)).isDirectory()) return ids;
+    if (!(await fs.promises.lstat(folder)).isDirectory()) return [];
     files = await fs.promises.readdir(folder, { withFileTypes: true });
   } catch (error) {
     if (error.code !== 'ENOENT') deps.report(error);
-    return ids;
+    return [];
   }
   for (const file of files) {
     if (deps.quitting) break;
+    if (file.isDirectory() && file.name.endsWith('.batches')) {
+      const id = file.name.slice(0, -8);
+      if (noticeId(id) && !forgotten.has(id) && !failed.has(id) && journals.get(id) !== null) ids.add(id);
+      continue;
+    }
     const id = file.name.slice(0, -5);
     if (!file.isFile() || !file.name.endsWith('.json') || !noticeId(id) || forgotten.has(id)) continue;
     try {
@@ -48,10 +53,16 @@ async function indexJournals(deps, folder, journals, forgotten, typed) {
         // A pane may have loaded or closed while the read was pending.
         if (!journals.has(id) && !forgotten.has(id)) indexTyped(typed, id, data);
       }
-      if (journals.get(id) !== null) ids.push(id);
-    } catch (error) { if (error.code !== 'ENOENT') deps.report(error); }
+      if (journals.get(id) !== null) ids.add(id);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        failed.add(id);
+        ids.delete(id);
+        deps.report(error);
+      }
+    }
   }
-  return ids;
+  return [...ids];
 }
 
 // Which role and system notices a pane's lead was told, one journal per pane, so each is told once across restarts. The
@@ -59,7 +70,7 @@ async function indexJournals(deps, folder, journals, forgotten, typed) {
 // Agentrix's own words in a conversation's history.
 function createRoleNotices(deps) {
   // journals: a pane's journal, read when that pane is first asked about. typed: per pane, the older typed records by thread.
-  const journals = new Map(), typed = new Map(), forgotten = new Set();
+  const journals = new Map(), typed = new Map(), forgotten = new Set(), journalIndexes = new WeakMap();
   const verified = new Map();
   let indexing;
   const directory = () => deps.directory ?? deps.app.getPath('userData');
@@ -70,6 +81,15 @@ function createRoleNotices(deps) {
   const receipt = (id, run) => path.join(batchFolder(id), run + '.json');
   const hasReceipt = (id, run) => noticeId(run) && fs.existsSync(receipt(id, run));
   const saveReceipt = (id, run, batch) => writeFileAtomic(receipt(id, run), JSON.stringify({ batch, id: run }));
+  function indexFor(data) {
+    let idx = journalIndexes.get(data);
+    if (idx) return idx;
+    const keys = new Set(data.nativeNotices ?? []);
+    for (const notice of data.notices) if (received(notice)) for (const role of notice.roles ?? []) keys.add(noticeKey(role));
+    idx = { keys, batches: new Set(data.batchNotices ?? []) };
+    journalIndexes.set(data, idx);
+    return idx;
+  }
   function journal(id) {
     if (!noticeId(id)) return null;
     // A closed primary pane can start again under the project's id.
@@ -93,9 +113,9 @@ function createRoleNotices(deps) {
   }
   function inJournal(data, key) {
     if (key.closedFor && data.closedWaits?.[key.closedFor]?.includes(noticeKey(key))) return true;
-    if (key.kind === 'finished' && data.batchNotices?.includes(key.id)) return true;
-    return data.nativeNotices?.includes(noticeKey(key)) || data.notices.some(notice => received(notice) &&
-      notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
+    const idx = indexFor(data);
+    if (key.kind === 'finished' && idx.batches.has(key.id)) return true;
+    return idx.keys.has(noticeKey(key));
   }
   function hasRoleNotice(id, key, data = journal(id)) {
     return !!data && (key.kind === 'finished' && (verified.get(id)?.has(key.id) || hasReceipt(id, key.id)) || inJournal(data, key));
@@ -124,34 +144,38 @@ function createRoleNotices(deps) {
     const data = journal(id);
     if (!data) return false;
     if (!hasRoleNotice(id, key, data)) {
-      const next = { ...data };
+      let next = null;
+      const edit = () => (next ??= { ...data });
       // Closed registrations guard a live run against an older wait file. They cannot evict delivered
       // handbacks, and a run that has finished needs no further wait checks.
       if (key.closedFor) {
         const prior = data.closedWaits?.[key.closedFor] ?? [];
-        next.closedWaits = { ...data.closedWaits, [key.closedFor]: [...prior, noticeKey(key)] };
+        edit().closedWaits = { ...data.closedWaits, [key.closedFor]: [...prior, noticeKey(key)] };
       } else {
         // A batch already has its own receipt. A second copy here could evict the only proof
         // for a conversation that hasn't been opened since the upgrade.
         if (key.kind === 'finished' && noticeId(key.id) && noticeId(key.batch)) saveReceipt(id, key.id, key.batch);
         // An interrupted reply or an end refused after a switch can precede binding its batch.
-        else if (key.kind === 'finished' && (key.answered || key.refused)) next.batchNotices = [...(data.batchNotices ?? []), key.id];
+        else if (key.kind === 'finished' && (key.answered || key.refused)) edit().batchNotices = [...(data.batchNotices ?? []), key.id];
         else {
           // Only a receipt on disk can replace a legacy end when the journal rolls over.
           let prior = data.nativeNotices ?? [];
           if (prior.length >= 512 && fs.existsSync(batchFolder(id))) {
             prior = prior.filter(name => typeof name !== 'string' || !name.endsWith(':end') || !hasReceipt(id, name.slice(0, -4)));
           }
-          next.nativeNotices = [...prior, noticeKey(key)].slice(-512);
+          edit().nativeNotices = [...prior, noticeKey(key)].slice(-512);
         }
         if (key.kind === 'finished' && data.closedWaits?.[key.id]) {
-          next.closedWaits = { ...data.closedWaits };
-          delete next.closedWaits[key.id];
+          const closedWaits = { ...data.closedWaits };
+          delete closedWaits[key.id];
+          edit().closedWaits = closedWaits;
         }
       }
-      // Atomic rename keeps the journal whole; a crash before the disk catches up at worst repeats one notice.
-      writeFileAtomic(fileOf(id), JSON.stringify(next));
-      journals.set(id, next);
+      if (next) {
+        // Atomic rename keeps the journal whole; a crash before the disk catches up at worst repeats one notice.
+        writeFileAtomic(fileOf(id), JSON.stringify(next));
+        journals.set(id, next);
+      }
     }
     if (key.kind === 'finished') void deps.settleRoleDelivery?.(id, key.id);
   }

@@ -1144,12 +1144,49 @@ class RemoteFilesTest(unittest.TestCase):
     def test_remote_guides_reject_unsafe_keys_invalid_shapes_and_oversize_text(self):
         guide = {"key": "a" * 64, "text": "Rules."}
         invalid = ([], {"key": guide["key"]}, dict(guide, key="../escape"), dict(guide, text=[]),
-                   dict(guide, text=" "), dict(guide, text="中" * remote.ROUTING_GUIDE_BYTES), dict(guide, files=[]))
+                   dict(guide, text=" "), dict(guide, text="x" * (remote.ROUTING_GUIDE_BYTES + 1)), dict(guide, files=[]))
         for value in invalid:
             with self.assertRaises(ValueError): self.worker.install_guide(value)
         with self.assertRaisesRegex(ValueError, "guide is missing"):
             self.worker.startup_note("Read {AGENTRIX_ROUTING}")
         self.assertFalse(Path(self.worker.guide_state_dir).exists())
+
+    def test_remote_guide_and_seat_map_ceilings_support_large_teams_and_keep_reply_limit(self):
+        self.assertEqual(remote.ROUTING_GUIDE_BYTES, 4 * 1024 * 1024)
+        self.assertEqual(remote.MAX_OPEN_MESSAGE, 7424 * 1024)
+        self.assertEqual(remote.MAX_MESSAGE, 5632 * 1024)
+        self.assertEqual(remote.MAX_REPLY_MESSAGE, 2 * 1024 * 1024)
+        self.assertEqual(remote.SEAT_MAP_LIMIT, 15 * 1024)
+        # 3.5 MiB guide installs cleanly.
+        big_text = "Rules\n" + ("中" * (1100 * 1024))
+        self.assertLessEqual(len(big_text.encode("utf-8")), remote.ROUTING_GUIDE_BYTES)
+        filename = Path(self.worker.install_guide({"key": "b" * 64, "text": big_text}))
+        self.assertEqual(filename.read_text(encoding="utf-8"), big_text)
+        # 40-role seat map (under 15 KiB) saves and reloads; over 15 KiB is refused.
+        seats = {"orchestrator": {"model": "opus", "effort": "high", "fast": False}}
+        for i in range(39):
+            seats["x-role-%02d" % i] = {"model": "sonnet", "effort": "high", "fast": False, "access": "scoped", "card": "%032x" % (i + 1), "fresh": False}
+        self.worker.temp = tempfile.mkdtemp(dir=self.temp.name)
+        self.worker.write_claude_lead({"model": "opus", "effort": "high", "fast": False, "seatsMap": seats, "conductor": True})
+        self.assertEqual(len(self.worker.read_seats_map()), 40)
+        extra = {"x-extra-%03d" % i: {"model": "claude-sonnet-4-5-20250929", "effort": "high",
+                                      "fast": False, "access": "scoped", "card": "%032x" % (100 + i), "fresh": False}
+                 for i in range(120)}
+        too_many = dict(seats, **extra)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            self.worker.write_claude_lead({"model": "opus", "effort": "high", "fast": False, "seatsMap": too_many, "conductor": True})
+        # Channel claude-lead surfaces size refusals explicitly instead of generic "Could not update routing seats.".
+        sent = []
+        ch = remote.Channel(1, sent.append)
+        ch.worker.temp = self.worker.temp
+        ch.worker.guide_state_dir = self.worker.guide_state_dir
+        ch.receive({"op": "claude-lead", "id": 10, "claudeLead": {"seatsMap": {}, "conductor": True},
+                    "guide": {"key": "c" * 64, "text": "x" * (remote.ROUTING_GUIDE_BYTES + 1)}})
+        self.assertEqual(sent[-1]["ok"], False)
+        self.assertIn("too large", sent[-1]["error"].lower())
+        ch.receive({"op": "claude-lead", "id": 11, "claudeLead": {"seatsMap": too_many, "conductor": True}})
+        self.assertEqual(sent[-1]["ok"], False)
+        self.assertIn("too large", sent[-1]["error"].lower())
 
     def test_startup_note_names_a_readable_handoff_before_empty_history_arrives(self):
         folder = Path(self.temp.name) / "handoff"
@@ -1181,8 +1218,26 @@ class RemoteFilesTest(unittest.TestCase):
         expanded = note.replace("{AGENTRIX_ROUTING}", filename).replace("{AGENTRIX_HANDOFF}", handoff)
         self.assertLess(len(note), 8000)
         self.assertGreater(len(expanded), 8000)
-        self.assertEqual(result, expanded[:8000])
+        self.assertLessEqual(len(result), 8000)
+        self.assertTrue(expanded.startswith(result))
+        self.assertTrue(result.endswith("model-routing.md"))
         self.assertNotIn("{AGENTRIX_", result)
+
+    def test_startup_note_trims_on_sentence_boundary_and_keeps_guide_path(self):
+        guide = {"key": "d" * 64, "text": "Routing rules."}
+        filename = self.worker.install_guide(guide)
+        body = "Keep every module contract intact. " * 240
+        # Trailing guide reference past 8,000 chars is preserved and the cut lands on a complete sentence.
+        trailing = self.worker.startup_note(body + "For details, read {AGENTRIX_ROUTING} when you need them.", native=True, guide=guide)
+        self.assertLessEqual(len(trailing), 8000)
+        self.assertIn(filename, trailing)
+        self.assertTrue(trailing.endswith("."))
+        self.assertNotIn("when you need", trailing)
+        # When guide path already sits near the start, trimming still ends on a full sentence (never mid-word).
+        leading = self.worker.startup_note("Read {AGENTRIX_ROUTING} for seats. " + body + "Final trailing sentence without dot", native=True, guide=guide)
+        self.assertLessEqual(len(leading), 8000)
+        self.assertIn(filename, leading)
+        self.assertTrue(leading.endswith("."))
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="worker-test-")
@@ -1916,14 +1971,14 @@ class RemoteFilesTest(unittest.TestCase):
         def serve(_read, write, _channels):
             channel = remote.Channel(1, write)
             try:
-                channel.worker.emit({"type": "response", "ok": True, "id": 7, "value": "x" * remote.MAX_MESSAGE})
+                channel.worker.emit({"type": "response", "ok": True, "id": 7, "value": "x" * remote.MAX_REPLY_MESSAGE})
                 channel.worker.emit({"type": "response", "ok": True, "id": 8, "value": float("nan")})
                 write({"channel": 2, "type": "response", "ok": True, "id": 7, "value": "ok"})
             finally: channel.close()
         with contextlib.redirect_stdout(io.StringIO()) as output, mock.patch.multiple(remote, signal=mock.Mock(), shutdown_handler=mock.Mock(), serve=serve):
             remote.main()
         lines = output.getvalue().splitlines()
-        self.assertLessEqual(max(map(len, lines)), remote.MAX_MESSAGE)
+        self.assertLessEqual(max(map(len, lines)), remote.MAX_REPLY_MESSAGE)
         replies = [json.loads(line[len(remote.PREFIX):]) for line in lines]
         self.assertEqual([(r["channel"], r["id"], r["ok"]) for r in replies], [(1, 7, False), (1, 8, False), (2, 7, True)])
 

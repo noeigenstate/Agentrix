@@ -65,8 +65,9 @@ test('stored partial seats are ignored and saved overrides omit inherited values
   assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, qa: { enabled: true }, 'game-qa': { enabled: true } }));
   assert.ok(['qa', 'game-qa'].every(id => team.roles.some(role => role.id === id && role.enabled)));
   assert.throws(() => cleanConfig(config({ reviewer: { name: 'Review' } }), entry, catalog), { code: 'invalid-role' });
-  const tooMany = config(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['x-extra-' + index, copy('developer', 'Role ' + index, { enabled: false })])));
-  assert.equal(validateTeam(resolve(tooMany)).code, 'role-limit');
+  const manyCustom = Object.fromEntries(Array.from({ length: 30 }, (_, index) => ['x-extra-' + index, copy('developer', 'Role ' + index, { enabled: true })]));
+  const manyOrder = Array.from({ length: 70 }, (_, index) => index < 30 ? 'x-extra-' + index : 'x-order-' + index);
+  assert.equal(validateTeam(resolve({ roles: manyCustom, order: manyOrder })), null);
 });
 
 test('Codex-only library seats expose their seed and portable files retain the explicit override', () => {

@@ -29,6 +29,16 @@ test('English labels, the last summary when there are several, and nothing for a
   assert.equal(parseDelivery(''), null);
 });
 
+test('the heading and the labels are read however they are marked, in either language', () => {
+  const { withoutDelivery } = require('../src/features/home/delivery.ts');
+  for (const block of ['**Delivery**\nProblem: A\nCause: B\nResult: C', '**Delivery:**\n> Problem: A\n> Cause: B\n> Result: C', '【Delivery】\n**Problem** : A\n**Cause** : B\n**Result** : C',
+    '【 交付 】\n### 问题：A\n### 原因：B\n### 结果：C', '__交付__\n-问题：A\n-原因：B\n-结果：C']) {
+    assert.deepEqual(parseDelivery(block)?.parts.map(part => part.text), ['A', 'B', 'C'], block);
+    assert.equal(withoutDelivery(`Done.\n\n${block}`), 'Done.');
+  }
+  assert.equal(parseDelivery(`${'-'.repeat(5000)}\n${'* '.repeat(5000)}\n${'#'.repeat(5000)}`), null);
+});
+
 test('a reply that is nothing but its 交付 block keeps it, so the reading card is never empty', () => {
   const { withoutDelivery } = require('../src/features/home/delivery.ts');
   const only = '【交付】\n问题：A\n原因：B\n结果：C';

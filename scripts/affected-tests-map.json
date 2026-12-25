@@ -43,6 +43,7 @@
     "tests/file-edit.test.cjs",
     "tests/file-operations.test.cjs",
     "tests/fixture-cleanup.test.cjs",
+    "tests/fps-styles.test.cjs",
     "tests/grid-navigation.test.cjs",
     "tests/gui-isolation.test.cjs",
     "tests/gui-lock.test.cjs",
@@ -551,7 +552,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "181483b38c00310e3826ead5a0962b950f7a187fb3868b7416d19142be4ab4c9",
+      "digest": "d59ceb9c6b4f984c068aef5a6243243f1fc0c05fefdf681fd53c69b1d67b2486",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -565,7 +566,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "79c32d45668cc5b4ab05f79255b33c6e7379d426e92f704ed835f9c9295c2f92",
+      "digest": "90b513e375767409565d661bd92914e0e024e94a1b0f344566d6c8ec611980dd",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -651,7 +652,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "9e3bd7c725efdcbbb812fe94db430ec6b79e33d578c11b7665e443b406370984",
+      "digest": "d3ce0f3675cfa0aeba050c3c7e70b65b78f50154ea1dc7b72e6cab59e11e78af",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -695,7 +696,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "53f4a522c682535887710ad5ff72e3c18acb9bc1d6bd4a55c4991451aad42639",
+      "digest": "f0f11548f6135755625d974152ab3872e126bf1c7285a25898fbb5235b5c393d",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -714,7 +715,7 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "c31053cb18274dfa133b67ca5f628156804d755967cd334a9a56a5fc2628d67f",
+      "digest": "e5aa17e67cba128ac6c467270ee3ca4799e6aff24a9aafdc6de68bbf53f452fa",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs",

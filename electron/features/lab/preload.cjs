@@ -6,6 +6,13 @@ const subscribe = (channel, callback) => {
   return () => ipcRenderer.removeListener(channel, listener);
 };
 
+// A window nobody sees keeps its page still: lab.css pauses its animations and the page's clock stops (isSeen in Running.tsx).
+const markSeen = seen => {
+  const page = globalThis.document;
+  page.documentElement.toggleAttribute('data-unseen', !seen);
+  page.dispatchEvent(new globalThis.Event('visibilitychange'));
+};
+
 contextBridge.exposeInMainWorld('agentrixLab', {
   list: () => ipcRenderer.invoke('lab:list'),
   projects: () => ipcRenderer.invoke('lab:projects'),
@@ -17,7 +24,10 @@ contextBridge.exposeInMainWorld('agentrixLab', {
   stop: id => ipcRenderer.invoke('lab:stop', id),
   remove: id => ipcRenderer.invoke('lab:remove', id),
   appearance: () => ipcRenderer.invoke('lab:appearance'),
-  onAppearance: callback => subscribe('lab:appearance-changed', callback),
+  onAppearance: callback => {
+    const stops = [subscribe('lab:appearance-changed', callback), subscribe('lab:seen', markSeen)];
+    return () => stops.forEach(stop => stop());
+  },
   onChange: callback => subscribe('lab:changed', callback),
   close: () => ipcRenderer.send('lab:close'),
   minimize: () => ipcRenderer.send('lab:minimize'),

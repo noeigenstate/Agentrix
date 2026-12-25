@@ -111,17 +111,12 @@ function promptSummary(prompt, { spoken = false, maxChars = spoken ? 28 : 60, ma
   return '（附件）';
 }
 
-function deliverySummary(reply) {
-  const block = String(reply || '').split('【交付】')[1]?.split(/\n\s*【[^】]+】/)[0];
-  const line = block && /^[ \t]*(?:[-*>#]+[ \t]*)?(?:\*\*)?(?:问题|优化)(?:\*\*)?[：:][ \t]*([^\r\n]+)/m.exec(block);
-  return line ? promptSummary(line[1]) : '';
-}
-
 class PromptQueue {
   // grace: how long a submission may wait to be taken up when nothing else is running (a line that was
   // an answer to a question, not a prompt, never is).
-  constructor(changed = () => {}, { now = Date.now, grace = 20000 } = {}) {
-    this.changed = changed; this.now = now; this.grace = grace;
+  // titleOf reads a reply's closing summary; it is handed in, as SSH servers get this file alone.
+  constructor(changed = () => {}, { now = Date.now, grace = 20000, titleOf = () => '' } = {}) {
+    this.changed = changed; this.now = now; this.grace = grace; this.titleOf = titleOf;
     this.items = []; this.seen = new Set(); this.count = 0; this.timer = null; this.finishedAt = -Infinity;
     this.task = null; this.lastReply = null;
   }
@@ -220,7 +215,7 @@ class PromptQueue {
   }
   completeTask() {
     const reply = this.lastReply?.task === this.task ? this.lastReply : null;
-    const summary = deliverySummary(reply?.text);
+    const title = this.titleOf(reply?.text), summary = title && promptSummary(title);
     this.task.summary = summary || this.task.requestSummary;
     this.task.title = summary ? reply.text : this.task.text;
   }

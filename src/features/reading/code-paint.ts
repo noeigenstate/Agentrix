@@ -1,15 +1,20 @@
 import { codeSpans, type CodeColor, type CodeSpan } from './code-colors.ts';
 import { headRows } from './code-frame.ts';
+import { opened } from './card-turns.ts';
 
 // Puts the colors of a reply's code, and of a count of changed lines (+12 −3), on the page as CSS custom highlights: ranges over the words as they
 // stand, so no element is put in for a word, and what is copied, selected or grown in place is the text it was. A diff's rows are its frame's ground, their
 // signs in the counts' colors and its heads as quiet as a comment.
+// A written block in one of the overview's small cards is the exception: its words are colored by elements put into its text, as the page paints every range
+// it holds again in each frame where any style changed. They are taken out again, and the text nodes are the ones they were, before anything else is done to it.
 type Ink = 'keyword' | 'string' | 'number' | 'comment' | 'more' | 'fewer' | 'none';
 // Where a colored word stands: its text nodes, and its lines in the block. held: its range is among the page's highlights.
 type Mark = { ink: Ink; from: Text; start: number; to: Text; end: number; line: number; last: number; range?: StaticRange; held: boolean };
 // What is painted in one code block, or in one cell or code span that is a count. near: the lines whose marks are held while it is in view.
-// head: its first lines not shown (code-frame.ts). read: what of a block its marks were made from.
+// head: its first lines not shown (code-frame.ts). read: what of a block its marks were made from. written: a block no more words come to; growing: its reply
+// still gets some. small: in a small card. inked: its marks that are elements now, and cuts what they made of its text nodes.
 type Painted = { marks: Mark[]; shown: boolean; near: [first: number, last: number]; rows: number; head: number;
+  code?: Element; written: boolean; growing: boolean; small: boolean; inked: Mark[]; cuts: Map<Text, { data: string; nodes: ChildNode[] }>;
   read?: { first: Node | null; pieces: number; text: string; language: string } };
 
 const INKS: Partial<Record<CodeColor, Ink>> = { keyword: 'keyword', string: 'string', number: 'number', comment: 'comment', hunk: 'comment' };
@@ -18,8 +23,9 @@ const COUNT = /^\s*\+\d[\d,]*\s*[/,，、]?\s*[−–-]\d[\d,]*\s*$/, SIGNED = /
 // A diff of more runs of changed rows than this keeps its plain ground: each run is a layer of it.
 const RUNS = 400;
 // The page paints the words of every range held again whenever anything on it changes, so only blocks within REACH of the view hold theirs, and one of
-// more than TALL lines only those of its lines in view and NEAR it.
-const REACH = 600, NEAR = 300, TALL = 120, ALL: Painted['near'] = [0, Infinity], NONE: Painted['near'] = [Infinity, -1];
+// more than TALL lines only those of its lines in view and NEAR it. REACH is a share of the view's height: with a fixed 600px the overview's small cards held
+// more words out of view than in it, and every card's were painted in each frame that drew one.
+const REACH = '25%', NEAR = 300, TALL = 120, ALL: Painted['near'] = [0, Infinity], NONE: Painted['near'] = [Infinity, -1];
 
 export const codeLanguage = (code: Element | null) => code?.className.match(/language-([\w+#-]+)/)?.[1] ?? '';
 
@@ -34,20 +40,93 @@ function hold(mark: Mark, held: boolean) {
   if (held) highlightOf(mark.ink).add(mark.range ??= new StaticRange({ startContainer: mark.from, startOffset: mark.start, endContainer: mark.to, endOffset: mark.end }));
   else highlightOf(mark.ink).delete(mark.range!);
 }
-const settle = ({ marks, shown, near: [first, last] }: Painted) => { for (const mark of marks) hold(mark, shown && mark.last >= first && mark.line <= last); };
+function settle(painted: Painted) {
+  const { marks, shown, near: [first, last], code } = painted, near = marks.filter(mark => shown && mark.last >= first && mark.line <= last);
+  const inked = code && painted.written && painted.small ? near : [];
+  // Words the reader has selected keep their nodes, and so the colors they have.
+  if (code && (inked.length !== painted.inked.length || inked.some((mark, index) => mark !== painted.inked[index])) && !selected(code)) {
+    takeInk(painted); putInk(painted, inked);
+  }
+  const ranges = new Set(near), elements = new Set(painted.inked);
+  for (const mark of marks) hold(mark, ranges.has(mark) && !elements.has(mark));
+}
+
+// The reader's selection, read once after it moved: any question to it has the page laid out. The range follows what changes on the page by itself.
+let selection: Range | null = null, isRead = false;
+const selectionMoved = () => { isRead = false; };
+function selected(code: Element) {
+  if (!isRead) { const now = getSelection(); selection = now?.rangeCount ? now.getRangeAt(0) : null; isRead = true; }
+  return !!selection?.intersectsNode(code);
+}
+const small = (box: Element) => !!box.closest('.project-slot') && !opened(box);
+// The text nodes a mark runs over: more than one where a path stands in it, whose element stays as it is.
+function textsOf({ from, to }: Mark) {
+  const texts = [from];
+  if (from === to) return texts;
+  const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
+  walker.currentNode = from;
+  while (texts.at(-1) !== to && walker.nextNode()) texts.push(walker.currentNode as Text);
+  return texts;
+}
+function putInk(painted: Painted, marks: Mark[]) {
+  const words = new Map<Text, { start: number; end: number; ink: Ink }[]>();
+  for (const mark of marks) for (const text of textsOf(mark)) {
+    const start = text === mark.from ? mark.start : 0, end = text === mark.to ? mark.end : text.data.length;
+    if (end <= start) continue;
+    if (!words.has(text)) words.set(text, []);
+    words.get(text)!.push({ start, end, ink: mark.ink });
+  }
+  for (const [text, inks] of words) {
+    const { data } = text, nodes = inks.flatMap(({ start, end, ink }, index): ChildNode[] => {
+      const word = document.createElement('span'), next = inks[index + 1]?.start ?? data.length;
+      word.className = `code-${ink}`; word.textContent = data.slice(start, end);
+      return next > end ? [word, document.createTextNode(data.slice(end, next))] : [word];
+    });
+    text.data = data.slice(0, inks[0].start); text.after(...nodes);
+    painted.cuts.set(text, { data, nodes });
+  }
+  keepInked(painted, marks);
+}
+function takeInk(painted: Painted) {
+  for (const [text, { data, nodes }] of painted.cuts) { for (const node of nodes) node.remove(); text.data = data; }
+  painted.cuts.clear(); keepInked(painted, []);
+}
+function keepInked(painted: Painted, marks: Mark[]) {
+  painted.inked = marks;
+  if (painted.read) painted.read.pieces = painted.code!.childNodes.length;
+}
 
 // A new block is taken as in view until the observer has looked, so its words never show plain first.
 const watched = new WeakMap<Element, Painted>();
 let watcher: IntersectionObserver | undefined;
 const watch = () => watcher ??= new IntersectionObserver(entries => {
-  for (const { target, isIntersecting } of entries) {
+  for (const { target, isIntersecting, boundingClientRect } of entries) {
     const painted = watched.get(target);
-    if (!painted || painted.shown === isIntersecting) continue;
+    // A card behind an opened one keeps its elements: they cost nothing there, and are there as it comes back.
+    if (!painted || painted.shown === isIntersecting || !isIntersecting && painted.inked.length && !boundingClientRect.width) continue;
     painted.shown = isIntersecting;
-    settle(painted);
+    // Elements out of view go as their reply is drawn next, in the layout that takes anyway.
+    if (isIntersecting || !painted.growing || !painted.inked.length) settle(painted);
     if (tall.has(target)) lookSoon();
   }
-}, { scrollMargin: `${REACH}px` } as IntersectionObserverInit);
+}, { scrollMargin: REACH } as IntersectionObserverInit);
+
+// The code blocks on the page. Their colors change over in the commit that opens, closes or covers their card, before its first frame.
+const blocks = new Map<Element, Painted>();
+let places: MutationObserver | undefined;
+function follow(block: Element, painted: Painted) {
+  if (!blocks.size) { isRead = false; document.addEventListener('selectionchange', selectionMoved); }
+  blocks.set(block, painted); painted.small = small(block);
+  const slot = block.closest('.project-slot'), shell = slot?.closest('.app-shell');
+  if (!slot || !shell) return;
+  places ??= new MutationObserver(() => { for (const [box, own] of blocks) if (own.small !== small(box)) { own.small = !own.small; settle(own); } });
+  places.observe(slot, { attributeFilter: ['style'] }); places.observe(shell, { attributeFilter: ['class'] });
+}
+function unfollow(block: Element) {
+  if (!blocks.delete(block) || blocks.size) return;
+  places?.disconnect(); places = undefined; selection = null;
+  document.removeEventListener('selectionchange', selectionMoved);
+}
 
 // The tall blocks on the page. Which of their lines are near the view is read before the next frame is drawn, when the page is laid out anyway.
 const tall = new Map<Element, Painted>();
@@ -125,9 +204,14 @@ function rowsOf(source: string, spans: CodeSpan[], head: number) {
 function setStyle({ style }: HTMLElement, name: string, value: string) {
   if (value) style.setProperty(name, value); else if (style.getPropertyValue(name)) style.removeProperty(name);
 }
-function paintBlock(block: Element, code: Element, painted: Painted) {
+function paintBlock(block: Element, code: Element, painted: Painted, written: boolean) {
   const first = code.firstChild, pieces = code.childNodes.length, text = code.textContent ?? '', language = codeLanguage(code), { read } = painted;
-  if (read?.first === first && read?.pieces === pieces && read.text === text && read.language === language) return;
+  if (read?.first === first && read?.pieces === pieces && read.text === text && read.language === language) {
+    if (painted.written === written && (painted.shown || !painted.inked.length)) return;
+    painted.written = written; settle(painted);
+    return;
+  }
+  painted.code = code; painted.written = written;
   painted.read = { first, pieces, text, language };
   const frame = code.closest<HTMLElement>('.reading-code')!;
   painted.rows = lines(text)(text.length) + 1; painted.head = headRows(frame, text);
@@ -152,33 +236,47 @@ function countMarks(box: Element) {
     mark(index, index + found.length, !/[1-9]/.test(digits) ? 'none' : sign === '+' ? 'more' : 'fewer'));
 }
 
-/** The painter of one reply: paint after each layout of it (what reads as before keeps its marks), look when its blocks are folded or opened, clear when it
+/** The painter of one reply: plain before a node of it is changed, paint after each layout of it (what reads as before keeps its marks), look when its blocks are folded or opened, clear when it
     leaves the page. */
 export function replyPainter() {
   const painted = new Map<Element, Painted>();
   const drop = (box: Element, own: Painted) => {
-    setTall(box, own, false); own.shown = false; settle(own);
+    setTall(box, own, false); own.shown = false; settle(own); unfollow(box);
     watcher?.unobserve(box); watched.delete(box); painted.delete(box);
   };
   const paintedAt = (box: Element) => {
     let own = painted.get(box);
-    if (!own) { own = { marks: [], shown: true, near: ALL, rows: 1, head: 0 }; painted.set(box, own); watched.set(box, own); watch().observe(box); }
+    if (own) return own;
+    own = { marks: [], shown: true, near: ALL, rows: 1, head: 0, written: false, growing: false, small: false, inked: [], cuts: new Map() };
+    painted.set(box, own); watched.set(box, own); watch().observe(box);
     return own;
   };
   return {
-    paint(reply: Element) {
+    // writing: words still come to the reply, and its last block may be one they come to.
+    paint(reply: Element, writing = false) {
       if (typeof Highlight === 'undefined') return;
-      const found = new Set<Element>();
+      const found = new Set<Element>(), last = writing ? reply.lastElementChild : null;
       for (const code of reply.querySelectorAll('.reading-code > pre > code')) {
         if (!codeLanguage(code)) continue;
         const block = code.parentElement!;
-        found.add(block); paintBlock(block, code, paintedAt(block));
+        const own = paintedAt(block);
+        own.growing = writing;
+        if (!blocks.has(block)) follow(block, own);
+        found.add(block); paintBlock(block, code, own, !last?.contains(block));
       }
       for (const box of reply.querySelectorAll('td, th, :not(pre, td, th) > code')) {
         const marks = countMarks(box);
         if (marks.length) { found.add(box); repaint(paintedAt(box), marks); }
       }
       for (const [box, own] of painted) if (!found.has(box)) drop(box, own);
+    },
+    /** Takes the elements of the colors out of a node's code, before that is compared or changed: the next paint colors it again. */
+    plain(node: ChildNode) {
+      if (node.nodeType !== 1) return;
+      for (const block of (node as Element).querySelectorAll('.reading-code > pre')) {
+        const own = painted.get(block);
+        if (own?.inked.length) { takeInk(own); own.written = false; }
+      }
     },
     look() { if (tall.size) lookSoon(); },
     clear() { for (const [box, own] of painted) drop(box, own); },

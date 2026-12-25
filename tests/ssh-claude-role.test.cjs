@@ -249,11 +249,11 @@ test('a lost SSH connection or this computer’s quit ends the role’s claude o
   }
 });
 
-test('the SSH server reserves two Claude processes for the lead and four per worker and reports exhaustion', { skip, timeout: 60000 }, async t => {
-  const { MAX_ENABLED_ROLES } = await import('../electron/features/routing/role-rules.mjs');
+test('the SSH server keeps its concurrency ceilings for simultaneous Claude processes and control connections and reports exhaustion', { skip, timeout: 60000 }, async t => {
   const source = fs.readFileSync(path.join(integrationDir, 'remote-worker.py'), 'utf8');
-  assert.equal(Number(/^CLAUDE_PROCESS_LIMIT = (\d+)$/m.exec(source)[1]), 2 + (MAX_ENABLED_ROLES - 1) * MAX_SEAT_REPLICAS);
+  assert.equal(Number(/^CLAUDE_PROCESS_LIMIT = (\d+)$/m.exec(source)[1]), 62);
   assert.equal(Number(/^CONTROL_CONNECTION_LIMIT = (\d+)$/m.exec(source)[1]), 64);
+  assert.equal(MAX_SEAT_REPLICAS, 4);
   const full = new Error('远程 Claude Code 进程数量已达上限。');
   const f = await sshRole(t, { open: () => full }), run = f.start({ turn: 'ROLE_EDITS' });
   assert.notEqual(await run.status, 0);
@@ -916,4 +916,95 @@ test('SSH Claude startup image_expired and image_rejected propagate across worke
   const rejected = await runScenario(false);
   assert.equal(rejected.startFailed?.code, 'image_rejected');
   assert.equal(rejected.result.reason, '这个角色收不了图片：当前会话拒绝了附件。');
+});
+
+test('older SSH helper size refusals renew, including >2 MiB channel closes on RemoteConnection, while current refusals never blame an old helper', async t => {
+  const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
+  const en = require('../electron/locales/en.json');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  async function realRemote(onClaudeLead) {
+    let channel, sent = 0;
+    const link = {
+      attach(conn) { channel = conn; return 1; },
+      detach() {},
+      send(message) {
+        if (message.op === 'open') queueMicrotask(() => channel.receive({ type: 'ready', info: { root: '/srv/project' } }));
+        if (message.op === 'claude-lead') { sent++; queueMicrotask(() => onClaudeLead(channel, message)); }
+        return true;
+      },
+    };
+    const remote = new RemoteConnection({ id: 't', path: '/srv/project', ssh: {} },
+      { integrationDir, auth: { hasPending: () => false } }, () => link);
+    await remote.ready;
+    t.after(() => remote.close());
+    return { remote, sent: () => sent };
+  }
+
+  const legacyCases = [
+    ['legacy >512 KiB guide', { conductor: true, seatsMap: { dev: { model: 'sonnet' } } },
+      { key: 'a'.repeat(64), text: 'g'.repeat(512 * 1024 + 1) },
+      (ch, msg) => ch.receive({ type: 'response', id: msg.id, ok: false, error: 'Could not update routing seats.' })],
+    ['legacy >8 KiB seats', { conductor: true, seatsMap: { pad: 'x'.repeat(8192) } }, null,
+      (ch, msg) => ch.receive({ type: 'response', id: msg.id, ok: false, error: 'Could not update routing seats.' })],
+    ['legacy >2 MiB guide closes channel', { conductor: true, seatsMap: {} },
+      { key: 'b'.repeat(64), text: 'g'.repeat(2 * 1024 * 1024) },
+      ch => ch.receive({ type: 'error', error: '远程请求过大。' })],
+    ['legacy >2 MiB quote-heavy JSON closes channel', { conductor: true, seatsMap: {} },
+      { key: 'c'.repeat(64), text: '"'.repeat(1100 * 1024) },
+      ch => ch.receive({ type: 'error', error: '远程请求过大。' })],
+  ];
+
+  for (const [label, lead, guide, respond] of legacyCases) {
+    const errors = [];
+    const { remote, sent } = await realRemote(respond);
+    await refreshRemoteRouting(remote, lead, { effective: lead.seatsMap, roles: [] }, {
+      bound: () => true, changed: () => assert.fail(label), failed: error => errors.push(error), guide, t: text => text,
+    });
+    t.mock.timers.tick(120000);
+    assert.equal(sent(), 1, `${label}: never retried`);
+    assert.equal(remote.routingPending, undefined, `${label}: pending cleared`);
+    assert.equal(errors.length, 1, `${label}: reported once`);
+    assert.match(errors[0].message, /版本较旧.*重新连接 SSH/, `${label}: explains older helper and renewal`);
+    assert.match(en[errors[0].message] ?? '', /older version.*Reconnect SSH/i, `${label}: translated in en.json`);
+  }
+
+  // Current helper size refusals stop retrying immediately but never blame an older server helper.
+  const currentCases = [
+    ['current helper guide too large', { conductor: true, seatsMap: {} }, { key: 'd'.repeat(64), text: 'short' },
+      (ch, msg) => ch.receive({ type: 'response', id: msg.id, ok: false, error: 'Remote routing guide is too large.' }),
+      /Remote routing guide is too large\./],
+    ['current helper seats too large', { conductor: true, seatsMap: { pad: 'x'.repeat(16 * 1024) } }, null,
+      (ch, msg) => ch.receive({ type: 'response', id: msg.id, ok: false, error: 'Routing seat snapshot too large.' }),
+      /Routing seat snapshot too large\./],
+    ['current helper >5.5 MiB frame closes channel', { conductor: true, seatsMap: {} },
+      { key: 'e'.repeat(64), text: 'g'.repeat(5700 * 1024) },
+      ch => ch.receive({ type: 'error', error: '远程请求过大。' }),
+      /^远程请求过大。$/],
+  ];
+
+  for (const [label, lead, guide, respond, expected] of currentCases) {
+    const errors = [];
+    const { remote, sent } = await realRemote(respond);
+    await refreshRemoteRouting(remote, lead, { effective: lead.seatsMap, roles: [] }, {
+      bound: () => true, changed: () => assert.fail(label), failed: error => errors.push(error), guide, t: text => text,
+    });
+    t.mock.timers.tick(120000);
+    assert.equal(sent(), 1, `${label}: never retried`);
+    assert.equal(remote.routingPending, undefined, `${label}: pending cleared`);
+    assert.equal(errors.length, 1, `${label}: reported once`);
+    assert.match(errors[0].message, expected, `${label}: preserves current helper error`);
+    assert.doesNotMatch(errors[0].message, /版本较旧|older version/i, `${label}: does not blame an older helper`);
+  }
+
+  // Non-size failures on small payloads still retry as before.
+  let retries = 0;
+  const smallRemote = { connected: true, closed: false, exited: false, request: async () => { retries++; throw new Error('Could not update routing seats.'); } };
+  await refreshRemoteRouting(smallRemote, { conductor: true, seatsMap: { dev: { model: 'sonnet' } } }, { effective: {}, roles: [] }, {
+    bound: () => true, changed() {}, failed() {}, guide: { key: 'f'.repeat(64), text: 'small' },
+  });
+  t.mock.timers.tick(500);
+  await smallRemote.routingPending?.attempt;
+  assert.equal(retries, 2, 'transient small-payload rejection still retries');
+  smallRemote.routingPending?.cancel();
 });

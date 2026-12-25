@@ -103,9 +103,9 @@ export function OwnerRules({ memory }: { memory: TeamMemory }) {
       <span>{t('没有读到主人规则：{message}', { message: rulesError })}</span></div>}
     {creating && <article className="tm-card" data-rule="new"><RuleForm memory={memory} /></article>}
     {!live.length && !creating && !rulesError && <p className="tm-empty" data-empty="rules">{t('还没有主人规则。你写下的规则会交给每个角色，作为必须遵守的红线。')}</p>}
-    {live.map(line => memory.card(line.current.id, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
+    {live.map(line => memory.ruleCard(line, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
     {ended.length > 0 && <button type="button" className="tm-fold" data-rules-ended aria-expanded={open} onClick={() => memory.toggle('rules-ended', false)}>
       <Caret size={14} aria-hidden="true" /><span>{t('已撤销的规则')}</span><span className="tm-num">{ended.length}</span></button>}
-    {open && ended.map(line => memory.card(line.current.id, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
+    {open && ended.map(line => memory.ruleCard(line, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
   </section>;
 }

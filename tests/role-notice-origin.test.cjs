@@ -69,7 +69,7 @@ for (const [agent, model, ...flags] of [['claude', 'sonnet', '--permission', 'do
     }
     finish();
     assert.equal(await result, 0);
-    assert.match(inputs[3].text, /(?:^|\n)\[Agentrix\] A command .*\n\n业主插话：Check again/);
+    assert.match(inputs[3].text, /(?:^|\n)\[Agentrix\] A command .*\n\nThe owner says: Check again/);
     assert.deepEqual(inputs.slice(1, 3).map(({ text, internal }) => [text, internal]), [[reminder, true], ['Check again', undefined]]);
   });
 }

@@ -5,7 +5,12 @@ const { createRequire } = require('node:module');
 const semver = createRequire(require.resolve('electron-updater/package.json'))('semver');
 
 const BETA_AGREEMENT_VERSION = '2026-11-03';
+const DEFAULT_INITIAL_DELAY_MS = 20_000;
+const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const MISSING_INSTALLER = '更新安装包缺失或无法读取，请点击“检查更新”重新下载。';
+const REFUSED_INSTALLER = '更新安装程序被拒绝启动，请检查权限或安全软件后重试。';
+const START_FAILED_GENERIC = '无法启动更新安装程序，请重试更新。';
+const ERROR_CODE = /^[A-Z0-9_-]+$/i;
 
 function readableInstaller(file) {
   try {
@@ -14,6 +19,16 @@ function readableInstaller(file) {
     return true;
   } catch { return false; }
 }
+
+function installErrorMessage(error, file) {
+  if (!readableInstaller(file)) return MISSING_INSTALLER;
+  const code = typeof error?.code === 'string' && ERROR_CODE.test(error.code) ? error.code : '';
+  if (code === 'EPERM' || code === 'EACCES') return REFUSED_INSTALLER;
+  return code ? `无法启动更新安装程序：${code}。请重试更新。` : START_FAILED_GENERIC;
+}
+
+const isWindowsUpdater = updater =>
+  updater?.constructor?.name === 'NsisUpdater' && typeof updater.spawnLog === 'function' && typeof updater.app?.quit === 'function';
 
 function assertUpdateChannel(channel) {
   if (!['stable', 'beta'].includes(channel)) throw new Error('未知的更新通道。');
@@ -34,16 +49,22 @@ function distributionOf({ isPackaged, platform, installed }) {
 }
 
 class UpdateManager {
-  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, onChange = () => {} }) {
+  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, onChange = () => {},
+    initialDelayMs = DEFAULT_INITIAL_DELAY_MS, intervalMs = DEFAULT_CHECK_INTERVAL_MS }) {
     assertUpdateChannel(channel);
     this.updater = updater;
     this.onChange = onChange;
+    this.initialDelayMs = initialDelayMs;
+    this.intervalMs = intervalMs;
     this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0, error: null };
     this.request = null;
     this.pending = Promise.resolve();
     this.revision = 0;
     this.active = null;
     this.installing = false;
+    this.installAttempt = null;
+    this.appQuitHook = null;
+    this.started = false;
     this.disposed = false;
     if (!updater) return;
     // Start background downloads only after accepting the check for the current channel. An old check can outlive a switch.
@@ -60,7 +81,8 @@ class UpdateManager {
       this.update({ status: 'ready', version: info.version, percent: 100, error: null });
     });
     // Check/download rejections belong to their operation; only installation errors have no promise. Keep this listener through shutdown.
-    updater.on('error', () => {
+    updater.on('error', error => {
+      if (this.installAttempt) { this.installAttempt.fail(error); return; }
       if (this.installing) { this.installing = false; this.update({ status: 'error', error: '检查或下载更新失败，请检查网络后重试。' }); }
     });
   }
@@ -77,7 +99,7 @@ class UpdateManager {
 
   setChannel(channel, betaAgreement = this.betaAgreement) {
     assertUpdateChannel(channel);
-    this.installing = false;
+    this.cancelInstall();
     this.revision++;
     this.active?.cancellationToken?.cancel();
     this.request = null;
@@ -98,16 +120,28 @@ class UpdateManager {
     this.onChange(this.getState());
   }
 
+  clearTimers() { clearTimeout(this.initialTimer); clearTimeout(this.interval); this.initialTimer = this.interval = undefined; }
+
+  schedule(delay, key) {
+    if (!this.started || !this.updater || this.disposed) return;
+    this.clearTimers();
+    this[key] = setTimeout(() => {
+      this[key] = undefined;
+      void this.check().finally(() => { if (!this.request && !this.initialTimer && !this.interval) this.schedule(this.intervalMs, 'interval'); });
+    }, delay);
+    this[key].unref?.();
+  }
+
   start() {
-    if (!this.updater || this.initialTimer || this.disposed) return;
-    this.initialTimer = setTimeout(() => { void this.check(); }, 20000);
-    this.interval = setInterval(() => { void this.check(); }, 4 * 60 * 60 * 1000);
-    this.initialTimer.unref?.(); this.interval.unref?.();
+    if (!this.updater || this.started || this.disposed) return;
+    this.started = true;
+    this.schedule(this.initialDelayMs, 'initialTimer');
   }
 
   check() {
     if (!this.updater || this.disposed || ['downloading', 'ready'].includes(this.state.status)) return Promise.resolve(this.getState());
     if (this.request) return this.request;
+    this.clearTimers();
     const operation = { revision: this.revision, version: null, cancellationToken: null, download: null };
     this.update({ status: 'checking', version: null, percent: 0, error: null });
     // electron-updater coalesces checks and downloads. Drain the cancelled operation before starting its replacement.
@@ -117,7 +151,10 @@ class UpdateManager {
       return this.runCheck(operation);
     });
     this.pending = checked.then(() => operation.download).finally(() => { if (this.active === operation) this.active = null; });
-    const request = checked.then(() => this.getState()).finally(() => { if (this.request === request) this.request = null; });
+    const request = checked.then(() => this.getState()).finally(() => {
+      if (this.request === request) this.request = null;
+      if (this.started && !this.disposed && !this.request) this.schedule(this.intervalMs, 'interval');
+    });
     this.request = request;
     return request;
   }
@@ -134,28 +171,123 @@ class UpdateManager {
       operation.version = result.updateInfo.version;
       this.update({ status: 'downloading', version: operation.version, percent: 0, error: null });
       operation.download = Promise.resolve(this.updater.downloadUpdate(operation.cancellationToken)).catch(() => {
-        if (this.current(operation)) this.update({ status: 'error', error: '更新下载失败，请检查网络后重试。' });
+        if (this.current(operation) && this.state.status === 'downloading') this.update({ status: 'error', error: '更新下载失败，请检查网络后重试。' });
       });
     } catch {
       if (this.current(operation)) this.update({ status: 'error', error: '检查或下载更新失败，请检查网络后重试。' });
     }
   }
 
+  installerFile() { return 'installerPath' in this.updater ? this.updater.installerPath : this.downloadedFile; }
+
   canInstall() {
     if (!this.updater || this.disposed || this.state.status !== 'ready' || !this.allows(this.state.version)) return false;
     // Check the path quitAndInstall will actually launch, including after the confirmation dialog.
     const hasPath = 'installerPath' in this.updater;
     if (!hasPath && this.downloadedFile === undefined && this.state.distribution !== 'installed') return true;
-    const file = hasPath ? this.updater.installerPath : this.downloadedFile;
+    const file = this.installerFile();
     if (readableInstaller(file)) return true;
     this.update({ status: 'error', version: null, percent: 0, error: MISSING_INSTALLER });
     return false;
   }
+
   assertCanInstall() {
     if (!this.canInstall()) throw new Error(this.state.error === MISSING_INSTALLER ? MISSING_INSTALLER : '更新尚未下载完成。');
   }
+
+  failInstall(error) {
+    this.installing = false;
+    const message = installErrorMessage(error, this.installerFile());
+    this.update({ status: 'error', version: null, percent: 0, error: message });
+    return new Error(message);
+  }
+
+  quitHook() {
+    if (this.appQuitHook) return this.appQuitHook;
+    const app = this.updater.app, own = Object.hasOwn(app, 'quit'), orig = app.quit;
+    const hook = {
+      app, orig, active: null, suppressed: 0,
+      restore: () => {
+        if (hook.active || hook.suppressed > 0 || this.appQuitHook !== hook) return;
+        if (own) app.quit = orig; else delete app.quit;
+        this.appQuitHook = null;
+      },
+    };
+    app.quit = () => {
+      if (hook.suppressed > 0) { hook.suppressed--; hook.restore(); return; }
+      if (hook.active) { hook.active.onQuit(); return; }
+      orig.call(app);
+    };
+    return (this.appQuitHook = hook);
+  }
+
+  // Guards Windows NsisUpdater.quitAndInstall so the app quits only once spawnLog (or its elevation fallback) succeeds.
+  installWindows(beforeQuit) {
+    if (this.installAttempt) return Promise.resolve({ ok: false });
+    const updater = this.updater, hook = this.quitHook();
+    const ownSpawn = Object.hasOwn(updater, 'spawnLog'), origSpawn = updater.spawnLog;
+    let spawns = 0, started = false, quitRequested = false, settled = false, inCall = false, firstError = null, lastError = null;
+    const { promise, resolve } = Promise.withResolvers();
+    const detach = () => {
+      if (ownSpawn) updater.spawnLog = origSpawn; else delete updater.spawnLog;
+      if (this.installAttempt === attempt) this.installAttempt = null;
+      if (hook.active === attempt) { hook.active = null; if (!inCall) hook.restore(); }
+    };
+    const finishPendingQuit = () => {
+      if (inCall) return;
+      if (updater.quitAndInstallCalled && !quitRequested) hook.suppressed++;
+      updater.quitAndInstallCalled = false;
+    };
+    const stop = getOutcome => {
+      if (settled) return;
+      settled = true; finishPendingQuit(); detach(); resolve(getOutcome());
+    };
+    const completeQuit = () => {
+      if (settled) return;
+      settled = true; detach(); beforeQuit?.();
+      try { hook.orig.call(hook.app); resolve({ ok: true }); }
+      catch (error) { updater.quitAndInstallCalled = false; resolve({ ok: false, error: this.failInstall(error) }); }
+    };
+    const attempt = {
+      onQuit: () => { quitRequested = true; if (started) completeQuit(); },
+      cancel: () => stop(() => ({ ok: false })),
+      fail: error => stop(() => ({ ok: false, error: this.failInstall(
+        error?.code === 'ENOENT' && ['EPERM', 'EACCES'].includes(firstError?.code) && readableInstaller(this.installerFile()) ? firstError : error,
+      ) })),
+    };
+    this.installAttempt = hook.active = attempt;
+    updater.spawnLog = (...args) => {
+      spawns++;
+      let pending;
+      try { pending = Promise.resolve(origSpawn.apply(updater, args)); }
+      catch (error) { pending = Promise.reject(error); }
+      pending.then(() => {
+        spawns--;
+        if (!settled) { started = true; if (quitRequested) completeQuit(); }
+      }, error => {
+        spawns--; firstError ??= error; lastError = error;
+        // Wait a microtask so NsisUpdater's EACCES/UNKNOWN elevation fallback can start its own spawnLog first.
+        queueMicrotask(() => { if (!settled && !started && spawns === 0) attempt.fail(lastError); });
+      });
+      return pending;
+    };
+    this.installing = true;
+    inCall = true;
+    try { updater.quitAndInstall(true, true); }
+    catch (error) {
+      inCall = false; this.installing = false; updater.quitAndInstallCalled = false;
+      if (!settled) { settled = true; detach(); resolve({ ok: false, error }); }
+      throw error;
+    }
+    inCall = false;
+    if (settled) { finishPendingQuit(); hook.restore(); }
+    else if (!updater.quitAndInstallCalled && spawns === 0) { if (started) completeQuit(); else attempt.fail(lastError); }
+    return promise;
+  }
+
   install(beforeQuit) {
     this.assertCanInstall();
+    if (isWindowsUpdater(this.updater)) return this.installWindows(beforeQuit);
     beforeQuit?.();
     this.installing = true;
     try {
@@ -165,8 +297,8 @@ class UpdateManager {
       throw error;
     }
   }
-  cancelInstall() { this.installing = false; }
-  dispose() { this.disposed = true; this.installing = false; this.active?.cancellationToken?.cancel(); clearTimeout(this.initialTimer); clearInterval(this.interval); }
+  cancelInstall() { this.installAttempt?.cancel(); this.installing = false; if (this.updater && 'quitAndInstallCalled' in this.updater) this.updater.quitAndInstallCalled = false; }
+  dispose() { this.disposed = true; this.started = false; this.cancelInstall(); this.appQuitHook?.restore(); this.active?.cancellationToken?.cancel(); this.clearTimers(); }
 }
 
 module.exports = { BETA_AGREEMENT_VERSION, assertUpdateChannel, UpdateManager, isInstalledBuild, distributionOf };

@@ -37,6 +37,7 @@ test('four sessions answering in one frame are folded together, and each tells i
   assert.equal(w.frames.size, 1, 'one frame is asked for, whatever the number of terminals');
   await w.draw();
   assert.deepEqual(w.ids.map(id => w.heard[id]), [1, 1, 1, 1]);
+  assert.equal(w.heard.all, 1, 'all four share one commit');
   assert.deepEqual(w.ids.map(w.text), ['abc', 'abc', 'abc', 'abc'], 'in the order they came');
   w.say('t2', 'd'); await w.draw();
   assert.deepEqual(w.ids.map(id => w.heard[id]), [1, 2, 1, 1], 'one terminal’s news leaves the others’ readers alone');
@@ -72,16 +73,38 @@ test('the end of a turn folds at once and is drawn once, with the frame; a quest
   assert.equal(w.heard.t1, 3, 'a window that draws no frame is told of a state at once');
 });
 
-test('views that take the frame’s time leave the others to the next frames, each told in its turn and all of them told', async t => {
-  let now = 0;
-  t.mock.method(performance, 'now', () => now += 10);
+test('views that fit the frame budget share one commit; the rest lead the next frame and none is left out', async t => {
+  let now = 0, step = 10, odd = false;
+  t.mock.method(performance, 'now', () => (odd = !odd) ? now : (now += step));
   const w = await streaming(t), heard = () => w.ids.map(id => w.heard[id]);
-  for (const id of w.ids) w.say(id, 'end');
+  // Unmeasured sessions all count as fitting and share one commit (4 × 2.5 ms recorded).
+  for (const id of w.ids) w.say(id, 'a');
   await w.draw();
-  assert.deepEqual([heard(), w.ids.map(w.text)], [[1, 1, 0, 0], ['end', 'end', 'end', 'end']], 'all are folded, two are drawn');
-  w.say('t1', ' more');
+  assert.deepEqual([heard(), w.heard.all, w.frames.size], [[1, 1, 1, 1], 1, 0]);
+  // At 2.5 ms each, only one fits the 4.2 ms budget; t1 measures down to 1.5 ms.
+  step = 1.5;
+  for (const id of w.ids) w.say(id, 'b');
   await w.draw();
-  assert.deepEqual(heard(), [1, 1, 1, 1], 'who waited comes before who was drawn');
+  assert.deepEqual([heard(), w.heard.all, w.ids.map(w.text)], [[2, 1, 1, 1], 2, ['ab', 'ab', 'ab', 'ab']], 'all fold, one draws');
+  // t1 gets new work, yet waiting t2 goes before it; t2 measures at 1.5 ms and shares the commit with t1 (2.5 + 1.5 <= 4.2).
+  w.say('t1', 'c');
+  step = 3;
   await w.draw();
-  assert.deepEqual([heard(), w.frames.size], [[2, 1, 1, 1], 0]);
+  assert.deepEqual([heard(), w.heard.all], [[3, 2, 1, 1], 3], 'waiting t2 leads and packs with fitting t1 in one commit');
+  // t3 and t4 wait at 2.5 ms each: t3 draws alone and measures at 6 ms (> 4.2 ms budget), then t4 draws alone.
+  step = 6;
+  await w.draw();
+  assert.deepEqual([heard(), w.heard.all], [[3, 2, 2, 1], 4]);
+  step = 1.5;
+  await w.draw();
+  assert.deepEqual([heard(), w.heard.all, w.frames.size], [[3, 2, 2, 2], 5, 0]);
+  // A session over the 4.2 ms budget (t3 at 6 ms) still goes when first so nobody is left out; cheap peers pack after.
+  for (const id of ['t3', 't1', 't2', 't4']) w.say(id, 'd');
+  step = 1.5;
+  await w.draw();
+  assert.deepEqual([heard(), w.heard.all], [[3, 2, 3, 2], 6], 'over-budget t3 still draws alone first');
+  await w.draw();
+  assert.deepEqual([heard(), w.heard.all], [[4, 3, 3, 2], 7], 't1 and t2 (1.5 + 1.5 <= 4.2) share one commit');
+  await w.draw();
+  assert.deepEqual([heard(), w.heard.all, w.frames.size], [[4, 3, 3, 3], 8, 0]);
 });

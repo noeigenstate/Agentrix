@@ -1,7 +1,7 @@
 /* The shared dropdown. Trigger: the control fill (white in light) with a hairline, 32px, the control corner, the same as a secondary button. Menu: as wide as the trigger,
    the popup colour wherever it opens, with a menu's shadow (the ring in styles.css). */
 .select-trigger { display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--hairline);
-  border-radius: var(--radius-control); font: 14px var(--font-ui); text-align: left; color: var(--text-1); background: var(--bg-control); cursor: pointer; }
+  border-radius: var(--radius-control); font: var(--fs-ui) var(--font-ui); text-align: left; color: var(--text-1); background: var(--bg-control); cursor: pointer; }
 .select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"] { border-color: var(--border-hover); }
 .select-trigger:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* Disabled shows muted text instead of fading (opacity pulled the text under 4.5:1), the way a disabled .button does. Exception to the project's disabled token (--text-disabled,
@@ -9,7 +9,7 @@
 .select-trigger:disabled { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger > svg { flex: none; color: var(--text-3); pointer-events: none; }
-.select-menu { position: fixed; z-index: 500; box-sizing: border-box; margin: 0; padding: 4px; overflow-y: auto; list-style: none;
+.select-menu { position: fixed; z-index: 500; box-sizing: border-box; margin: 0; padding: var(--space-2); overflow-y: auto; list-style: none;
   border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); }
 /* The menu comes out of the trigger once placed (data-side: the side it opened on): a short fade and a 4px slide from the trigger. The caret turns while open. */
 .select-trigger > svg:last-child { transition: transform var(--motion-fast) var(--ease-out); }

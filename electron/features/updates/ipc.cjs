@@ -13,13 +13,16 @@ function interruptionText(work, t) {
 }
 
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [], setQuitting }) {
-  let installingUpdate = false, installEpoch = 0;
+  let installingUpdate = false, markedQuitting = false, installEpoch = 0;
+  function clearInstall() {
+    installingUpdate = false;
+    if (markedQuitting) { markedQuitting = false; setQuitting?.(false); }
+  }
   function resetInstall() {
     updateManager.cancelInstall?.();
     if (!installingUpdate) return;
-    installingUpdate = false;
     installEpoch++;
-    setQuitting?.(false);
+    clearInstall();
   }
   handle('updates:state', () => updateManager.getState());
   handle('updates:check', () => updateManager.check());
@@ -74,13 +77,15 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     const epoch = ++installEpoch;
     try {
       if (!await allowEditorClose() || epoch !== installEpoch || !await confirmRestart() || epoch !== installEpoch) {
-        if (epoch === installEpoch) installingUpdate = false;
+        if (epoch === installEpoch) clearInstall();
         return false;
       }
-      updateManager.install(() => setQuitting?.(true));
+      const outcome = await updateManager.install(() => { markedQuitting = true; setQuitting?.(true); });
+      if (outcome?.error) throw outcome.error;
+      if (outcome?.ok === false) { if (epoch === installEpoch) clearInstall(); return false; }
       return true;
     } catch (error) {
-      if (epoch === installEpoch) { setQuitting?.(false); installingUpdate = false; }
+      if (epoch === installEpoch) clearInstall();
       throw error;
     }
   }

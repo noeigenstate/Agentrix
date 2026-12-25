@@ -1,6 +1,7 @@
 const paths = require('node:path');
 const { inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, transcriptSource } = require('./memory-input.cjs');
 const { PICTURE_ONLY } = require('../../prompt-queue.cjs');
+const { deliveryTitle } = require('../../delivery-summary.mjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 
 // A terminal is the owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
@@ -340,7 +341,7 @@ function bindNativeQueue(deps, project, s) {
     deps.scheduleState();
     if (expired?.length) s.activityInputAt = Math.max(s.activityConfirmedInputAt || 0, ...s.promptQueue.items.map(item => item.at));
     if (expired?.length || ['complete', 'interrupted'].includes(s.activitySnapshot?.state)) queueMicrotask(refreshCompletion);
-  });
+  }, { titleOf: deliveryTitle });
   s.completionWork = new deps.CompletionWork({ changed: refreshCompletion });
 }
 
@@ -405,11 +406,85 @@ function createNativeSession(deps, id, spec, project, event) {
   return s;
 }
 
+const FAST_SKIP_EVENTS = new Set([
+  'item.delta', 'plan.updated', 'turn.diff', 'request.opened', 'request.resolved',
+  'session.notice', 'context.compacted', 'item.dropped',
+]);
+const USAGE_EVENTS = new Set(['turn.started', 'usage.updated', 'routing.updated', 'limits.updated']);
+
+function rememberProviderSession(s, agent, providerSessionId) {
+  if (!providerSessionId) return;
+  if (agent === 'claude') s.claudeSessionId = providerSessionId;
+  else s.reportedThreadId = providerSessionId;
+}
+
+function sameUsageNumber(a, b) {
+  return a === b || !!a && !!b && a.input === b.input && a.cached === b.cached && a.output === b.output;
+}
+
+function sameUsageSnapshot(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.provider !== b.provider || a.model !== b.model || a.limitsAt !== b.limitsAt || a.limitsFrom !== b.limitsFrom) return false;
+  if ((a.context?.used ?? null) !== (b.context?.used ?? null) || (a.context?.window ?? null) !== (b.context?.window ?? null)) return false;
+  if (!sameUsageNumber(a.total, b.total) || !sameUsageNumber(a.round, b.round)) return false;
+  const ar = a.rate, br = b.rate;
+  if (ar !== br && (!ar || !br || ar.outputTokens !== br.outputTokens || ar.activeMs !== br.activeMs
+    || ar.samples !== br.samples || ar.updatedAt !== br.updatedAt || ar.partial !== br.partial)) return false;
+  if (a.limits?.length !== b.limits?.length) return false;
+  for (let i = 0; i < (a.limits?.length || 0); i++) {
+    const al = a.limits[i], bl = b.limits[i];
+    if (al.minutes !== bl.minutes || al.percent !== bl.percent || al.resetsAt !== bl.resetsAt) return false;
+  }
+  return true;
+}
+
+function applyNativeUsage(deps, id, s, event) {
+  if (!USAGE_EVENTS.has(event.type)) { s.nativeUsage.apply(event, null); return false; }
+  const track = event.type === 'usage.updated' || event.type === 'limits.updated';
+  const canCompare = track && typeof s.nativeUsage.snapshot === 'function';
+  const before = canCompare ? s.nativeUsage.snapshot() : null;
+  s.nativeUsage.apply(event, event.type === 'usage.updated' ? deps.nativeSessions.tokenRate(id, event.runtimeSessionId) : null);
+  return canCompare ? !sameUsageSnapshot(before, s.nativeUsage.snapshot()) : track;
+}
+
+function applyNativeRouting(s, payload) {
+  const { observed, effective } = payload, confirmed = s.nativeEffective ??= {}, prev = s.agentSettings;
+  const settings = {};
+  let changed = false;
+  for (const key of ['model', 'effort', 'fast', 'ultracode']) {
+    if (effective?.[key] != null) confirmed[key] = effective[key];
+    settings[key] = confirmed[key] ?? observed?.[key] ?? prev?.[key] ?? null;
+    if (!prev || prev[key] !== settings[key]) changed = true;
+  }
+  s.agentSettings = settings;
+  if (typeof settings.model === 'string') s.nativeObservedModel = settings.model;
+  return changed;
+}
+
+function applyNativeSessionState(deps, id, s, event) {
+  const prevNative = s.nativeState, prevStatus = s.status, prevActive = s.cliActive, prevError = s.error;
+  s.nativeState = event.payload.state;
+  if (['stopped', 'failed', 'disconnected'].includes(event.payload.state)) {
+    for (const [clientId, text] of s.nativeMessages) {
+      s.promptQueue.cancel(text, event.receivedAtMs, clientId);
+      s.completionWork?.notifications.delete(deliveredInput(clientId));
+    }
+    s.nativeMessages.clear();
+    s.calls?.endSession();
+    s.status = 'exited'; s.cliActive = false;
+    if (event.payload.state === 'stopped' && !s.keepRestoreOnStop) deps.store.setRestore(id, { terminal: false, codex: false });
+  }
+  if (event.payload.state === 'failed') s.error = event.payload.reason;
+  return s.nativeState !== prevNative || s.status !== prevStatus || s.cliActive !== prevActive || s.error !== prevError;
+}
+
 function structuredEvent(deps, id, event, autoContinue) {
   if (event.replay || deps.quitting) return;
-  if (event.type === 'item.delta') {
+  if (FAST_SKIP_EVENTS.has(event.type) || event.type === 'item.upsert' && event.payload?.kind !== 'user-message') {
     const s = deps.sessions.get(id);
     if (!s?.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId || !deps.nativeSpecs.get(id)) return;
+    rememberProviderSession(s, s.agent, event.providerSessionId);
     deps.roleInputEvent?.(s, event);
     return;
   }
@@ -421,38 +496,25 @@ function structuredEvent(deps, id, event, autoContinue) {
   }
   const spec = deps.nativeSpecs.get(id), project = deps.store.findTerminal(id)?.project;
   if (!spec || !project) return;
-  let s = deps.sessions.get(id);
+  let s = deps.sessions.get(id), created = false;
   if (!s || !s.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId) {
     if (event.type !== 'session.state' || event.payload.state !== 'starting') return;
     s = createNativeSession(deps, id, spec, project, event);
+    created = true;
   }
   s.nativeRuntimeSessionId = event.runtimeSessionId;
   s.nativeUsage ||= deps.createNativeUsage(spec.agent);
-  s.nativeUsage.apply(event, event.type === 'usage.updated' ? deps.nativeSessions.tokenRate(id, event.runtimeSessionId) : null);
-  if (event.type === 'error' && event.payload.code === 'native_cli_outdated') deps.store.warning = deps.t(event.payload.message);
-  if (event.providerSessionId) {
-    if (spec.agent === 'claude') s.claudeSessionId = event.providerSessionId;
-    else s.reportedThreadId = event.providerSessionId;
+  let stateChanged = created || applyNativeUsage(deps, id, s, event);
+  if (event.type === 'error' && event.payload.code === 'native_cli_outdated') {
+    deps.store.warning = deps.t(event.payload.message);
+    stateChanged = true;
   }
-  if (event.type === 'routing.updated') {
-    const { observed, effective } = event.payload;
-    const confirmed = s.nativeEffective ??= {};
-    const settings = {};
-    for (const key of ['model', 'effort', 'fast', 'ultracode']) {
-      if (effective?.[key] != null) confirmed[key] = effective[key];
-      settings[key] = confirmed[key] ?? observed?.[key] ?? s.agentSettings?.[key] ?? null;
-    }
-    s.agentSettings = settings;
-    const model = settings.model;
-    if (typeof model === 'string') s.nativeObservedModel = model;
-  }
+  rememberProviderSession(s, spec.agent, event.providerSessionId);
+  if (event.type === 'routing.updated' && applyNativeRouting(s, event.payload)) stateChanged = true;
   const completion = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
-    if (completion) {
-      s.completionWork.begin(event.receivedAtMs);
-      deps.store.expectCompletion(project.id, true, completion);
-    }
+    if (completion) { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id, true, completion); }
     confirmActivityInput(s, event.receivedAtMs);
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }
@@ -461,21 +523,8 @@ function structuredEvent(deps, id, event, autoContinue) {
       state: event.payload.status === 'completed' ? 'complete' : event.payload.status === 'unknown' ? 'unknown' : 'interrupted', ended: true, updatedAt: event.receivedAtMs });
   }
   deps.roleInputEvent?.(s, event);
-  if (event.type === 'session.state') {
-    s.nativeState = event.payload.state;
-    if (['stopped', 'failed', 'disconnected'].includes(event.payload.state)) {
-      for (const [clientId, text] of s.nativeMessages) {
-        s.promptQueue.cancel(text, event.receivedAtMs, clientId);
-        s.completionWork?.notifications.delete(deliveredInput(clientId));
-      }
-      s.nativeMessages.clear();
-      s.calls?.endSession();
-      s.status = 'exited'; s.cliActive = false;
-      if (event.payload.state === 'stopped' && !s.keepRestoreOnStop) deps.store.setRestore(id, { terminal: false, codex: false });
-    }
-    if (event.payload.state === 'failed') s.error = event.payload.reason;
-  }
-  deps.scheduleState();
+  if (event.type === 'session.state' && applyNativeSessionState(deps, id, s, event)) stateChanged = true;
+  if (stateChanged) deps.scheduleState();
 }
 
 function recordTranscriptCompleteness(writeRound, project, cwd, round) {

@@ -2,6 +2,7 @@
 // A plain store (no React) so the reading rules are testable with a stubbed bridge.
 import type { DashboardAppearance, DashboardBridge, DashboardQuery, DashboardSummary } from '../../shared/dashboard-types';
 import type { Result } from '../../shared/types';
+import { keepUnchanged } from '../../shared/keep-unchanged.ts';
 
 // loading: a read is in flight, so the page can say it is refreshing while it keeps showing the numbers it has.
 export type DashboardState = { query: DashboardQuery; summary: DashboardSummary | null; error: string | null; appearance: DashboardAppearance | null; loading: boolean };
@@ -20,7 +21,8 @@ export function createDashboardStore(bridge: DashboardBridge) {
     set({ loading: true });
     const result = await bridge.summary(state.query)
       .catch((error: unknown): Result<DashboardSummary> => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
-    if (mine === generation) set(result.ok ? { summary: result.value, error: null, loading: false } : { error: result.error, loading: false });
+    // What did not change keeps its object, so only the charts with new numbers are drawn again.
+    if (mine === generation) set(result.ok ? { summary: keepUnchanged(state.summary, result.value), error: null, loading: false } : { error: result.error, loading: false });
   }
 
   return {

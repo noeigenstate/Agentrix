@@ -62,7 +62,7 @@
    scroller of words paints its surface's colour. Plain, never "local": Chromium then paints it with the content and under the scrollbar alike, where "local"
    leaves a strip of what lies behind. The tree and the Git panel reach the sidebar's rounded bottom-left corner (the sidebar clips nothing), so their colour keeps that corner, inside the sidebar's 1px edge. */
 .file-tree { min-height: 0; flex: 1; overflow: auto; padding: 4px 8px 20px; user-select: none; background: var(--bg-sidebar);
-  border-bottom-left-radius: calc(var(--radius-panel) - 1px); }
+  border-bottom-left-radius: calc(var(--radius-panel) - 1px); isolation: isolate; }
 .tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
   color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
@@ -81,32 +81,35 @@
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .tree-row.is-revealed::before, :root[data-motion="system"] .tree-row.is-revealed::after { animation: none; } }
 /* Caches, tool state, temp files and lock files recede: dimmed icon, tertiary name (entry-noise.ts). */
 .tree-row.is-quiet .file-icon { opacity: .5; }
-.tree-row.is-quiet .tree-filename { color: var(--text-3); }
-/* While the explorer is not in use (pointer away, focus elsewhere) the names drop to the secondary ink and the icons fade a little, so the open file stands out; both come back with the pointer or focus. Quiet entries stay quieter, a Git-coloured name keeps its colour. */
-.focus-sidebar:not(:hover, :focus-within) .tree-row:not(.file-selected, .is-quiet, [data-git-tone]) .tree-filename { color: var(--text-2); }
+.tree-row.is-quiet .tree-name { color: var(--text-3); }
+/* While the explorer is not in use (pointer away, focus elsewhere) the names drop to the secondary ink and the icons fade a little, so the open file
+   stands out; both come back with the pointer or focus. Quiet entries stay quieter. Git's colour is on a row's mark alone, never on its name. */
+.focus-sidebar:not(:hover, :focus-within) .tree-row:not(.file-selected, .is-quiet) .tree-name { color: var(--text-2); }
 .focus-sidebar:not(:hover, :focus-within) .tree-row:not(.file-selected, .is-quiet) .file-icon { opacity: .75; }
 /* The open file is never quiet: primary ink and a full icon, on its selection fill. */
-.tree-row.file-selected:not([data-git-tone]) .tree-filename { color: var(--text-1); }
+.tree-row.file-selected .tree-name { color: var(--text-1); }
 .tree-row.file-selected .file-icon { opacity: 1; }
 .tree-chevron { width: 12px; height: 16px; display: flex; align-items: center; flex-shrink: 0; color: var(--text-2); }
 .file-icon, .folder-icon { flex-shrink: 0; color: var(--text-2); }
-.tree-filename { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tree-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tree-placeholder { font-size: 11px; line-height: 28px; color: var(--text-3); }
 /* The project's first read: one row's height, a small turning mark where the icons stand and the words where the names start. */
 .tree-loading { display: flex; align-items: center; gap: 6px; height: 28px; }
-.tree-loading .loading-spinner { color: var(--text-3); }
+.tree-loading .loading-spinner { margin: 0 2px; color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: 11px; line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
 .tree-load-more { display: block; min-height: var(--h-control); margin-top: 4px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1);
   font-size: var(--fs-meta); }
-/* Indent guides: each open folder draws a hairline under its chevron, down through its children. Rows indent 8 + 14 x depth px. */
-.tree-children { background: linear-gradient(var(--divider), var(--divider)) no-repeat; background-size: 1px 100%; background-position: -9px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 14px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 28px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 42px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 56px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 70px 0; }
-.file-tree > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 84px 0; }
+/* Indent guides: each open folder draws a hairline from the middle of its chevron (--tree-guide, ProjectExplorer.tsx) down through its children, over the
+   fill of a hovered or selected row, so no row breaks it. The project itself, the outermost node, draws none. */
+.tree-children { position: relative; }
+/* A block of rows out of sight (ProjectExplorer.tsx) keeps its height: the browser skips it, and far away (useFarRows) its rows leave the layout too, as those once drawn
+   would cost every scroll. Skipping makes a block paint as one piece, so the guides lie a step above it, inside the tree's own stack. */
+.tree-block.can-rest { content-visibility: auto; contain-intrinsic-height: calc(var(--rows) * 28px); }
+.tree-block.can-rest[data-far] { content-visibility: visible; height: calc(var(--rows) * 28px); }
+.tree-block.can-rest[data-far] > * { display: none; }
+.tree-node .tree-node > .tree-children::before { content: ''; position: absolute; top: 0; bottom: 0; left: var(--tree-guide); z-index: 1;
+  width: 1px; background: var(--hairline); pointer-events: none; }
 .file-edit-dialog { width: min(420px, calc(100vw - 32px)); }
 .file-name-label { display: block; margin-top: 24px; font-size: 12px; }
 .explorer-file-status { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--divider); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
@@ -172,14 +175,22 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 :root[data-motion="off"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; } }
 
-/* A file open over the workbench: tabs, a toolbar, the content, a footer. */
+/* A file open over the workbench: tabs, a toolbar, the content, a footer. The open file's tab is the whole height of the strip, has the content's colour, runs into it over the
+   strip's line and wears the bar; the way back is a 32px control in the strip, so its hover fill never looks like the open tab. An unsaved file has a dot after its name, in
+   room the tab always keeps there. */
 .file-preview { position: absolute; inset: 0; z-index: 5; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
 .file-tabs { display: flex; height: 40px; flex-shrink: 0; border-bottom: 1px solid var(--divider); background: var(--bg-titlebar); }
-.selected-file-tab { position: relative; display: flex; gap: 8px; align-items: center; min-width: 0; padding: 0 8px 0 16px; border-right: 1px solid var(--divider); font-size: 12px; color: var(--text-1); background: var(--bg-app); }
-.selected-file-tab::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--text-2); }
+.file-tabs .terminal-tab { align-self: center; height: var(--h-control); margin: 0 var(--space-1); padding: 0 var(--space-3); border-right: 0; border-radius: var(--radius-control); }
+/* The light strip has the hover grey itself. */
+:root[data-theme="light"] .file-tabs .terminal-tab { --bg-hover: var(--bg-selected); }
+.selected-file-tab { position: relative; display: flex; gap: 8px; align-items: center; min-width: 0; margin-bottom: -1px; padding: 0 8px 0 16px; border: solid var(--divider);
+  border-width: 0 1px; font-size: 12px; color: var(--text-1); background: var(--bg-app); }
+.selected-file-tab::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--select-bar); }
 .selected-file-tab > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .selected-file-tab > svg { flex-shrink: 0; }
 .selected-file-tab .icon-button { width: 32px; height: 32px; margin-left: 8px; }
+.selected-file-tab .icon-button:not(:hover, :focus-visible) { color: var(--text-3); }
+.file-tab-dirty { flex: none; width: var(--space-2); height: var(--space-2); margin-right: calc(-1 * var(--space-4)); border-radius: 50%; background: var(--warning); }
 .preview-readonly { align-self: center; margin-left: auto; padding: 0 16px; font-size: 11px; white-space: nowrap; color: var(--text-3); }
 .preview-readonly.is-dirty { color: var(--text-1); }
 .file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 12px 4px 20px; font-size: 11px; color: var(--text-3); }
@@ -228,8 +239,12 @@ textarea.file-text-editor:focus-visible { outline: none; }
 /* Code shows the characters it has: Cascadia Code's ligatures would draw "<!--" as "<!—" and "</" as one glyph. */
 :is(.file-text-editor, .file-code, .git-diff-body) { font-variant-ligatures: none; }
 .editor-gutter { flex: none; overflow: hidden; box-sizing: border-box; padding: 0 12px 0 18px; border-right: 1px solid var(--divider); font: 400 14px/1.7 var(--font-mono); text-align: right; color: var(--text-3); user-select: none; }
+.editor-gutter > div { position: relative; }
 .editor-gutter > div > span { position: relative; display: block; }
 .editor-gutter .is-current { color: var(--text-1); }
+/* Git's colour is on the bar beside a number, not on the number. */
+.file-editor .editor-gutter :is(.git-added, .git-modified) { color: inherit; }
+.file-editor .editor-gutter :is(.git-added, .git-modified).is-current { color: var(--text-1); }
 /* Git in the editor: change bars in the gutter (a bar where lines were added or modified, a notch where lines were deleted); these markers keep their meaning colours.
    They stand in the gutter's 18px left padding, 5px from its edge; a number's own box starts after that padding. */
 .editor-gutter :is(.git-added, .git-modified)::before { content: ''; position: absolute; left: -13px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; }
@@ -239,14 +254,15 @@ textarea.file-text-editor:focus-visible { outline: none; }
   border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
 .editor-gutter .git-deleted-after::after { bottom: -4px; }
 .editor-gutter .git-deleted-before::after { top: -4px; }
-.editor-surface { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+/* It cuts the layers its scroll moves behind and over the text (CodeEditor.tsx). */
+.editor-surface { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-surface > .file-text-editor { position: relative; z-index: 1; }
 .editor-measure { position: absolute; left: 0; top: 0; visibility: hidden; white-space: pre; pointer-events: none; }
 .editor-measure > span { display: block; width: max-content; }
 .markdown-editor-surface, .markdown-source-pane { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; }
 .markdown-source-pane[hidden] { display: none; }
 /* Merge conflicts: each side is a band behind the text (current, incoming, base) in the diff's meaning colours; the choice buttons sit at the end of the <<<<<<< line. */
-.conflict-bands, .conflict-actions, .find-bands { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.conflict-bands, .conflict-actions, .find-bands { position: absolute; inset: 0; pointer-events: none; }
 .conflict-bands, .find-bands { z-index: 0; }
 .conflict-actions { z-index: 2; }
 .conflict-bands i { position: absolute; left: 0; right: 0; }

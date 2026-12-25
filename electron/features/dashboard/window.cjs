@@ -1,7 +1,20 @@
 const path = require('node:path');
 
+const PICTURE_MS = 1000, wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+// Settles once the page has a picture to show, at the latest after a second: a window must open even when none can be had. Right after the app
+// starts a picture asked for too early fails or comes back empty, so it is asked for again.
+async function picture(window) {
+  const until = Date.now() + PICTURE_MS;
+  while (!window.isDestroyed() && Date.now() < until) {
+    const asked = window.webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true }).catch(() => null);
+    const image = await Promise.race([asked, wait(until - Date.now())]);
+    if (image && !image.isEmpty()) return;
+    await wait(8);
+  }
+}
+
 function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom, backgroundColor, devUrl,
-  root = path.resolve(__dirname, '../../..'), platform = process.platform, t, onClosed = () => {} }) {
+  root = path.resolve(__dirname, '../../..'), platform = process.platform, t, onClosed = () => {}, onSeen = () => {} }) {
   let window = null, loading = null, shown = false, lastAppearance = '';
   const url = devUrl ? `${devUrl.replace(/\/$/, '')}/dashboard.html` : 'agentrix://app/dashboard.html';
   function appearance() {
@@ -18,8 +31,14 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
     if (signature !== lastAppearance || force) { lastAppearance = signature; contents.send('dashboard:appearance-changed', value); }
   }
   function show() {
+    const first = !shown, selected = window;
     shown = true;
     if (window.isMinimized()) window.restore();
+    // Until a window just shown has its first frame on the screen, Windows fills it with the system's own dark or light: it stays see-through for that moment.
+    if (first && selected.webContents.capturePage) {
+      selected.setOpacity(0);
+      void picture(selected).then(() => { if (!selected.isDestroyed()) selected.setOpacity(1); });
+    }
     window.show(); window.focus();
   }
   async function open() {
@@ -51,7 +70,10 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
       for (const event of ['did-navigate', 'did-finish-load']) contents.on(event, () => { if (window === created) sync(true); });
       contents.on('zoom-changed', () => sync(true));
       for (const event of ['hide', 'minimize']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(true); });
-      for (const event of ['show', 'restore']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(false); });
+      for (const event of ['show', 'restore']) created.on(event, () => {
+        if (created.isDestroyed()) return;
+        contents.setBackgroundThrottling?.(false); onSeen();
+      });
       created.once('closed', () => {
         if (window !== created) return;
         window = null; loading = null; lastAppearance = ''; onClosed();
@@ -71,10 +93,14 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
     await loading;
     if (selected !== window || selected.isDestroyed()) return;
     sync();
+    // The load can end before the first paint, most of all right after the app starts: the window then waits until its page has a frame to show.
+    if (!shown && selected.webContents.capturePage) await picture(selected);
     // A window already shown is left where it is: the owner may have moved on while its content loaded.
-    if (!shown) show();
+    if (!shown && selected === window && !selected.isDestroyed()) show();
   }
-  return { open, sync, appearance, getWindow: () => window, url };
+  // Whether the owner can see the window: news for a hidden one waits for onSeen.
+  const seen = () => !!window && !window.isDestroyed() && !window.isMinimized() && window.isVisible?.() !== false;
+  return { open, sync, appearance, seen, getWindow: () => window, url };
 }
 
 module.exports = { createDashboardWindow };

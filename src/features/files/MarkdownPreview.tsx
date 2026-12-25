@@ -14,6 +14,7 @@ const LONG = 32_000;
 // Markdown writes 100%.png as it is: a lone "%" is escaped before parsing, and a correct escape (%25, %20) is kept as is.
 const escapePercent = (value: string) => value.replace(/%(?![0-9a-f]{2})/gi, '%25');
 const headingSlug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+const remoteLabel = (alt?: string) => alt ? t('加载远程图片：{alt}', { alt }) : t('加载远程图片');
 const remoteImage = (source: string) => /^https?:/i.test(source.trim().replace(/[\t\r\n]/g, ''));
 
 export function deferMarkdownImages(fragment: ParentNode) {
@@ -78,7 +79,7 @@ function cleanMarkup(template: HTMLTemplateElement, baseUrl: string, slugs: Map<
     if (deferred && remoteImage(deferred)) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'text-button'; button.dataset.mdImage = deferred;
-      button.dataset.mdAlt = image.alt; button.textContent = image.alt ? t('加载远程图片：{alt}', { alt: image.alt }) : t('加载远程图片');
+      button.dataset.mdAlt = image.alt; button.textContent = remoteLabel(image.alt);
       image.replaceWith(button);
       continue;
     }
@@ -124,8 +125,13 @@ export function MarkdownPreview({ content, baseUrl, onOpenLink }: { content: str
   const markup = useMemo(() => {
     try { return long ? kept.current : kept.current = { __html: renderMarkdown(content, baseUrl) }; } catch { return null; }
   }, [content, baseUrl]);
+  // Another language gives the article another ref, which names the waiting pictures again in place: new markup would drop the pictures already loaded.
+  const ref = useMemo(() => (node: HTMLElement | null) => {
+    root.current = node;
+    for (const button of node?.querySelectorAll<HTMLButtonElement>('button[data-md-image]') ?? []) button.textContent = remoteLabel(button.dataset.mdAlt);
+  }, [remoteLabel()]);
   if (!markup) return failed();
-  const article = <article ref={root} className="markdown-body" aria-label={t('Markdown 预览')} tabIndex={0} onClick={event => {
+  const article = <article ref={ref} className="markdown-body" aria-label={t('Markdown 预览')} tabIndex={0} onClick={event => {
     const target = event.target as Element;
     const button = target.closest<HTMLButtonElement>('button[data-md-image]');
     if (button && root.current?.contains(button) && remoteImage(button.dataset.mdImage ?? '')) {

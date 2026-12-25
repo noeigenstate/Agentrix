@@ -1,9 +1,9 @@
 // The running screen: an overall ring, then a card per approach with the model working now and a tile per run that fills in as it finishes. With several
 // sources the cards and tiles are grouped by source, each with its own state and spend.
-import { useState } from 'react';
+import { memo, useState, useSyncExternalStore } from 'react';
 import { Check, Minus, SpinnerGap, Stop, Warning, X } from '@phosphor-icons/react';
 import type { LabExperiment, LabRun } from '../../shared/lab-types';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { useNow } from '../../shared/useNow';
 import { duration, friendlyError, money, outOf, stateLabel } from './format';
 import { ArmName, Panel, Ring, ScrollRegion, Tag } from './Marks';
@@ -19,10 +19,11 @@ const TILE_NAMES: Record<LabRun['state'], () => string> = {
 };
 const KEY_RUN: LabRun = { id: '', taskId: '', source: 'history', score: null, arm: 'opus', repeat: 1, state: 'queued', startedAt: null, endedAt: null, activeModel: null, testsPassed: null, testsTotal: null, reviewIssues: null, costUsd: null, outputTokens: null, rework: null };
 
-export function Tile({ run }: { run: LabRun }) {
+// Drawn from the run alone, so a run that moves on draws its own tile. language: what t() reads.
+export const Tile = memo(function Tile({ run }: { run: LabRun; language?: string }) {
   const Icon = run.state in TILE_ICONS ? TILE_ICONS[run.state as keyof typeof TILE_ICONS] : null, label = TILE_NAMES[run.state]();
   return <span className={`tile ${run.state}`} role="img" aria-label={label} title={run.error ? `${label}: ${friendlyError(run.error)}` : label}>{Icon && <Icon size={12} weight="bold" />}</span>;
-}
+});
 
 function ArmCard({ experiment, arm }: { experiment: LabExperiment; arm: LabExperiment['arms'][number] }) {
   const runs = runsFor(experiment, arm), done = runs.filter(isDone).length;
@@ -47,7 +48,8 @@ function Board({ experiment }: { experiment: LabExperiment }) {
           <thead><tr><th>{t('任务')}</th>{arms.map(arm => <th key={arm}><ArmName arm={arm} /></th>)}</tr></thead>
           <tbody>{experiment.tasks.map(task => <tr key={task.id}>
             <th scope="row" className="task-title">{task.title}</th>
-            {arms.map(arm => <td key={arm}><span className="tile-row">{[...runsFor(experiment, arm, task.id)].sort((a, b) => a.repeat - b.repeat).map(run => <Tile key={run.id} run={run} />)}</span></td>)}
+            {arms.map(arm => <td key={arm}><span className="tile-row">{[...runsFor(experiment, arm, task.id)].sort((a, b) => a.repeat - b.repeat)
+              .map(run => <Tile key={run.id} run={run} language={currentLanguage()} />)}</span></td>)}
           </tr>)}</tbody>
         </table>
       </ScrollRegion>
@@ -56,16 +58,27 @@ function Board({ experiment }: { experiment: LabExperiment }) {
   </>;
 }
 
+// data-unseen: the window is hidden or minimized (electron/features/lab/preload.cjs).
+const isSeen = () => document.visibilityState !== 'hidden' && !document.documentElement.hasAttribute('data-unseen');
+const onVisibility = (change: () => void) => { document.addEventListener('visibilitychange', change); return () => document.removeEventListener('visibilitychange', change); };
+
+// The line whose times count up: the only part drawn each second, and only while the window is seen.
+function Pace({ experiment }: { experiment: LabExperiment }) {
+  const seen = useSyncExternalStore(onVisibility, isSeen, () => true);
+  const { elapsedMs, remainingMs } = progress(experiment, useNow(() => Date.now(), seen));
+  return <p>{t('已用 {elapsed} · 预计还需 {left} · 已花 {spent}', { elapsed: duration(elapsedMs), left: duration(remainingMs), spent: money(experiment.spentUsd) })}</p>;
+}
+
 export function Running({ experiment, onStop }: { experiment: LabExperiment; onStop: () => Promise<string | null> }) {
-  const now = useNow(() => Date.now()), [stopping, setStopping] = useState(false), [error, setError] = useState<string | null>(null);
-  const pace = progress(experiment, now);
+  const [stopping, setStopping] = useState(false), [error, setError] = useState<string | null>(null);
+  const pace = progress(experiment, 0);
   const stop = async () => { setStopping(true); setError(await onStop()); setStopping(false); };
   return <div className="content">
     <section className="panel overall">
       <Ring share={pace.share} size={144} stroke={12}><b className="figure">{Math.round(pace.share * 100)}%</b><span className="muted">{outOf(pace.done, pace.count)}</span></Ring>
       <div className="overall-text">
         <h2>{stateLabel(experiment.state)}</h2>
-        <p>{t('已用 {elapsed} · 预计还需 {left} · 已花 {spent}', { elapsed: duration(pace.elapsedMs), left: duration(pace.remainingMs), spent: money(experiment.spentUsd) })}</p>
+        <Pace experiment={experiment} />
         <p className="muted">{t('预算 {budget}：花到这个数就停止，不再开始新的运行，正在进行的运行也会在超出时停下。', { budget: money(experiment.budgetUsd) })}</p>
         {error && <p className="banner" role="alert">{t('停止失败：{message}', { message: friendlyError(error) })}</p>}
       </div>

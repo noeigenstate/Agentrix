@@ -108,21 +108,29 @@ function terminalRows({ settings, update, localShell }: PageProps & { localShell
 
 // A hidden page is never styled or laid out, so the first look at one did both for all its rows in the click's frame. Its first row shows at once and
 // the others follow in the coming frames, as many in each as make up one frame's load; from then on the page shows whole. One left before its last row came starts over at the next look.
+// The page the dialog opens on comes in the same way, behind the dialog's own fade: its words, shaped for the first time, held the click's frame for 20 ms.
+// They start once the dialog is open, told by the function this returns. `whole`: the page shows whole at once.
 // A page that is one block (更新与关于) shows its frame at once instead: its parts marked data-drawn-later have their room from the start and are drawn in turn.
-function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string) {
-  const seen = useRef(new Set([page]));
+function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string, whole: boolean) {
+  const seen = useRef(new Set([page])), opening = useRef(!whole), begin = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const section = pane.current?.querySelector(`#settings-${page}`);
-    if (!section || seen.current.has(page)) return;
-    const [first, ...rest] = section.children as Iterable<HTMLElement>;
+    const first = opening.current;
+    opening.current = false;
+    if (!section || seen.current.has(page) && !first) return;
+    const [top, ...rest] = section.children as Iterable<HTMLElement>;
     const [rows, property, unseen] = rest.length ? [rest, 'display', 'none'] as const
-      : [[...first?.querySelectorAll<HTMLElement>('[data-drawn-later]') ?? []], 'visibility', 'hidden'] as const;
+      : [[...top?.querySelectorAll<HTMLElement>('[data-drawn-later]') ?? []], 'visibility', 'hidden'] as const;
     const show = (row: HTMLElement) => { row.style.removeProperty(property); };
     rows.forEach(row => { row.style[property] = unseen; });
-    const load = property === 'display' ? (row: HTMLElement) => row.getElementsByTagName('*').length : undefined;
-    const stop = spread(rows, show, { load, done: () => seen.current.add(page) });
-    return () => { stop(); rows.forEach(show); };
+    // On the page the dialog opens on most words are shaped for the first time: about three times the load.
+    const load = property === 'display' ? (row: HTMLElement) => (first ? 3 : 1) * row.getElementsByTagName('*').length : undefined;
+    let stop: (() => void) | undefined;
+    const start = () => { begin.current = null; stop = spread(rows, show, { load, done: () => seen.current.add(page) }); };
+    if (first) begin.current = start; else start();
+    return () => { begin.current = null; stop?.(); rows.forEach(show); };
   }, [pane, page]);
+  return begin;
 }
 
 // notice: the window's message, drawn in the dialog because all outside it is covered and inert.
@@ -149,8 +157,15 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   ];
   const current = sections.find(section => section.id === activeSection) || sections[0];
   const choose = (id: string) => { setProjectImages(false); setActiveSection(id); pane.current?.scrollTo({ top: 0 }); };
-  useRowsInTurn(pane, current.id);
-  useEffect(() => showModalHeld(dialog.current), []);
+  // A page opened to have one of its controls take the focus shows whole: a hidden control takes none.
+  const showRows = useRowsInTurn(pane, current.id, focusOnOpen);
+  // Built in the click's task and opened in one of its own right after: together they held one frame for some 35 ms. A page whose control takes the focus needs it open at once.
+  useEffect(() => {
+    if (focusOnOpen) return showModalHeld(dialog.current);
+    let close: (() => void) | undefined;
+    const timer = setTimeout(() => { close = showModalHeld(dialog.current); showRows.current?.(); });
+    return () => { clearTimeout(timer); close?.(); };
+  }, []);
   // Up, down, Home and End move between categories while the sidebar has focus.
   const navKeys = (event: React.KeyboardEvent) => {
     const index = sections.indexOf(current), moves: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: sections.length - 1 };
@@ -167,8 +182,19 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   const appearance = useMemo(() => appearanceRows({ settings: shown, update, uiZoom, openImages }), [shown, update, uiZoom]);
   const terminal = useMemo(() => terminalRows({ settings: shown, update, localShell }), [shown, update, localShell]);
   const agentsPage = useMemo(() => <AgentsSettings agents={agents} onChange={onAgents} visible={agentsShown} />, [agents, onAgents, agentsShown, language]);
-  const about = useMemo(() => <AboutSettings updates={updates} onCheck={onCheckUpdate} onInstall={onInstallUpdate} onDownloadPage={onDownloadPage} />,
-    [updates, onCheckUpdate, onInstallUpdate, onDownloadPage, language]);
+  // The window gives new functions each time it is drawn; the page calls the newest ones and is not drawn again for them.
+  const actions = useRef({ onCheckUpdate, onInstallUpdate, onDownloadPage });
+  actions.current = { onCheckUpdate, onInstallUpdate, onDownloadPage };
+  const about = useMemo(() => <AboutSettings updates={updates} onCheck={() => actions.current.onCheckUpdate()} onInstall={() => actions.current.onInstallUpdate()}
+    onDownloadPage={() => actions.current.onDownloadPage()} />, [updates, language]);
+  const { claudePermissions, codexPermissions, agyPermissions, claudeBackgroundTasks } = shown;
+  const runtime = useMemo(() => current.id === 'runtime' && <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
+    codexPermissions={codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
+    agyPermissions={agyPermissions} onAgyPermissions={agyPermissions => update({ agyPermissions })}
+    claudePermissions={claudePermissions} onClaudePermissions={claudePermissions => update({ claudePermissions })}
+    claudeBackgroundTasks={claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />,
+  [current.id === 'runtime', projectId, focusOnOpen, codexPermissions, agyPermissions, claudePermissions, claudeBackgroundTasks, update, language]);
+  const shortcuts = useMemo(() => current.id === 'shortcuts' && <ShortcutSettings settings={shown} update={update} />, [current.id === 'shortcuts', shown, update]);
   // React tells no blur for a field that goes with the dialog, and the text fields save as they are left.
   const cancel = () => { dialog.current?.querySelector<HTMLElement>(':focus')?.blur(); close(); };
   // A drag over the window's edge ends in a click on the dialog itself, whichever end was inside: only one with both ends on the scrim closes.
@@ -194,14 +220,8 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
       </section>
       <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>{terminal}</section>
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={!agentsShown}>{agentsPage}</section>
-      {current.id === 'runtime' && <section className="settings-section" id="settings-runtime" aria-label={t('运行方式')}>
-        <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
-          codexPermissions={shown.codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
-          agyPermissions={shown.agyPermissions} onAgyPermissions={agyPermissions => update({ agyPermissions })}
-          claudePermissions={shown.claudePermissions} onClaudePermissions={claudePermissions => update({ claudePermissions })}
-          claudeBackgroundTasks={shown.claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />
-      </section>}
-      {current.id === 'shortcuts' && <ShortcutSettings settings={shown} update={update} />}
+      {current.id === 'runtime' && <section className="settings-section" id="settings-runtime" aria-label={t('运行方式')}>{runtime}</section>}
+      {shortcuts}
       <section className="settings-section" id="settings-about" aria-label={t('更新与关于')} hidden={current.id !== 'about'}>{about}</section>
         </div>
       </div>

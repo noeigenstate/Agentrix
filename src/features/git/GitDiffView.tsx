@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, ChatsCircle, X, type Icon } from '@phosphor-icons/react';
 import type { GitDiff, GitHunk } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { useSlow } from '../../shared/useSlow';
 import { fileDiff, newFileModes, type GitDiffMode } from './git-diff';
 import { gitMark } from './git-status';
+import { shownText, wordMarks, type Span } from './word-marks.ts';
 
 type Shown = { diff: GitDiff; mode: GitDiffMode };
 // A diff is drawn this many lines at a time across its hunks, so a huge file never mounts all its rows at once.
@@ -127,19 +128,58 @@ function StepIcon({ busy, icon: Icon, size, weight }: { busy: boolean; icon: Ico
   return busy ? <SpinnerGap size={size} weight={weight} className="loading-spinner" /> : <Icon size={size} weight={weight} />;
 }
 
+// A line's text with the words that changed in it on a deeper fill.
+function markedText(text: string, marks: Span[] = []) {
+  let at = 0;
+  const parts = marks.flatMap(([from, to]) => { const before = text.slice(at, from); at = to; return [before, <span key={from} className="git-word">{text.slice(from, to)}</span>]; });
+  return marks.length ? [...parts, text.slice(at)] : text;
+}
+
+// The lines stand in blocks of this many, which the browser skips away from the view (git.css).
+const BLOCK_LINES = 20;
+function lineBlocks(rows: ReactNode[]) {
+  return Array.from({ length: Math.ceil(rows.length / BLOCK_LINES) }, (_, at) => rows.slice(at * BLOCK_LINES, (at + 1) * BLOCK_LINES))
+    .map((block, at) => <div key={at} className="git-block" style={{ '--rows': block.length } as CSSProperties}>{block}</div>);
+}
+
+// The widest line, by columns: a tab is two at most, a Chinese character or another wide one a little under two.
+const columns = (text: string) => text.length + (text.match(/\t/g)?.length ?? 0) + .75 * (text.match(/[\u2e80-\ud7ff\uf900-\uffdc]/g)?.length ?? 0);
+function widestText(hunk: GitHunk, shown: number) {
+  let widest = '', most = 0;
+  for (const line of hunk.lines.slice(0, shown)) {
+    const text = shownText(line.text), size = columns(text);
+    if (size > most) { widest = text; most = size; }
+  }
+  return widest;
+}
+
+function hunkRows(hunk: GitHunk, shown: number, noNewline: string) {
+  const marks = wordMarks(hunk.lines, shown);
+  let oldLine = hunk.oldStart, newLine = hunk.newStart;
+  return hunk.lines.slice(0, shown).map((line, at) => {
+    if (line.type === '\\') return <div key={at} className="git-line git-line-note"><span /><span /><span /><pre>{noNewline}</pre></div>;
+    const numbers = [line.type === '+' ? '' : String(oldLine++), line.type === '-' ? '' : String(newLine++)];
+    return <div key={at} className={`git-line ${line.type === '+' ? 'git-line-added' : line.type === '-' ? 'git-line-removed' : ''}`}>
+      <span>{numbers[0]}</span><span>{numbers[1]}</span><span aria-hidden="true">{line.type.trim()}</span><pre>{markedText(shownText(line.text), marks.get(at))}</pre>
+    </div>;
+  });
+}
+
 // shown: how many of its lines are drawn (a huge diff is drawn in parts). pending: its own step on its way ('keep', 'revert' or none).
 function HunkView({ hunk, index, shown, disabled, pending, keepLabel, keepTitle, revertTitle, onKeep, onRevert }: {
   hunk: GitHunk; index: number; shown: number; disabled: boolean; pending: string; keepLabel: string; keepTitle: string; revertTitle: string;
   onKeep: () => void; onRevert?: () => void;
 }) {
   // A staged hunk has no 还原: reversing its patch would rewrite the working tree, not the index (as 全部还原 above).
-  let oldLine = hunk.oldStart, newLine = hunk.newStart;
   let removed = 0, added = 0;
   for (const line of hunk.lines) {
     if (line.type === '-') removed++;
     else if (line.type === '+') added++;
   }
-  const title = t('第 {n} 处', { n: index + 1 });
+  const title = t('第 {n} 处', { n: index + 1 }), noNewline = t('（文件末尾没有换行）');
+  // The rows keep their elements while a step is on its way, so a press redraws the bar and none of up to 2000 lines.
+  const rows = useMemo(() => lineBlocks(hunkRows(hunk, shown, noNewline)), [hunk, shown, noNewline]);
+  const widest = useMemo(() => widestText(hunk, shown), [hunk, shown]);
   // A hunk without lines is the whole file's change, headed by git's "new file mode", "deleted file mode" or "old mode".
   const place = hunk.lines.length ? t('原第 {line} 行起', { line: hunk.oldStart }) : t(gitMark(hunk.header.startsWith('new') ? 'A' : hunk.header.startsWith('deleted') ? 'D' : 'M').title);
   return <div className="git-hunk" role="listitem" aria-label={t('第 {n} 处更改', { n: index + 1 })}>
@@ -150,14 +190,6 @@ function HunkView({ hunk, index, shown, disabled, pending, keepLabel, keepTitle,
       {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} aria-busy={pending === 'revert'} title={revertTitle}
         aria-label={`${t('还原')} ${title}`} onClick={onRevert}><StepIcon busy={pending === 'revert'} icon={ArrowCounterClockwise} size={13} weight="bold" />{t('还原')}</button>}
     </div>
-    <div className="git-hunk-lines">
-      {hunk.lines.slice(0, shown).map((line, at) => {
-        if (line.type === '\\') return <div key={at} className="git-line git-line-note"><span /><span /><span /><pre>{t('（文件末尾没有换行）')}</pre></div>;
-        const numbers = [line.type === '+' ? '' : String(oldLine++), line.type === '-' ? '' : String(newLine++)];
-        return <div key={at} className={`git-line ${line.type === '+' ? 'git-line-added' : line.type === '-' ? 'git-line-removed' : ''}`}>
-          <span>{numbers[0]}</span><span>{numbers[1]}</span><span aria-hidden="true">{line.type.trim()}</span><pre>{line.text.replace(/\r$/, '')}</pre>
-        </div>;
-      })}
-    </div>
+    <div className="git-hunk-lines" data-widest={widest}>{rows}</div>
   </div>;
 }

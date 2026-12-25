@@ -6,7 +6,6 @@ const boundOf = s => s.cliProviderId || activityOf(s)?.bound(s) || s.reportedThr
 const matchesThread = (s, bound, id) => !bound || !id || bound === id || activityOf(s)?.matches?.(bound, id);
 // Prompts the CLI holds back while it works, as the prompt queue and the conversation's queue show them.
 const queuedOf = s => s.promptQueue.list?.().some(item => item.state === 'queued') || !!s.conversation?.queue?.length;
-const paneSessions = (sessions, project) => [...sessions.values()].filter(item => item.projectId === project.id || item.terminalId === project.id);
 // A pane at work, or about to be: a prompt the CLI holds back, a dispatch still out.
 const paneWorking = (s, held, now) => s.codexActivity === 'working'
   || s.codexActivity !== 'complete' && (!!s.completionWork?.reading || queuedOf(s) || !!held?.count && !(Number.isFinite(held.deadline) && held.deadline <= now));
@@ -19,8 +18,14 @@ function createTurnActivity(deps) {
   // Publication observes an existing tracker; it never creates one.
   const dispatchOf = s => (s.calls || AgentCalls.forTerminal(deps.sessions, s.terminalId))?.openDispatch?.() || null;
   // Another pane at work or waiting for the owner holds back the project's completion. One never used, interrupted or failed does not: nothing of it is still to come.
-  const othersHold = (project, s) => paneSessions(deps.sessions, project).some(item => item !== s && item.cliActive
-    && (paneWorking(item, dispatchOf(item), Date.now()) || paneWaiting(item)));
+  const othersHold = (project, s) => {
+    const now = Date.now();
+    for (const item of deps.sessions.values()) {
+      if (item !== s && (item.projectId === project.id || item.terminalId === project.id) && item.cliActive
+        && (paneWorking(item, dispatchOf(item), now) || paneWaiting(item))) return true;
+    }
+    return false;
+  };
   function fallbackState(s, snapshot, queued, held) {
     if (!['complete', 'interrupted'].includes(snapshot.state)) { s.dispatchWait = null; return snapshot.state; }
     const previous = s.dispatchWait, now = Date.now();
@@ -49,7 +54,14 @@ function createTurnActivity(deps) {
     if (snapshot.updatedAt >= (s.activityRawSnapshot?.updatedAt || 0)) s.activityRawSnapshot = snapshot;
     // A result from before new input cannot end this interaction.
     if (snapshot.updatedAt < (s.activityInputAt || 0)) return;
-    if (s.completionWork?.reading) { s.codexActivity = 'working'; scheduleState(); return; }
+    if (s.completionWork?.reading) {
+      if (s.codexActivity !== 'working') { s.codexActivity = 'working'; scheduleState(); }
+      return;
+    }
+    const prevActivity = s.codexActivity, prevCompletedAt = s.lastCompletedAt;
+    const prevMain = s.completionWork?.mainTurn(s.activitySnapshot);
+    const prevTask = s.lastTask, prevTaskSummary = s.lastTaskSummary, prevTaskTitle = s.lastTaskTitle;
+    const prevUnread = project.unread, prevProjectCompletedAt = project.lastCompletedAt;
     if (snapshot.ended || ['complete', 'interrupted'].includes(snapshot.state)) {
       s.completionWork?.end(snapshot.updatedAt);
       s.promptQueue.finish?.(snapshot.updatedAt);
@@ -72,7 +84,13 @@ function createTurnActivity(deps) {
       if (!othersHold(project, s) && store.complete(project.id, `${snapshot.threadId}:${snapshot.turnId}`, snapshot.updatedAt)) notifyCompletion(project);
     }
     if (['complete', 'interrupted'].includes(snapshot.state) && snapshot.threadId && project.kind !== 'ssh') void scrubProjectSkills(project).catch(() => {});
-    broadcast();
+    const nextMain = s.completionWork?.mainTurn(s.activitySnapshot);
+    const mainChanged = prevMain?.state !== nextMain?.state || prevMain?.updatedAt !== nextMain?.updatedAt || prevMain?.background !== nextMain?.background;
+    if (prevActivity !== s.codexActivity || mainChanged || prevCompletedAt !== s.lastCompletedAt
+      || prevTask !== s.lastTask || prevTaskSummary !== s.lastTaskSummary || prevTaskTitle !== s.lastTaskTitle
+      || prevUnread !== project.unread || prevProjectCompletedAt !== project.lastCompletedAt) {
+      broadcast();
+    }
   }
 
   return { applyActivity, replayCompletion };

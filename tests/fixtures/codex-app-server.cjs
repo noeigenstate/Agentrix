@@ -82,7 +82,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }
     notify('item/agentMessage/delta', { turnId, itemId: 'message-' + turns, delta: 'partial 汉字' });
     if (mode === 'approval') send({ id: 91, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'command', approvalId: 'a', command: 'echo example' } });
-    if (mode === 'unread-worker' && params.input?.some(item => item.text?.includes('业主插话'))) setTimeout(() => {
+    if (mode === 'unread-worker' && params.input?.some(item => item.text?.includes('The owner says: '))) setTimeout(() => {
       notify('item/completed', { turnId, item: { type: 'userMessage', id: 'resumed-input', clientId: params.clientUserMessageId, content: params.input } });
       notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'resumed-answer', text: 'Correction handled', phase: 'final_answer' } });
       notify('turn/completed', { turn: { id: turnId, status: 'completed' } });

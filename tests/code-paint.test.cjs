@@ -12,7 +12,7 @@ function block(language, ...parts) {
   const style = new Map(), classes = new Set(), frame = { named: false, querySelector: () => frame.named ? {} : null,
     classList: { contains: name => classes.has(name), toggle: name => classes.delete(name) || classes.add(name) },
     style: { setProperty: (name, value) => style.set(name, value), getPropertyValue: name => style.get(name) ?? '', removeProperty: name => style.delete(name) } };
-  const code = { className: `language-${language}`, childNodes: parts.map(textNode), parentElement: {}, closest: () => frame,
+  const code = { className: `language-${language}`, childNodes: parts.map(textNode), parentElement: { closest: () => null }, closest: () => frame,
     get firstChild() { return this.childNodes[0]; }, get textContent() { return this.childNodes.map(({ data }) => data).join(''); } };
   return { code, pre: code.parentElement, frame, head: () => [classes.has('has-head'), style.get('--code-head')],
     write: more => { code.childNodes[0].data = more; }, rows: () => style.get('--code-rows') };
@@ -21,7 +21,7 @@ const cell = (...parts) => ({ childNodes: parts.map(textNode), textContent: part
 // The module makes one observer for the window, on the first page here: what it does is noted for every page.
 const looks = [], unwatched = [];
 function page(t) {
-  const frames = [], listening = { addEventListener: name => heard.add(name), removeEventListener: name => heard.delete(name) }, heard = new Set();
+  const frames = [], listening = { addEventListener: name => { if (name !== 'selectionchange') heard.add(name); }, removeEventListener: name => heard.delete(name) }, heard = new Set();
   const highlights = new Map(), added = [];
   unwatched.length = 0;
   const painter = replyPainter();
@@ -33,6 +33,7 @@ function page(t) {
     innerHeight: 1000, window: listening, requestAnimationFrame: run => frames.push(run),
     document: { ...listening, createTreeWalker: box => { let at = -1; return { nextNode: () => ++at < box.childNodes.length, get currentNode() { return box.childNodes[at]; } }; } },
   });
+  stubGlobals(t, { getSelection: () => null });
   const reply = { blocks: [], cells: [], querySelectorAll(selector) { return selector.includes('pre > code') ? this.blocks.map(({ code }) => code) : this.cells; } };
   const inked = () => Object.fromEntries([...highlights].map(([name, ranges]) =>
     [name.replace('code-', ''), [...ranges].map(({ startContainer: from, startOffset, endContainer: to, endOffset }) =>

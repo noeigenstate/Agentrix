@@ -25,6 +25,8 @@ function readMembers(projectId: string, terminalId: string): Promise<TeamRead> {
     const newest = reads.get(terminalId);
     if (newest !== reading) return newest ?? result;
     if (!result.ok) teams.delete(terminalId); else if (!terminalGone(terminalId)) teams.set(terminalId, result.value);
+    // The marks of this conversation that wait for an older read hear this one: theirs may never answer.
+    waiting.forEach(asked => { if (asked.terminalId === terminalId && asked.conversation === conversationIn(terminalId)) asked.hear?.(result); });
     return result;
   });
   reads.set(terminalId, reading);
@@ -106,15 +108,20 @@ type Heard = Event & { box?: { at: number } };
 type HoldTargets = () => { draft: string; mark: (change: (targets: readonly MentionTarget[]) => readonly MentionTarget[]) => void; held: () => boolean; restore?: () => void };
 // The marks asked for that wait for the team, each with its terminal, its draft and the conversation it was asked in: kept past a view, as the drafts
 // are, and let go of once the team comes, once voided, and once its terminal closes or its draft is gone.
-// seat, proof: one shown already by the team as last told, and whether main bears it out.
-type Asked = { terminalId: string; draft: string; conversation: number; held: () => boolean; seat?: string; proof?: Promise<boolean> };
+// seat, proof: one shown already by the team as last told, and whether main bears it out. hear: takes the team, from its own read or a newer one of its conversation.
+type Asked = { terminalId: string; draft: string; conversation: number; held: () => boolean; seat?: string; proof?: Promise<boolean>; hear?: (result: TeamRead) => void };
 const waiting = new Set<Asked>();
+// Waits for the team: the first answer of the read asked for and of any newer one in the same conversation counts.
+function awaitTeam(asked: Asked, reading: Promise<TeamRead>) {
+  const answer = new Promise<TeamRead>(resolve => { asked.hear = resolve; });
+  waiting.add(asked); void reading.then(asked.hear);
+  return answer;
+}
 const settled = (asked: Asked) => waiting.delete(asked) && conversationIn(asked.terminalId) === asked.conversation;
 // A mark shown before main answered is made anew from the answer, or taken back with the reason. One voided meanwhile is left as it is.
 function prove(terminalId: string, seat: string, { draft, mark, held, restore }: ReturnType<HoldTargets>, reading: Promise<TeamRead>, report: (message: string) => void) {
   const asked: Asked = { terminalId, draft, conversation: conversationIn(terminalId), held, seat };
-  waiting.add(asked);
-  asked.proof = reading.then(result => {
+  asked.proof = awaitTeam(asked, reading).then(result => {
     if (!settled(asked)) return false;
     const at = result.ok ? result.value.findIndex(member => member.seat === seat) : -1;
     if (result.ok && at >= 0) {
@@ -167,8 +174,7 @@ function useMentionRequests({ projectId, terminalId, input, holdTargets, onError
         return;
       }
       const asked: Asked = { terminalId, draft, conversation: conversationIn(terminalId), held };
-      waiting.add(asked);
-      void readMembers(projectId, terminalId).then(result => {
+      void awaitTeam(asked, readMembers(projectId, terminalId)).then(result => {
         if (!settled(asked)) return;
         if (!result.ok) { report(result.error); return; }
         mark(targets => requestedTargets(targets, result.value, request));

@@ -2,6 +2,7 @@
 // A plain store (no React) so the reading rules are testable with a stubbed bridge.
 import type { LabAppearance, LabBridge, LabExperiment, LabExperimentInput, LabSourceInfo } from '../../shared/lab-types';
 import type { Result } from '../../shared/types';
+import { keepUnchanged } from '../../shared/keep-unchanged.ts';
 
 export type LabState = {
   experiments: LabExperiment[] | null; projects: { id: string; name: string }[]; sources: LabSourceInfo[] | null; error: string | null; appearance: LabAppearance | null;
@@ -23,7 +24,12 @@ export function createLabStore(bridge: LabBridge) {
   let state: LabState = { experiments: null, projects: [], sources: null, error: null, appearance: null };
   let stops: (() => void)[] = [];
   const listeners = new Set<() => void>();
-  const set = (patch: Partial<LabState>) => { state = { ...state, ...patch }; listeners.forEach(listener => listener()); };
+  // Main sends every experiment anew, up to four times a second: what did not change keeps its object, and news that changed nothing draws nothing.
+  const set = (patch: Partial<LabState>) => {
+    const next = keepUnchanged(state, { ...state, ...patch });
+    if (next === state) return;
+    state = next; listeners.forEach(listener => listener());
+  };
   const list = newest(), sourceList = newest();
   // A push from the main process and a list() answer are the same kind of news: whichever was asked or sent last is what the page shows.
   const read = async (call: Promise<Result<LabExperiment[]>>) => {

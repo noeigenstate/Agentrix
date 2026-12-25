@@ -38,8 +38,6 @@ function agyClassify(args) {
   return Array.isArray(args) && args.length === 0 ? 'native' : 'passthrough';
 }
 
-const claudeResumeLine = (id, interrupted) => id ? `claude --resume ${id}${interrupted ? ' "继续"' : ''}\r` : 'claude --continue\r';
-
 // The shim's view of each CLI in a role's or a planner's shell: which runs delegate work and which open a conversation.
 // The owner's own terminal has no shims; every CLI typed there runs untouched.
 function terminalAdapters(words) {

@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory(prefix='remote-lead-') as directory:
     assert fields(mode_env, 'session-mode')['mode'] == 'conductor'
     saved_seat, saved_mode = seat_env.read_bytes(), mode_env.read_bytes()
     for bad in [dict(current, model='bad&model'), dict(current, model='x'*161), dict(current, effort='High'),
-                dict(current, effort='x'*33), dict(current, fast='true'), dict(current, ultracode=1), dict(current, conductor=1), dict(first, seatsMap={'padding':'x'*8192})]:
+                dict(current, effort='x'*33), dict(current, fast='true'), dict(current, ultracode=1), dict(current, conductor=1), dict(first, seatsMap={'padding':'x'*module['SEAT_MAP_LIMIT']})]:
         update(bad, False)
         assert file.read_bytes() == b'sonnet\nmedium\n0\nnull\n'
         assert mode.read_text() == 'conductor'

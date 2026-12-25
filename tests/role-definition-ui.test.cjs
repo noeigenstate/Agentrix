@@ -152,10 +152,15 @@ test('save is pressable only with a name and a description, and the line beside 
   type(view(handle).attr('data-role-text', 'name'), '');
   assert.equal(note(handle), en['填好名称和说明后可以保存']);
   type(view(handle).attr('data-role-text', 'name'), 'Planner');
-  type(view(handle).attr('data-role-text', 'description'), 'A'.repeat(4001));
+  type(view(handle).attr('data-role-text', 'description'), 'A'.repeat(20000));
+  assert.equal(save(handle).props.disabled, false);
+  assert.equal(textOf(find(view(handle).attr('data-role-field', 'description'), node => node.props.className === 'seats-role-counter')), '20000');
+  type(view(handle).attr('data-role-text', 'description'), '说'.repeat(20000));
+  assert.equal(save(handle).props.disabled, false);
+  type(view(handle).attr('data-role-text', 'description'), 'A'.repeat(262145));
   assert.equal(save(handle).props.disabled, true);
-  assert.equal(note(handle), en['有一栏超出字数']);
-  assert.match(textOf(view(handle).attr('data-role-error', 'description')), /4001/);
+  assert.equal(note(handle), en['角色说明超出 256 KB 上限']);
+  assert.match(textOf(view(handle).attr('data-role-error', 'description')), /257 KB.*256 KB/);
   fillValid(handle);
   save(handle).props.onClick();
   const [id, value] = handle.saves[0];
@@ -312,10 +317,13 @@ test('派遣同角色 and copying name the role with only allowed characters, at
   assert.deepEqual(names.filter(text => normalizeRoleText('name', text) !== text || [...text].length > 12), []);
 });
 
-test('description checks follow the contract: 1–4000 characters, no control characters, trimmed with line breaks kept', () => {
+test('description checks follow the contract: non-empty, up to 256 KiB role card, no control characters, trimmed with line breaks kept', () => {
   assert.deepEqual(definitionLib.descriptionIssue('  \n '), { code: 'empty' });
-  assert.equal(definitionLib.descriptionIssue('A'.repeat(4000)), undefined);
-  assert.deepEqual(definitionLib.descriptionIssue('A'.repeat(4001)), { code: 'long', max: 4000, count: 4001 });
+  assert.equal(definitionLib.descriptionIssue('A'.repeat(20000)), undefined);
+  assert.equal(definitionLib.descriptionIssue('文'.repeat(20000)), undefined);
+  const big = definitionLib.descriptionIssue('A'.repeat(262145), 'Planner', 'scoped');
+  assert.equal(big?.code, 'too-large');
+  assert.ok(big.bytes > definitionLib.ROLE_CARD_MAX_BYTES && big.limit === definitionLib.ROLE_CARD_MAX_BYTES);
   assert.deepEqual(definitionLib.descriptionIssue('ok\u0007'), { code: 'control' });
   assert.equal(definitionLib.descriptionIssue('line one\nline two'), undefined);
   assert.deepEqual(definitionLib.normalizeDefinition({ description: ' a\r\nb ', access: 'all' }), { description: 'a\nb', access: 'all' });

@@ -25,7 +25,7 @@ const painted = {
 const paintedBy = { '.seats-body:has(.seats-chart) .seats-strip': '.seats-strip', '.explorer-context-menu': '.dropdown' };
 // A scroller left as it is, and why.
 const leftOut = {
-  '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups': 'its edges fade by a mask, which would fade a colour under it too',
+  '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups': 'it keeps a gutter aside for its scrollbar, where a colour of its own would not reach',
   '.terminal-grid.has-splits': 'a terminal style; its colour is the split lines between terminals',
   '.image-viewport': 'a picture only', '.file-popup-picture.is-full': 'a picture only',
   '.room-question-body .reading-markdown pre': 'a code block of the conversation, painted by reading.css',
@@ -93,8 +93,9 @@ test('the project\'s side draws its round corners over its content instead of cl
 });
 
 test('the reasons a scroller is left out hold, and the sidebar\'s scrollers keep its rounded corner', () => {
-  const activity = readCss('src/features/agents/activity-pane.css').rule(Object.keys(leftOut)[0]);
-  assert.match(activity['mask-image'], /linear-gradient/);
+  const activity = readCss('src/features/agents/activity-pane.css');
+  assert.equal(activity.rule('.activity-main > .activity-call-rows, .activity-call-groups')['scrollbar-gutter'], 'stable');
+  assert.deepEqual(activity.declarations.filter(({ property }) => /mask/.test(property)), [], 'a mask would have its words drawn again as it scrolls');
   assert.equal(readCss('src/features/reading/reading.css').rule('.reading-code pre')['background-attachment'], 'local');
   // The sidebar clips nothing: its bottom-left corner is the panel's radius inside a 1px edge, and the tree and the Git panel reach it.
   assert.equal(readCss('src/shared/styles/workbench.css').rule('.focus-mode .workspace-layout > .focus-sidebar')['border-radius'],

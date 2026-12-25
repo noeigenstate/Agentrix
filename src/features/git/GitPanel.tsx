@@ -9,6 +9,11 @@ export function GitBadge({ code }: { code: string }) {
   const mark = gitMark(code);
   return <span className={`git-badge git-${mark.tone}`} title={t(mark.title)} aria-hidden="true">{mark.label}</span>;
 }
+// The file's name first, its folder after it: the folder is what is cut where both do not fit. A folder's own path ends with a slash.
+function FilePath({ path }: { path: string }) {
+  const cut = path.lastIndexOf('/', path.length - 2) + 1;
+  return <span className="git-file-path"><span className="git-file-name">{path.slice(cut)}</span>{cut > 0 && <span className="git-file-dir">{path.slice(0, cut - 1)}</span>}</span>;
+}
 // In the interface's language, whatever the system's is.
 const commitTime = (date: string) => new Date(date).toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN');
 export type GitOpenMode = 'worktree' | 'staged' | 'untracked' | 'file';
@@ -20,9 +25,9 @@ function ChangeGroup({ title, files, staged, onOpen }: { title: string; files: G
     {files.slice(0, limit).map(file => {
       const code = file.conflict ? 'U' : file.untracked ? '?' : staged ? file.index : file.worktree;
       const mark = gitMark(code), deleted = code === 'D' || !file.conflict && file.worktree === 'D' || file.index + file.worktree === 'DD';
-      return <button type="button" className={`git-file git-${mark.tone} ${deleted ? 'git-file-deleted' : ''}`} key={`${file.path}:${file.index}:${file.worktree}`}
+      return <button type="button" className={`git-file ${deleted ? 'git-file-deleted' : ''}`} key={`${file.path}:${file.index}:${file.worktree}`}
         title={`${file.path} · ${t(mark.title)}${file.originalPath ? `\n${file.originalPath} → ${file.path}` : ''}`} aria-label={`${t(mark.title)} ${file.path}`} onClick={() => onOpen(file.path, file.conflict ? 'file' : staged ? 'staged' : file.untracked ? 'untracked' : 'worktree')}>
-        <span className="git-file-path">{file.path}</span><GitBadge code={code} />
+        <FilePath path={file.path} /><GitBadge code={code} />
       </button>;
     })}
     {files.length > limit && <button className="tree-load-more" onClick={() => setLimit(value => value + 100)}>{t('加载更多更改（{shown} / {total}）', { shown: limit, total: files.length })}</button>}
@@ -44,7 +49,8 @@ function CommitDetails({ projectId, commit }: { projectId: string; commit: GitCo
     {commit.parents.length > 1 && <p>{t('合并提交 · 相对第一父提交')}</p>}
     {error ? <p className="git-error" role="status">{error}</p> : !data ? <p>{t('正在读取文件…')}</p> : <>
       <p>{t('{count} 个已提交文件', { count: data.total })}{data.truncated ? t(' · 仅显示前 5000 项') : ''}</p>
-      {data.files.slice(0, limit).map((file, index) => <div className={`git-file git-${gitMark(file.status).tone}`} key={`${file.path}:${index}`} title={file.originalPath ? `${file.originalPath} → ${file.path}` : file.path}><span className="git-file-path">{file.path}</span><GitBadge code={file.status} /></div>)}
+      {data.files.slice(0, limit).map((file, index) => <div className="git-file" key={`${file.path}:${index}`} role="group" aria-label={`${t(gitMark(file.status).title)} ${file.path}`}
+        title={file.originalPath ? `${file.originalPath} → ${file.path}` : file.path}><FilePath path={file.path} /><GitBadge code={file.status} /></div>)}
       {data.files.length > limit && <button className="tree-load-more" onClick={() => setLimit(value => value + 100)}>{t('加载更多文件')}</button>}
     </>}
   </div>;

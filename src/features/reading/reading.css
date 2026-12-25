@@ -11,7 +11,7 @@
    stands equally far from both sides of the panel. The column is 800px wide up to a panel of about 950px, then grows with the panel (84% of it), so a
    maximised window widens the text and does not leave two empty bands beside it; it stops at 1200px, past which a line is too long to scan. */
 .reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px;
-  --reading-line: 22px; --reading-inset: calc(var(--step-node) + 16px); --turn-pad: 16px; --reading-max: clamp(800px, 84%, 1200px);
+  --reading-line: 22px; --reading-foot: var(--space-3); --reading-inset: calc(var(--step-node) + 16px); --turn-pad: 16px; --reading-max: clamp(800px, 84%, 1200px);
   --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter));
@@ -29,13 +29,15 @@
    size for fitting, and the reading popup moves xterm out of this host, so the popup's terminal draws. */
 .terminal-split-body[data-reading="true"] > .terminal-host .xterm-screen { display: none; }
 .reading-scroll-area { position: relative; flex: 1; min-height: 0; display: flex; }
-/* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. The fades are the surface's own colour:
+/* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. The lower fade is as high as the space under
+   the last words (--reading-foot), so at the end of the conversation it lies over none of them, and solid at its foot, so no letter is cut there. The fades are the surface's own colour:
    the card's over a project in focus (the app colour) washed the top lines grey. */
 .reading-scroll-area::before { content: ''; position: absolute; inset: 0 var(--reading-gutter); z-index: 1; pointer-events: none;
-  background: linear-gradient(var(--reading-surface), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--reading-surface)) bottom / 100% 8px no-repeat; }
+  background: linear-gradient(var(--reading-surface), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--reading-surface)) 0 calc(100% - var(--space-1)) / 100% calc(var(--reading-foot) - var(--space-1)) no-repeat,
+    linear-gradient(var(--reading-surface) 0 0) bottom / 100% var(--space-1) no-repeat; }
 /* From 150% scale Chromium composites every scroller, and text on a layer without an opaque background of its own falls back from sub-pixel (ClearType)
    to greyscale edges, thinner and greyer. A solid background scrolled with the content ("local") keeps the sub-pixel edges: so on every scroller of words here. */
-.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex;
+.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) var(--reading-foot) var(--reading-pad-left); display: flex;
   flex-direction: column; color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
   outline: none; background: var(--reading-surface) local; }
 /* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring on its area, above the fades and the scrollbars, so all four
@@ -66,7 +68,11 @@
   padding-block: .5em; margin: var(--space-3) 0; white-space: pre-wrap; background: var(--reading-surface, var(--bg-card)) local;
 }
 .reading-math-display > .katex-display { width: max-content; min-width: 100%; margin: 0; }
-.reading-markdown > :first-child { margin-top: 0; }.reading-markdown > :last-child { margin-bottom: 0; }
+.reading-markdown > :first-child { margin-top: 0; }/* Each block is painted as one piece, so the ones that did not change are not painted again as a reply is written. Told by name: a rule for any
+   element is tried on every element of the page. */
+.reading-markdown > p, .reading-markdown > h1, .reading-markdown > h2, .reading-markdown > h3, .reading-markdown > h4, .reading-markdown > h5, .reading-markdown > h6,
+.reading-markdown > ul, .reading-markdown > ol, .reading-markdown > table, .reading-markdown > blockquote, .reading-markdown > .reading-code { isolation: isolate; }
+.reading-markdown > :last-child { margin-bottom: 0; }
 /* One set of gaps, the shared scale's: 4px inside a group (a list's items, a small heading and its words), 8px from a section's heading to its words, 12px
    between blocks, 16px above a small heading and around a rule, 24px above a section. Words keep their gap below them only, so a heading holds its own words close; a box (a
    table, code, a quote, a formula) has it above too, since in a list it can follow bare words. */
@@ -103,7 +109,11 @@
 .reading-markdown a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 :is(.reading-view, .conversation-feed) [data-reading-path] { user-select: text; }
 :is(.reading-view, .conversation-feed)[data-reveal-modifier] [data-reading-path]:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.reading-markdown blockquote { margin: var(--space-3) 0; padding: 0 var(--space-4) 0 calc(var(--space-4) - 2px); border-left: 2px solid var(--border); color: var(--text-2); }
+/* The quote's mark is as high as its words, not as their lines: a quarter of a line shorter at each end, in the line colour with a touch of the ink:
+   3:1 on every surface a quote stands on, your message's grey too. */
+.reading-markdown blockquote { position: relative; margin: var(--space-3) 0; padding: 0 var(--space-4) 0 calc(var(--space-4) - 2px); border-left: 2px solid transparent; color: var(--text-2); }
+.reading-markdown blockquote:not(.reading-alert)::before { content: ''; position: absolute; left: -2px; top: .2lh; bottom: .2lh; width: 2px; border-radius: 1px;
+  background: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); }
 .reading-markdown blockquote > :last-child { margin-bottom: 0; }
 .reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: var(--space-4) 0; }
 /* An agent's reply in the conversation is read at length, so its words get more air than Markdown elsewhere (your messages, a file's card); a role's report takes the same (room-report.css):
@@ -138,14 +148,17 @@
 .reading-markdown td { border-bottom-width: var(--row-line, 1px); }
 .reading-markdown th { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); white-space: nowrap; border-bottom-color: var(--border); }
 .reading-markdown th:not([align]) { text-align: left; }
-.reading-markdown td[align="right"] { white-space: nowrap; }
+/* A column of numbers (Markdown.tsx marks it) ends on one edge, its head with it, unless the table says how it stands. */
+.reading-markdown :is(th, td).is-number:not([align]) { text-align: right; }
+.reading-markdown td:is([align="right"], .is-number) { white-space: nowrap; }
 /* A name that is all its cell says is the cell's words, on the column's edge. */
 .reading-markdown .is-whole > code { padding: 0; background: none; }
-/* A code block: a soft ground, no edge; its bar is part of it (code-frame.css). A drawn diagram keeps its own card (reading-marks.css). */
-.reading-code { margin: var(--space-3) 0; border-radius: var(--radius-control); background: var(--quiet-ground, var(--soft)); overflow: hidden; }
+/* A code block: a soft ground lighter than a name's in the words, as it is a whole field of it, and no edge; its bar is a quiet head over a hairline
+   (code-frame.css). A drawn diagram keeps its own card (reading-marks.css). */
+.reading-code { margin: var(--space-3) 0; border-radius: var(--radius-control); background: color-mix(in srgb, var(--text-1) 3%, var(--reading-surface, var(--bg-card))); overflow: hidden; }
 .reading-code-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 0 var(--space-1) 0 var(--space-4);
-  font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
-.reading-code-bar button { flex: none; height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
+  font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--code-comment); }
+.reading-code-bar button { flex: none; height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control); background: transparent; color: inherit;
   font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-code-bar button:hover { background: var(--bg-selected); color: var(--text-1); }
 /* --code-rows: a diff's added and removed rows (code-paint.ts), as wide as the code scrolls. They are counted in lines from the block's top, so no space
@@ -236,8 +249,8 @@
 /* With nothing to send it is a quiet grey, and blue the moment there is. */
 .reading-composer .reading-send:disabled { opacity: 1; color: var(--text-3); background: var(--bg-selected); }
 .has-splits .reading-view { --reading-left: calc(20px + var(--reading-em)); --reading-right: calc(20px + var(--reading-em)); }
-.focus-mode .reading-view { --reading-em: calc(var(--fs-body) * var(--reading-text)); --reading-line: 24px; }
-.has-splits .reading-scroll { padding-top: 10px; padding-bottom: 6px; }
+.focus-mode .reading-view { --reading-em: calc(var(--fs-body) * var(--reading-text)); --reading-line: 24px; --reading-foot: var(--space-6); }
+.has-splits .reading-scroll { padding-top: 10px; }
 .reading-composer textarea:focus-visible { outline: none; box-shadow: none; }
 .reading-composer textarea:disabled { cursor: not-allowed; }
 /* A locked composer reads as locked: no input fill and the quiet divider as its edge, the send button already off; a draft kept in it stays in the secondary text colour, readable. */
@@ -347,7 +360,7 @@
 
 /* The reading view's sizes: body text at 13px (14px in a focused project) on a 1.6 line, the cards 14px apart, 24px to the sides of the column, measured inside the 6px scrollbar gutter on the right (16px in a card narrower than 480px), the composer and the command list on the same left and right edges. */
 .reading-scroll { font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.6 var(--font-ui); }
-.focus-mode .reading-scroll { font-size: calc(var(--fs-body) * var(--reading-text)); padding-top: 18px; padding-bottom: 12px; }
+.focus-mode .reading-scroll { font-size: calc(var(--fs-body) * var(--reading-text)); padding-top: 18px; }
 /* In a card narrower than 480px the sides are 16px + 1em and the reply text, too, starts on the avatars' edge: there is no room for the reply inset. */
 @container (max-width: 480px) {
   .reading-view { --reading-left: calc(16px + var(--reading-em)); --reading-right: calc(16px + var(--reading-em)); --reading-inset: 0px; --turn-pad: 0px; }

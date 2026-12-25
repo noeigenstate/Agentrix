@@ -1,13 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PromptQueue, promptKey, promptText } = require('../electron/prompt-queue.cjs');
+const { deliveryTitle } = require('../electron/delivery-summary.mjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { SubmissionTracker } = require('../electron/terminal-input.cjs');
 const { commandPhrase, PHRASES } = require('../electron/agent-actions.cjs');
 const { en } = require('../electron/i18n.cjs');
 
-const queue = () => { let now = 1000; const q = new PromptQueue(() => {}, { now: () => now, grace: 5000 }); return { q, at: value => { now = value; } }; };
+const queue = () => { let now = 1000; const q = new PromptQueue(() => {}, { now: () => now, grace: 5000, titleOf: deliveryTitle }); return { q, at: value => { now = value; } }; };
 const view = q => q.list().map(item => `${item.state}:${item.text}`);
 
 test('an input receipt moves only its own prompt from queued through delivered to working', () => {
@@ -209,6 +210,24 @@ test('shell commands are described in a few translated words', () => {
   assert.deepEqual(commandPhrase('node scripts/smoke.mjs --fast'), { phrase: '运行脚本', object: 'smoke.mjs' });
   assert.deepEqual(commandPhrase('"C:/tools/ffmpeg.exe" -i a.mp4'), { phrase: '运行命令', object: 'ffmpeg.exe' });
   assert.deepEqual(PHRASES.filter(phrase => !Object.prototype.hasOwnProperty.call(en, phrase)), []);
+});
+
+test('a delivery summary written in English names the round like a Chinese one', () => {
+  for (const [reply, summary] of [
+    ['All done.\n\nDelivery\nProblem: The button did not answer\nCause: x\nResult: y', 'The button did not answer'],
+    ['## Delivery:\n- **Optimization**: Faster start\nSolves: x\nBefore and after: y', 'Faster start'],
+    ['Delivery is on Monday.\nProblem: none', 'Task A'],
+    ['**Delivery**\n__Problem__ : Bold and spaced\nCause: x\nResult: y', 'Bold and spaced'],
+    ['【 交付 】\n• 问题 ：按钮没反应', '按钮没反应'],
+    ['【交付】\n问题：旧的\n原因：x\n结果：y\n\nDelivery\nCause: x\nProblem: The last one counts', 'The last one counts'],
+    ['It ends like this:\n```\nDelivery\nProblem: an example\n```', 'Task A'],
+    ['提示里写着 `【交付】`。\n问题：旧提示词写死了语言', 'Task A'],
+    ['## Delivery\nThe parcel is late.\n\n## Notes\nProblem: customs', 'Task A'],
+  ]) {
+    const { q } = queue();
+    q.start('Task A', 1000, 'idA'); q.reply({ at: 1800, text: reply }); q.finish(2000);
+    assert.equal(q.task.summary, summary);
+  }
 });
 
 test('a late start overwriting a prior round drops the previous round reply while still claiming an unassigned reply', () => {

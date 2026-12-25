@@ -28,12 +28,18 @@ function roomOf(node: HTMLTextAreaElement, own: number) {
 
 // The room is read only when the browser reports the box's or its row's size, right after it lays them out (observing them counts as a first
 // report): never in the middle of a render, where reading styles would make the page lay itself out again. An unchanged answer changes nothing.
+// A box that grows line by line with its words has the room it had: only another width, or another height of the empty box (another text size), is measured.
 export function useFittingHint(box: RefObject<HTMLTextAreaElement | null>, hints: string[]) {
   const [index, setIndex] = useState(0), key = hints.join('\n');
   useLayoutEffect(() => {
     const node = box.current, canvas = document.createElement('canvas').getContext('2d');
     if (!node || !canvas) return;
+    let measured = '', empty = 0;
     const fit = () => {
+      if (!node.value) empty = node.clientHeight;
+      const size = [node.clientWidth, node.parentElement?.clientWidth, empty].join(' ');
+      if (size === measured) return;
+      measured = size;
       const style = getComputedStyle(node);
       canvas.font = style.font;
       setIndex(fittingIndex(hints, roomOf(node, node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)), text => canvas.measureText(text).width));

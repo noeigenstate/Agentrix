@@ -3,22 +3,26 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual, TextDecoder } = require('node:util');
 const { rankByName } = require('./seat-rules.mjs');
-const { cleanConfig, expandV1Team, resolveTeam, validateTeam } = require('./team-roles.cjs');
+const { cleanConfig, expandV1Team, maxSeatSnapshotBytes, resolveTeam, validateTeam } = require('./team-roles.cjs');
+const { SEAT_BYTES } = require('../agents/call-seat.cjs');
 
 const ROUTING_PATH = '.agentrix/routing.json';
-const MAX_BYTES = 512 * 1024;
+const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_TRUST_BY_PATH = 256;
 const FORMAT = 'agentrix-routing';
 const VERSION = 2;
+const kbText = bytes => `${Math.ceil(bytes / 1024)} KB`;
+const mbText = bytes => `${(Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1)} MB`;
 const hash = (...parts) => {
   const digest = createHash('sha256');
   for (const part of parts) digest.update(part);
   return digest.digest('hex');
 };
-const invalid = (code, digest, raw, { role, field } = {}) => ({
-  digest, raw, error: { code, message: code, ...(role && { role }), ...(field && { field }) },
+const invalid = (code, digest, raw, { role, field, bytes, limit, message } = {}) => ({
+  digest, raw, error: { code, message: message ?? code, ...(role && { role }), ...(field && { field }),
+    ...(bytes !== undefined && { bytes }), ...(limit !== undefined && { limit }) },
 });
-const refusal = code => ({ ok: false, code, message: code });
+const refusal = (code, extra = {}) => ({ ok: false, code, message: extra.message ?? code, ...extra });
 
 function canonicalJSON(document) {
   const chunks = [], pending = [{ value: document, depth: 0 }];
@@ -92,6 +96,11 @@ function checkRouting(decoded, entry, catalog, defaults, { rejectIgnored = false
     const team = resolveTeam(entry, config, defaults);
     const error = validateTeam(team, entry);
     if (error) return invalid(error.code, digest, raw, error);
+    const seatBytes = maxSeatSnapshotBytes(team.effective, catalog, team.roles, { lead: entry.seats[0], includeRemote: true });
+    if (seatBytes > SEAT_BYTES) {
+      return invalid('seat-map-too-large', digest, raw, { bytes: seatBytes, limit: SEAT_BYTES,
+        message: `Enabled team seat map is too large (${kbText(seatBytes)}; limit 15 KB). Disable some roles or shorten role IDs or model names.` });
+    }
     const legacyCopies = Object.keys(config.roles).filter(id => id.startsWith('x-') && body.roles[id].definition === undefined);
     return { digest, raw, version, config, ...(version === 1 && { rawConfig: cleaned.config }), ignored: cleaned.ignored, legacyCopies };
   } catch (error) {
@@ -177,7 +186,10 @@ function readDecodedAtRoot(root, cache = null) {
     }
     const bytes = readBytes(handle, Number(opened.size)), length = bytes.length, after = fs.fstatSync(handle, { bigint: true });
     const decoded = length > MAX_BYTES || after.size > MAX_BYTES
-      ? invalid('too-large', hash('big\0', after.size + ':' + after.mtimeMs + ':', bytes)) : decodeRouting(bytes);
+      ? invalid('too-large', hash('big\0', after.size + ':' + after.mtimeMs + ':', bytes), undefined, {
+        bytes: Number(after.size), limit: MAX_BYTES,
+        message: `Routing file is too large (${mbText(Number(after.size))}; limit 4 MB). Shorten role descriptions or remove some roles.`,
+      }) : decodeRouting(bytes);
     // A file that changed while it was read, or so recently that it can still change unseen, is read again next time.
     if (cache && signatureOf(after, target.dir) === signature && settled(after, readAt)) cacheRead(cache, root, signature, decoded);
     return decoded;
@@ -210,7 +222,10 @@ function removeStaleTemps(target) {
 function writeRouting(root, config, base, context, beforeRename) {
   const read = () => readDecodedAtRoot(root);
   const text = serializeRouting(config), bytes = Buffer.from(text);
-  if (bytes.length > MAX_BYTES) return refusal('too-large');
+  if (bytes.length > MAX_BYTES) {
+    return refusal('too-large', { bytes: bytes.length, limit: MAX_BYTES,
+      message: `Routing file is too large (${mbText(bytes.length)}; limit 4 MB). Shorten role descriptions or remove some roles.` });
+  }
   const { digest, error, config: cleaned } = parseRouting(bytes, ...context, { rejectIgnored: true });
   if (error) return { ok: false, ...error };
   let target, temporary, rollback;
@@ -363,4 +378,5 @@ function routingState(project, file, stored, seen = false, acceptedConfig) {
   return { source, config: trust?.config ?? local, reason: trust?.digest || trust?.rejected || pathTrust?.digest ? 'changed' : 'new-on-machine' };
 }
 
-module.exports = { MAX_BYTES, MAX_TRUST_BY_PATH, ROUTING_PATH, canonicalJSON, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile, routingWatch };
+module.exports = { MAX_BYTES, MAX_TRUST_BY_PATH, ROUTING_PATH, canonicalJSON, canonicalPath, lookupPathTrust,
+  recordPathTrust, readRouting, writeRouting, serializeRouting, routingState, reviewFile, routingWatch };

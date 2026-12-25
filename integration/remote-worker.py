@@ -28,10 +28,12 @@ FILE_CHANGED = "文件已被其他程序修改，请刷新后重新编辑，避�
 DOWNLOAD_CHANGED = "远程文件已变化，请重试。"
 MAX_READ = 256 * 1024
 DOCUMENT_BYTES = 2 * 1024 * 1024
-MAX_MESSAGE = 2 * 1024 * 1024
-# The initial request carries more source than commands or replies do.
-MAX_OPEN_MESSAGE = 2688 * 1024
-# The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
+# Incoming non-open requests (claude-lead carries a 4 MiB guide + 15 KiB seat map, leaving a quarter for escaping/envelope).
+MAX_MESSAGE = 5632 * 1024
+# Outgoing replies stay inside the desktop's 2 MiB line cap (electron/remote-connection.cjs).
+MAX_REPLY_MESSAGE = 2 * 1024 * 1024
+# The initial request carries the dispatch helper, its runtime modules and the rendered routing guide.
+MAX_OPEN_MESSAGE = 7424 * 1024
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
 DISPATCH_HELPER_BYTES = 440 * 1024
 DISPATCH_MODULE_COUNT = 96
@@ -41,7 +43,7 @@ AGY_USAGE_SECONDS = 10
 # How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
 CHANNEL_HANGUP_SECONDS = 5
 TERMINAL_HANGUP_SECONDS = 1
-ROUTING_GUIDE_BYTES = 512 * 1024
+ROUTING_GUIDE_BYTES = 4 * 1024 * 1024
 DISPATCH_COMPANIONS = frozenset(("role-tools.cjs", "role-artifacts.cjs"))
 # A detached run's receipt or board entry is read up to the size integration/dispatch-outbox.cjs accepts.
 RUN_FILE_LIMIT = 1024 * 1024
@@ -106,6 +108,31 @@ COPY_ERRORS = {errno.EACCES: "没有写入项目文件夹的权限。", errno.EP
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".ogg": "video/ogg", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}
 
 
+STARTUP_NOTE_LIMIT = 8000
+
+def trim_startup_note(note, limit=STARTUP_NOTE_LIMIT, guide_path=None):
+    """Trim an expanded startup note to limit without cutting mid-sentence, keeping guide_path when installed."""
+    if len(note) <= limit:
+        return note
+    def cut_at(budget):
+        if budget <= 0:
+            return ""
+        end = 0
+        for match in re.finditer(r"(?:[.!?](?=\s|$)|[。！？])", note[:budget + 1]):
+            if match.end() <= budget:
+                end = match.end()
+        if end > 0:
+            return note[:end].rstrip()
+        space = note.rfind(" ", 0, budget + 1)
+        return note[:space].rstrip() if space > 0 else note[:budget]
+    head = cut_at(limit)
+    if guide_path and guide_path not in head:
+        tail = " Read %s for full routing details." % guide_path
+        if len(tail) < limit:
+            prefix = cut_at(limit - len(tail))
+            return (prefix + tail).lstrip()
+    return head
+
 def write_guide_reference(filename, data):
     """Keep a path already named in a conversation bound to the same guide text."""
     try:
@@ -163,7 +190,7 @@ def prune_guide_state(state_dir, now=None):
 # The SSH bootstrap itself runs from stdin. Carry the wire reader in the existing notify script too.
 WIRE_SOURCE = r'''
 KEY_VALUE_LIMIT = 16 * 1024
-SEAT_MAP_LIMIT = 8192
+SEAT_MAP_LIMIT = 15 * 1024
 
 class WireError(ValueError):
     def __init__(self, code, channel, detail):
@@ -477,8 +504,8 @@ NETWORK_PROBE = r'''if ! type -P curl >/dev/null; then printf '\nAGENTRIX_PROBE=
 __pg_error=$(curl -sS -I --max-time 8 www.google.com 2>&1 >/dev/null); __pg_status=$?
 printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf '%s\n' "$__pg_error" | tail -n 1)"'''
 
-# Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel. Claude Code
-# runs the lead's two (a query may still be exiting when the next starts) and up to four for each of 15 enabled workers.
+# Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel.
+# Concurrency cap on simultaneous Claude Code processes (not a setting cap on how many roles a team may enable).
 CLAUDE_PROCESS_LIMIT = 62
 def process_table():
     """Each process of this host as (pid, parent, session), read from /proc; empty where there is none."""
@@ -1266,7 +1293,7 @@ class Worker:
                 args = ["diff"] + self.no_relative() + ["--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M", parents[0], value, "--", "."] if parents else ["diff-tree", "--root"] + self.no_relative() + ["--no-commit-id", "-r", "--name-status", "-z", "--no-ext-diff", "--no-textconv", value, "--", "."]
                 data = run(args)
             value = {"repository": True, "prefix": prefix, "output": data}
-            if len(json.dumps(value, ensure_ascii=True)) > MAX_MESSAGE - 256: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+            if len(json.dumps(value, ensure_ascii=True)) > MAX_REPLY_MESSAGE - 256: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
             return value
         except ValueError as error:
             if "not a git repository" in str(error).lower() or "must be run in a work tree" in str(error).lower(): return {"repository": False, "prefix": "", "output": ""}
@@ -1890,7 +1917,7 @@ class Worker:
         current = self.file_revision(after)
         written_end = byte_start + len(encoded)
         # Legacy callers expect an echo. Allow at most six JSON bytes per input byte and leave a page for metadata.
-        metadata_only = metadata_only or 6 * len(content_bytes) + PAGE_BYTES > MAX_MESSAGE
+        metadata_only = metadata_only or 6 * len(content_bytes) + PAGE_BYTES > MAX_REPLY_MESSAGE
         return {"path": relative, "name": os.path.basename(filename), "size": after.st_size, "modifiedAt": int(after.st_mtime * 1000),
                 "revision": self.range_revision(current, byte_start, written_end, crlf), "kind": preview["kind"],
                 **({"crlf": crlf} if metadata_only else {"content": content}),
@@ -1973,15 +2000,19 @@ class Worker:
     def startup_note(self, reading_note, native=False, guide=None):
         # Expand every placeholder before applying the shell's existing limit; long notes must not kill a channel.
         note = reading_note if isinstance(reading_note, str) else ""
+        guide_path = None
         if guide is not None:
-            note = note.replace("{AGENTRIX_ROUTING}", self.install_guide(guide))
+            guide_path = self.install_guide(guide)
+            note = note.replace("{AGENTRIX_ROUTING}", guide_path)
         elif "{AGENTRIX_ROUTING}" in note:
             raise ValueError("Remote routing guide is missing.")
         if "{AGENTRIX_HANDOFF}" in note:
             note = note.replace("{AGENTRIX_HANDOFF}", self.write_handoff("", only_if_missing=True))
         if "{AGENTRIX_DISPATCH_NOTE}" in note:
             note = note.replace("{AGENTRIX_DISPATCH_NOTE}", self.install_dispatch())
-        return note[:8000] if native or not set('"\\\n\r') & set(note) else ""
+        if not native and set('"\\\n\r') & set(note):
+            return ""
+        return trim_startup_note(note, STARTUP_NOTE_LIMIT, guide_path)
 
     def install_dispatch(self):
         if self.dispatch_note is not None: return self.dispatch_note
@@ -2844,7 +2875,8 @@ class Worker:
         self.write_claude_lead(self.claude_lead)
         lead = self.claude_lead or {}
         seat_map = lead.get("launchSeatsMap", lead.get("seatsMap"))
-        encoded = encode_seat_map(seat_map if len(json.dumps(seat_map, separators=(",", ":")).encode("utf-8")) <= SEAT_MAP_LIMIT else None)
+        encoded_map = encode_seat_map(seat_map)
+        encoded = encoded_map if len(encoded_map.encode("utf-8")) <= SEAT_MAP_LIMIT else encode_seat_map(None)
         self.launch_seats = encoded
         self.write_routing_file("dispatch.json.launch-seats", encoded)
         self.guide_state_dir = os.path.join(os.path.expanduser("~"), ".local", "state", "agentrix", "ssh-routing")
@@ -2930,7 +2962,8 @@ class Worker:
         seat_map = lead.get("seatsMap") if lead is not None else None
         if seat_map is not None and not isinstance(seat_map, dict): raise ValueError("Invalid routing seat snapshot.")
         encoded = json.dumps(seat_map, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) > SEAT_MAP_LIMIT: raise ValueError("Routing seat snapshot too large.")
+        wrapped = encode_seat_map(seat_map)
+        if len(wrapped.encode("utf-8")) > SEAT_MAP_LIMIT: raise ValueError("Routing seat snapshot too large.")
         conductor = lead.get("conductor") if lead is not None else None
         if conductor is not None and type(conductor) is not bool: raise ValueError("Invalid conductor mode.")
         if lead is not None and set(lead) - {"seatsMap", "launchSeatsMap", "conductor"}:
@@ -2951,7 +2984,7 @@ class Worker:
             except FileNotFoundError: pass
         else:
             self.write_routing_file("dispatch.json.lead.env", lead_env)
-        self.write_routing_file("dispatch.json.seats", encode_seat_map(seat_map))
+        self.write_routing_file("dispatch.json.seats", wrapped)
         if conductor is not None or self.claude_lead is None:
             mode = "conductor" if conductor else "native"
             self.write_routing_file("dispatch.json.mode", mode)
@@ -3201,8 +3234,10 @@ class Channel:
                 if isinstance(lead, dict) and lead.get("conductor") is True and worker.dispatch_server is None:
                     worker.ensure_dispatch()
                 worker.emit({"type": "response", "id": message.get("id"), "ok": True, "value": True})
-            except (KeyError, OSError, ValueError):
-                worker.emit({"type": "response", "id": message.get("id"), "ok": False, "error": "Could not update routing seats."})
+            except (KeyError, OSError, ValueError) as error:
+                detail = str(error)
+                msg = detail if "too large" in detail.lower() else "Could not update routing seats."
+                worker.emit({"type": "response", "id": message.get("id"), "ok": False, "error": msg})
         elif op == "resize": worker.resize(message["cols"], message["rows"])
         elif op == "input": self.typing.submit(worker.input, message["data"])
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
@@ -3345,7 +3380,7 @@ def main():
         # One invalid or oversized line would end the shared SSH link. Check the encoded size, including base64.
         try: line = PREFIX + json.dumps(message, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError, RecursionError): line = None
-        if not line or len(line) > MAX_MESSAGE:
+        if not line or len(line) > MAX_REPLY_MESSAGE:
             reply = {"type": "error", "channel": message["channel"], "error": "远程连接返回的数据过大。" if line else "远程连接返回了无效的数据。"}
             if message.get("type") == "response" and type(message.get("id")) is int:
                 reply.update(type="response", id=message["id"], ok=False)

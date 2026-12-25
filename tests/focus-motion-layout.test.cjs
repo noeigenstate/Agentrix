@@ -79,7 +79,8 @@ function dragWrites(t) {
   const shape = { getBoundingClientRect: () => box, getClientRects: () => [box], animate: () => ({ finished: new Promise(noop), cancel: noop }) };
   const panel = { ...shape, dataset: { projectId: 'p' }, style: { setProperty: key => written.push(key) } };
   const slot = { ...shape, dataset: { projectSlot: 'p' }, offsetLeft: 0, offsetTop: 0, offsetWidth: 400, offsetHeight: 280 };
-  const grid = { ...shape, ...host, closest: () => ({ ...shape, scrollTop: 0 }), querySelectorAll: () => [slot], setPointerCapture: noop, hasPointerCapture: () => false };
+  const area = { ...shape, scrollTop: 0, children: [] };
+  const grid = { ...shape, ...host, parentElement: area, closest: () => area, querySelectorAll: () => [slot], setPointerCapture: noop, hasPointerCapture: () => false };
   stubGlobals(t, {
     window: { ...host, setTimeout: run => { hold = run; }, clearTimeout: noop, getSelection: () => null }, document: host,
     getComputedStyle: () => ({ transform: 'none' }), requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop,

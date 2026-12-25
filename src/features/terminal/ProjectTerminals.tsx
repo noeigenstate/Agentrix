@@ -108,9 +108,14 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
       if (!focused && !terminal.sessionId && !native) return null;
       const stopped = terminal.status === 'stopped' || terminal.status === 'exited';
       const name = `${project.name} ${terminal.title}`;
-      // Everything the split's view below reads besides its handoff.
-      const viewDeps = [terminal, native, focused, selected === terminal.id, fontSize, paused, agents, projectVisible, visibleIds.has(terminal.id),
-        roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink, language, shortcuts];
+      // Everything the split's view below reads besides its handoff. It reads the terminal's values from here, never the terminal: that is a new object
+      // with each token count and step of a working card, which the view does not show.
+      const { id, sessionId, ownerShell, agentStarting, error, switchState = null, awaitingDecision = null, nativeRuntimeSessionId = null } = terminal;
+      const roleAwaiting = !!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting));
+      const viewDeps = [id, sessionId, ownerShell, agentStarting, error, switchState, awaitingDecision, nativeRuntimeSessionId, roleAwaiting, native, focused,
+        selected === terminal.id, fontSize, paused, agents, projectVisible, visibleIds.has(terminal.id),
+        roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink,
+        language, shortcuts];
       return <div key={terminal.id} className={`terminal-slot ${reorder.drag?.id === terminal.id ? 'drag-placeholder' : ''}`} data-terminal-slot={terminal.id} style={{ display: visibleIds.has(terminal.id) ? undefined : 'none' }}>
       <section className={`terminal-split ${selected === terminal.id ? 'is-active-terminal' : ''} ${reorder.drag?.id === terminal.id ? 'drag-source' : ''} ${reorder.drag?.targetId === terminal.id ? 'drop-target' : ''}`} data-terminal-id={terminal.id} data-session-id={terminal.sessionId || ''} data-codex-active={terminal.cliActive} aria-label={name} onPointerDownCapture={() => setActiveId(terminal.id)} onFocusCapture={() => setActiveId(terminal.id)}>
         {/* Only with several splits: the drag grip (splits are reordered by it), restart and close, in the corner. They lie over the conversation, so they show only
@@ -121,25 +126,25 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
             onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={13} /></button>
           <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={13} /></button>
         </div>}
-        <WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!terminal.agentStarting}>
+        <WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!agentStarting}>
           {/* The note of a run-mode switch that did not go as chosen; the native view draws a change in flight and its question. */}
-          <NativePathNote terminalId={terminal.id} switchState={terminal.switchState} sessionId={terminal.nativeRuntimeSessionId ?? null} />
-          {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId}
-            fontSize={fontSize} focused={focused && selected === terminal.id && !terminal.agentStarting}
+          <NativePathNote terminalId={id} switchState={switchState} sessionId={nativeRuntimeSessionId} />
+          {sessionId ? <TerminalPane id={id} sessionId={sessionId}
+            fontSize={fontSize} focused={focused && selected === id && !agentStarting}
             onError={onError} onOpenLink={(_id, target) => openLink(target)} remote={project.kind === 'ssh'} />
-            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} paused={paused}
-              switchState={terminal.switchState} handoff={handoff}
-              decision={terminal.awaitingDecision ?? null} roleAwaiting={!!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting))}
+            : native ? <NativeSessionView terminalId={id} projectId={project.id} autoFocus={focused && selected === id} paused={paused}
+              switchState={switchState} handoff={handoff}
+              decision={awaitingDecision} roleAwaiting={roleAwaiting}
               onError={onError} onOpenLink={openLink} />
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
-            : terminal.ownerShell ? <div className="owner-terminal-start">
-              <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}><TerminalIcon size={13} />{t('打开终端')}</button>
+            : ownerShell ? <div className="owner-terminal-start">
+              <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(id))}><TerminalIcon size={13} />{t('打开终端')}</button>
             </div>
             // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
             // expanded project, or with the owner's first message.
-            : <LeadStart terminalId={terminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === terminal.id}
-              error={terminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={openLink} />}
-          {projectVisible && visibleIds.has(terminal.id) && roleNotice?.terminalId === terminal.id
+            : <LeadStart terminalId={id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === id}
+              error={error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={openLink} />}
+          {projectVisible && visibleIds.has(id) && roleNotice?.terminalId === id
             && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
         {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t('重新启动')}</button>}
@@ -149,6 +154,6 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
         box for the card, whichever pane it starts in: the split its own start adds must not mount it anew and drop its words and its notice. */}
     {!focused && !visible.length && <LeadStart terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
       error={launcherTerminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError}
-      onOpenLink={openLink} runningCount={runningCount} onExpand={onExpand} />}
+      onOpenLink={openLink} runningCount={runningCount} onExpand={onExpand} image={project.image} />}
   </div>;
 }

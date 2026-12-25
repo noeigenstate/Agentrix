@@ -11,7 +11,7 @@ import {
 import { assignModel, rowFor } from './routing-seats';
 import { escapeRoutingText, routingError } from './RoutingReview';
 import {
-  ACCESS_TIERS, accessLabel, charCount, DESCRIPTION_LIMIT, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
+  ACCESS_TIERS, accessLabel, charCount, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
 } from './role-definition';
 
 export const roleName = (role: TeamRole) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
@@ -102,7 +102,7 @@ function nameIssue(text: string) {
 function descriptionWords(issue: DescriptionIssue) {
   switch (issue.code) {
     case 'empty': return t('请写几句话说明这个角色是干什么的，这是唯一必须填的内容。');
-    case 'long': return t('最多 {max} 个字，现在 {count} 个。', issue);
+    case 'too-large': return t('角色说明太大（当前 {size} KB，上限 256 KB），请精简后再保存。', { size: Math.ceil(issue.bytes / 1024) });
     case 'control': return t('有看不见的控制字符，请删掉后重新输入。');
   }
 }
@@ -226,7 +226,7 @@ function useChecks(form: Form, { existing, roles, taken, id }: EditorProps) {
   const candidate: TeamRole = { id: roleId, name, duty: '', detail: '', outputs: '', source: 'custom', locked: [],
     kind: definition.access === 'read' ? 'member' : 'author', enabled: value.enabled !== false, fresh: !!value.fresh };
   const others = roles.filter(role => role.id !== existing?.id);
-  const description = descriptionIssue(definition.description);
+  const description = descriptionIssue(definition.description, value.name ?? '', definition.access);
   const errors: Partial<Record<Shown | 'id', string>> = { name: nameIssue(value.name ?? ''), description: description && descriptionWords(description) };
   const collision = !errors.name && conflictingRole(candidate, others);
   if (collision) errors.name = t('名称与角色「{role}」重复。', { role: roleName(collision) });
@@ -243,7 +243,10 @@ function saveBlocker(value: Form['value'], changed: boolean, existing?: TeamRole
   if (!name && !description) return t('填好名称和说明后可以保存');
   if (!name) return t('还差名称');
   if (!description) return t('还差说明');
-  if (name > ROLE_TEXT_LIMITS.name[1] || description > DESCRIPTION_LIMIT) return t('有一栏超出字数');
+  if (name > ROLE_TEXT_LIMITS.name[1]) return t('有一栏超出字数');
+  if (descriptionIssue(value.definition.description, value.name ?? '', value.definition.access)?.code === 'too-large') {
+    return t('角色说明超出 256 KB 上限');
+  }
   if (existing && !changed) return t('还没有改动');
 }
 
@@ -393,7 +396,7 @@ export function RoleEditor(props: EditorProps) {
           <input {...described('name', errors.name)} value={shownName} readOnly={locked} data-role-text="name" placeholder={t('例如：发布说明')}
             onChange={event => editor.setValue({ ...value, name: event.target.value }, 'name')} onBlur={touch('name')} />
         </Field>
-        <Field id="description" label={t('这个角色是干什么的')} counter={`${charCount(definition.description)}/${DESCRIPTION_LIMIT}`} error={errors.description}
+        <Field id="description" label={t('这个角色是干什么的')} counter={String(charCount(definition.description))} error={errors.description}
           hint={t('用自己的话写：它负责什么、大概怎么做、交出什么、哪些事不归它管。几句话就够。')}>
           {locked && <p className="seats-role-hint" data-role-locked>{t('内置角色的内容不能直接改；要改就复制一份自己的。')}</p>}
           <textarea {...described('description', errors.description)} value={definition.description} readOnly={locked} aria-required="true" rows={12}

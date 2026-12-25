@@ -1,6 +1,6 @@
 // The pieces the charts share: the model marks, the legend, the hover tip, the drawing width and the data-table toggle.
 // A model is told apart by colour and shape together; every chart also names it in words (legend, end label or row).
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../../shared/i18n';
 import type { Shape } from './chart-math';
 import { modelTitle } from './format';
@@ -30,11 +30,19 @@ export function Legend({ models }: { models: string[] }) {
 
 // A tip that follows the pointer over a chart. It sits on the other side of the pointer near the window's right edge.
 export function useTip() {
-  const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [text, setText] = useState<string | null>(null), node = useRef<HTMLDivElement>(null), at = useRef({ x: 0, y: 0 });
+  // Moved directly: the pointer's own steps draw nothing again, only other words do. The width is the room left on its side.
+  const place = () => {
+    if (!node.current) return;
+    const { x, y } = at.current, left = x > innerWidth - 260;
+    node.current.style.maxWidth = `${left ? x - 12 : innerWidth - x - 12}px`;
+    node.current.style.transform = `translate(${left ? `calc(${x - 12}px - 100%)` : `${x + 12}px`}, ${y + 16}px)`;
+  };
+  useLayoutEffect(place, [text]);
   return {
-    show: (event: PointerEvent, text: string) => setTip({ x: event.clientX, y: event.clientY, text }),
-    hide: () => setTip(null),
-    node: tip && <div className="tip" role="presentation" style={tip.x > innerWidth - 260 ? { right: innerWidth - tip.x + 12, top: tip.y + 16 } : { left: tip.x + 12, top: tip.y + 16 }}>{tip.text}</div>,
+    show: (event: PointerEvent, words: string) => { at.current = { x: event.clientX, y: event.clientY }; setText(words); place(); },
+    hide: () => setText(null),
+    node: text !== null && <div ref={node} className="tip" role="presentation">{text}</div>,
   };
 }
 

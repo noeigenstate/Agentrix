@@ -4,24 +4,69 @@ const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
 const SVG_THEME_CACHE_LIMIT = 64;
-const svgThemeCache = new Map();
+const svgThemeCache = { light: new Map(), dark: new Map() };
 
 function themedProjectImage(image, theme) {
   if (typeof image !== 'string' || !image.startsWith('data:image/svg+xml;')) return image;
-  const key = (theme === 'light' ? 'L' : 'D') + '\0' + image;
-  if (svgThemeCache.has(key)) {
-    const hit = svgThemeCache.get(key);
-    svgThemeCache.delete(key);
-    svgThemeCache.set(key, hit);
+  const cache = theme === 'light' ? svgThemeCache.light : svgThemeCache.dark;
+  const hit = cache.get(image);
+  if (hit !== undefined) {
+    cache.delete(image);
+    cache.set(image, hit);
     return hit;
   }
   const themed = projectSvgForTheme(image, theme);
-  svgThemeCache.set(key, themed);
-  if (svgThemeCache.size > SVG_THEME_CACHE_LIMIT) svgThemeCache.delete(svgThemeCache.keys().next().value);
+  cache.set(image, themed);
+  if (cache.size > SVG_THEME_CACHE_LIMIT) cache.delete(cache.keys().next().value);
   return themed;
 }
 
 const monotonicNow = () => performance.now();
+
+// Structural equality matching JSON.stringify semantics while keeping immutable string values (such as project images)
+// by O(1) reference equality instead of re-serializing megabytes on every flush.
+function normalizeJson(value) {
+  return value && typeof value === 'object' && typeof value.toJSON === 'function' ? value.toJSON() : value;
+}
+
+function sameJson(left, right) {
+  if (left === right) return true;
+  const a = normalizeJson(left), b = normalizeJson(right);
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aArr = Array.isArray(a);
+  if (aArr !== Array.isArray(b)) return false;
+  if (aArr) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJson(a[i] === undefined ? null : a[i], b[i] === undefined ? null : b[i])) return false;
+    }
+    return true;
+  }
+  const aKeys = Object.keys(a), bKeys = Object.keys(b);
+  let aCount = 0, bCount = 0;
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i], av = a[key];
+    if (av === undefined) continue;
+    aCount++;
+    if (!Object.hasOwn(b, key) || !sameJson(av, b[key])) return false;
+  }
+  for (let i = 0; i < bKeys.length; i++) if (b[bKeys[i]] !== undefined) bCount++;
+  return aCount === bCount;
+}
+
+function snapshotJson(raw) {
+  const value = normalizeJson(raw);
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => (item === undefined ? null : snapshotJson(item)));
+  const copy = {};
+  for (const key of Object.keys(value)) {
+    const item = value[key];
+    if (item !== undefined) copy[key] = snapshotJson(item);
+  }
+  return copy;
+}
 
 // Coalesces bursty workspace broadcasts into one frame update, skips identical payloads, and runs watcher sync only on project list changes.
 function createStateBroadcaster({
@@ -29,7 +74,7 @@ function createStateBroadcaster({
   report = () => {}, isQuitting = () => false, now = monotonicNow, scheduleDelayMs = 700, coalesceMs = 16,
 }) {
   let queued = false, trailingTimer = null, stateTimer = null;
-  let lastFlushAt = null, lastSentJson = null, lastProjectKey;
+  let lastFlushAt = null, hasSentState = false, lastSentState = null, lastProjectKey;
   function clearTimers() {
     clearTimeout(stateTimer); stateTimer = null;
     clearTimeout(trailingTimer); trailingTimer = null;
@@ -54,10 +99,10 @@ function createStateBroadcaster({
     if (updateIndicators) safe(updateIndicators);
     safe(() => {
       const state = publicState();
-      const serialized = JSON.stringify(state);
-      if (serialized === lastSentJson) return;
+      if (hasSentState && sameJson(lastSentState, state)) return;
       if (send('workspace:changed', state) === false) return;
-      lastSentJson = serialized;
+      lastSentState = snapshotJson(state);
+      hasSentState = true;
       lastFlushAt = now();
     });
   }
@@ -80,7 +125,8 @@ function createStateBroadcaster({
     stateTimer.unref?.();
   }
   function reset() {
-    lastSentJson = null;
+    hasSentState = false;
+    lastSentState = null;
     lastFlushAt = null;
   }
   function dispose() {
@@ -132,14 +178,17 @@ function createPublicState(host) {
     return {
       projects: store.projects.map(p => {
         const opened = terminalIds(p);
+        const extras = p.terminals?.length ? new Map(p.terminals.map(item => [item.id, item])) : null;
         const terminals = shownTerminalIds(p).map(id => {
           const s = sessions.get(id);
+          const extra = id === p.id ? null : extras?.get(id);
+          const record = id === p.id ? p : extra;
           return { id, title: t('终端 {n}', { n: opened.indexOf(id) + 1 }),
           shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
-            ...(p.terminals?.find(item => item.id === id)?.ownerShell === true ? { ownerShell: true } : {}),
+            ...(extra?.ownerShell === true ? { ownerShell: true } : {}),
             // Its restore keeps a conversation: a start continues that one even where another split runs the same CLI.
-            savedConversation: Boolean(recordOf(p, id)?.restore?.threadId),
+            savedConversation: Boolean(record?.restore?.threadId),
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
             nativeMode: s?.nativeMode || null, nativeRuntimeSessionId: s?.nativeRuntimeSessionId || null, nativePathReason: s?.nativePathReason || null, switchState: s?.switchState || null,
             // The model, effort and fast mode its records show, above the reading view's message box.
@@ -156,7 +205,8 @@ function createPublicState(host) {
             task: s?.cliActive ? s.promptQueue.task?.summary || s.lastTaskSummary || s.lastTask || '' : '',
             taskTitle: s?.cliActive ? typedInput(s, s.promptQueue.task?.title || s.lastTaskTitle || '') : '',
             // The prompts sent and not finished yet: the ones being worked on, then the ones waiting.
-            prompts: s?.cliActive ? s.promptQueue.list().map(item => ({ ...item, text: typedInput(s, item.text) })) : [] };
+            prompts: s?.cliActive && (!s.promptQueue.items || s.promptQueue.items.length > 0)
+              ? s.promptQueue.list().map(item => ({ ...item, text: typedInput(s, item.text) })) : [] };
         });
         const first = terminals[0];
         const activeCodex = terminals.filter(item => item.cliActive);
@@ -199,7 +249,8 @@ function createPublicState(host) {
 
   // The order a project's terminals are shown in, as they were dragged; titles keep the numbers they were opened with.
   function shownTerminalIds(project) {
-    const ids = terminalIds(project), order = project.terminalOrder || [];
+    const ids = terminalIds(project), order = project.terminalOrder;
+    if (!order?.length || ids.length <= 1) return ids;
     const at = id => { const index = order.indexOf(id); return index < 0 ? Infinity : index; };
     return [...ids].sort((a, b) => at(a) - at(b) || ids.indexOf(a) - ids.indexOf(b));
   }

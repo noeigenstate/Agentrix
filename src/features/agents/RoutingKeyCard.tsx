@@ -21,17 +21,26 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   // first show or the roles change, and when one changes size. Never in the middle of a render, and a list that still fits as it is gets no write.
   // A report only asks for the next frame; the frame measures and settles the list once, so its new size is reported later, not in a loop.
   useLayoutEffect(() => {
-    const rows = rowsRef.current, pane = rows?.closest('.activity-pane');
+    const rows = rowsRef.current, pane = rows?.closest('.activity-pane'), card = rows?.closest<HTMLElement>('.activity-routing-key');
     if (!rows || !pane) return;
     let frame = 0;
+    // What the card, the pane's last, needed below its top one step looser than it is, at which width of the pane, and whether it is at its tightest.
+    let looser = { width: 0, height: 0, tightest: false };
     const overflows = () => pane.scrollHeight > pane.clientHeight;
+    // A tight list stays as it is while it could not be looser: undoing it to measure laid the pane out twice more at every step of a resize.
+    const settled = () => !!card && pane.clientWidth === looser.width && card.offsetTop + looser.height > pane.clientHeight && (looser.tightest || !overflows());
+    const tooTall = (tightest: boolean) => {
+      const over = overflows();
+      if (over && card) looser = { width: pane.clientWidth, height: pane.scrollHeight - card.offsetTop, tightest };
+      return over;
+    };
     const fit = () => {
-      if (!tightened.current && !overflows()) return;
+      if (tightened.current ? settled() : !overflows()) return;
       // Usage and wrapped labels take their measured space before the routing list changes columns.
       rows.removeAttribute('data-compact');
       rows.removeAttribute('data-dense');
-      tightened.current = rows.toggleAttribute('data-dense', overflows());
-      if (tightened.current) rows.toggleAttribute('data-compact', overflows());
+      tightened.current = rows.toggleAttribute('data-dense', tooTall(false));
+      if (tightened.current) rows.toggleAttribute('data-compact', tooTall(true));
     };
     const resize = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; fit(); }); });
     const observe = () => {

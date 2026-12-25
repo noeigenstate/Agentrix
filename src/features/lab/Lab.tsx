@@ -1,9 +1,9 @@
 // The Virtual Lab window's page. It reads only through window.agentrixLab (electron/features/lab/preload.cjs) and draws whatever the main process
 // sends; every number there may be null, and the page shows that as "—".
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Minus, Square, X } from '@phosphor-icons/react';
 import type { LabBridge, LabExperiment } from '../../shared/lab-types';
-import { applyLanguage, t } from '../../shared/i18n';
+import { applyLanguage, currentLanguage, t } from '../../shared/i18n';
 import { IconButton } from '../../shared/IconButton';
 import { applyTheme } from '../../shared/themes';
 import { useSlow } from '../../shared/useSlow';
@@ -50,15 +50,19 @@ function Experiment({ experiment, onStop, onBack }: { experiment: LabExperiment 
 export function LabView({ state, store, bridge, named, actions, initial = { kind: 'home' } }: LabViewProps) {
   const [view, setView] = useState<View>(initial);
   const experiment = view.kind === 'experiment' ? state.experiments?.find(item => item.id === view.id) : undefined;
-  const home = () => setView({ kind: 'home' });
+  const home = useCallback(() => setView({ kind: 'home' }), []), open = useCallback((id: string) => setView({ kind: 'experiment', id }), []);
   const note = view.kind === 'new' ? t('新建实验') : view.kind === 'experiment' ? experiment ? scopeLabel(experiment) : '' : t('比较不同模型和编排方式在有标准答案的任务上的表现');
+  // Each screen is drawn again only for what it shows: a run that moves on in one experiment does not redraw another, nor the form.
+  const { experiments, projects, sources } = state, { kind } = view;
+  const screen = useMemo(() => kind === 'home' ? <Home experiments={experiments} onNew={() => setView({ kind: 'new' })} onOpen={open} onRemove={store.remove} />
+    : kind === 'new' ? <Wizard projects={projects} sources={sources} api={bridge} begin={store.begin} onAaKey={store.saveAaKey} onClose={home} onStarted={open} />
+      : <Experiment experiment={experiment} onStop={store.stopExperiment} onBack={home} />,
+  [kind, kind === 'home' && experiments, experiment, kind === 'new' && projects, kind === 'new' && sources, store, bridge, currentLanguage()]);
   return <div className="lab">
     <TitleBar title={t('虚拟实验室')} note={note} named={named} actions={actions} />
     <main className="lab-main">
       {state.error && <p className="banner" role="alert">{t('读取数据失败：{message}', { message: friendlyError(state.error) })} <button type="button" className="button small" onClick={() => void store.refresh()}>{t('重试')}</button></p>}
-      {view.kind === 'home' && <Home experiments={state.experiments} onNew={() => setView({ kind: 'new' })} onOpen={id => setView({ kind: 'experiment', id })} onRemove={store.remove} />}
-      {view.kind === 'new' && <Wizard projects={state.projects} sources={state.sources} api={bridge} begin={store.begin} onAaKey={store.saveAaKey} onClose={home} onStarted={id => setView({ kind: 'experiment', id })} />}
-      {view.kind === 'experiment' && <Experiment experiment={experiment} onStop={store.stopExperiment} onBack={home} />}
+      {screen}
     </main>
   </div>;
 }

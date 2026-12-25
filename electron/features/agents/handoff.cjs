@@ -263,9 +263,11 @@ function hasSkills(folder) {
 // A local folder without a usable skill gets no skills sentence, so a small project is not led to write one; an SSH note
 // (dispatchHelper REMOTE_DISPATCH) cannot see the server's folder and keeps it.
 function startupNote(readingNote, file, skills, launch = null, dispatchHelper = null, takeover = null) {
-  // The homework card shows these three parts first (src/features/home/delivery.ts); the labels are what it reads.
-  let note = `${readingNote} When you finish a task, end your reply with a delivery summary for the user to grade: a line 【交付】, then for a fix three lines 问题：(the problem solved) 原因：(its specific cause) 结果：(the outcome and how it was verified), `
-    + 'or for an optimization three lines 优化：(what was optimized) 解决：(the problem it solves) 对比：(before and after, with numbers when measured). One or two plain sentences each, with these labels exactly.';
+  // The homework card shows these three parts first (src/features/home/delivery.ts); it reads the labels in either language, and which one to write in is the agent's choice.
+  let note = readingNote + ' When you finish a task, end your reply with a delivery summary to grade: a line 【交付】 or Delivery, '
+    + 'then for a fix three lines 问题：/Problem: (the problem solved) 原因：/Cause: (its specific cause) 结果：/Result: (outcome and how verified), '
+    + 'or for an optimization 优化：/Optimization: (what was optimized) 解决：/Solves: (the problem it solves) 对比：/Before and after: (with numbers when measured). '
+    + 'One or two plain sentences each, with these labels exactly, either set.';
   const remote = dispatchHelper === REMOTE_DISPATCH;
   if (remote) note += ' {AGENTRIX_DISPATCH_NOTE}';
   else if (dispatchHelper) note += ` Dispatch helper: node ${dispatchHelper.replace(/\\/g, '/')} — start every command-line Codex or Claude worker through it; a call made from a terminal is rerouted through it automatically, and a Claude worker follows your run mode (see the agent-dispatch rules).`;

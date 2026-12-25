@@ -25,7 +25,7 @@ const downloadSize = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(
 export const VoiceSettings = memo(function VoiceSettings({ settings, update }: {
   settings: Settings; update: (patch: Partial<Settings>, failed?: (message: string) => string) => void;
 }) {
-  const { model: voice } = useVoice();
+  const voice = useVoice(state => state.model);
   const gpuMode = settings.voiceGpuMode ?? 'auto', corrector = settings.voiceCorrector ?? 'off';
   return <>
     <VoiceModelRow voice={voice} choice={settings.voiceModel} onChoose={voiceModel => update({ voiceModel })} />

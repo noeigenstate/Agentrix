@@ -35,7 +35,7 @@ test('a card waiting on the owner carries the soft tag, with its dot, and no oth
   assert.ok(elements(decide.props.children).some(node => node.props.className === 'status-dot'));
   assert.doesNotMatch(badge({}).props.className, /soft-tag/);
   assertRule(workspace, '.status-badge.is-decide', { color: 'var(--warning)', height: 'var(--h-tag)', 'font-size': 'var(--fs-meta)', 'font-weight': 'var(--fw-regular)',
-    background: 'color-mix(in srgb, var(--warning) var(--tag-mix), transparent)' });
+    background: 'color-mix(in srgb, var(--warning) var(--tag-mix), var(--bg-card))' });
   assert.equal(workspace.rule('.status-badge.is-decide')['box-shadow'], undefined, 'no ring');
 });
 

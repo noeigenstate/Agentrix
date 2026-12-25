@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowDown, ArrowUp, X } from '@phosphor-icons/react';
 import type { GitDiff } from '../../shared/types';
 import { findMatches, matchFrom, stepMatch, type Match } from './editor-find';
@@ -8,21 +9,42 @@ export { findConflicts, resolveConflict, type Conflict } from '../git/editor-git
 import { t } from '../../shared/i18n';
 
 // The editor is a plain textarea that never wraps, so every text line is one row of fixed height. The gutter
-// (line numbers and Git change bars) and the conflict layer are drawn beside and behind it from the
-// textarea's own scroll position, so they stay level with the text; only rows in view are drawn. So are the marks of
-// a search (Ctrl+F), measured in the textarea's own font.
-type EditorView = { top: number; left: number; height: number; line: number; padding: number; paddingLeft: number; caret: number };
+// (line numbers and Git change bars), the conflict layer and the marks of a search (Ctrl+F, measured in the textarea's
+// own font) are drawn beside and behind it, each at its place in the text, for the rows around those in view. A scroll moves
+// these layers by a transform, without React, and draws other rows only once it is SPARE rows from where it drew last.
+const SPARE = 12;
+// layer: the ref of an element that follows the scroll, down only (rows) or sideways too (text). crowded: more marks around the view than are drawn.
+type Layer = (node: HTMLElement | null) => (() => void) | undefined;
+type EditorView = { top: number; height: number; line: number; padding: number; paddingLeft: number; caret: number; layer: { rows: Layer; text: Layer }; crowded: { current: boolean } };
 
 function useEditorView(editor: RefObject<HTMLTextAreaElement | null>, lines: TextLines): EditorView {
-  const [view, setView] = useState({ top: 0, left: 0, height: 0, line: 24, padding: 0, paddingLeft: 0 });
+  const [view, setView] = useState({ top: 0, height: 0, line: 24, padding: 0, paddingLeft: 0 });
   const [caret, setCaret] = useState(0), shown = useRef(lines);
-  shown.current = lines;
+  const layers = useRef(new Map<HTMLElement, boolean>()), at = useRef({ top: 0, left: 0 }), drawn = useRef(view), crowded = useRef(false);
+  shown.current = lines; drawn.current = view;
+  const move = (layer: HTMLElement, sideways: boolean) => { layer.style.transform = `translate(${sideways ? -at.current.left : 0}px, ${-at.current.top}px)`; };
+  const layer = useMemo(() => {
+    const follow = (sideways: boolean): Layer => node => {
+      if (!node) return;
+      layers.current.set(node, sideways); move(node, sideways);
+      return () => { layers.current.delete(node); };
+    };
+    return { rows: follow(false), text: follow(true) };
+  }, []);
   useEffect(() => {
     const node = editor.current; if (!node) return;
-    const measure = () => { const style = getComputedStyle(node); setView({ top: node.scrollTop, left: node.scrollLeft, height: node.clientHeight, line: parseFloat(style.lineHeight) || 24, padding: parseFloat(style.paddingTop) || 0, paddingLeft: parseFloat(style.paddingLeft) || 0 }); };
-    // One redraw a frame however many scroll events arrive in it.
+    const follow = () => { at.current = { top: node.scrollTop, left: node.scrollLeft }; layers.current.forEach((sideways, layer) => move(layer, sideways)); };
+    const measure = () => {
+      const style = getComputedStyle(node), height = node.clientHeight; follow();
+      setView({ top: at.current.top, height, line: parseFloat(style.lineHeight) || 24, padding: parseFloat(style.paddingTop) || 0, paddingLeft: parseFloat(style.paddingLeft) || 0 });
+    };
+    // One move a frame however many scroll events arrive in it; rows not drawn yet are drawn in that same frame.
     let frame = 0;
-    const scroll = () => { frame ||= requestAnimationFrame(() => { frame = 0; setView(value => ({ ...value, top: node.scrollTop, left: node.scrollLeft })); }); };
+    const scroll = () => { frame ||= requestAnimationFrame(() => {
+      frame = 0; follow();
+      const { top } = at.current, moved = Math.abs(top - drawn.current.top);
+      if (moved > (crowded.current ? 0 : SPARE * drawn.current.line)) flushSync(() => setView(value => ({ ...value, top })));
+    }); };
     const select = () => { if (document.activeElement === node) setCaret(rowOf(shown.current, node.selectionStart)); };
     measure(); select();
     const resize = new ResizeObserver(measure); resize.observe(node);
@@ -32,22 +54,25 @@ function useEditorView(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
       document.removeEventListener('selectionchange', select);
     };
   }, [editor]);
-  return { ...view, caret };
+  return { ...view, caret, layer, crowded };
 }
 
-const visibleRows = (view: EditorView, count: number) => {
-  const first = Math.max(0, Math.floor((view.top - view.padding) / view.line) - 2);
-  return { first, last: Math.min(count, first + Math.ceil(view.height / view.line) + 4) };
+// Two rows above the first one in view.
+const topRow = (view: EditorView) => Math.max(0, Math.floor((view.top - view.padding) / view.line) - 2);
+// As many rows wherever the text is scrolled, at its ends too: a line number coming or going would have the window's :has() rules read again.
+const drawnRows = (view: EditorView, count: number) => {
+  const size = Math.ceil(view.height / view.line) + 4 + 2 * SPARE, first = Math.max(0, Math.min(topRow(view) - SPARE, count - size));
+  return { first, last: Math.min(count, first + size) };
 };
 
 function EditorGutter({ view, count, diff }: { view: EditorView; count: number; diff: GitDiff | null }) {
   const marks = useMemo(() => lineMarks(diff, count), [diff, count]);
-  const { first, last } = visibleRows(view, count);
+  const { first, last } = drawnRows(view, count);
   return <div className="editor-gutter" aria-hidden="true" style={{ width: `calc(${Math.max(2, String(count).length)}ch + 30px)` }}>
-    <div style={{ transform: `translateY(${view.padding + first * view.line - view.top}px)` }}>
+    <div ref={view.layer.rows} style={{ top: view.padding + first * view.line }}>
       {Array.from({ length: Math.max(0, last - first) }, (_, index) => {
         const line = first + index;
-        return <span key={line} className={`${line === view.caret ? 'is-current' : ''} ${marks.get(line) || ''}`} style={{ height: view.line }}>{line + 1}</span>;
+        return <span key={index} className={`${line === view.caret ? 'is-current' : ''} ${marks.get(line) || ''}`} style={{ height: view.line }}>{line + 1}</span>;
       })}
     </div>
   </div>;
@@ -158,32 +183,40 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
   return { matches, index, bar };
 }
 
-// Every match in view marked behind the text, the one shown brighter.
+// The first match at or after a position.
+function matchAt(matches: readonly Match[], position: number) {
+  let low = 0, high = matches.length;
+  while (low < high) { const middle = (low + high) >> 1; if (matches[middle].start < position) low = middle + 1; else high = middle; }
+  return low;
+}
+
+// The matches of the drawn rows marked behind the text, the one shown brighter: from the first row in view on at most this many, and as many above it.
+// Where there are more, every scroll draws them again.
+const MARKS = 400;
 function FindLayer({ view, lines, matches, current, editor }: { view: EditorView; lines: TextLines; matches: readonly Match[]; current: number; editor: RefObject<HTMLTextAreaElement | null> }) {
   const { text, starts } = lines, node = editor.current;
   if (!node) return null;
-  const { first, last } = visibleRows(view, starts.length);
-  const from = starts[first] ?? 0, to = last < starts.length ? starts[last] : text.length + 1;
-  let low = 0, high = matches.length;
-  while (low < high) { const middle = (low + high) >> 1; if (matches[middle].start < from) low = middle + 1; else high = middle; }
-  const shown = matches.slice(low, low + 400).filter(match => match.start < to), rows = shown.map(match => rowOf(lines, match.start));
+  const { first, last } = drawnRows(view, starts.length);
+  const from = matchAt(matches, starts[first] ?? 0), seen = matchAt(matches, starts[topRow(view)] ?? text.length), to = matchAt(matches, starts[last] ?? text.length + 1);
+  view.crowded.current = to - seen > MARKS || seen - from > MARKS;
+  const low = Math.max(from, seen - MARKS), shown = matches.slice(low, Math.min(to, seen + MARKS)), rows = shown.map(match => rowOf(lines, match.start));
   const widths = widthsTo(node, lines, shown.flatMap(match => [match.start, match.end]));
   const bands = shown.map((match, at) => {
-    const left = widths[2 * at], right = widths[2 * at + 1], top = view.padding + rows[at] * view.line - view.top;
+    const left = widths[2 * at], right = widths[2 * at + 1];
     return <i key={match.start} className={low + at === current ? 'is-current' : ''}
-      style={{ left: view.paddingLeft + left - view.left, top, width: Math.max(2, right - left), height: view.line }} />;
+      style={{ left: view.paddingLeft + left, top: view.padding + rows[at] * view.line, width: Math.max(2, right - left), height: view.line }} />;
   });
-  return <div className="find-bands" aria-hidden="true">{bands}</div>;
+  return <div ref={view.layer.text} className="find-bands" aria-hidden="true">{bands}</div>;
 }
 
 function ConflictLayer({ view, conflicts, locked, onResolve }: {
   view: EditorView; conflicts: Conflict[]; locked: boolean; onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void;
 }) {
-  const top = (line: number) => view.padding + line * view.line - view.top;
-  const shown = conflicts.filter(conflict => top(conflict.end + 1) > -view.line && top(conflict.start) < view.height + view.line);
+  const top = (line: number) => view.padding + line * view.line, { first, last } = drawnRows(view, Infinity);
+  const shown = conflicts.filter(conflict => conflict.end >= first && conflict.start < last);
   const band = (from: number, to: number, className: string) => <i className={className} style={{ top: top(from), height: Math.max(0, to - from) * view.line }} />;
   return <>
-    <div className="conflict-bands" aria-hidden="true">{shown.map(conflict => <span key={conflict.start}>
+    <div ref={view.layer.rows} className="conflict-bands" aria-hidden="true">{shown.map(conflict => <span key={conflict.start}>
       {band(conflict.start, conflict.start + 1, 'conflict-marker current')}
       {band(conflict.start + 1, conflict.base ?? conflict.middle, 'conflict-current')}
       {conflict.base !== null && band(conflict.base, conflict.middle, 'conflict-base')}
@@ -191,7 +224,8 @@ function ConflictLayer({ view, conflicts, locked, onResolve }: {
       {band(conflict.middle + 1, conflict.end, 'conflict-incoming')}
       {band(conflict.end, conflict.end + 1, 'conflict-marker incoming')}
     </span>)}</div>
-    <div className="conflict-actions">{shown.map(conflict => <div key={conflict.start} role="group" aria-label={t('合并冲突（第 {line} 行）', { line: conflict.start + 1 })} style={{ top: top(conflict.start), height: view.line }}>
+    <div ref={view.layer.rows} className="conflict-actions">{shown.map(conflict => <div key={conflict.start}
+      role="group" aria-label={t('合并冲突（第 {line} 行）', { line: conflict.start + 1 })} style={{ top: top(conflict.start), height: view.line }}>
       <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'current')}>{t('保留当前更改')}</button>
       <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'incoming')}>{t('保留传入的更改')}</button>
       <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'both')}>{t('保留双方')}</button>

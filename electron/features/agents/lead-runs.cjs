@@ -201,12 +201,15 @@ function bindRoleConversation(file, agent, thread, inheritedId) {
 }
 
 const wordId = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
-function writePrivateJson(file, value) {
+function writePrivateJson(file, value, { flush = true } = {}) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush: true });
+    fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush });
     fs.renameSync(temporary, file);
-  } finally { fs.rmSync(temporary, { force: true }); }
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
 }
 
 function readRoleConversation(file, cwd, session) {
@@ -790,13 +793,16 @@ function trackLeadTurn(record, event, { steered = false } = {}) {
 }
 
 // `record.spec.sessionKey` is the session's key in its bootstrap; without one no turn is written.
+// The note lives only for this app session (readLeadTurn rejects any other sessionKey), so it stays atomic without fsync.
 function writeLeadTurn(bootstrap, record) {
   const turn = record.leadTurn, file = leadTurnFile(bootstrap), sessionKey = record.spec?.sessionKey;
   try {
     if (!turn || typeof sessionKey !== 'string' || !sessionKey) fs.rmSync(file, { force: true });
-    else writePrivateJson(file, { format: LEAD_TURN_FORMAT, version: 1, session: turnSession(sessionKey), turn: turn.id, state: turn.state,
+    else writePrivateJson(file, {
+      format: LEAD_TURN_FORMAT, version: 1, session: turnSession(sessionKey), turn: turn.id, state: turn.state,
       ownerRound: record.ownerRound,
-      inputs: turn.state === 'automatic' && record.lastOwnerInput ? [record.lastOwnerInput] : turn.inputs.map(id => record.ownerInputs.get(id)) });
+      inputs: turn.state === 'automatic' && record.lastOwnerInput ? [record.lastOwnerInput] : turn.inputs.map(id => record.ownerInputs.get(id)),
+    }, { flush: false });
   } catch { try { fs.rmSync(file, { force: true }); } catch { /* A reader then finds no turn and asks for a brief. */ } }
 }
 

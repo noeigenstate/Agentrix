@@ -11,9 +11,11 @@ import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFitt
 import { TimelineStep, UserMessage } from '../reading/feed-parts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
+import { PlacedWords } from '../native-session/composer-text.ts';
 import { reasonWords } from '../native-session/native-words.ts';
 import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { beginLeadStart, boxDrawn, boxStandsFor, dropEndedStart, endLeadStart, forgetLeadStarts, leadKeepsExiting, leadStartOf, leadStartStands, moveLeadStart, noteLeadStarted,
   watchLeadStarts, type LeadStartRun, type Notice } from './lead-starts.ts';
 import './lead-start.css';
@@ -170,10 +172,11 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
 // The default error handler is one function, so the room's history keeps the same props while the owner types.
 const ignoreError = () => {};
 export function LeadStart({
-  terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = ignoreError, onOpenLink, runningCount = 0, onExpand,
+  terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = ignoreError, onOpenLink, runningCount = 0, onExpand, image,
 }: {
   terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: Installed; armed: boolean; split?: boolean; error?: string | null; onAction: OnAction;
   onNewTerminal: () => void; onError?: (message: string) => void; onOpenLink?: (target: string) => void; runningCount?: number; onExpand?: () => void;
+  image?: string | null;
 }) {
   const remote = kind === 'ssh', seat = useSeat(projectId);
   const [wanted, setWanted] = useState(false);
@@ -252,6 +255,8 @@ export function LeadStart({
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
   const name = agent ? labelOf(agent) : t('总指挥');
+  // Only a small card's empty middle takes the mark: a pane of an expanded project starts at once.
+  const Mark = agent ? brandIconOf(agent) : null, marked = split && !asked && !notice && (image || Mark);
   return <div className="reading-view lead-start">
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
@@ -260,11 +265,13 @@ export function LeadStart({
           <div className="reading-user reading-pending is-sending"><UserMessage text={asked.text} /></div></TimelineStep>}
         {statusLine(notice, line, starting || queued, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal })}
       </div>
+      {marked && <div className="lead-start-mark" aria-hidden="true">
+        {image ? <img className="project-image" src={image} alt="" draggable={false} data-audit-ignore /> : Mark && <Mark size={64} />}</div>}
     </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
     <div className="reading-composer">
-      <textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
-        onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} />{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
+      <PlacedWords input={box}><textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
+        onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

@@ -15,6 +15,7 @@ const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
+const { createEventBatcher } = require('./event-batcher.cjs');
 
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
 const SLOW_CHECK_LIMIT = 64;
@@ -1643,7 +1644,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       }
     },
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason, flush),
-    emit: event => deps.send('native:event', event), changed: (id, event) => {
+    emit: createEventBatcher({ send: (channel, payload) => deps.send(channel, payload), now: deps.now }), changed: (id, event) => {
       if (!event) { (id ? deps.broadcast || deps.scheduleState : deps.scheduleState)?.(); return; }
       const observeDecision = () => {
         if (event.replay || event.type === 'item.delta') return;

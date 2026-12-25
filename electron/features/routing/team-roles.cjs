@@ -4,7 +4,9 @@ const {
   normalizeRoleDefinition, isLegacyRoleDefinition, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition,
 } = require('./role-definition.mjs');
 const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
-const { adapterOfModel, agentOfModel } = require('./seat-rules.mjs');
+const { roleDefinitionText, roleCardKey } = require('../agents/role-definition.cjs');
+const { writeSeatMap } = require('../agents/call-seat.cjs');
+const { adapterOfModel, agentOfModel, resolveSeatFast } = require('./seat-rules.mjs');
 const { agentIds, canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
 
@@ -34,11 +36,13 @@ function expandV1Team(config) {
   }
   return { ...config, roles };
 }
-const fail = (code, role, field) => { throw Object.assign(new Error(field ?? code), { code, role, ...(field && { field }) }); };
+const fail = (code, role, field, extra) => {
+  throw Object.assign(new Error(extra?.message ?? field ?? code), { code, role, ...(field && { field }), ...extra });
+};
 const unknownKey = (value, keys) => Object.keys(value).some(key => !keys.includes(key));
 const unsafeFileModel = value => typeof value === 'string' && (value.endsWith(':') || value.includes('://'));
 // A saved card order: distinct role ids. Ids that name no role are kept until the next save compacts them away.
-const badOrder = order => order !== undefined && (!Array.isArray(order) || order.length > 64 || !order.every(validRoleId) || new Set(order).size !== order.length);
+const badOrder = order => order !== undefined && (!Array.isArray(order) || !order.every(validRoleId) || new Set(order).size !== order.length);
 const summaryLine = description => String(description || '').split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
 const mapRetiredId = id => retiredRole(id)?.replacement ?? id;
 const fileEffort = ({ model, effort }, catalog) => {
@@ -51,17 +55,21 @@ const fileEffort = ({ model, effort }, catalog) => {
 
 const LEGACY_DEFAULT = Symbol('legacyDefault');
 
-function parseRoleDefinition(id, rawDef, stored, names) {
+const cardLimitError = error => error.code === 'role-card-too-large'
+  ? { bytes: error.bytes, limit: error.limit, message: `Role description is too large (${Math.ceil(error.bytes / 1024)} KB; limit 256 KB). Shorten the role description.` }
+  : undefined;
+
+function parseRoleDefinition(id, rawDef, stored, names, name = '') {
   if (stored && isLegacyRoleDefinition(rawDef)) {
     const { legacy, error } = normalizeLegacyRoleDefinition(rawDef, { mapId: mapRetiredId });
     if (error) fail(error.code, id, error.field);
     if (isLegacyDefaultDefinition(id, rawDef) || isLegacyDefaultDefinition(id, legacy)) return { legacyDefault: true };
-    const merged = mergeLegacyRoleDefinition(legacy, { names });
-    if (merged.error) fail(merged.error.code, id, merged.error.field);
+    const merged = mergeLegacyRoleDefinition(legacy, { names, name });
+    if (merged.error) fail(merged.error.code, id, merged.error.field, cardLimitError(merged.error));
     return { definition: merged.definition };
   }
-  const { definition, error } = normalizeRoleDefinition(rawDef);
-  if (error) fail(error.code, id, error.field);
+  const { definition, error } = normalizeRoleDefinition(rawDef, { name });
+  if (error) fail(error.code, id, error.field, cardLimitError(error));
   if (stored && isLegacyDefaultDefinition(id, definition)) return { legacyDefault: true };
   return { definition };
 }
@@ -72,7 +80,7 @@ function customFields(id, raw, entry, stored, names) {
   const name = normalizeRoleText('name', raw.name);
   if (name === null) fail('role-text', id, 'name');
   if (raw.definition !== undefined) {
-    const { definition } = parseRoleDefinition(id, raw.definition, stored, names);
+    const { definition } = parseRoleDefinition(id, raw.definition, stored, names, name);
     return { name, definition, ...(raw.from && { from: raw.from }) };
   }
   const duty = normalizeRoleText('duty', raw.duty ?? '');
@@ -83,8 +91,8 @@ function customFields(id, raw, entry, stored, names) {
   const base = factoryDefinition(entry, raw.from ?? 'architect');
   const rest = base.description.split('\n').slice(1).join('\n').replace(/^\n+/, '');
   const parts = [duty || summaryLine(base.description), rest, outputs ? '交出：' + outputs : ''].filter(Boolean);
-  const { definition, error } = normalizeRoleDefinition({ description: parts.join('\n\n'), access: base.access });
-  if (error) fail(error.code, id, error.field);
+  const { definition, error } = normalizeRoleDefinition({ description: parts.join('\n\n'), access: base.access }, { name });
+  if (error) fail(error.code, id, error.field, cardLimitError(error));
   return { name, definition, ...(raw.from && { from: raw.from }), ...(duty && { duty }), ...(outputs && { outputs }) };
 }
 
@@ -108,7 +116,8 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remot
   else {
     if (['from', ...textKeys].some(key => Object.hasOwn(raw, key))) fail('invalid-role', id);
     if (raw.definition !== undefined) {
-      const parsed = parseRoleDefinition(id, raw.definition, stored, names);
+      const roleName = entry.roles?.find(role => role.id === id)?.name ?? retiredRole(id)?.name?.zh ?? id;
+      const parsed = parseRoleDefinition(id, raw.definition, stored, names, roleName);
       if (parsed.definition) fields.definition = parsed.definition;
       if (parsed.legacyDefault) fields[LEGACY_DEFAULT] = true;
     }
@@ -314,4 +323,64 @@ function compactConfig(entry, config, activeDefaults) {
   return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
-module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles, V1_DEFAULT_SEATS, hasConfiguredV1Team, expandV1Team };
+function dispatchChoice(choice, catalog, remote) {
+  if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
+  return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+}
+
+function buildSeatSnapshot(map, catalog, roles, { localCard, remote = false, roleDir, lead = 'orchestrator' } = {}) {
+  if (!map) return null;
+  const byId = new Map(roles?.map(role => [role.id, role]));
+  const seats = Object.fromEntries(Object.entries(map).map(([id, choice]) => {
+    choice = dispatchChoice(choice, catalog, remote);
+    const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
+      : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
+    if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
+    const text = roleDefinitionText(role), card = roleCardKey(text);
+    localCard?.(card, text);
+    return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card }];
+  }));
+  if (roleDir && seats[lead]) seats[lead] = { ...seats[lead], roleDir };
+  return seats;
+}
+
+const WORST_LEAD_SEAT = Object.freeze({
+  model: 'm'.repeat(160), effort: 'e'.repeat(32), fast: 'ultrafast', ultracode: true, agentModel: 'sonnet',
+});
+const MIN_ROLE_DIR_JSON = 512;
+
+// Largest serialized seat map a start can write for this team, accounting for lead CLI overrides, JSON-escaped roleDir,
+// alias resolution after catalog load, and ultrafast retention over SSH.
+function maxSeatSnapshotBytes(effective, catalog, roles, { lead = 'orchestrator', leads = null, roleDir, remote = false, includeRemote = false } = {}) {
+  const measure = isRemote => {
+    const dir = isRemote ? undefined
+      : (typeof roleDir === 'string' && Buffer.byteLength(JSON.stringify(roleDir)) - 2 > MIN_ROLE_DIR_JSON ? roleDir : 'x'.repeat(MIN_ROLE_DIR_JSON));
+    const snap = buildSeatSnapshot(effective, catalog, roles, { remote: isRemote, lead, roleDir: dir });
+    if (!snap) return 0;
+    for (const [id, entry] of Object.entries(snap)) {
+      if (id === lead) continue;
+      const aliases = adapterOfModel(entry.model).manifest.models.aliases;
+      if (entry.agentModel == null && aliases.length && !entry.model.includes('[')) {
+        entry.agentModel = aliases.reduce((best, item) => item.length > best.length ? item : best, '');
+      }
+      if (effective[id]?.fast === 'ultrafast') entry.fast = 'ultrafast';
+    }
+    const leadBase = dir ? { roleDir: dir } : {};
+    const candidates = [
+      snap[lead],
+      ...(leads ? Object.values(leads).filter(Boolean).map(choice => buildSeatSnapshot({ [lead]: choice }, catalog, roles, { remote: isRemote, lead, roleDir: dir })[lead]) : []),
+      { ...WORST_LEAD_SEAT, ...leadBase },
+    ].filter(Boolean);
+    let max = 0;
+    for (const choice of candidates) {
+      snap[lead] = choice;
+      const bytes = Buffer.byteLength(writeSeatMap(snap));
+      if (bytes > max) max = bytes;
+    }
+    return max;
+  };
+  return includeRemote ? Math.max(measure(false), measure(true)) : measure(remote);
+}
+
+module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles,
+  V1_DEFAULT_SEATS, hasConfiguredV1Team, expandV1Team, dispatchChoice, buildSeatSnapshot, maxSeatSnapshotBytes };

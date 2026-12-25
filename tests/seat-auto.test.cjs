@@ -77,7 +77,7 @@ test('Codex dispatch resolves its seat before admission through the private boot
   }
   updateDispatchSeats(file, { developer });
   assert.throws(() => argumentsOf(oldFlags, env), /uses claude/);
-  assert.deepEqual(JSON.parse(updateDispatchSeats(file, { ...seats, padding: '\u754c'.repeat(3000) })),
+  assert.deepEqual(JSON.parse(updateDispatchSeats(file, { ...seats, padding: '\u754c'.repeat(5200) })),
     { format: 'agentrix.seat-map', version: 1, seats: null });
   assert.equal(argumentsOf(argv, env).model, launch.model);
   assert.equal(argumentsOf(argv, { ...env, AGENTRIX_SEATS: JSON.stringify(seats) }).model, launch.model);

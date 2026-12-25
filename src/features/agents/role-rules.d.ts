@@ -3,8 +3,6 @@ declare module '*electron/features/routing/role-rules.mjs' {
   type RoleConfig = import('../../shared/types').RoleConfig;
   type RoleRuleCode = import('../../shared/types').RoleRuleCode;
   type TextField = 'name' | 'duty' | 'outputs';
-  export const MAX_CUSTOM_ROLES: number;
-  export const MAX_ENABLED_ROLES: number;
   export const ROLE_TEXT_LIMITS: Readonly<Record<TextField, readonly [number, number]>>;
   export function validCustomRoleId(id: unknown): boolean;
   export function nextRoleId(from: string, taken: Iterable<string>): string;

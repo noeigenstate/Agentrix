@@ -24,14 +24,12 @@ import { canLead, support } from '../../../electron/features/cli-adapters/capabi
 import { baseSeatId, formatReplicaName, rankByName, replicaOfSeat } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
-import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
+import { checkTeamRules, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
 import { accessSummary, blankDefinition, roleDefinition, roleName, RoleEditor, sameRoleConfig, spawnRole } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
 import './seats-dialog.css';
 
-const enabledLimit = () => t('已启用 {limit} 个角色（上限 {limit}）；停用一个后才能再启用', { limit: MAX_ENABLED_ROLES });
-const customLimit = () => t('已创建 {limit} 个项目角色（上限 {limit}）；删除一个后才能新建', { limit: MAX_CUSTOM_ROLES });
 const roleSeparator = () => currentLanguage() === 'en' ? ', ' : '、';
 
 function RoleIcon({ id }: { id: string }) {
@@ -669,15 +667,12 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     id: role.id, existing: role, idLocked: Object.hasOwn(configFor(source.info, draft.scope).roles, role.id),
     initial: role.source === 'custom' ? draft.config.roles[role.id] : { name: role.name, definition: roleDefinition(role) },
   });
-  const customFull = draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
   // 新建角色 starts blank in the editor.
   const create = () => {
-    if (customFull) return;
     open({ id: nextRoleId('role', taken), initial: { name: '', definition: blankDefinition(), enabled: true } });
   };
   // 派遣同角色 adds a numbered, enabled copy right after its source without opening the editor.
   const spawn = (from: TeamRole) => {
-    if (customFull || draft.enabled.length >= MAX_ENABLED_ROLES) return;
     const id = nextRoleId(from.source === 'custom' ? from.from ?? 'role' : from.id, taken), own = draft.config.roles[from.id];
     const seat = own?.model && own.effort ? { model: own.model, effort: own.effort, fast: own.fast } : getSlot(draft.working, from.id);
     const value = spawnRole(id, from, draft.roles, seat && { ...seat, fresh: own?.fresh });
@@ -837,13 +832,11 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
 }
 
 function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; library?: boolean }) {
-  const { enabled, roles, team } = state.draft, { edit, spawn, change, remove, move } = state.roles;
+  const { team } = state.draft, { edit, spawn, change, remove, move } = state.roles;
   const place = library ? -1 : team.indexOf(role.id);
   const lock = role.locked.includes('enabled');
-  const full = enabled.length >= MAX_ENABLED_ROLES, copiesFull = roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
   const custom = role.source === 'custom', canSpawn = role.kind !== 'lead' && !role.locked.includes('copy') && !role.deprecated;
-  const spawnReason = copiesFull ? customLimit() : full ? enabledLimit() : undefined;
-  const toggleReason = lock ? t('总指挥必须保留。') : !role.enabled && full ? enabledLimit() : undefined;
+  const toggleReason = lock ? t('总指挥必须保留。') : undefined;
   const run = (action: () => void) => { if (!library) state.popup.closeMenu(); action(); };
   const membership = (action: () => void) => run(() => {
     const panel = state.panels.dialog.current;
@@ -852,7 +845,6 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
   });
   const cls = library ? 'seats-btn' : 'seats-menu-item', itemRole = library ? undefined : 'menuitem';
   const reasonId = `seats-${role.id}-${library ? 'library' : 'menu'}-lock`;
-  const spawnReasonId = library ? copiesFull ? 'seats-library-custom-limit' : 'seats-library-enabled-limit' : 'seats-menu-spawn-limit';
   return <div className={library ? 'seats-role-actions' : 'seats-menu-list'}>
     <button type="button" className={cls} role={itemRole} data-edit-role={role.id} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
     <button type="button" className={cls} role={itemRole} data-toggle-role={role.id} disabled={!!library && !!toggleReason}
@@ -862,12 +854,8 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
       {t(role.enabled ? library ? '移出团队' : '停用' : '加入团队')}
     </button>
     {toggleReason && <span id={reasonId} className={library ? 'seats-sr-only' : 'seats-role-reason'} data-role-lock="membership">{toggleReason}</span>}
-    {canSpawn && <>
-      <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id} disabled={!!library && !!spawnReason}
-        aria-disabled={!!spawnReason || undefined} aria-describedby={spawnReason ? spawnReasonId : undefined}
-        onClick={() => { if (!spawnReason) run(() => spawn(role)); }}>{t('派遣同角色')}</button>
-      {!library && spawnReason && <span id={spawnReasonId} className="seats-role-reason" data-role-lock="spawn">{spawnReason}</span>}
-    </>}
+    {canSpawn && <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id}
+      onClick={() => run(() => spawn(role))}>{t('派遣同角色')}</button>}
     {custom && <button type="button" className={cls} role={itemRole} disabled={!!library && lock}
       aria-disabled={lock || undefined} aria-describedby={lock ? reasonId : undefined}
       onClick={() => { if (!lock) membership(() => remove(role)); }}>{t('删除角色')}</button>}
@@ -900,15 +888,8 @@ function RoleLibrary({ state }: DialogPart) {
       <label className="seats-search"><input type="search" aria-label={t('搜索角色')} placeholder={t('搜索角色')}
         value={query} onChange={event => setQuery(event.target.value)} /></label>
       <span className="seats-grow" />
-      <span>{t('自定义 {custom}/{limit} · 已启用 {enabled}/{total}', {
-        custom: customCount, limit: MAX_CUSTOM_ROLES, enabled: enabled.length, total: MAX_ENABLED_ROLES,
-      })}</span>
-      <button type="button" className="seats-btn" data-new-role disabled={customCount >= MAX_CUSTOM_ROLES}
-        onClick={() => state.roles.create()}>{t('新建角色')}</button>
-      {(enabled.length >= MAX_ENABLED_ROLES || customCount >= MAX_CUSTOM_ROLES) && <div className="seats-library-limits">
-        {enabled.length >= MAX_ENABLED_ROLES && <p id="seats-library-enabled-limit" data-role-limit="enabled">{enabledLimit()}</p>}
-        {customCount >= MAX_CUSTOM_ROLES && <p id="seats-library-custom-limit" data-role-limit="custom">{customLimit()}</p>}
-      </div>}
+      <span>{t('自定义 {custom} · 已启用 {enabled}', { custom: customCount, enabled: enabled.length })}</span>
+      <button type="button" className="seats-btn" data-new-role onClick={() => state.roles.create()}>{t('新建角色')}</button>
     </div>
     <div className="seats-library-grid">{visible.map(role => {
       const duty = role.source === 'custom' ? role.duty : t(role.detail || role.duty);
@@ -1027,9 +1008,9 @@ function TeamChart({ state }: DialogPart) {
             <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
         </div>}
     </section>
-    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className="seats-btn seats-add-role" data-add-role onClick={openLibrary}>
-      <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{enabled.length}/{MAX_ENABLED_ROLES}</span>
-    </button>}
+    <button type="button" className="seats-btn seats-add-role" data-add-role onClick={openLibrary}>
+      <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{enabled.length}</span>
+    </button>
   </div>;
 }
 

@@ -7,29 +7,38 @@ const metrics = (scrollTop, scrollHeight = 1000, clientHeight = 200) => ({ scrol
 // An element of this tag: closest() finds it in a selector list that names the tag.
 const element = tag => ({ closest: selector => selector.split(', ').includes(tag) ? {} : null });
 
-// A conversation of 40 entries in a view that counts the layout read right after a write in the same frame (back) and its bounds read (bounds).
+// A conversation of 40 entries in a view that counts the layout read right after a write in the same frame (back), its bounds read (bounds) and every
+// height read (heights).
 function follow(t) {
   const handlers = {}, frames = new Map(), box = { top: 0, height: 1000, client: 200 }, reads = { back: 0, bounds: 0 };
-  let frame = 0, resize, wrote = false;
+  let frame = 0, resize, wrote = false, heights = 0, above = 0;
   const read = key => { if (wrote) reads.back++; return box[key]; };
   const node = {
-    get scrollTop() { return read('top'); }, get scrollHeight() { return read('height'); }, get clientHeight() { return read('client'); }, offsetWidth: 200, clientWidth: 200,
+    get scrollTop() { return read('top'); }, get scrollHeight() { heights++; return read('height'); }, get clientHeight() { return read('client'); }, offsetWidth: 200, clientWidth: 200,
     scrollTo({ top, behavior }) { wrote = true; if (behavior !== 'smooth') box.top = Math.max(0, Math.min(top, box.height - box.client)); },
     getBoundingClientRect() { reads.bounds++; return { right: 200 }; },
     addEventListener(name, handler) { handlers[name] = handler; }, removeEventListener() {},
   };
   const globals = { requestAnimationFrame: callback => { frames.set(++frame, callback); return frame; }, cancelAnimationFrame: id => frames.delete(id),
-    ResizeObserver: class { constructor(callback) { resize = callback; } observe() {} disconnect() {} }, window: { addEventListener() {}, removeEventListener() {} } };
+    ResizeObserver: class { constructor(callback) { resize = callback; } observe() {} disconnect() {} },
+    window: { addEventListener(name, handler) { handlers[name] = handler; }, removeEventListener() {} } };
   const saved = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
   const h = hookHarness('src/features/reading/useStickToBottom.ts'), list = Array.from({ length: 40 }, (_, index) => ({ id: String(index) }));
-  const container = { current: node }, content = { current: {} };
+  const container = { current: node }, last = { isConnected: true, getBoundingClientRect: () => ({ top: above + 700 - box.top }) },
+    content = { current: { contains: () => true, querySelectorAll: () => [last] } };
   t.after(() => {
     h.dispose();
     for (const [key, descriptor] of Object.entries(saved)) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
   });
-  return { box, handlers, reads, render: () => h.render('useStickToBottom', container, content, list, 'session').result,
-    resize: () => resize(), frame: () => { for (const callback of frames.values()) callback(); frames.clear(); wrote = false; } };
+  // to: the reader's scroll, with the wheel where it has a direction (deltaY).
+  // page: an earlier page lands above the last message, the view kept in place under the reader, with live text below it.
+  return { box, node, handlers, reads, heights: () => heights, frames, dispose: h.dispose,
+    render: (conversation = 'session', entries = list) => h.render('useStickToBottom', container, content, entries, conversation).result,
+    to: (top, deltaY) => { if (deltaY) handlers.wheel({ deltaY }); box.top = top; handlers.scroll(); },
+    page: (height, live) => { above += height; box.height += height + live; box.top += height; handlers.scroll(); handlers.scrollend(); },
+    grow: height => { box.height = height; resize(); },
+    resize: () => resize(), frame: () => { const due = [...frames.values()]; frames.clear(); for (const callback of due) callback(); wrote = false; } };
 }
 
 test('a user scrolling upward beyond 40px releases the bottom', () => {
@@ -113,6 +122,108 @@ test('a jump to the end reads the layout before writing it, never right after; a
   h.handlers.wheel({ deltaY: -10 });
   h.handlers.pointerdown({ target: {}, clientX: 190 });
   assert.deepEqual(h.reads, { back: 0, bounds: 0 });
+});
+
+test('back at the end in the frame the view was held is told; a scroll of our own in that frame, or one before the hold, takes nobody back', t => {
+  const h = follow(t);
+  h.render().holdPosition(); h.to(800); h.frame();
+  assert.equal(h.render().stuck, false, 'our own scroll');
+  h.to(300, -5); h.frame(); h.to(800, 5); h.render().holdPosition(); h.frame();
+  assert.equal(h.render().stuck, false, 'the hold came last');
+  h.to(300, -5); h.frame();
+  h.render().holdPosition(); h.to(800, 5); h.handlers.scrollend(); h.frame();
+  assert.equal(h.render().stuck, true);
+  h.grow(1400); assert.equal(h.box.top, 1200);
+});
+
+test('the end reached before more was written is followed, whichever way the reader came and however much was written', async t => {
+  const entries = Array.from({ length: 41 }, (_, index) => ({ id: String(index) })), text = { target: {}, clientX: 50, button: 0 };
+  const ways = { wheel: h => h.to(800, 5), key: h => { h.handlers.keydown({ key: 'End', target: element('div') }); h.to(800); },
+    touch: h => { h.handlers.touchstart({ touches: [{ clientY: 300 }] }); h.handlers.touchmove({ touches: [{ clientY: 100 }] }); h.handlers.touchend(); h.to(800); },
+    'the scrollbar, let go before its last scroll is told': h => { h.handlers.pointerdown({ target: h.node, clientX: 195 }); h.handlers.pointerup(); h.to(800); },
+    'a selection, let go after more was written': h => { h.handlers.pointerdown(text); h.to(800); } };
+  for (const [way, go] of Object.entries(ways)) for (const [from, height] of [[300, 1060], [700, 1100], [300, 1500]]) await t.test(`${way}, ${from} to ${height}`, t => {
+    const h = follow(t); h.render(); h.frame(); h.to(from, -5); h.handlers.scrollend(); h.frame();
+    go(h); h.handlers.scrollend(); h.grow(height); h.handlers.pointerup(); h.render('session', entries); h.frame();
+    const { stuck, unseen } = h.render('session', entries);
+    assert.deepEqual([stuck, unseen, h.box.top], [true, 0, height - 200]);
+  });
+});
+
+test('an earlier page that keeps the reader’s place is no return, wherever it leaves the view and whatever was written with it', async t => {
+  for (const live of [0, 1, 20, 60, 400]) for (const page of [770, 800]) await t.test(`${page} above, ${live} written`, t => {
+    const h = follow(t); h.render(); h.frame(); h.to(0, -5); h.handlers.scrollend(); h.frame();
+    h.handlers.wheel({ deltaY: 5 }); h.page(page, live); h.frame(); h.resize();
+    assert.deepEqual([h.render().stuck, h.box.top], [false, page]);
+    h.to(800 + page + live, 5); h.handlers.scrollend(); h.frame(); assert.equal(h.render().stuck, true, 'their own way back is one');
+  });
+});
+
+test('what is unfolded right after coming back to the end stays in view, whether or not the frame of that return was drawn', async t => {
+  const button = { isConnected: true, closest: () => button, getBoundingClientRect: () => ({ top: 0 }) };
+  for (const between of [false, true]) for (const told of [false, true]) await t.test(`drawn ${between}, pressed before the scroll is told ${told}`, t => {
+    const h = follow(t); h.render(); h.frame(); h.to(300, -5); h.handlers.scrollend(); h.frame();
+    const unfold = () => { h.handlers.click({ target: button }); h.box.height = 1200; };
+    if (told) unfold();
+    h.to(800, 5); h.handlers.scrollend(); if (between && !told) h.frame();
+    if (!told) unfold();
+    h.frame(); h.resize(); h.frame();
+    assert.deepEqual([h.render().stuck, h.box.top], [false, 800]);
+  });
+});
+
+test('a reader who has left the end has no height read by a scroll event, only once in its frame', t => {
+  const h = follow(t);
+  h.render(); h.frame(); h.to(500, -5);
+  const before = h.heights();
+  for (const top of [450, 400, 420]) h.to(top, 5);
+  assert.equal(h.heights(), before); h.frame(); assert.equal(h.heights(), before + 1);
+});
+
+test('a fold’s frame ends with its conversation: after a switch it changes nothing there, and after the view is gone none is left', t => {
+  const h = follow(t), button = { isConnected: true, closest: () => button, getBoundingClientRect: () => ({ top: 0 }) };
+  h.render('a'); h.frame();
+  h.handlers.click({ target: button }); h.render('b'); h.box.top = 500; h.frame();
+  assert.equal(h.render('b').stuck, true);
+  h.handlers.click({ target: button }); h.dispose();
+  assert.equal(h.frames.size, 0);
+});
+
+test('selecting upward scrolls as the reader: a few pixels let go, also while a reply is written, and the end is looked for once the button is let go', t => {
+  const h = follow(t);
+  h.render(); h.frame(); h.grow(1100);
+  h.handlers.pointerdown({ target: {}, clientX: 50, button: 0 });
+  h.to(900); assert.equal(h.render().stuck, true, 'our own pin during the press');
+  h.to(890); h.handlers.scrollend(); h.grow(1200); h.frame();
+  assert.deepEqual([h.render().stuck, h.box.top], [false, 890]);
+  h.to(400); h.handlers.scrollend(); h.handlers.pointerup(); h.frame(); h.grow(1300);
+  assert.deepEqual([h.render().stuck, h.box.top], [false, 400]);
+  h.handlers.pointerdown({ target: {}, clientX: 50, button: 0 }); h.to(1090); h.handlers.scrollend(); h.handlers.pointerup(); h.frame();
+  assert.deepEqual([h.render().stuck, h.box.top], [true, 1100], 'selected down to the end');
+});
+
+test('near the end, however long the thumb, a finger or the text is held, the end of the scroll takes the view the rest of the way', async t => {
+  const holds = { thumb: h => h.handlers.pointerdown({ target: h.node, clientX: 195 }), finger: h => h.handlers.touchstart({ touches: [{ clientY: 300 }] }),
+    text: h => h.handlers.pointerdown({ target: {}, clientX: 50, button: 0 }) };
+  for (const [name, hold] of Object.entries(holds)) await t.test(name, t => {
+    const h = follow(t); h.render(); h.frame(); h.to(300, -5); h.handlers.scrollend(); h.frame();
+    hold(h); h.to(780); h.frame(); h.frame();
+    assert.equal(h.box.top, 780, 'the scroll may still go on');
+    h.handlers.pointerup(); h.handlers.touchend(); h.handlers.scrollend(); assert.equal(h.box.top, 800);
+  });
+});
+
+test('a few pixels up from a view held at the end stay the reader’s', t => {
+  const h = follow(t);
+  h.render().holdPosition(); h.frame(); h.to(790, -5); h.handlers.scrollend(); h.frame(); h.grow(1100);
+  assert.deepEqual([h.render().stuck, h.box.top], [false, 790]);
+});
+
+test('a scroll still going on at a switch is not the next conversation’s: the end of its own pin reads no height', t => {
+  const h = follow(t);
+  h.render('a'); h.frame(); h.to(300, -5); h.render('b'); h.frame();
+  const before = h.heights();
+  h.handlers.scrollend(); assert.equal(h.heights(), before);
 });
 
 test('scrolling up while a reply is being written releases the bottom in the same frame', () => {

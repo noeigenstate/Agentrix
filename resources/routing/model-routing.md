@@ -79,7 +79,7 @@ the team, the seats come with the next message, and the core rules too when the 
    registry, index or router), that file belongs to one role, or you edit it yourself as you integrate; write the
    agreed export names in `shared`, and the other roles change only their own files.
    Everyone is in the same project group chat: after these starts, give each assigned role a line that
-   opens with `@` and its name in the conversation language (for example `@Frontend` or the localized role name), with its
+   opens with `@` and its name (for example `@Frontend` or the localized role name), with its
    task in one or two sentences, then end the turn immediately. Elsewhere write the names without an `@`.
    Do not report to the owner in the third person that you launched a role, and do not repeat model
    names, effort, or fast settings.
@@ -194,9 +194,7 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
 
 ### Language and reports
 
-- Every worker writes its visible messages, restatements and reports in the owner's language: the language the owner
-  writes to the orchestrator in. Code, identifiers and commit messages follow the project's own convention. Agentrix
-  tells every role to report in its brief's language, so write the brief in the owner's language.
+- Code, identifiers and commit messages follow the project's own convention.
 
 <!-- agentrix:report-rule -->
 No paths/commands/code; local previews OK.
@@ -273,7 +271,7 @@ These tools call the team; they are yours alone, and a role cannot call them.
   separate worktrees, give each writable role a unique `worktree` suffix and omit `cwd`. Agentrix creates the branch
   from the project's current HEAD and links `node_modules` if present.
 - Delegate all multistep investigations, verification and long commands to roles. After starts that are not passed
-  through, address each assigned role directly with `@role` in the conversation language
+  through, address each assigned role directly with `@role`
   in one or two sentences to state the task and end the turn immediately.
 - For a local terminal lead, Agentrix notifies you when a role finishes or waits for input. A local native session is
   woken as step 6 says. Use `role_result` to read the finished role's answer.
@@ -288,7 +286,7 @@ These tools call the team; they are yours alone, and a role cannot call them.
   Agentrix puts before it the project memory, the roles working now, the repository's state, the boundaries of the
   modules in `allow`, the paths in `allow`, and the standing rules every role follows: the project's code standard,
   stay in scope (no file changes for a read-only role), no commit or push, no other workers, no GUI smoke tests or
-  clipboard, only the tests the task touches, what to report, and the brief's language. Do not repeat any of these;
+  clipboard, only the tests the task touches, and what to report. Do not repeat any of these;
   state only an exception the task needs.
 - Roles may run commands and tests within their task scope. Read-only roles leave project files
   untouched. Roles must never commit, push or run `git reset --hard`.

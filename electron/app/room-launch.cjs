@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
-const { workerOf, workerManifest } = require('../features/cli-adapters/workers.cjs');
+const { workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
 
@@ -76,6 +76,9 @@ const REMOTE_LAUNCH_REASONS = Object.freeze({
   spawn: '远程服务器暂时无法启动角色进程，请重试。',
   'helper-exit': '远程角色启动中断，请重试。',
   unconfirmed: '远程角色未能确认启动，请重试。',
+  not_logged_in: '这个角色使用的 CLI 在远程服务器上尚未登录，请先登录后重试。',
+  permission: '远程角色启动被拒绝，请检查权限后再试。',
+  refused: '远程角色启动被拒绝，请检查权限后再试。',
   invalid_request: '这次远程启动请求无效，请重新发送。',
 });
 const REMOTE_IMAGE_REASONS = Object.freeze({
@@ -101,6 +104,42 @@ const REMOTE_IMAGE_REASONS = Object.freeze({
   remote_image_quota_exceeded: '远程图片暂存空间已满，请稍后再试。',
 });
 const REMOTE_LAUNCH_FALLBACK = '远程角色未能启动，请重试。';
+const CLI_MISSING_EXACT = new RegExp(
+  '\\b(?:codex|agy|claude)_cli_required\\b'
+  + '|\\bresolve_executable(?:\\/|:\\s*)(?:ENOENT|codex_cli_required)\\b'
+  + '|Codex app-server startup failed \\(spawn\\/(?:ENOENT|codex_cli_required)\\)'
+  + '|\\b(?:Claude Code|Codex|Antigravity CLI \\(agy\\)|claude|codex|agy) was not found (?:outside the Agentrix shim folder|on the remote login PATH)\\b',
+  'i',
+);
+const SPAWN_CMD = String.raw`(?:"[^"\r\n]+"|'[^'\r\n]+'|(?:\.\.?[\\/]|~[\\/]|\/|[A-Za-z]:[\\/])[^\r\n]*?|[^\s"']+)`;
+const SPAWN_ENOENT = new RegExp(`\\bspawn\\s+(${SPAWN_CMD})\\s+ENOENT\\b`, 'gi');
+const SPAWN_PERM = new RegExp(`\\bspawn\\s+(${SPAWN_CMD})\\s+(?:EACCES|EPERM)\\b`, 'gi');
+const AUTH_CODE = /\b(?:not_logged_in|codex_auth_required|agy_auth_required|claude_login_required|claude_auth_required|auth_required|authentication_failed)\b/;
+const PERMISSION_CODE = new Set(['permission', 'refused', 'permissions_policy_refused', 'EACCES', 'EPERM']);
+const PERMISSION_DETAIL = /\b(?:permissions_policy_refused|(?:resolve_executable|spawn)\/(?:EACCES|EPERM))\b/;
+
+function spawnMatchesCli(text, pattern, agent) {
+  const allowed = agent && workerOf(agent) ? [agent] : workerIds();
+  for (const match of text.matchAll(pattern)) {
+    const base = match[1].trim().replace(/^["']|["']$/g, '').split(/[\\/]/).pop();
+    if (!base || /\s/.test(base)) continue;
+    if (allowed.includes(base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase())) return true;
+  }
+  return false;
+}
+
+function missingCli(text, agent) {
+  const value = String(text ?? '');
+  return CLI_MISSING_EXACT.test(value) || spawnMatchesCli(value, SPAWN_ENOENT, agent);
+}
+
+function authFailure(code, text = '') {
+  return AUTH_CODE.test(code) || AUTH_CODE.test(text);
+}
+
+function permissionFailure(code, text = '', agent) {
+  return PERMISSION_CODE.has(code) || PERMISSION_DETAIL.test(text) || spawnMatchesCli(text, SPAWN_PERM, agent);
+}
 
 function remoteLaunchFailure(code, reason, agent) {
   const key = typeof code === 'string' ? code.trim() : '';
@@ -110,10 +149,13 @@ function remoteLaunchFailure(code, reason, agent) {
       : '这个角色收不了图片：当前使用的工具没有图片输入。';
   }
   if (key && Object.hasOwn(REMOTE_IMAGE_REASONS, key)) return REMOTE_IMAGE_REASONS[key];
-  if (/executable|enoent|not (installed|found)|command not found/i.test(`${code ?? ''} ${reason ?? ''}`)) {
-    return '找不到这个角色需要的 CLI，请先在远程服务器上安装。';
-  }
-  return key && Object.hasOwn(REMOTE_LAUNCH_REASONS, key) ? REMOTE_LAUNCH_REASONS[key] : REMOTE_LAUNCH_FALLBACK;
+  const raw = `${key} ${reason ?? ''}`;
+  if (missingCli(raw, agent)) return '找不到这个角色需要的 CLI，请先在远程服务器上安装。';
+  if (authFailure(key, raw)) return REMOTE_LAUNCH_REASONS.not_logged_in;
+  if (permissionFailure(key, raw, agent)) return REMOTE_LAUNCH_REASONS.permission;
+  if (/[一-鿿]/.test(reason ?? '')) return String(reason).trim();
+  if (key && Object.hasOwn(REMOTE_LAUNCH_REASONS, key)) return REMOTE_LAUNCH_REASONS[key];
+  return REMOTE_LAUNCH_FALLBACK;
 }
 
 const ownerInstructions = readOnly => `这是主人直接发起的${readOnly ? '只读对话' : '可改项目文件的任务'}。`
@@ -142,9 +184,10 @@ async function prepareRemoteImages(room, role, runId, { images, imageIds }, { up
   }
 }
 
-function startFailure(event) {
+function startFailure(event, agent) {
   if (!event) return '角色未能启动。';
-  if (/executable|enoent|not (installed|found)|command not found/i.test(`${event.code} ${event.message}`)) return '找不到这个角色需要的 CLI，请先安装。';
+  if (/[一-鿿]/.test(event.message ?? '')) return event.message;
+  if (missingCli(`${event.code ?? ''} ${event.message ?? ''}`, agent)) return '找不到这个角色需要的 CLI，请先安装。';
   return `角色未能启动。${event.message || ''}`;
 }
 
@@ -215,18 +258,30 @@ async function localSeatRun(dispatch, runs, room, role) {
   });
 }
 
+async function cleanupFailedLaunch({ admitted, registered, unadmit, room, binding, registry, team, artifacts, stampRoleArtifacts, report }) {
+  // A run that never started leaves no roster line, writer hold or open artifacts, and the start's own error is the one reported.
+  if (admitted) {
+    try { await unadmit?.(room, binding); } catch (error) { report(error); }
+  }
+  if (registered) await registry.save([], binding.id).catch(report);
+  if (team && binding) {
+    try {
+      await team.locked(() => {
+        if (team.live().some(row => row.id === binding.id && row.pid === process.pid)) team.release(binding.id);
+      });
+    } catch (error) { report(error); }
+  }
+  await stampRoleArtifacts(artifacts, 'ended').catch(report);
+}
+
 function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
   report, tempRoot = os.tmpdir(), now = Date.now }) {
   return async function launch(room, role, request) {
     const { session, project } = room;
-    if (project.kind === 'ssh') {
-      return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now });
-    }
+    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now });
     if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
     const { previous, messageId, text, images = [], includeBackground } = request;
-    const readOnly = request.readOnly === true || role.access !== 'all';
-    const allow = readOnly ? [] : ['**'];
-    const cwd = previous?.cwd ?? room.cwd;
+    const readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : ['**'], cwd = previous?.cwd ?? room.cwd;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
     if (previous?.cwd && !await fs.stat(previous.cwd).then(stat => stat.isDirectory(), () => false)) return { resumeUnavailable: true };
     const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
@@ -236,16 +291,14 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     await registry.load();
     const busyRun = await localSeatRun(dispatch, runs, room, role);
     if (busyRun) return { busyRun };
-    if (!readOnly) {
-      const blockedBy = blockingWriter(await writerBoard(cwd), room);
-      if (blockedBy) return { blockedBy };
-    }
+    const blockedBy = !readOnly && blockingWriter(await writerBoard(cwd), room);
+    if (blockedBy) return { blockedBy };
     const artifacts = await createRoleArtifacts(tempRoot);
     const out = path.join(artifacts.folder, 'answer.md'), brief = path.join(artifacts.folder, 'brief.md');
     const title = `${role.name} · 回答主人`;
     const env = { ...process.env, ...session.nativeSpec?.env, ...session.usageEnv, AGENTRIX_BOOTSTRAP: session.bootstrapFile,
       ELECTRON_RUN_AS_NODE: '1', AGENTRIX_ROOM_OWNER_MESSAGE_ID: messageId };
-    let binding, result, team, admitted = false;
+    let binding, result, team, admitted = false, registered = false;
     try {
       if (images.length) await fs.writeFile(path.join(artifacts.folder, 'room-images.json'), JSON.stringify(images), { flag: 'wx', mode: 0o600 });
       await fs.writeFile(brief, `${text}\n\n${ownerInstructions(readOnly)}`
@@ -273,33 +326,27 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
             if (!await admit(room, binding)) throw new Error('项目记录暂时无法保存投递凭据。');
             admitted = true;
             await registry.save([binding]);
+            registered = true;
             room = checkTarget?.(room, role.id) ?? room;
           } catch (error) {
-            if (admitted) await registry.save([], binding.id);
+            if (registered || admitted) { registered = false; await registry.save([], binding.id).catch(report); }
             await store.update(binding.id, { settled: true, exitCode: 1 }).catch(report);
             throw error;
           }
         } });
       result = events.find(event => ['dispatch.started', 'dispatch.detached'].includes(event.type));
-      if (result && binding?.id === result.id) {
-        return { runId: result.id };
-      }
+      if (result && binding?.id === result.id) return { runId: result.id };
       const failure = events.find(event => event.type === 'dispatch.start-failed' || event.type === 'dispatch.failed');
       if (previous && /thread_resume|resume|session.*not found/i.test(`${failure?.code} ${failure?.message}`)
         && !/timeout|timed out/i.test(`${failure?.code} ${failure?.message}`)) return { resumeUnavailable: true };
-      return { reason: startFailure(failure) };
+      return { reason: startFailure(failure, role.agent) };
     } catch (error) {
       if (error.blockedBy) return { blockedBy: error.blockedBy };
       throw error;
     } finally {
-      // A run that never started leaves no roster line, writer hold or open artifacts, and the start's own error is the one reported.
-      if (admitted && !result) await Promise.resolve().then(() => unadmit?.(room, binding)).catch(report);
-      if (team && binding && !result) await Promise.resolve().then(() => team.locked(() => {
-        if (team.live().some(row => row.id === binding.id && row.pid === process.pid)) team.release(binding.id);
-      })).catch(report);
-      if (!result) await stampRoleArtifacts(artifacts, 'ended').catch(report);
+      if (!result) await cleanupFailedLaunch({ admitted, registered, unadmit, room, binding, registry, team, artifacts, stampRoleArtifacts, report });
     }
   };
 }
 
-module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName };
+module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName, missingCli, authFailure, permissionFailure, startFailure, remoteLaunchFailure };

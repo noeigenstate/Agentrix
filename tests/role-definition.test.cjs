@@ -14,7 +14,7 @@ const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs')
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs, readOnlyNotice } = require('../electron/features/cli-adapters/workers.cjs');
 const {
-  ROLE_DEFINITION_LIMITS, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition, normalizeRoleDefinition,
+  ROLE_CARD_MAX_BYTES, ROLE_DEFINITION_LIMITS, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition, normalizeRoleDefinition,
 } = require('../electron/features/routing/role-definition.mjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
@@ -46,12 +46,20 @@ test('a standalone custom role preserves its definition and derives classificati
   }
 });
 
-test('field-specific errors identify invalid definition values and reject legacy shape on save', () => {
-  const [, max] = ROLE_DEFINITION_LIMITS.description;
-  assert.equal(max, 4000);
+test('field-specific errors identify invalid definition values, allow long descriptions up to 256 KiB, and reject legacy shape on save', () => {
+  const [min, max] = ROLE_DEFINITION_LIMITS.description;
+  assert.equal(min, 1);
+  assert.equal(max, Infinity);
+  assert.equal(ROLE_CARD_MAX_BYTES, 256 * 1024);
+  for (const text of ['a'.repeat(20000), '说'.repeat(20000)]) {
+    const cleaned = cleanConfig(custom({ definition: { description: text, access: 'scoped' } }), entry);
+    assert.equal(cleaned.config.roles['x-audit'].definition.description, text);
+  }
+  assert.throws(() => cleanConfig(custom({ definition: { description: 'x'.repeat(ROLE_CARD_MAX_BYTES + 1), access: 'read' } }), entry),
+    error => error.code === 'role-card-too-large' && error.role === 'x-audit' && error.field === 'definition.description'
+      && error.bytes > ROLE_CARD_MAX_BYTES && error.limit === ROLE_CARD_MAX_BYTES);
   for (const [candidate, field] of [
     [{ description: '   ', access: 'read' }, 'description'],
-    [{ description: 'x'.repeat(4001), access: 'read' }, 'description'],
     [{ description: 'bad\x00char', access: 'read' }, 'description'],
     [{ description: 'valid', access: 'admin' }, 'access'],
     [{ description: 'valid', access: 'read', extra: true }, ''],
@@ -516,7 +524,7 @@ test('a brief gives the answer rule once, in the language of the task, and falls
     }
   }
   // A resumed run keeps the language its task set, whatever the owner's added words are written in.
-  const resumed = briefOf({ cwd, agent: 'codex', allow: [], language: 'en' }, Buffer.from('业主插话：继续。\n\n继续执行当前任务。')).toString();
+  const resumed = briefOf({ cwd, agent: 'codex', allow: [], language: 'en' }, Buffer.from('The owner says: 继续。\n\nGo on with the current task.')).toString();
   assert.ok(resumed.includes(reportRules('en')) && !resumed.includes(ROLE_ANSWER_RULE.zh));
 });
 

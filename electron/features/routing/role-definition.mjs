@@ -1,5 +1,14 @@
 export const ROLE_ACCESS = Object.freeze(/** @type {const} */ (['read', 'scoped', 'all']));
-export const ROLE_DEFINITION_LIMITS = Object.freeze({ description: [1, 4000] });
+export const ROLE_CARD_MAX_BYTES = 256 * 1024;
+export const ROLE_DEFINITION_LIMITS = Object.freeze({ description: [1, Infinity], cardBytes: ROLE_CARD_MAX_BYTES });
+
+const encoder = new TextEncoder();
+const permissionLabel = access => access === 'all' ? 'full project writes' : access === 'scoped' ? 'scoped writes' : 'read-only';
+export const utf8Bytes = value => encoder.encode(String(value ?? '')).length;
+export function roleCardBytes(name, { description = '', access = 'read' } = {}) {
+  const note = access === 'read' ? '.' : '. Follow any narrower file scope in this task.';
+  return utf8Bytes(['# Role: ' + (name ?? ''), description, '## Permissions\n' + permissionLabel(access) + note].join('\n\n'));
+}
 
 const LEGACY_LISTS = new Set(['upstream', 'downstream', 'doNot', 'inputs', 'workflow', 'escalateWhen']);
 const LEGACY_STRINGS = new Set(['objective', 'output', 'doneWhen']);
@@ -25,18 +34,22 @@ const DEFAULT_NAMES = Object.freeze({
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const unsafe = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]|\p{Bidi_Control}|\p{Surrogate}/u;
 const normalized = value => typeof value === 'string' ? value.replace(/\r\n/g, '\n').normalize('NFC').trim() : '';
-const fits = (value, min, max) => !unsafe.test(value) && [...value].length >= min && [...value].length <= max;
+const fits = (value, min) => !unsafe.test(value) && [...value].length >= min;
 const problem = field => ({ error: { code: /** @type {const} */ ('role-definition'), field } });
 
-/** @param {unknown} value */
-export function normalizeRoleDefinition(value) {
+/** @param {unknown} value @param {{ name?: string }} [options] */
+export function normalizeRoleDefinition(value, { name = '' } = {}) {
   if (!record(value)) return problem('definition');
   if (Object.keys(value).some(key => key !== 'description' && key !== 'access')) return problem('definition');
   if (typeof value.description !== 'string') return problem('definition.description');
   const description = normalized(value.description);
-  const [min, max] = ROLE_DEFINITION_LIMITS.description;
-  if (!fits(description, min, max)) return problem('definition.description');
+  const [min] = ROLE_DEFINITION_LIMITS.description;
+  if (!fits(description, min)) return problem('definition.description');
   if (!ROLE_ACCESS.includes(value.access)) return problem('definition.access');
+  const bytes = roleCardBytes(name, { description, access: value.access });
+  if (bytes > ROLE_CARD_MAX_BYTES) {
+    return { error: { code: /** @type {const} */ ('role-card-too-large'), field: 'definition.description', bytes, limit: ROLE_CARD_MAX_BYTES } };
+  }
   return { definition: { description, access: value.access } };
 }
 
@@ -82,8 +95,8 @@ export function normalizeLegacyRoleDefinition(value, { mapId } = {}) {
   return { legacy: { ...legacy, tools: { write: tools.write, commands: tools.commands } } };
 }
 
-/** @param {any} legacy @param {{ locale?: 'zh' | 'en', names?: Record<string, string> }} [options] */
-export function mergeLegacyRoleDefinition(legacy, { locale, names = {} } = {}) {
+/** @param {any} legacy @param {{ locale?: 'zh' | 'en', names?: Record<string, string>, name?: string }} [options] */
+export function mergeLegacyRoleDefinition(legacy, { locale, names = {}, name = '' } = {}) {
   const lang = locale === 'zh' || locale === 'en' ? locale : detectLocale(legacy);
   const label = id => names[id] ?? DEFAULT_NAMES[lang][id] ?? id;
   const joiner = lang === 'zh' ? '、' : ', ';
@@ -109,5 +122,5 @@ export function mergeLegacyRoleDefinition(legacy, { locale, names = {} } = {}) {
   if (!legacy.tools.commands) body.push(lang === 'zh' ? '不要运行命令。' : 'Do not run commands.');
   const sections = [...(legacy.objective ? [legacy.objective] : []), ...(body.length ? [body.join('\n')] : [])];
   const access = legacy.tools.write === 'scoped' ? 'scoped' : 'read';
-  return normalizeRoleDefinition({ description: sections.join('\n\n'), access });
+  return normalizeRoleDefinition({ description: sections.join('\n\n'), access }, { name });
 }

@@ -267,7 +267,7 @@ function createRoomDelivery(deps) {
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
       if (error?.conductorOff) return batch.item ? null : wait(conductorOff);
-      return fail(target, error?.message || '角色未能收到消息。', prior?.id);
+      return fail(target, error?.message || '角色未能收到消息。', error?.failedRunId ?? prior?.id);
     }
   };
 }

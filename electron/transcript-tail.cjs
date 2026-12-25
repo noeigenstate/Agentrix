@@ -4,6 +4,23 @@ const { CompletionHistory } = require('./completion-history.cjs');
 const { ClaudeImageLine, readTranscriptChunk } = require('./oversized-record.cjs');
 
 const FINGERPRINT_BYTES = 256;
+const PARSE_SLICE_BYTES = 8192;
+const PARSE_BUDGET_MS = 2.5;
+
+async function parseChunkBounded(reader, chunk, onRecord) {
+  let pos = 0, sliceStart = performance.now();
+  while (pos < chunk.length) {
+    const end = Math.min(chunk.length, pos + PARSE_SLICE_BYTES);
+    const slice = chunk.subarray(pos, end);
+    reader.offset += slice.length;
+    readTranscriptChunk(reader, slice, onRecord, reader.oversizedLine);
+    pos = end;
+    if (pos < chunk.length && performance.now() - sliceStart >= PARSE_BUDGET_MS) {
+      await new Promise(resolve => setImmediate(resolve));
+      sliceStart = performance.now();
+    }
+  }
+}
 
 async function readSlice(file, start, length) {
   if (length <= 0) return Buffer.alloc(0);
@@ -54,8 +71,14 @@ class TranscriptTail {
     this.catchUpHistory = catchUpHistory; this.isCurrent = isCurrent;
     this.oversizedLine = oversizedLine ?? ClaudeImageLine;
     this.anchor = null;
+    this.reading = null;
   }
-  async read(onRecord) {
+  read(onRecord) {
+    const run = (this.reading || Promise.resolve()).then(() => this.#read(onRecord));
+    const pending = this.reading = run.catch(() => {}).finally(() => { if (this.reading === pending) this.reading = null; });
+    return run;
+  }
+  async #read(onRecord) {
     let file;
     try { file = await fs.open(this.filename, 'r'); this.missing = false; }
     catch (error) { this.missing = error.code === 'ENOENT'; return false; }
@@ -82,13 +105,13 @@ class TranscriptTail {
         ? this.workHistory.catchUp(file, this.onWorkRecord, this.isCurrent)
         : this.workHistory.read(file, this.onWorkRecord))) return true;
       const previousOffset = this.offset;
+      if (this.buffer.includes(10)) readTranscriptChunk(this, Buffer.alloc(0), onRecord, this.oversizedLine);
       const end = this.historyPending ? size : Math.min(size, this.offset + LIVE_READ_LIMIT);
       while (this.offset < end) {
-        const chunk = Buffer.alloc(Math.min(65536, end - this.offset));
+        const chunk = Buffer.allocUnsafe(Math.min(65536, end - this.offset));
         const { bytesRead } = await file.read(chunk, 0, chunk.length, this.offset);
         if (!bytesRead) break;
-        this.offset += bytesRead;
-        readTranscriptChunk(this, chunk.subarray(0, bytesRead), onRecord, this.oversizedLine);
+        await parseChunkBounded(this, chunk.subarray(0, bytesRead), onRecord);
       }
       if (!this.anchor || this.offset !== previousOffset) this.anchor = await captureAnchor(file, this.offset, this.anchor?.head);
       if (this.historyPending && this.offset >= size) { this.historyPending = false; this.onHistory(true); }

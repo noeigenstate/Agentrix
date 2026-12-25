@@ -63,7 +63,7 @@ function reportRules(language, ...context) {
 // paths and links are left out, English when other letters do, and null when no letter is left (code or an image only).
 function briefLanguage(text) {
   // Paths and links are runs of printable ASCII: Chinese prose has no spaces to end them at.
-  const prose = String(text ?? '').replace(/```[\s\S]*?```|`[^`\n]*`|[!-~]*[\\/][!-~]*/g, ' ');
+  const prose = String(text ?? '').replace(/```[\s\S]*?```|`[^`\n]*`|[!-_^a-~]+/g, m => m[0] === '`' || /[\\/]/.test(m) ? ' ' : m);
   const cjk = prose.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
   const latin = prose.match(/\p{Script=Latin}/gu)?.length ?? 0;
   if (!cjk && !latin) return null;

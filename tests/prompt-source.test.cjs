@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const { PromptQueue, promptText, promptSummary } = require('../electron/prompt-queue.cjs');
+const { deliveryTitle } = require('../electron/delivery-summary.mjs');
 const { clean, claudeText } = require('../electron/conversation-record.cjs');
 const { ActionLog, claudeRecord, claudePrompt, codexRecord } = require('../electron/agent-actions.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
@@ -218,13 +219,14 @@ test('spoken task names keep the short Chinese and English limits while cards re
   assert.equal(promptSummary('one two three four', { spoken: true, maxWords: 3 }), 'one two three…');
 });
 
+const titled = () => new PromptQueue(undefined, { titleOf: deliveryTitle });
 test('bare follow-ups retain the previous task and hover through completion but keep their own queue text', () => {
   const followUps = ['继续', '接着', '继续吧', '继续执行', '好', '好的', '可以', '行', '嗯', '是', '是的', '对',
     'go on', 'continue', 'keep going', 'ok', 'okay', 'yes', 'y', 'proceed'];
   for (const word of followUps) for (const prompt of [word, ` ${word.toUpperCase()}。 `]) {
     assert.equal(promptSummary(prompt), '', prompt); assert.equal(promptSummary(prompt, { spoken: true }), '', prompt);
     for (const delivered of [false, true]) {
-      const q = new PromptQueue(); q.start('Fix the synthetic button.', 1000);
+      const q = titled(); q.start('Fix the synthetic button.', 1000);
       if (delivered) q.reply({ at: 1500, text: '【交付】\n问题：Synthetic button fixed.' });
       q.finish(2000);
       const { summary, title } = q.task;
@@ -241,14 +243,14 @@ test('bare follow-ups retain the previous task and hover through completion but 
   }
   for (const value of ['  ', null, undefined]) assert.equal(promptSummary(value, { spoken: true }), '');
   for (const prompt of ['继续修复按钮。', 'Continue fixing the button.', 'OK, fix the button.']) assert.equal(promptSummary(prompt), prompt);
-  const q = new PromptQueue(); q.start('继续', 1000); q.finish(2000);
+  const q = titled(); q.start('继续', 1000); q.finish(2000);
   assert.equal(q.task.summary, ''); assert.equal(q.task.title, '');
 });
 
 test('completion uses only the last reply of its round and accepts a final reply read after the end', () => {
   const request = 'Fix the synthetic button. Then add tests.';
   for (const label of ['问题', '优化']) for (const late of [false, true]) {
-    const q = new PromptQueue(); q.start(request, 1000);
+    const q = titled(); q.start(request, 1000);
     const reply = `Notes.\n【交付】\n${label}：**按钮现在可以正常点击**。其他细节。\n验证：Synthetic tests passed.`;
     if (late) q.finish(2000);
     q.reply({ at: 1900, text: reply });
@@ -260,15 +262,15 @@ test('completion uses only the last reply of its round and accepts a final reply
     q.start('Next request.', 2200); q.reply({ at: 1900, text: reply }); q.finish(2400);
     assert.equal(q.task.summary, 'Next request.');
   }
-  const q = new PromptQueue(); q.start(request, 1000);
+  const q = titled(); q.start(request, 1000);
   q.reply({ at: 1500, text: '【交付】\n问题：An earlier reply.' }); q.reply({ at: 1900, text: 'The actual final reply has no delivery block.' }); q.finish(2000);
   assert.equal(q.task.summary, 'Fix the synthetic button.'); assert.equal(q.task.title, request);
-  const latePrompt = new PromptQueue(); latePrompt.reply({ at: 1500, text: '【交付】\n优化：Synthetic improvement.' }); latePrompt.finish(2000); latePrompt.start(request, 1000);
+  const latePrompt = titled(); latePrompt.reply({ at: 1500, text: '【交付】\n优化：Synthetic improvement.' }); latePrompt.finish(2000); latePrompt.start(request, 1000);
   assert.equal(latePrompt.task.summary, 'Synthetic improvement.'); assert.deepEqual(latePrompt.list(), []);
 });
 
 test('a Claude reply with several text blocks supplies its whole delivery', () => {
-  const q = new PromptQueue(); q.start('Synthetic request.', 1000);
+  const q = titled(); q.start('Synthetic request.', 1000);
   const log = new ConversationLog(({ entry }) => { if (entry?.role === 'assistant') q.reply(entry); });
   claudeConversation(log, { type: 'assistant', uuid: 'reply', timestamp: stamp(1500), message: { content: [
     { type: 'text', text: '【交付】\n问题：Synthetic fix.' }, { type: 'text', text: 'Additional checks passed.' },

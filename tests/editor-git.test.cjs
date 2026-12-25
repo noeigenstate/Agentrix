@@ -68,11 +68,11 @@ const contrast = (ink, background) => { const [x, y] = [luminance(channels(ink))
 
 test('the line numbers of added and removed lines are 4.5:1 or more on their bands, dark and light', () => {
   const { readCss } = require('./helpers/css-rules.cjs');
-  const git = readCss('src/features/git/git.css'), themes = readCss('src/shared/styles/themes.css');
+  const git = readCss('src/features/git/git.css');
   // Dark: the card inside and outside the workbench; light: the white card.
-  const cases = [['', git, ['#242424', '#262626']], [':root[data-theme="light"] ', themes, ['#ffffff']]];
-  for (const [prefix, bands, surfaces] of cases) for (const kind of ['removed', 'added']) {
-    const ink = git.rule(`${prefix}.git-line-${kind} > span`).color, band = bands.rule(`${prefix}.git-line-${kind}`).background;
+  const cases = [['', '', ['#242424', '#262626']], [':root[data-theme="light"] ', '.git-hunk-lines ', ['#ffffff']]];
+  for (const [prefix, lines, surfaces] of cases) for (const kind of ['removed', 'added']) {
+    const ink = git.rule(`${prefix}.git-line-${kind} > span`).color, band = git.rule(`${prefix}${lines}.git-line-${kind}`).background;
     for (const surface of surfaces) assert.ok(contrast(ink, over(band, surface)) >= 4.5, `${prefix}${kind} ${ink} on ${band} over ${surface}`);
   }
 });

@@ -448,7 +448,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
     <div className="file-tabs">
       <button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button>
-      <div className="selected-file-tab"><Icon size={15} /><span>{filePath.split('/').at(-1)}{dirty ? ' •' : ''}</span>
+      <div className="selected-file-tab"><Icon size={15} /><span>{filePath.split('/').at(-1)}</span>
+        {dirty && <i className="file-tab-dirty" role="img" aria-label={t('未保存')} title={t('未保存')} />}
         <button className="icon-button" title={t('关闭文件预览')} aria-label={t('关闭文件预览')} onClick={onClose}><X size={14} /></button>
       </div>
       <span className={`preview-readonly ${editing && (dirty || conflictCount) ? 'is-dirty' : ''}`} role="status">

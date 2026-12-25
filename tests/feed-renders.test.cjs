@@ -85,6 +85,7 @@ test('only the reply still being written is laid out at the slower pace, and onl
 
 test('a growing answer changing several times within 0.1 s is laid out once; when it ends its whole text is laid out at once', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
   stubGlobals(t, { window: {} });
   const view = hookHarness('src/features/reading/Markdown.tsx', {
     dompurify: { __esModule: true, default: () => ({ sanitize: html => html, isSupported: true }) },

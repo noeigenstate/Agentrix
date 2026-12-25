@@ -38,7 +38,7 @@ test('routing renderer matches the model and launch cells for template, project 
   for (const config of [{ roles: {} }, ...Object.values(fixtures).map(({ global, project }) => expandV1Team({ roles: { ...global, ...project } }))]) {
     const rendered = render(config);
     assert.match(rendered, /Delegate all multistep investigations, verification and long commands to roles\./);
-    assert.match(rendered, /address each assigned role directly with `@role` in the conversation language/);
+    assert.match(rendered, /address each assigned role directly with `@role`\s+in one or two sentences/);
     assert.match(rendered, /in one or two sentences to state the task and end\s+the turn immediately\./);
     assert.match(rendered, /Do not report to the owner in the third person that you launched a role, and do not repeat model\s+names, effort, or fast settings\./);
     assert.match(rendered, /Do not repeat a role's model name,\s+effort, or fast setting when you launch it/);
@@ -184,7 +184,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
-    assert.match(note, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name in the conversation language/);
+    assert.match(note, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name \(e\.g\. @前端, @Frontend\)/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
     assert.match(note, /Start parts with written interfaces and separate files together, dependencies included/);
     assert.match(note, /edit their files only\. Do not explore before dispatching unless the split needs it\./);

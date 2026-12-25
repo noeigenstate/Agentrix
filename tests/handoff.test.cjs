@@ -93,7 +93,21 @@ test('the startup note names the handoff and skills with forward slashes and no 
   const plain = startupNote('Reading view note.', null);
   assert.ok(plain.startsWith('Reading view note. When you finish a task'));
   for (const label of ['【交付】', '问题：', '原因：', '结果：', '优化：', '解决：', '对比：']) assert.ok(plain.includes(label), label);
+  for (const label of ['Delivery', 'Problem:', 'Cause:', 'Result:', 'Optimization:', 'Solves:', 'Before and after:']) assert.ok(plain.includes(label), label);
   assert.ok(!plain.includes('skills') && !plain.includes('read the file'));
+});
+
+test('no prompt tells an agent which language to talk in', async () => {
+  const files = ['electron/features/agents/handoff.cjs', 'electron/features/agents/role-definition.cjs', 'electron/features/routing/mode-notes.cjs',
+    'electron/features/cli-adapters/workers.cjs', 'integration/dispatch.cjs', 'resources/routing/model-routing.md', 'resources/skills/plain-reply/SKILL.md'];
+  const limit = /(?:user|owner|task|brief|conversation|interface)(?:\\?'s)? language|(?:reply|answer|respond|write|report) in (?:english|chinese)|用(?:户|主人)的语言|用(?:中文|英文)/i;
+  for (const file of files) {
+    const text = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const said = text.split(/\r?\n/).filter(line => !/^\s*\/\//.test(line) && limit.test(line));
+    assert.deepEqual(said, [], file);
+  }
+  // The two sets of labels stand side by side.
+  assert.match(startupNote('R.', null), /a line 【交付】 or Delivery, .*问题：\/Problem: .*优化：\/Optimization: .*either set\.$/);
 });
 
 test('the dispatch helper note uses an unquoted path for the quote-free startup envelope', () => {

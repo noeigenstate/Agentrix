@@ -150,7 +150,7 @@ test('the scroll our own pin made reads no height; the reader’s wheel and a wa
   handlers.wheel({ deltaY: -5 }); node.scrollTop = 1250; handlers.scroll();
   assert.equal(draw().stuck, false, 'a wheel in the frame of a pin lets go of the end');
   grow(1800); assert.equal(node.scrollTop, 1250);
-  node.scrollTop = 1590; handlers.scroll();
+  node.scrollTop = 1590; handlers.scroll(); frame();
   assert.equal(draw().stuck, true);
 });
 

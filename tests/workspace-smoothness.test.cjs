@@ -65,6 +65,27 @@ test('the activity pane shown or hidden holds the turns in that frame, before th
   view.dispose();
 });
 
+test('what the first conversation needs is made ready a piece in each idle moment, and only in one with room for it', t => {
+  const idle = [], rests = [], made = [];
+  let open = false;
+  const createElement = () => ({ append: noop, setAttribute: noop, remove: noop });
+  const { tick } = page(t, { requestIdleCallback: run => idle.push(run), setTimeout: run => rests.push(run),
+    document: { createElement, body: { append: noop }, querySelector: () => (open ? {} : null) } });
+  t.mock.method(Date.prototype, 'toLocaleTimeString', () => made.push('time'));
+  const start = () => { rendererLoader({ './terminal-links.ts': { findPathCandidates: () => made.push('links') } })('src/features/workspace/frame-warmup.ts').warmProjectFrame();
+    idle.shift()(); tick(); tick(); idle.shift()(); };
+  const moment = room => { const before = made.length; idle.shift()({ timeRemaining: () => room }); return made.length - before; };
+  start(); assert.deepEqual(made, [], 'not along with the frame taken away');
+  moment(3); assert.deepEqual([made, idle.length, rests.length], [[], 0, 1], 'a screen drawn at its full rate leaves no room: asked again later, not in each frame');
+  rests.shift()();
+  while (idle.length) assert.ok(moment(50) <= 1, 'one piece at a time');
+  assert.deepEqual([made, rests.length], [['time', 'links'], 0]);
+  start(); let asked = 0;
+  for (; idle.length && asked < 50; asked++) { moment(3); rests.shift()?.(); }
+  assert.deepEqual([asked, made.length], [5, 2], 'no long moment comes: it gives up');
+  start(); open = true; moment(50); assert.deepEqual([made.length, idle.length], [2, 0], 'a project opened meanwhile has made them itself');
+});
+
 test('the frame of a project in use is drawn once while the window is idle, and taken away; not with a project open', t => {
   const idle = [], body = [];
   let open = false;
