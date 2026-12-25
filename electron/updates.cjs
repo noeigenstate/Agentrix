@@ -178,12 +178,18 @@ class UpdateManager {
     }
   }
 
-  installerFile() { return 'installerPath' in this.updater ? this.updater.installerPath : this.downloadedFile; }
+  installerFile() {
+    // LinuxUpdater escapes installerPath for /bin/bash -c; read the raw filesystem path when available.
+    const helper = this.updater?.downloadedUpdateHelper;
+    if (helper && 'file' in helper) return helper.file;
+    return 'installerPath' in this.updater ? this.updater.installerPath : this.downloadedFile;
+  }
 
   canInstall() {
     if (!this.updater || this.disposed || this.state.status !== 'ready' || !this.allows(this.state.version)) return false;
     // Check the path quitAndInstall will actually launch, including after the confirmation dialog.
-    const hasPath = 'installerPath' in this.updater;
+    const helper = this.updater.downloadedUpdateHelper;
+    const hasPath = 'installerPath' in this.updater || !!(helper && 'file' in helper);
     if (!hasPath && this.downloadedFile === undefined && this.state.distribution !== 'installed') return true;
     const file = this.installerFile();
     if (readableInstaller(file)) return true;

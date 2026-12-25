@@ -577,3 +577,28 @@ test('delayed socket close after control.close() does not schedule a receipt cle
   await closed;
   assert.equal(setTimeoutMock.mock.callCount(), 0);
 });
+
+test('createDispatchControl reads the live persisted accountKey after configureAccountKey even if loaded beforehand', async t => {
+  const codex = loadWithStubs(require.resolve('../electron/features/agents/codex-account-usage.cjs'), (name, load) => load(name));
+  const controlMod = loadWithStubs(require.resolve('../electron/features/agents/dispatch-control.cjs'), (name, load) =>
+    name === './codex-account-usage.cjs' ? codex : load(name));
+  const updatedKey = 'a'.repeat(64);
+  assert.notEqual(codex.accountKey, updatedKey);
+  codex.setAccountKey(updatedKey);
+  const { Duplex } = require('node:stream');
+  const registerWith = async opts => {
+    const server = controlMod.createDispatchControl({ resolveRun: () => ({ runId: 'r1', projectId: 'p', cwd: os.tmpdir(), allow: [], local: true }), ...opts });
+    const received = Promise.withResolvers();
+    const socket = new Duplex({
+      allowHalfOpen: false, read() {},
+      write(chunk, _encoding, done) { received.resolve(JSON.parse(String(chunk).trim())); done(); },
+    });
+    socket.setTimeout = () => {};
+    server.accept(socket, { v: 1, type: 'register', runId: 'r1', projectId: 'p', cwd: os.tmpdir(), allow: [] });
+    const frame = await received.promise;
+    await server.close();
+    return frame;
+  };
+  assert.equal((await registerWith({})).accountKey, updatedKey);
+  assert.equal((await registerWith({ accountKey: null })).accountKey, undefined);
+});

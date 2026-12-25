@@ -781,7 +781,7 @@ function createRoomRevocations(directory, write, report) {
   return { save, revoked, settled };
 }
 
-function createRoomMessages({ feed, load, read, write }, checkTarget, notes, getObserver, ownerRuns, clearBrokerImages, directory, report = () => {}, observed) {
+function createRoomMessages({ feed, load, read, write }, checkTarget, notes, getObserver, ownerRuns, clearBrokerImages, directory, report = () => {}) {
   const messages = new Map();
   const revocations = createRoomRevocations(directory, write, report);
   function remember(room, entry) {
@@ -832,7 +832,7 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
   }
   return { authorize, revoke, settled: revocations.settled,
     isRevoked: (room, messageId, runId) => messages.get(entryKey(room, messageId))?.targets.get(runId) === false,
-    ...createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages, write, report, observed),
+    ...createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages),
     async provesTarget(room, messageId, runId, entry, hasPending) {
       if (entry?.roomId !== room.terminalId || typeof entry.segmentId !== 'string' || !entry.segmentId) return false;
       const saved = messages.get(entryKey(room, messageId));
@@ -869,7 +869,7 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
   };
 }
 
-function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages, write, report, observed) {
+function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages) {
   return {
     async admit(room, run) {
       let authorized = false;
@@ -906,16 +906,9 @@ function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBro
     },
     async unadmit(room, run) {
       if (room.launchAttempt) room.launchAttempt.failedRunId = run.id;
-      const live = observed?.get(run.id);
-      const segmentId = ownerRuns.get(run.id, room.terminalId)?.segmentId ?? room.segmentId;
       const revoked = run.ownerMessageId && revoke(room, run.ownerMessageId, run.id);
-      const ended = run.ownerMessageId && segmentId && (!live || live.state === 'starting' && !live.endedAt)
-        && write(room, roomRunRecord(room.terminalId, {
-          id: run.id, segmentId, state: 'failed', ownerStarted: true, ownerMessageId: run.ownerMessageId,
-          startedAt: run.calledAt ?? Date.now(), endedAt: Date.now(), launchFailed: true,
-        })).catch(report);
       clearBrokerImages?.(room, run.id);
-      await Promise.all([revoked, ended, ownerRuns.unadmit(room.project.kind, run.id)]);
+      await Promise.all([revoked, ownerRuns.unadmit(room.project.kind, run.id)]);
     },
   };
 }
@@ -1077,7 +1070,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   };
   const checkTarget = createTargetCheck(context);
   const starts = createRoomStartWaits(checkTarget);
-  const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report, observed);
+  const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
   const launch = createTrackedLaunch({ integrationDir, report, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
     admit: messages.admit, unadmit: messages.unadmit });
   const roomClosed = (projectId, terminalId) => {
@@ -1143,7 +1136,7 @@ const isAfterRun = (later, earlier) => Number.isSafeInteger(later?.startedAt) &&
 function taskLinks(observations, feed, report) {
   const recordOf = item => {
     const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order,
-      finished: _finished, fallback: _fallback, hadEnded: _hadEnded, ...record } = item;
+      finished: _finished, fallback: _fallback, hadEnded: _hadEnded, startSeen: _startSeen, ...record } = item;
     return record;
   };
   const findNextRun = item => {
@@ -1220,13 +1213,19 @@ function createRunOrigins({ read, write, load, report }) {
   return { confirmLaunch, originalRun, forgetOrigins };
 }
 
+const hasStartSeen = (prior, row, call, event) => prior?.startSeen === true
+  || event?.type === 'dispatch-start' && !event.unconfirmed
+  || !row.endedAt && row.state !== 'starting'
+  || call.unconfirmed === false || !!call.sessionId;
+
 async function finishObservedRun({ read, write, load, feed, say, stageReply, isRevoked, report }, room, row, known, call, event, direct,
   { recordReplay, noticeReplay, alreadyNoticed, markNoticed }, findNextRun) {
   let saved;
   try { saved = await read(room, 'room-handback', { runId: row.id }); }
   catch (error) { report?.(error); saved = { available: false }; }
   if (saved?.available === false) return { available: false };
-  const facts = handback(saved, event, room.project.kind === 'ssh' ? event?.answer : undefined,
+  const remoteAnswer = room.project.kind === 'ssh' ? event?.answer : undefined;
+  const facts = handback(saved, event, remoteAnswer,
     row.state === 'failed' ? call.failure : null, { remote: room.project.kind === 'ssh', agent: row.agent ?? call.sourceAgent });
   known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
   delete known.handback;
@@ -1241,14 +1240,31 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply, isR
     known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
     delete known.handback.decisionText;
   }
-  const answer = facts.summary.trim().slice(0, 3800), replyTo = direct?.ownerMessageId ?? row.ownerMessageId;
+  const answer = facts.summary.trim().slice(0, 3800);
+  const rawAnswer = (saved?.run?.answer_text ?? (typeof remoteAnswer === 'string' ? remoteAnswer : '')).trim();
+  let replyTo = direct?.ownerMessageId ?? row.ownerMessageId, startSeen = known.startSeen;
+  const unconfirmedFailure = row.state === 'failed' && (call.failure?.reason ?? event?.reason) === 'unconfirmed' && !rawAnswer;
+  if (unconfirmedFailure && !startSeen && !replyTo) {
+    let stored;
+    try { stored = await read(room, 'room-records', { runSegments: room.segmentIds }); }
+    catch (error) { report?.(error); stored = { available: false }; }
+    if (stored?.available === false) return { available: false };
+    const priorRun = stored?.runs?.find(run => run.id === row.id);
+    if (priorRun) {
+      if (priorRun.session || ['running', 'waiting', 'done', 'stopped'].includes(priorRun.state)) startSeen = true;
+      if (priorRun.ownerMessageId) replyTo = priorRun.ownerMessageId;
+      if (priorRun.ownerStarted) known.ownerStarted = true;
+    }
+  }
   const [owner] = replyTo && (row.state === 'failed' || answer && direct?.readOnly === false) ? await load(room, { key: replyTo, owner: true }) : [];
-  const failedOnLaunch = row.state === 'failed' && (owner?.deliveries?.some(item => item?.runId === row.id && item.status === 'failed')
-    || replyTo && isRevoked?.(room, replyTo, row.id));
+  const failedOnLaunch = unconfirmedFailure && !startSeen
+    && (owner?.deliveries?.some(item => item?.runId === row.id && item.status === 'failed') || replyTo && isRevoked?.(room, replyTo, row.id));
   if (failedOnLaunch) {
     delete known.handback;
     delete known.question;
-    if (known.ownerStarted && !recordReplay) await write(room, roomRunRecord(room.terminalId, { ...row, launchFailed: true }));
+    if (known.ownerStarted && !recordReplay) {
+      await write(room, roomRunRecord(room.terminalId, { ...row, ownerStarted: true, ...(replyTo && { ownerMessageId: replyTo }) }));
+    }
     known.finished = true;
     return;
   }
@@ -1283,8 +1299,6 @@ function createRoomObservations(deps) {
     if (!room.segmentId || room.session !== session) return;
     const direct = ownerRun(call.key, session)
       ?? (project.kind === 'ssh' ? call.toOwner === true ? { toOwner: true } : null : passThroughBinding(session, call.key));
-    const revokedLaunch = direct?.ownerMessageId ?? observations.get(call.key)?.ownerMessageId;
-    if (revokedLaunch && deps.isRevoked?.(room, revokedLaunch, call.key)) return;
     // Capture the accepted start before the first storage read. The launch response can be lost while it runs.
     const bound = direct?.ownerMessageId && event?.id === call.key && (!event.seat || event.seat === direct.seat);
     const confirmed = bound && event.type === 'dispatch-start' && !event.unconfirmed;
@@ -1296,8 +1310,8 @@ function createRoomObservations(deps) {
     call = { ...call };
     const first = observations.get(call.key) ?? await originalRun(room, call, event, direct);
     if (first?.available === false) return first;
+    if (!first?.segmentId || first.endedAt != null && !call.done) return;
     let known = observations.get(call.key);
-    if (!first?.segmentId || first.endedAt != null && (!call.done || !direct && !first.lead && !known)) return;
     const started = confirmed && confirmLaunch(room, direct);
     const ownerStarted = !!direct?.ownerMessageId || known?.ownerStarted === true;
     const origin = direct?.origin ?? known?.origin;
@@ -1311,14 +1325,15 @@ function createRoomObservations(deps) {
     });
     const prior = known;
     const previous = known?.rows ?? Promise.resolve();
+    const startSeen = hasStartSeen(prior, row, call, event);
     if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null)
-      && known.segmentId === row.segmentId && (!known.endedAt || known.finished || known.rows)) {
+      && known.segmentId === row.segmentId && (known.startSeen || !startSeen) && (!known.endedAt || known.finished || known.rows)) {
       return started && known.rows ? Promise.all([started, known.rows]).then(([, result]) => result) : (known.rows ?? started);
     }
     const settled = prior && (!prior.endedAt || prior.finished) ? prior : prior?.fallback ?? null;
     const hadEnded = first === prior ? !!prior.hadEnded : first.endedAt != null;
     known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq,
-      fallback: settled, hadEnded,
+      fallback: settled, hadEnded, startSeen,
       ...(settled?.finished && { ...(settled.handback && { handback: settled.handback }),
         ...(settled.stop && { stop: settled.stop }), ...(settled.question && { question: settled.question }) }) };
     // Only what the run's room line is written with: the pane's session and roster are not kept past a restart or lead change.
@@ -1345,10 +1360,7 @@ function createRoomObservations(deps) {
           }
           return finished;
         }
-      } else if (known.ownerStarted) {
-        if (known.ownerMessageId && deps.isRevoked?.(room, known.ownerMessageId, row.id)) return;
-        await write(room, roomRunRecord(room.terminalId, row));
-      }
+      } else if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
       await feed.run(original, recordOf(known));
       await linkStoppedTask(room, known);
     }).finally(() => {

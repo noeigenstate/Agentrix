@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { MAX_FRAME, jsonFrames } = require('../../oversized-record.cjs');
-const { accountKey: processAccountKey } = require('./codex-account-usage.cjs');
+const codexAccountUsage = require('./codex-account-usage.cjs');
 const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
 const { diagnosticLine } = require('./start-failure.cjs');
 const { MAX_SEAT_REPLICAS, parseSeatReplica } = require('./call-seat.cjs');
@@ -129,7 +129,7 @@ async function leadRequest(ciWatch, lead, { method, payload = {} }) {
 // ciWatch: the CI watch service, or a function returning it, for leadControl registrations; without it they read unavailable.
 // accept(socket, registration, via): `via`, an SSH pane's channel (ssh/control-tunnel.cjs) the run binds to in place of the pane's
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
-function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
+function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
   const drains = new Set(), disconnects = new Set(), receiptTimers = new Map();
   let server, address, socketDirectory, closed = false;
@@ -215,7 +215,8 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
           ...(via && { pane: result.limit.pane }) };
         clearReceiptTimer(run.runId);
         clients.set(run.runId, client); socket.setTimeout(0);
-        send({ type: 'registered', runId: run.runId, ...(accountKey && verified.local === true ? { accountKey } : {}) });
+        const key = accountKey === undefined ? codexAccountUsage.accountKey : accountKey;
+        send({ type: 'registered', runId: run.runId, ...(key && verified.local === true ? { accountKey: key } : {}) });
         return;
       }
       if (client.lead) {

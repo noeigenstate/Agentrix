@@ -16,7 +16,7 @@ const dispatch = require('../integration/dispatch.cjs');
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'claude-opus-5-5', modelVerified: true, runId: null };
 const INTEGRATION_DIR = path.resolve(__dirname, '../integration');
 
-function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, report = assert.fail } = {}) {
+function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, remoteConnection, report = assert.fail } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'room-start-fail-')));
   const cwd = path.join(root, 'repo'), userData = path.join(root, 'profile');
   const pendingDirectory = path.join(userData, 'room-pending'), runtimeDir = path.join(userData, 'runtime-a');
@@ -49,6 +49,7 @@ function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, repor
   const session = {
     terminalId, projectId: project.id, agent: 'claude', sessionKey, bootstrapFile,
     nativeRuntimeSessionId: 'segment', cliProviderId: 'thread', calls: { calls: new Map() },
+    ...(remoteConnection && { remoteConnection }),
   };
   const makeHost = ({ mem = memory, dir = pendingDirectory, err = report, launch = remoteLaunch, sess = session } = {}) => {
     const pushed = [];
@@ -228,10 +229,8 @@ test('core (4) & regression 6: synchronously failed owner launch suppresses late
   const leadRoles = await readLeadRoles(f.session.bootstrapFile, { terminalId: f.terminalId, sessionKey: f.session.sessionKey });
   assert.equal(leadRoles.some(run => run.id === failedId), false);
 
-  // Late live outbox events arriving after launch failed must not duplicate or create a phantom lead dispatch.
+  // Late bare v1 dispatch-end after failed launch must not duplicate or create a phantom lead dispatch.
   const { call: endCall, event: endEvent } = failedCall(failedId, { cwd: f.cwd, detail });
-  await host.observe(f.project, f.session, { ...endCall, done: false, starting: true }, { type: 'dispatch-declared', version: 1, id: failedId });
-  await host.observe(f.project, f.session, { ...endCall, done: false, unconfirmed: true }, { type: 'dispatch-start', version: 1, id: failedId, unconfirmed: true });
   await host.observe(f.project, f.session, endCall, endEvent);
   assert.equal(pushed.some(e => e.id.includes(failedId)), false);
   assert.equal(host.claimNote(f.project.id, f.terminalId), null);
@@ -251,13 +250,16 @@ test('core (4) & regression 6: synchronously failed owner launch suppresses late
 
   const { host: reopened, pushed: pushed2 } = f.makeHost({ mem: f.openMemory() });
   t.after(() => reopened.dispose());
+  f.session.calls.replaying = true;
   await reopened.observe(f.project, f.session, { ...endCall, done: false, starting: true }, { type: 'dispatch-declared', version: 1, id: failedId });
+  await reopened.observe(f.project, f.session, endCall, endEvent);
+  f.session.calls.replaying = false;
   await reopened.observe(f.project, f.session, endCall, endEvent);
   assert.equal(pushed2.some(e => e.id.includes(failedId)), false, 'no phantom dispatch or duplicate handback after >100 entries and restart');
   assert.equal(reopened.claimNote(f.project.id, f.terminalId), null);
 });
 
-test('core (4): dispatch-declared before failed launch followed by dispatch-end does not duplicate handback or lead note', async t => {
+test('core (4): dispatch-declared before failed launch followed by unconfirmed end does not duplicate card or note, live or after restart', async t => {
   const f = createFixture(t);
   const { host, pushed } = f.makeHost();
   t.after(() => host.dispose());
@@ -277,9 +279,18 @@ test('core (4): dispatch-declared before failed launch followed by dispatch-end 
   const sent = await host.send(f.project.id, f.terminalId, { text: '查一下', targets: [{ seat: 'backend' }] });
   assert.equal(sent.deliveries[0].status, 'failed');
   const { call: endCall, event: endEvent } = failedCall(failedId, { cwd: f.cwd, detail, roomOwner: true });
+  await host.observe(f.project, f.session, { ...endCall, done: false, unconfirmed: true }, { type: 'dispatch-start', version: 1, id: failedId, unconfirmed: true });
   await host.observe(f.project, f.session, endCall, endEvent);
   assert.equal(pushed.some(e => e.id.includes(failedId)), false);
   assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+
+  await host.dispose();
+  await f.memory.flush();
+  const { host: reopened, pushed: pushed2 } = f.makeHost({ mem: f.openMemory() });
+  t.after(() => reopened.dispose());
+  await reopened.observe(f.project, f.session, endCall, endEvent);
+  assert.equal(pushed2.some(e => e.id.includes(failedId)), false);
+  assert.equal(reopened.claimNote(f.project.id, f.terminalId), null);
 });
 
 test('regression 1 & 7: legacy clean exit, exitCode:null, agent-less killed receipts and started+startFailed are never failures', async t => {
@@ -445,10 +456,13 @@ test('regression 5: hung launch does not hold back failure event or break needsL
 });
 
 test('fault (1): RACE-A, RACE-C and RACE-D dispatch-end arriving during failed local launch cleanup never makes a second card or lead note', async t => {
-  for (const [label, { roomOwner, throws }] of [
-    ['RACE-A', { roomOwner: false, throws: false }],
-    ['RACE-C', { roomOwner: false, throws: true }],
-    ['RACE-D', { roomOwner: true, throws: false }],
+  for (const [label, { roomOwner, throws, declareFirst }] of [
+    ['RACE-A', { roomOwner: false, throws: false, declareFirst: false }],
+    ['RACE-C', { roomOwner: false, throws: true, declareFirst: false }],
+    ['RACE-D', { roomOwner: true, throws: false, declareFirst: false }],
+    ['RACE-A-declared', { roomOwner: false, throws: false, declareFirst: true }],
+    ['RACE-C-declared', { roomOwner: false, throws: true, declareFirst: true }],
+    ['RACE-D-declared', { roomOwner: true, throws: false, declareFirst: true }],
   ]) {
     const f = createFixture(t);
     const rawMemory = f.memory;
@@ -457,7 +471,7 @@ test('fault (1): RACE-A, RACE-C and RACE-D dispatch-end arriving during failed l
     const { host, pushed } = f.makeHost({
       mem: {
         async openProjectMemory(project, op, data, cwd) {
-          if (!pausedOnce && op === 'write' && data.entries?.some(e => e.metadata?.roomRun?.launchFailed === true)) {
+          if (!pausedOnce && op === 'write' && data.entries?.some(e => e.id?.startsWith('room:revoked:'))) {
             pausedOnce = true;
             writeStarted.resolve();
             await releaseWrite.promise;
@@ -469,8 +483,12 @@ test('fault (1): RACE-A, RACE-C and RACE-D dispatch-end arriving during failed l
     t.after(() => host.dispose());
 
     const detail = 'Claude Code was not found outside the Agentrix shim folder';
-    mockLocalStart(t, ({ id, onEvent }) => {
+    mockLocalStart(t, async ({ id, onEvent }) => {
       failedId = id;
+      if (declareFirst) {
+        const d = declaredCall(id, f.cwd, { roomOwner });
+        await host.observe(f.project, f.session, d.call, d.event);
+      }
       if (throws) throw new Error('startDetached boom');
       onEvent({ type: 'dispatch.start-failed', id, code: 'runtime', message: detail });
       return 1;
@@ -479,7 +497,7 @@ test('fault (1): RACE-A, RACE-C and RACE-D dispatch-end arriving during failed l
     const sending = host.send(f.project.id, f.terminalId, { text: `race ${label}`, targets: [{ seat: 'backend' }] });
     await writeStarted.promise;
 
-    // Cleanup is paused mid-write(launchFailed) while lead-runs still holds binding.id.
+    // Cleanup is paused mid-write(revoked) while lead-runs still holds binding.id.
     const { call: endCall, event: endEvent } = failedCall(failedId, { cwd: f.cwd, detail, roomOwner });
     await host.observe(f.project, f.session, endCall, endEvent);
 
@@ -491,6 +509,8 @@ test('fault (1): RACE-A, RACE-C and RACE-D dispatch-end arriving during failed l
     assert.equal(host.claimNote(f.project.id, f.terminalId), null, `${label}: no duplicate lead note`);
     const { entries } = await host.entries(f.project.id, f.terminalId);
     assert.equal(entries.some(e => e.id.includes(failedId)), false, `${label}: no persisted card for failed launch`);
+    const leadRoles = await readLeadRoles(f.session.bootstrapFile, { terminalId: f.terminalId, sessionKey: f.session.sessionKey });
+    assert.equal(leadRoles.some(run => run.id === failedId), false, `${label}: lead-runs cleared`);
   }
 });
 
@@ -567,4 +587,223 @@ test('regression 8: missing-CLI sentence only for exact app/helper codes and spa
   assert.equal(summaryOf({ reason: 'capacity', exitCode: 1 }), '角色未能启动。达到容量上限。');
   assert.equal(summaryOf({ reason: 'no-result', exitCode: 0 }), '执行失败。角色未交回结果。');
   assert.match(summaryOf({ reason: 'permission', refusal: 'scope_denied' }), /操作被拒绝/);
+});
+
+function makeRemoteConn() {
+  const written = new Set();
+  return {
+    connected: true, closed: false,
+    onBeforeRequestWrite() { return { dispose() {} }; },
+    onRequestWritten(fn) { written.add(fn); return { dispose: () => written.delete(fn) }; },
+    emitWritten(op, data) { for (const fn of written) fn(op, data); },
+  };
+}
+
+function declaredCall(id, cwd, { roomOwner = false, version = 1 } = {}) {
+  return {
+    call: {
+      dispatch: true, key: id, seat: 'backend', title: '后端 · 回答主人', sourceAgent: 'claude',
+      model: 'unreported', cwd, startedAt: 100, starting: true, unconfirmed: true, done: false, roomOwner,
+    },
+    event: { type: 'dispatch-declared', ...(version !== null && { version }), id, seat: 'backend' },
+  };
+}
+
+function startedCall(id, cwd, { roomOwner = false, version = 1 } = {}) {
+  return {
+    call: {
+      dispatch: true, key: id, seat: 'backend', title: '后端 · 回答主人', sourceAgent: 'claude',
+      model: 'sonnet', cwd, startedAt: 100, starting: false, unconfirmed: false, done: false, roomOwner,
+    },
+    event: { type: 'dispatch-start', ...(version !== null && { version }), id, seat: 'backend', unconfirmed: false },
+  };
+}
+
+function finishedCall(id, cwd, { roomOwner = false, answer = '这是真正的答复', reason = 'exit', exitCode = 0, detail } = {}) {
+  const failed = reason !== 'exit' || exitCode;
+  return {
+    call: {
+      dispatch: true, key: id, seat: 'backend', title: '后端 · 回答主人', sourceAgent: 'claude',
+      model: 'sonnet', cwd, startedAt: 100, finishedAt: 200, done: true, unconfirmed: reason === 'unconfirmed', roomOwner,
+      ...(failed && { failure: { reason, exitCode, ...(detail && { detail }) } }),
+    },
+    event: {
+      type: 'dispatch-end', version: 1, id, reason, exitCode, endedAt: 200,
+      ...(answer != null && { answer }), ...(detail && { detail }),
+    },
+  };
+}
+
+async function runSshGivenUp(t, { mode, version = 1, afterGiveUpOwner = false, endReason = 'exit', endExit = 0, endDetail,
+  endAnswer = '这是真正的答复', restart = false }) {
+  const conn = makeRemoteConn();
+  let runId = null, hostRef = null;
+  const f = createFixture(t, {
+    kind: 'ssh', remoteConnection: conn,
+    remoteLaunch: async (_room, payload) => {
+      if (runId) return { status: 'offline', reason: 'ssh' };
+      runId = payload.runId;
+      if (mode !== 'throw-after-start-no-written') conn.emitWritten('dispatch-launch', payload);
+      if (['throw-after-decl', 'throw-after-decl-start', 'throw-after-start-no-written', 'return-failed-after-start', 'return-offline-after-decl'].includes(mode)) {
+        const d = declaredCall(runId, f.project.path, { roomOwner: true, version });
+        await hostRef.observe(f.project, f.session, d.call, d.event);
+      }
+      if (['throw-after-start-no-decl', 'throw-after-decl-start', 'throw-after-start-no-written', 'return-failed-after-start'].includes(mode)) {
+        const s = startedCall(runId, f.project.path, { roomOwner: true, version });
+        await hostRef.observe(f.project, f.session, s.call, s.event);
+      }
+      if (mode === 'return-failed-after-start') return { status: 'failed', code: 'timeout', reason: 'timeout' };
+      if (mode === 'return-offline-after-decl') return { status: 'offline', reason: 'ssh' };
+      throw Object.assign(new Error('启动远程角色超时，请重试。'), { code: 'timeout' });
+    },
+  });
+  let { host, pushed } = f.makeHost(), mem = f.memory;
+  hostRef = host;
+  const sent = await host.send(f.project.id, f.terminalId, { text: '远端问题', targets: [{ seat: 'backend' }] });
+  if (restart) {
+    await host.dispose();
+    await f.memory.flush();
+    mem = f.openMemory();
+    ({ host, pushed } = f.makeHost({ mem }));
+  }
+  t.after(() => host.dispose());
+  if (mode === 'throw-before-decl') {
+    const d = declaredCall(runId, f.project.path, { roomOwner: afterGiveUpOwner });
+    await host.observe(f.project, f.session, d.call, d.event);
+  }
+  if (['throw-before-decl', 'return-offline-after-decl', 'throw-after-decl'].includes(mode)) {
+    const s = startedCall(runId, f.project.path, { roomOwner: mode === 'throw-before-decl' ? afterGiveUpOwner : true, version });
+    await host.observe(f.project, f.session, s.call, s.event);
+  }
+  const e = finishedCall(runId, f.project.path, {
+    roomOwner: mode === 'throw-before-decl' ? afterGiveUpOwner : true,
+    reason: endReason, exitCode: endExit, detail: endDetail, answer: endAnswer,
+  });
+  await host.observe(f.project, f.session, e.call, e.event);
+  const stored = await mem.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, runSegments: ['segment'] }, f.project.path);
+  return {
+    delivery: sent.deliveries[0].status,
+    runRow: stored.runs.find(r => r.id === runId),
+    pushed: pushed.filter(item => item.id.includes(runId)),
+    note: host.claimNote(f.project.id, f.terminalId)?.text ?? null,
+  };
+}
+
+async function runLocalGivenUp(t, mode) {
+  const realAnswer = '本地真正的答复';
+  const f = createFixture(t);
+  const rawMemory = f.memory;
+  const wrapHandback = mem => ({
+    openProjectMemory(project, op, data, cwd) {
+      if (op === 'room-handback') {
+        return Promise.resolve({
+          available: true, files: 0, checks: [], ran: [], taskId: 't1',
+          run: { task_id: 't1', answer_text: realAnswer, needs_decision_json: 'false', answer_source: 'finish-role', findings_json: '[]', unverified_json: '[]' },
+        });
+      }
+      return mem.openProjectMemory(project, op, data, cwd);
+    },
+  });
+  let { host, pushed } = f.makeHost({ mem: wrapHandback(rawMemory) }), mem = rawMemory, runId = null;
+  mockLocalStart(t, async ({ id, onEvent }) => {
+    runId = id;
+    if (mode === 'start-failed-after-decl') {
+      const d = declaredCall(id, f.cwd, { roomOwner: true });
+      await host.observe(f.project, f.session, d.call, d.event);
+      onEvent({ type: 'dispatch.start-failed', id, code: 'timeout', message: 'admission not confirmed within 30 s' });
+      return 1;
+    }
+    if (mode === 'throw-after-start' || mode === 'throw-after-start-restart') {
+      const s = startedCall(id, f.cwd, { roomOwner: true });
+      await host.observe(f.project, f.session, s.call, s.event);
+    }
+    throw new Error('lost answer');
+  });
+  const sent = await host.send(f.project.id, f.terminalId, { text: '本地问题', targets: [{ seat: 'backend' }] });
+  if (mode === 'throw-after-start-restart') {
+    await host.dispose();
+    await rawMemory.flush();
+    mem = f.openMemory();
+    ({ host, pushed } = f.makeHost({ mem: wrapHandback(mem) }));
+  }
+  t.after(() => host.dispose());
+  if (mode === 'throw-before-decl') {
+    const d = declaredCall(runId, f.cwd, { roomOwner: false });
+    await host.observe(f.project, f.session, d.call, d.event);
+    const s = startedCall(runId, f.cwd, { roomOwner: false });
+    await host.observe(f.project, f.session, s.call, s.event);
+  } else if (mode === 'start-failed-after-decl') {
+    const s = startedCall(runId, f.cwd, { roomOwner: true });
+    await host.observe(f.project, f.session, s.call, s.event);
+  }
+  const e = finishedCall(runId, f.cwd, { roomOwner: mode !== 'throw-before-decl', answer: null });
+  await host.observe(f.project, f.session, e.call, e.event);
+  const stored = await mem.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, runSegments: ['segment'] }, f.cwd);
+  return {
+    delivery: sent.deliveries[0].status,
+    runRow: stored.runs.find(r => r.id === runId),
+    pushed: pushed.filter(item => item.id.includes(runId)),
+    note: host.claimNote(f.project.id, f.terminalId)?.text ?? null,
+  };
+}
+
+test('given-up SSH launches that really run still show start, end and answer (11 SSH cases)', async t => {
+  for (const [name, opts, expected] of [
+    ['SSH-1a', { mode: 'throw-before-decl', afterGiveUpOwner: false }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: true }],
+    ['SSH-1b', { mode: 'throw-before-decl', afterGiveUpOwner: true }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-2', { mode: 'throw-after-decl' }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-3', { mode: 'return-failed-after-start' }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-4', { mode: 'throw-after-start-no-decl' }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-4b', { mode: 'throw-after-decl-start', version: null }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-5', { mode: 'throw-before-decl', afterGiveUpOwner: false, endReason: 'error', endExit: 1, endDetail: 'real remote boom', endAnswer: null },
+      { delivery: 'failed', state: 'failed', kind: 'handback', text: '执行失败。real remote boom', dispatch: true }],
+    ['SSH-6', { mode: 'throw-before-decl', afterGiveUpOwner: false, restart: true }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: true }],
+    ['SSH-7', { mode: 'throw-after-decl-start', version: 1 }, { delivery: 'started', state: 'done', kind: 'text', text: '这是真正的答复', dispatch: false, hasNote: true }],
+    ['SSH-8', { mode: 'return-offline-after-decl' }, { delivery: 'waiting', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+    ['SSH-9', { mode: 'throw-after-start-no-written' }, { delivery: 'failed', state: 'done', kind: 'handback', text: '这是真正的答复', dispatch: false }],
+  ]) {
+    const res = await runSshGivenUp(t, opts);
+    assert.equal(res.delivery, expected.delivery, name);
+    assert.equal(res.runRow?.state, expected.state, name);
+    assert.ok(res.runRow?.endedAt != null, `${name}: endedAt settled`);
+    assert.equal(res.pushed.some(e => e.blocks[0].kind === 'dispatch'), expected.dispatch, name);
+    const reply = res.pushed.find(e => e.blocks[0].kind === expected.kind);
+    assert.equal(reply?.blocks[0].summary ?? reply?.blocks[0].text, expected.text, name);
+    if (expected.hasNote) assert.match(res.note ?? '', /这是真正的答复/, name);
+    else assert.equal(res.note, null, name);
+  }
+});
+
+test('given-up local launches that really run still show start, end and answer (4 local cases + post-start unconfirmed)', async t => {
+  for (const [name, mode, dispatch] of [
+    ['LOCAL-1a', 'start-failed-after-decl', false],
+    ['LOCAL-1b', 'throw-before-decl', true],
+    ['LOCAL-1c', 'throw-after-start', false],
+    ['LOCAL-1d', 'throw-after-start-restart', false],
+  ]) {
+    const res = await runLocalGivenUp(t, mode);
+    assert.equal(res.delivery, 'failed', name);
+    assert.equal(res.runRow?.state, 'done', name);
+    assert.ok(res.runRow?.endedAt != null, `${name}: endedAt settled`);
+    assert.equal(res.pushed.some(e => e.blocks[0].kind === 'dispatch'), dispatch, name);
+    assert.equal(res.pushed.find(e => e.blocks[0].kind === 'handback')?.blocks[0].summary, '本地真正的答复', name);
+    assert.equal(res.note, null, name);
+  }
+
+  // Once a confirmed start was seen, even an unconfirmed failure end on a revoked launch is shown.
+  const f = createFixture(t);
+  const { host, pushed } = f.makeHost();
+  t.after(() => host.dispose());
+  let runId = null;
+  mockLocalStart(t, async ({ id }) => {
+    runId = id;
+    const s = startedCall(id, f.cwd, { roomOwner: true });
+    await host.observe(f.project, f.session, s.call, s.event);
+    throw new Error('lost answer');
+  });
+  const sent = await host.send(f.project.id, f.terminalId, { text: '已启动后结束', targets: [{ seat: 'backend' }] });
+  assert.equal(sent.deliveries[0].status, 'failed');
+  const { call: endCall, event: endEvent } = failedCall(runId, { cwd: f.cwd, detail: 'late crash', roomOwner: true });
+  await host.observe(f.project, f.session, endCall, endEvent);
+  assert.match(pushed.find(e => e.id === `segment:room:handback:${runId}`)?.blocks[0].summary ?? '', /late crash/);
 });

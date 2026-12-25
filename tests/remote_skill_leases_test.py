@@ -106,13 +106,18 @@ class RemoteGuideLeasesTest(unittest.TestCase):
         worker.install_guide(worker.guide)
         import select
         worker.master, worker.child = 100, 200
+        real_close, closed = os.close, []
         try:
-            with mock.patch.object(select, "select", return_value=([100], [], [])), mock.patch.object(remote.os, "read", return_value=b""), \
+            with mock.patch.object(remote.os, "dup", return_value=101) as dup, \
+                 mock.patch.object(remote.os, "close", side_effect=lambda fd: closed.append(fd) if fd == 101 else real_close(fd)), \
+                 mock.patch.object(select, "select", return_value=([101], [], [])), mock.patch.object(remote.os, "read", return_value=b""), \
                  mock.patch.object(remote.os, "waitpid", return_value=(200, 0), create=True), \
                  mock.patch.object(remote.os, "WIFEXITED", return_value=True, create=True), \
                  mock.patch.object(remote.os, "WEXITSTATUS", return_value=0, create=True), \
                  mock.patch.object(worker, "refresh_reference_leases", wraps=worker.refresh_reference_leases) as renew:
                 worker.terminal_loop()
+            dup.assert_called_once_with(100)
+            self.assertEqual(closed, [101])
             renew.assert_called_once_with()
         finally: worker.master = worker.child = None
         self.assertEqual(list(self.folder("a").glob(".lease-*")), [])
@@ -160,7 +165,8 @@ remote.prune_guide_state(sys.argv[2])
 print("pruned",flush=True)
 '''
         with remote.reference_state_lock(str(self.state)):
-            child = subprocess.Popen([sys.executable, "-B", "-c", script, remote.__file__, str(self.state)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            child = subprocess.Popen([sys.executable, "-B", "-c", script, remote.__file__, str(self.state)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
             self.addCleanup(lambda: child.poll() is None and child.kill())
             self.assertEqual(child.stdout.readline().strip(), "locking")
             with self.assertRaises(subprocess.TimeoutExpired): child.wait(timeout=0.1)

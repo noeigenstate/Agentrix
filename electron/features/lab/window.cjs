@@ -36,7 +36,7 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
     shown = true;
     if (window.isMinimized()) window.restore();
     // Until a window just shown has its first frame on the screen, Windows fills it with the system's own dark or light: it stays see-through for that moment.
-    if (first && selected.webContents.capturePage) {
+    if (platform === 'win32' && first && selected.webContents.capturePage) {
       selected.setOpacity(0);
       void picture(selected).then(() => { if (!selected.isDestroyed()) selected.setOpacity(1); });
     }
@@ -83,7 +83,7 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
     if (selected !== window || selected.isDestroyed()) return;
     sync();
     // The load can end before the first paint, most of all right after the app starts: the window then waits until its page has a frame to show.
-    if (!shown && selected.webContents.capturePage) await picture(selected);
+    if (platform === 'win32' && !shown && selected.webContents.capturePage) await picture(selected);
     // A window already shown is left where it is: the owner may have moved on while its content loaded.
     if (!shown && selected === window && !selected.isDestroyed()) show();
   }

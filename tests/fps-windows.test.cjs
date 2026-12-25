@@ -81,6 +81,27 @@ async function waitsForItsPage(t, create) {
 test('the dashboard whose load ends before its first paint is not shown until a frame of its page is there', t => waitsForItsPage(t, createDashboardWindow));
 test('the lab whose load ends before its first paint is not shown until a frame of its page is there', t => waitsForItsPage(t, createLabWindow));
 
+test('on macOS and Linux the dashboard and lab show without hiding opacity or waiting on capturePage', async () => {
+  for (const platform of ['darwin', 'linux']) {
+    for (const create of [createDashboardWindow, createLabWindow]) {
+      const { made, window } = opened(create, { platform });
+      await window.open();
+      assert.deepEqual([made[0].shows, made[0].opacity, made[0].asked.length], [1, [], 0], `${platform}: load path`);
+      made[0].close();
+      const early = [], gate = Promise.withResolvers();
+      const { window: earlyWin } = opened(create, { platform, BrowserWindow: class extends FakeWindow {
+        constructor() { super(); early.push(this); }
+        loadURL() { return gate.promise; }
+      } });
+      const opening = earlyWin.open();
+      early[0].emit('ready-to-show');
+      assert.deepEqual([early[0].shows, early[0].opacity, early[0].asked.length], [1, [], 0], `${platform}: ready-to-show path`);
+      gate.resolve(); await opening;
+      early[0].close();
+    }
+  }
+});
+
 const ipcMain = Object.assign(new EventEmitter(), { handle: noop, removeHandler: noop });
 const seenBy = async (t, create, notify, channel, wait) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });

@@ -82,7 +82,7 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
     if (!run.restored && run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
   }
   const savedById = new Map(savedRuns.map(run => [run.id, run]));
-  const runs = new Map(records.filter(run => !run.launchFailed).map(run => [run.id, run]));
+  const runs = new Map(records.map(run => [run.id, run]));
   for (const call of room.session?.calls?.calls?.values() ?? []) {
     const owned = ownerRuns.get(call.key);
     const paneOwned = owned?.terminalId === room.terminalId ? owned : null;

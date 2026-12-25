@@ -76,6 +76,8 @@ button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2)
 .git-hunk .git-hunk-action:hover:not(:disabled) { background: var(--bg-selected); }.git-hunk-action:disabled { color: var(--text-1); opacity: .5; cursor: default; }
 :is(.git-hunk-action, .git-history-pages button) { transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 :is(.git-hunk-action, .git-history-pages button):hover { transition-duration: 0s, 0s, var(--press-ms); }
+/* The pointer crosses hunk after hunk while a diff scrolls: a fade of their buttons at each would style and paint every frame of it. */
+.git-hunk .git-hunk-action { transition-duration: 0s, 0s, var(--press-ms); }
 :is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { scale: .97; transition-duration: 0s; }
 /* The button whose step is on its way keeps its full ink while the others wait. */
 :is(.git-hunk-action, .git-diff-view .preview-option)[aria-busy="true"]:disabled { opacity: 1; }

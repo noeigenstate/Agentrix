@@ -43,6 +43,7 @@
     "tests/file-edit.test.cjs",
     "tests/file-operations.test.cjs",
     "tests/fixture-cleanup.test.cjs",
+    "tests/fps-git-diff.test.cjs",
     "tests/fps-styles.test.cjs",
     "tests/grid-navigation.test.cjs",
     "tests/gui-isolation.test.cjs",
@@ -552,7 +553,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "d59ceb9c6b4f984c068aef5a6243243f1fc0c05fefdf681fd53c69b1d67b2486",
+      "digest": "9042c950f578a7e9d4b11f84e8f6c39103bd5dc14144f902bf3d935751e9d1c3",
       "targets": [
         "integration/dispatch.cjs"
       ],

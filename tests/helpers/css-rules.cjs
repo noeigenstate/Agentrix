@@ -8,7 +8,8 @@ const atRule = node => `@${node.name}${node.params ? ` ${node.params}` : ''}`;
 
 function readCss(file) {
   const from = path.resolve(root, file);
-  return parseCss(fs.readFileSync(from, 'utf8'), from);
+  // A Windows checkout ends lines in CRLF; a selector written over several lines reads the same everywhere.
+  return parseCss(fs.readFileSync(from, 'utf8').replace(/\r\n/g, '\n'), from);
 }
 
 function parseCss(source, from) {

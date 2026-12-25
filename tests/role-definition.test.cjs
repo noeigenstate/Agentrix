@@ -196,6 +196,85 @@ test('stored default reports upgrade in both languages and edits to wording or a
   }
 });
 
+test('v1.7.1 shipped defaults for product, designer, reviewer, qa and security upgrade in both languages', () => {
+  const current = require('../electron/features/routing/role-defaults.json');
+  const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
+  const stored = (id, definition) => cleanConfig({ roles: { [id]: { definition } } }, entry, undefined, { stored: true }).config;
+  const v171Lines = {
+    product: {
+      zh: {
+        17: '4. 整理面向用户的说明文案或变更摘要要点，按固定结构交付下游',
+        18: '交出：说清需求目标和想解决的问题、本期做什么与不做什么（以及为什么）、每条功能的触发条件与验收方式，以及需要主人拍板的取舍。',
+      },
+      en: {
+        17: '4. Draft user-facing guide or release-note points in the fixed output format',
+        18: 'Output: State the goal and problem to solve, what is in or out of scope and why, how each feature works and can be verified, and any product trade-off for the owner.',
+      },
+    },
+    designer: {
+      zh: {
+        17: '4. 按固定结构输出界面规范与视觉验收要点，交付实现角色与测试',
+        18: '交出：说清页面怎么分区、主要操作流程、各种状态（默认、加载、空状态、报错等）怎么表现，以及字体、对比度和键盘操作要注意什么，加上验收核对要点。',
+      },
+      en: {
+        17: '4. Deliver the structured UI spec and acceptance checklist to builders and QA',
+        18: 'Output: Describe the layout areas, main user flows, how each state (default, loading, empty, error) behaves, readability and keyboard rules, and what to check during acceptance.',
+      },
+    },
+    reviewer: {
+      zh: {
+        17: '4. 用直白话给出通过或不通过结论、核查统计与每条缺陷的现象、原因和责任角色，交由总指挥处理',
+        18: '交出：先说审查通过还是不通过，说明查了哪些方面及各通过多少；有问题就按严重程度逐条写清现象、原因、修复方向和该交给哪个角色，具体文件行号写进交回工具的发现字段。',
+        19: '做完的标准：已独立核查全部变更文件并用直白话给出通过或不通过结论，文件行号写入发现字段，每条缺陷含原因、修复方向与责任角色。',
+      },
+      en: {
+        17: '4. Deliver a plain-language pass/fail verdict with check counts and defect owners for orchestrator',
+        18: 'Output: Lead with Pass or Fail and list what areas were checked and how many passed; for each issue, state severity, symptom, cause, fix direction, and responsible role, '
+          + 'putting file/line details in finish_role.findings.',
+        19: 'Done when: Every changed file has been independently reviewed with a plain-language pass/fail report, locations in findings, and responsible roles.',
+      },
+    },
+    qa: {
+      zh: {
+        17: '4. 用直白文字输出测试结论、各类检查通过情况与每条缺陷的原因和责任角色，交回总指挥',
+        18: '交出：先说测试通过、不通过还是受阻，按类别写清测了什么、过没过；没过的每项写清现象、原因、怎么复现以及该交给哪个角色，命令与定位细节写进交回工具字段。',
+        19: '做完的标准：验收标准涉及的回归、守卫、边界与真实数据核对已执行完毕，检查记录已写入交回工具字段，直白测试报告已写明结论、各类通过数与缺陷责任角色。',
+      },
+      en: {
+        17: '4. Return a plain-language pass/fail test report with check counts and the owner role for each defect',
+        18: 'Output: Lead with Pass, Fail, or Blocked, listing what was tested by category and whether it passed; for each failure, state symptom, cause, how to reproduce, '
+          + 'and responsible role, putting commands and locations in finish_role fields.',
+        19: 'Done when: The affected regressions, guards, edge cases, and real-data checks for the acceptance criteria have been executed, recorded in finish_role fields, '
+          + 'and summarized in a plain-language report with defect owners.',
+      },
+    },
+    security: {
+      zh: {
+        17: '4. 用直白文字输出安全结论、核查统计与每项风险的原因、定位和责任角色，交回总指挥',
+        18: '交出：先说安全审计通过、不通过还是受阻，说明查了哪些安全方面及通过情况；有风险就按等级逐条说清现象、原因、触发条件、修复方向和负责角色，定位细节写进交回工具的发现字段。',
+        19: '做完的标准：信任边界、高危路径与依赖审计已完成，检查与发现已写入交回工具字段，直白安全报告已列出每项风险的原因、定位、修复建议与责任角色。',
+      },
+      en: {
+        17: '4. Deliver a plain-language security report with check counts, risk causes, locations, and owners',
+        18: 'Output: Lead with Pass, Fail, or Blocked and summarize the security areas checked; for each risk, state severity, symptom, cause, trigger condition, fix direction, '
+          + 'and responsible role, putting locations in finish_role.findings.',
+        19: 'Done when: Trust boundaries, critical paths, and dependency scans are audited, recorded in finish_role fields, and summarized in plain language with risk causes, fixes, and owners.',
+      },
+    },
+  };
+  for (const [id, langs] of Object.entries(v171Lines)) for (const [lang, patches] of Object.entries(langs)) {
+    const lines = current[id][lang].description.split('\n');
+    for (const [index, text] of Object.entries(patches)) lines[Number(index)] = text;
+    const old = { ...current[id][lang], description: lines.join('\n') };
+    assert.equal(isLegacyDefaultDefinition(id, old), true, `v1.7.1 ${id}.${lang}`);
+    assert.equal(isLegacyDefaultDefinition(id, current[id][lang]), false, `current ${id}.${lang}`);
+    const upgraded = resolveTeam(entry, stored(id, old), defaults).roles.find(role => role.id === id);
+    assert.deepEqual(lang === 'zh' ? upgraded.definition : upgraded.definitionEnglish, current[id][lang], `${id}.${lang}`);
+    const edited = { ...old, description: old.description + '!' };
+    assert.deepEqual(stored(id, edited).roles[id].definition, edited, `edited ${id}.${lang}`);
+  }
+});
+
 test('owner chat and worker replies lead with the outcome and limit detail and formatting', () => {
   assert.match(OWNER_CHAT_RULE, /Owner chat only, except code\/commits\/files\/briefs\/fixed formats/);
   const multiOwner = "2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.";

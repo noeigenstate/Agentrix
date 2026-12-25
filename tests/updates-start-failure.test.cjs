@@ -342,6 +342,35 @@ test('macOS and Linux updaters keep HEAD behaviour without aborting quits or han
   assert.equal(linuxShell.exited, 1);
 });
 
+test('Linux DebUpdater validates and installs packages whose path contains spaces or shell metacharacters', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-update-linux-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const spacedDir = path.join(root, 'Agentrix Dev (1)');
+  fs.mkdirSync(spacedDir, { recursive: true });
+  const deb = path.join(spacedDir, 'agentrix 1.1.0.deb');
+  fs.writeFileSync(deb, 'stub');
+  const linuxShell = createFakeAppShell({ platform: 'linux' });
+  const DebUpdater = loadUpdater('DebUpdater', {
+    spawn: () => { throw new Error('unexpected spawn'); },
+    spawnSync: cmd => ({ status: 0, stdout: `/usr/bin/${cmd}`, stderr: '' }),
+    electron: { autoUpdater: new EventEmitter() },
+  });
+  const debUpdater = new DebUpdater(null, new ElectronAppAdapter(linuxShell.app));
+  debUpdater.downloadedUpdateHelper = { file: deb, packageFile: null, downloadedFileInfo: { isAdminRightsRequired: false } };
+  debUpdater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' }, cancellationToken: new CancellationToken() });
+  debUpdater.downloadUpdate = async () => { debUpdater.emit('update-downloaded', { version: '1.1.0', downloadedFile: deb }); return [deb]; };
+  const manager = new UpdateManager({ updater: debUpdater, version: '1.0.0', distribution: 'linux' });
+  t.after(() => manager.dispose());
+  registerQuit(linuxShell.host);
+  await manager.check();
+  assert.notEqual(debUpdater.installerPath, deb, 'LinuxUpdater escapes spaces and parens on installerPath');
+  assert.equal(manager.canInstall(), true);
+  const exited = once(linuxShell.app, 'test-exited');
+  manager.install();
+  await exited;
+  assert.equal(linuxShell.exited, 1);
+});
+
 test('owner confirmation choice is preserved: choosing Later keeps the update ready without starting it', async t => {
   const f = appHostFixture(t, { spawnHandler: () => startedChild(1234), dialogResponse: 0 });
   await f.invoke('updates:check');

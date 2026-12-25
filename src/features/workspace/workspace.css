@@ -41,6 +41,8 @@
 .app-shell[data-turns-held] .reading-scroll { overflow-anchor: auto; }
 /* A card coming back to the overview that waits for its frame (useProjectFocusMotion.ts). */
 .project-slot[data-slot-waits] { content-visibility: hidden; }
+/* The mark of a card not started enters once, not again each time its card comes back (ProjectPanel.tsx). */
+.lead-start-mark[data-shown] { animation: none; }
 /* The project frame drawn once ahead of its first use (frame-warmup.ts). At opacity 0 it would not be drawn. */
 .frame-warmup { position: fixed; left: 0; top: 0; display: flex; flex-direction: column; width: 640px; height: 240px; opacity: .001; contain: strict; will-change: opacity; pointer-events: none; }
 .frame-warmup > .workspace-layout { display: flex; flex: 1; }

@@ -139,7 +139,8 @@ try {
   await page.screenshot({ path: path.join(output, `grey.png`) });
   assert.equal(await panel(0).locator('.status-badge').innerText(), '正在处理');
   const chips = await page.locator('.panel-index').evaluateAll(nodes => nodes.map(node => ({ background: getComputedStyle(node).backgroundColor, color: getComputedStyle(node).color, weight: getComputedStyle(node).fontWeight })));
-  assert.ok(chips.every(chip => chip.background === 'rgb(57, 57, 57)' && chip.color === 'rgb(242, 242, 242)' && chip.weight === '400'), `the number chips are one grey tag: ${JSON.stringify(chips)}`);
+  assert.ok(chips.every(chip => chip.background === 'rgba(0, 0, 0, 0)' && chip.color === 'rgb(153, 153, 153)' && chip.weight === '400'),
+    `the numbers are quiet grey words: ${JSON.stringify(chips)}`);
   assert.equal(await breathing(2), 0, `Catalina: ready shell stays quiet`);
   await checkContrast();
   const cdp = await page.context().newCDPSession(page);
@@ -172,7 +173,7 @@ try {
   // A finished round not yet seen breathes a white glow (its opacity only), a soft vignette from the edge inward with no hard line, until it is viewed.
   assert.equal(await breathing(0), 1, 'a fresh finished round breathes its glow');
   const lit = await panel(0).evaluate(node => ({ edge: getComputedStyle(node.querySelector('.panel-signal')).boxShadow, dot: node.querySelector('.status-dot').getAnimations().length }));
-  assert.ok(lit.edge.endsWith(' 0px 0px 48px 8px inset') && !lit.edge.includes('rgb('), `a soft white glow, not a ring: ${lit.edge}`);
+  assert.ok(lit.edge.endsWith(' 0px 0px 32px 2px inset') && !lit.edge.includes('rgb('), `a soft white glow, not a ring: ${lit.edge}`);
   assert.equal(lit.dot, 0, 'the dot stays still');
   const text = await split(0).locator('.reading-view').evaluate(node => ({ opacity: getComputedStyle(node).opacity, animation: getComputedStyle(node).animationName }));
   assert.deepEqual(text, { opacity: '1', animation: 'none' }, 'the conversation text itself never pulses');

@@ -140,6 +140,15 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     if (focused || hidden || !node) return;
     return skipUnseenInCard(node);
   }, [focused, hidden]);
+  // A card put back on the page plays the entrance of what stands in it again, so the mark of one not started came well after its card. The marks it has are
+  // noted as shown (workspace.css, [data-shown]) while it is away (another project is open, or a search hides it), with any
+  // that came meanwhile; a later one enters as ever.
+  useEffect(() => {
+    if (!hidden) return;
+    const note = () => card.current?.querySelectorAll<HTMLElement>('.lead-start-mark').forEach(mark => { mark.dataset.shown = ''; });
+    note();
+    return note;
+  }, [hidden]);
   const activeTerminalId = useActiveTerminal(project.id);
   const terminals = visibleTerminals(project.terminals, focused);
   const first = terminals[0];

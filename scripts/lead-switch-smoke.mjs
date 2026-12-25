@@ -178,6 +178,8 @@ async function attachDraft(card) {
 // is read-only). Opened by keyboard: a key pressed at once on a slow machine goes where focus is when the dialog is attached.
 async function openRouting(page, projectId) {
   if (!(await page.locator('.app-shell.focus-mode').count())) await page.locator('[data-project-id="' + projectId + '"] .panel-name').click();
+  // While the project opens its sidebar is not drawn yet and the message box takes the focus: the key is for the opened project.
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const config = page.locator('.focus-sidebar .team-config');
   await config.focus();
   const focusAtOpen = await page.evaluateHandle(() => {

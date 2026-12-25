@@ -90,7 +90,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
-  assert.ok(signal.endsWith(' 0px 0px 48px 8px inset') && !signal.includes('rgb('), `a soft white glow, not a ring: ${signal}`);
+  assert.ok(signal.endsWith(' 0px 0px 32px 2px inset') && !signal.includes('rgb('), `a soft white glow, not a ring: ${signal}`);
   await page.screenshot({ path: path.join(output, 'catalina-overview.png') });
   await fs.writeFile(path.join(output, 'wallpapers.json'), JSON.stringify(wallpaperChecks, null, 2));
   await page.context().setOffline(false);
