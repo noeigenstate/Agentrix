@@ -3,6 +3,7 @@
 // has another role running. Any other batch, and a check that fails, hangs or has no script, wakes the lead as before.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { waitFor } = require('../scripts/wait.mjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -165,5 +166,7 @@ test('the default check stops its own process tree at its limit and reports no e
   assert.equal(result.exitCode, null);
   assert.match(result.tail, /Stopped after 4 s\.$/);
   const pid = Number(fs.readFileSync(path.join(folder, 'pid'), 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the test script\'s own process is gone');
+  // Killed at once; the system clears an orphan away a moment later (seen on a busy macOS runner).
+  const gone = () => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
+  await waitFor(gone, 'the test script\'s own process is gone');
 });
