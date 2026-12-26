@@ -102,7 +102,8 @@ function Pane() {
   const mentions = { open: list === '@', items: names.map(path => ({ kind: 'file', file: { path, kind: 'file' } })), files: names, query: '', selection: 0, listId: 'mentions',
     optionId: at => 'mention-' + at, complete: item => chosen(item.file.path) };
   return h('section', { className: 'project-panel' }, h('header', { className: 'panel-header' }), h('div', { className: 'panel-terminal-area' },
-    h('div', { className: 'terminal-split-body', 'data-reading': 'true', style: { height: '100%' } }, h('div', { className: 'reading-view' },
+    h('div', { className: 'terminal-split-body', 'data-reading': 'true', style: { height: '100%' } },
+      h('div', { className: 'reading-view' + (mentions.open ? ' is-listing' : '') },
       h('div', { className: 'reading-scroll-area' }), commandList(palette),
       h('div', { className: 'reading-composer' }, h(MentionPalette, { mentions }), h('textarea', { rows: 1, ...composerAria(palette, mentions) }))))));
 }

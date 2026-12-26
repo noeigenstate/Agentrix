@@ -46,20 +46,19 @@ test('the opening is the first paragraph’s first sentence; the rest of that pa
 });
 
 // The owner saw two full sentences, or one of 90 characters, drawn large over two or three lines: the large words are one short sentence.
-test('a sentence too wide for a line leads by its short conclusion, or not at all; its words are kept', () => {
+test('a sentence too wide for a line does not lead and is never cut, at a colon or a semicolon either; its words are kept', () => {
   const shown = text => leadReport(reportUnits(text)).map(unit => [unit.text, unit.lead]), wide = '改'.repeat(40);
   const two = ['已把大字结论收紧成一句话，超长的按冒号拆开。', '检查和相关测试都通过了，没有启动窗口。'];
   assert.deepEqual(shown(two.join('')), [[two[0], true], [two[1], false]], 'two sentences: the first alone');
   const detail = '本次改动把汇报卡的大字结论限制在一句话以内，超出宽度的部分按冒号或分号拆开，后面展开的细节回到普通正文字号，原文没有改动也没有截断，类型检查和相关测试都已经通过。';
-  assert.deepEqual(shown(`复查通过（无阻塞缺陷）：${detail}`), [['复查通过（无阻塞缺陷）：', true], [detail, false]], 'the conclusion before the colon');
+  assert.deepEqual(shown(`复查通过（无阻塞缺陷）：${detail}`), [[`复查通过（无阻塞缺陷）：${detail}`, false]], 'not at its colon');
   const commas = '已经把群聊里角色汇报卡的大字部分改成只显示很短的一句话，后面的内容全部按普通字号显示，没有丢掉任何字。';
   assert.equal(commas.length >= 49, true);
-  assert.deepEqual(shown(`${commas}还有。`), [[`${commas}还有。`, false]], 'no colon or semicolon: whole in the normal size');
+  assert.deepEqual(shown(`${commas}还有。`), [[`${commas}还有。`, false]], 'whole in the normal size');
   assert.deepEqual(shown('Fixed the report card. All tests pass.'), [['Fixed the report card.', true], ['All tests pass.', false]]);
-  assert.deepEqual(shown(`Review passed: ${'word '.repeat(20)}end.`)[0], ['Review passed:', true]);
-  assert.deepEqual(shown(`**复查通过：**${wide}。`), [['**复查通过：**', true], [`${wide}。`, false]], 'bold that closes with its colon');
-  assert.deepEqual(shown(`按钮已经改好；${wide}。`)[0], ['按钮已经改好；', true], 'a semicolon when no colon does');
-  // Never inside brackets, quotes, bold, code or a mark, nor outside the widths: 6 to 60 at a colon, 12 to 80 at a semicolon.
+  assert.deepEqual(shown(`Review passed: ${'word '.repeat(20)}end.`), [[`Review passed: ${'word '.repeat(20)}end.`, false]]);
+  assert.deepEqual(shown(`**复查通过：**${wide}。`), [[`**复查通过：**${wide}。`, false]], 'nor after bold that closes with its colon');
+  assert.deepEqual(shown(`按钮已经改好；${wide}。`), [[`按钮已经改好；${wide}。`, false]], 'nor at a semicolon');
   for (const words of [`改好（原因：${wide}）。`, `他说“原因：${wide}”。`, `**原因是：${wide}**。`, `==原因是：${wide}==。`, `好：${wide}。`, `改好；${wide}。`, `${wide.slice(10)}：${wide}。`]) {
     assert.deepEqual(shown(words), [[words, false]]);
   }

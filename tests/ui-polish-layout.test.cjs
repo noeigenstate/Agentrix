@@ -51,7 +51,9 @@ test('the open menu is placed by its own ref, from its button and the grid’s r
   const props = { project: { id: 'p', name: 'P', path: '/p', kind: 'local', status: 'shell', terminals: [terminal], lastCompletedAt: null }, index: 0, hidden: false,
     focused: false, fontSize: 13, activityOpen: false, onFocus: noop, onAction: async () => {}, onError: noop, onOpenLink: noop, onRevealProject: noop };
   elements(view.render('ProjectPanel', props).result).find(node => node.props.label === 'P 的更多操作').props.onClick();
-  assert.equal(elements(view.render('ProjectPanel', props).result).find(node => node.props.role === 'menu').props.ref, placeMenu);
+  const opened = view.render('ProjectPanel', props).result;
+  assert.equal(elements(opened).find(node => node.props.role === 'menu').props.ref, placeMenu);
+  assert.match(opened.props.className, /(^| )has-menu( |$)/, 'the card says its menu is open, which lifts it over the next row');
   const style = {}, box = rect => ({ getBoundingClientRect: () => rect });
   placeMenu({ parentElement: box({ left: 102, right: 134, top: 56, bottom: 88 }), closest: () => box({ left: 0, right: 900, top: 40, bottom: 900 }), offsetWidth: 224, offsetHeight: 600, style });
   assert.deepEqual(style, { left: '0px', top: '36px', right: 'auto', maxHeight: '500px', overflowY: 'auto', transformOrigin: 'left top' });
@@ -211,10 +213,10 @@ test('drawn at 150% in an 820px window: sixteen cards in four columns each open 
     <div class="agentrix" style="--columns:4;--rows:4">${slot.repeat(16)}</div></div></main></div></div>`, ['features/workspace/workspace.css'], { width: Math.round(WIDE), height: 700 });
   const drawn = await page.evaluate(`window.menuPlacement = ${menuPlacement}; window.placeMenu = ${placeMenu}; [...document.querySelectorAll('.panel-menu-anchor')].map(anchor => {
     anchor.insertAdjacentHTML('beforeend', '<div class="dropdown panel-menu">' + '<button>进入会话</button>'.repeat(6) + '<div class="menu-divider"></div><button>移除项目</button></div>');
-    const menu = anchor.lastChild; placeMenu(menu);
+    const menu = anchor.lastChild, panel = anchor.closest('.project-panel'); panel.classList.add('has-menu'); placeMenu(menu);
     const at = menu.getBoundingClientRect(), hit = (x, y) => !!document.elementFromPoint(x, y)?.closest('.panel-menu');
     const whole = at.left >= 8 && at.right <= innerWidth - 8 && at.top >= 48 && at.bottom <= innerHeight - 8 && hit(at.left + 8, at.top + 8) && hit(at.right - 8, at.bottom - 8);
-    menu.remove(); return whole; })`);
+    menu.remove(); panel.classList.remove('has-menu'); return whole; })`);
   assert.deepEqual(drawn, Array(16).fill(true));
 });
 

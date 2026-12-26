@@ -58,9 +58,11 @@ async function harness(dir) {
   return pathToFileURL(path.join(dir, 'page.html')).href;
 }
 
-// The one drawing shown, in a column this wide: its card, its scroller, its title and the words of its date axis.
-const measure = column => {
+// The one drawing shown, in a column this wide: its card, its scroller, its title and the words of its date axis. Read a few frames after the column
+// changes: the fade at a cut edge comes and goes with the frames, and must leave a drawing that has room again.
+const measure = async column => {
   document.querySelector('.conversation-feed').style.width = `${column}px`;
+  for (let frame = 0; frame < 4; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
   const picture = document.querySelector('.reading-diagram'), svg = picture.shadowRoot.querySelector('svg'), view = picture.getBoundingClientRect();
   const title = [...svg.querySelectorAll('text')].find(node => /^(?:时间分布|计划)$/.test(node.textContent))?.getBoundingClientRect();
   const dates = [...svg.querySelectorAll('.grid > .tick > text')].map(node => node.getBoundingClientRect());

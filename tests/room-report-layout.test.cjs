@@ -60,8 +60,8 @@ async function bundle() {
 }
 
 // Shaped like the report the owner saw broken: bold lead-ins, nested bullets four deep, an @主人 question with two options, a heading over a code
-// block, a closing line.
-const report = `查清了：切换总指挥的界面测试超时，是测试用的假 Antigravity 没跟上程序的一处精简。
+// block, a closing line. Its first sentence is nearly as wide as an opening drawn large may be (LEAD_WIDTH, lead-cut.ts).
+const report = `查清了：切换总指挥的界面测试超时，是测试用的假 Antigravity 没跟上程序的精简。
 
 - **原因**：这一版里 Antigravity 已经在用选定的模型时，程序不再重复设置一遍；假程序只在"设置"那一步报"已就绪"，于是测试一直等不到。
 - **修复**：假程序改为会话建好时就报就绪；测试改查就绪时实际用的模型。

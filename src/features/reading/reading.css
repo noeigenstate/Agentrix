@@ -150,7 +150,8 @@
    the box and gives it no size; what stands over the box's top is never reached. */
 @container scroll-state((scrollable: right) and (not (scrollable: left))) {
   .reading-markdown table::after, .reading-diagram::after { content: ''; position: relative; z-index: 1; display: block; width: 24px; height: 9999px; pointer-events: none;
-    margin: -9999px 0 0 calc(100% - 24px + var(--fade-out, 0px)); background: linear-gradient(to right, transparent, var(--reading-surface, var(--bg-card))); }
+    margin: -9999px calc(-1 * var(--fade-out, 0px)) 0 calc(100% - 24px + var(--fade-out, 0px));
+    background: linear-gradient(to right, transparent, var(--reading-surface, var(--bg-card))); }
 }
 /* Your message hugs its words, and so does a table in it. */
 .reading-user .reading-markdown table { container-type: normal; width: fit-content; max-width: 100%; }

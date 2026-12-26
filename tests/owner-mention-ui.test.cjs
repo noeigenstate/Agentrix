@@ -308,7 +308,8 @@ function Card({ id, height, width = 450, pictured, quote, sendTo = 0 }) {
   const mentions = useMentions({ projectId: id, terminalId: id, draft, input, disabled: false, edit, onError() {}, targets: none, onTargets() {}, holdTargets: () => () => {} });
   return h('div', { className: 'project-slot', style: { width, height } },
     h('section', { id, className: 'project-panel' }, h('header', { className: 'panel-header' }), h('div', { className: 'panel-terminal-area' },
-    h('div', { className: 'terminal-split-body', 'data-reading': 'true', style: { height: '100%' } }, h('div', { className: 'reading-view' },
+    h('div', { className: 'terminal-split-body', 'data-reading': 'true', style: { height: '100%' } },
+      h('div', { className: 'reading-view' + (mentions.open ? ' is-listing' : '') },
       h('div', { className: 'reading-scroll-area' }, h('div', { className: 'reading-scroll' })),
       pictured && h('div', { className: 'reading-attachments' }, h(UserImages, { images: [picture], onRemove() {} })),
       quote && h(QuoteChip, { quote: quoted, onRemove() {} }),

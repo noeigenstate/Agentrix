@@ -65,10 +65,12 @@ async function closing(t, { autoSave = true, answer = 'cancel' } = {}) {
     editorCloseResult: (...args) => main.get('editor:close-result')(...args),
     editorDirty(...args) { dirties.push(args[0]); main.get('editor:dirty')(...args); },
     confirmEditorClose: async () => { asked.push(true); await ui.onAsk?.(); return { ok: true, value: answer }; },
-    readFile: async () => preview('text'), saveFile: (...args) => new Promise(resolve => saves.push({ text: args.at(-1), resolve })),
+    readFile: async () => preview('text'), fileState: async () => ({ ok: true, value: { state: 'same' } }),
+    saveFile: (...args) => new Promise(resolve => saves.push({ text: args.at(-1), resolve })),
     gitStatus: async () => ({ ok: false }), closePreview: async () => {}, terminalFocus() {}, fileTreeFocus() {},
   });
   document.body = document.activeElement = body;
+  document.hasFocus = () => true; // The owner closes the window they work in.
   ui = hookHarness('src/features/files/FilePreview.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './platform': { commandShortcut: key => key },
     './i18n': { t: text => text }, './CodeEditor': { CodeEditor() {}, findConflicts: () => [] }, './editor-commands': {}, 'react-dom': { flushSync(run) { run(); draw(); } } });
   stubGlobals(t, {}, () => ui.dispose());

@@ -47,9 +47,10 @@ test('drawn: short of room the time goes first and whole, then the branch narrow
       <div class="panel-menu-anchor"><button class="icon-button"></button></div></header>`;
     const [title, tag, meta, badge, header, button] = ['.panel-name > span', 'small', '.panel-meta', '.status-badge', '.panel-header', '.panel-name'].map(at => card.querySelector(at));
     const words = document.createRange(); words.selectNodeContents(meta);
-    const line = button.getBoundingClientRect(), box = tag.getBoundingClientRect();
+    const line = button.getBoundingClientRect(), box = tag.getBoundingClientRect(), said = words.getBoundingClientRect();
     return { name: title.clientWidth, whole: title.scrollWidth <= title.clientWidth, branch: box.top < line.bottom ? Math.round(box.width) : 0, branchWhole: tag.scrollWidth <= tag.clientWidth,
-      time: words.getBoundingClientRect().top < meta.getBoundingClientRect().bottom, timeWhole: meta.clientWidth >= words.getBoundingClientRect().width - 1,
+      // By the middle of its words: a font whose letters' box is higher than the line (macOS) reaches from the wrapped line into the one shown.
+      time: (said.top + said.bottom) / 2 < meta.getBoundingClientRect().bottom, timeWhole: meta.clientWidth >= said.width - 1,
       apart: Math.max(line.right, box.top < line.bottom ? box.right : 0) <= badge.getBoundingClientRect().left && header.scrollWidth <= header.clientWidth };
   }, [width, name, branch]);
   const long = 'feature/idempotent-refunds-with-a-long-branch-name', longName = 'A project with a very long name to see how its title fits';

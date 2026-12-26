@@ -229,7 +229,7 @@ test('a file’s own download is one transfer at a time, and Escape leaves the d
   }, { onClose: () => { closed++; } });
   await until(() => render().some(node => node.props.entry));
   const dialog = () => render().find(node => node.type === 'dialog'), escape = () => dialog().props.onCancel({ preventDefault: () => { prevented++; } });
-  const download = path => { const row = render().find(node => node.props.entry?.path === path); return elements(row.type(row.props)).find(node => node.props.className === 'remote-files-download'); };
+  const download = path => { const row = render().find(node => node.props.entry?.path === path); return elements(row.type(row.props)).find(node => node.props.className === 'icon-button remote-files-download'); };
   download('a.txt').props.onClick({ stopPropagation: noop });
   assert.equal(download('b.txt').props.disabled, true, 'another row’s download waits while one runs');
   download('b.txt').props.onClick({ stopPropagation: noop });

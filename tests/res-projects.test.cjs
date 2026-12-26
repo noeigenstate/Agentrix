@@ -262,9 +262,14 @@ test('res-projects: session-files shares 1 watcher, coalesces concurrent fresh w
   const counts = [];
   for (const n of [1, 4, 8]) {
     sessionFiles.disposeAll();
-    let watches = 0, rootWalks = 0;
+    let watches = 0, inWatch = false, rootWalks = 0;
     const realWatch = fs.watch, realReaddir = fsp.readdir;
-    const wMock = t.mock.method(fs, 'watch', (...args) => { watches++; return realWatch(...args); });
+    // Linux has no recursive watch of its own: Node makes one of further fs.watch calls inside this one, one per folder. Only the app's calls count.
+    const wMock = t.mock.method(fs, 'watch', (...args) => {
+      if (inWatch) return realWatch(...args);
+      watches++; inWatch = true;
+      try { return realWatch(...args); } finally { inWatch = false; }
+    });
     const rMock = t.mock.method(fsp, 'readdir', (...args) => {
       if (path.resolve(String(args[0])) === path.resolve(root)) rootWalks++;
       return realReaddir(...args);

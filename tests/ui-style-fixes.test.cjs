@@ -180,10 +180,11 @@ test('drawn: with three splits the free fourth place has the panel’s own colou
 });
 
 test('drawn: a task in a reply’s list has its box only; a plain item keeps its dot and a numbered task its number', browserTest, async t => {
-  const box = '<input type="checkbox" disabled>';
-  const page = await drawnPage(t, `<div class="conversation-feed" data-agent="claude"><div class="reading-markdown"><ul><li>${box} 已做</li><li><p>${box} 没做</p></li>
-    <li>普通<ul><li>${box} 子项</li><li>子项</li></ul></li></ul>
-    <ol><li>${box} 一</li></ol></div></div>`, ['features/reading/reading.css']);
+  // An item with a box carries the class Markdown.tsx (finish) puts on it.
+  const box = '<input type="checkbox" disabled>', task = '<li class="is-task">';
+  const page = await drawnPage(t, `<div class="conversation-feed" data-agent="claude"><div class="reading-markdown"><ul>${task}${box} 已做</li>${task}<p>${box} 没做</p></li>
+    <li>普通<ul>${task}${box} 子项</li><li>子项</li></ul></li></ul>
+    <ol>${task}${box} 一</li></ol></div></div>`, ['features/reading/reading.css']);
   const dots = await page.evaluate(() => [...document.querySelectorAll('ul > li')].map(item => getComputedStyle(item, '::before').display));
   assert.deepEqual(dots, ['none', 'none', 'block', 'none', 'block']);
   assert.equal(await page.locator('ol > li').evaluate(item => getComputedStyle(item).listStyleType), 'decimal');

@@ -99,13 +99,13 @@ test('the remote files dialog browses into a folder and downloads a file with it
   const inner = render().filter(node => node.props.entry);
   assert.deepEqual(inner.map(node => node.props.entry.path), ['src/b.ts']);
   const file = inner[0];
-  const pressed = elements(file.type(file.props)).find(node => node.props.className === 'remote-files-download');
-  assert.equal(text(pressed), '下载');
+  const pressed = elements(file.type(file.props)).find(node => node.props.className === 'icon-button remote-files-download');
+  assert.equal(pressed.props.title, '下载 b.ts');
   const running = pressed.props.onClick(click());
   const busy = render().find(node => node.props.entry?.path === 'src/b.ts');
-  const busyButton = elements(busy.type(busy.props)).find(node => node.props.className === 'remote-files-download');
+  const busyButton = elements(busy.type(busy.props)).find(node => node.props.className === 'icon-button remote-files-download');
   assert.equal(busyButton.props.disabled, true);
-  assert.equal(text(busyButton), '下载中…');
+  assert.equal(busyButton.props.title, '下载中… b.ts');
   assert.deepEqual(downloads, [['r', 'src/b.ts']]);
   finish({ ok: true, value: { savedTo: '<home>/Downloads/b.ts', bytes: 4 } });
   await running;
@@ -204,7 +204,7 @@ test('a batch download conflict sends back only its token and the choice; the sh
   const { render, answered } = dialogView(t, listings, {}, bridge);
   render(); await answered();
   const folder = render().find(node => node.props.entry?.path === 'src');
-  elements(folder.type(folder.props)).find(node => node.props.className?.includes('remote-files-download-folder')).props.onClick(click()); await settled(render);
+  elements(folder.type(folder.props)).find(node => node.props.className?.includes('remote-files-download')).props.onClick(click()); await settled(render);
   const bar = render().find(node => node.props.pending);
   elements(bar.type(bar.props)).filter(node => node.type === 'button')[2].props.onClick(); await settled(render);
   assert.deepEqual(downloads, [['r', ['src'], { conflict: 'ask' }], ['r', ['src'], { token: 'k1', conflict: 'skip' }]]);
@@ -238,7 +238,7 @@ test('a transfer in flight turns away a shortcut, a drop and a row button withou
   assert.equal(status(), '无法读取拖入项目的本地路径。');
   dialog().props.onKeyDown(key('v'));
   dialog().props.onDrop({ dataTransfer: { types: ['Files'], files: [{ path: '<home>/b.txt' }] }, preventDefault: noop });
-  const button = folderButton(render, 'remote-files-download-folder');
+  const button = folderButton(render, 'remote-files-download');
   assert.equal(button.props.disabled, true);
   button.props.onClick(click());
   await null; await null;
@@ -258,7 +258,7 @@ test('row buttons keep their click from the row, opening a folder drops a confli
   const { render, answered } = dialogView(t, { ...listings, src: { path: 'src', total: 0, nextOffset: null, entries: [] } }, {}, bridge);
   render(); await answered();
   const download = click();
-  folderButton(render, 'remote-files-download-folder').props.onClick(download); await settled(render);
+  folderButton(render, 'remote-files-download').props.onClick(download); await settled(render);
   assert.ok(render().some(node => node.props.pending));
   const enter = click(), select = click({ ctrlKey: true });
   folderButton(render, 'remote-files-name').props.onClick(select);
