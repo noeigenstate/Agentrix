@@ -4216,8 +4216,6 @@
   "成员和总指挥都按你选的模型、思考深度和速度运行，跑不了会停下说明原因，不再悄悄换成别的模型。": "Members and the lead run with the model, thinking depth and speed you chose. If that cannot run, they stop and say why instead of quietly switching to another model.",
   "草稿刷新也在": "Drafts survive",
   "页面刷新后，没发出去的文字、图片和引用都会回来，正在发送的消息也不会丢。": "After a page reload, unsent text, pictures and quotes come back, and a message on its way is not lost.",
-  "等你回答会显示": "Waiting for you",
-  "总指挥有问题或权限要你确认时，项目卡片会写明需要你决定。": "When the lead has a question or needs a permission, the project card says it needs your decision.",
   "系统资源不足，已等待 60 秒，现在仍然启动。": "System resources are low. After a 60-second wait, the start goes ahead anyway.",
   "等待系统资源（内存）": "Waiting for system resources (memory)",
   "等待系统资源（CPU）": "Waiting for system resources (CPU)",
@@ -4415,5 +4413,7 @@
   "确认卡片统一": "One way to ask",
   "Claude、Codex 和 Antigravity 要你确认时，用同样的说法写明要做什么，要运行的命令始终看得到。": "Claude, Codex and Antigravity ask for your approval in the same words, say what they want to do, and always show the command.",
   "卡住也能恢复": "Recovers when stuck",
-  "某个对话的进程卡住时，不再拖住对话和退出，接着发消息就能继续。": "A stuck process no longer holds up its conversation or quitting; send another message to go on."
+  "某个对话的进程卡住时，不再拖住对话和退出，接着发消息就能继续。": "A stuck process no longer holds up its conversation or quitting; send another message to go on.",
+  "看回答也更省": "Lighter replies",
+  "长对话里看回答逐字出现，窗口的处理器占用少了约两成；离开的项目里，终端两分钟后就归还显存。": "Watching a reply arrive in a long conversation takes about a fifth less processor time, and terminals of a project you left give their graphics memory back after two minutes."
 }
