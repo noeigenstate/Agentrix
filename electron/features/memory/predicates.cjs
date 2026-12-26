@@ -59,15 +59,27 @@ function isSupersededFailedCheck(check, context = {}) {
   return null;
 }
 
+// One context serves one evaluation: it reads the passed checks once. `since` is the oldest check it will be asked about.
 function createCheckEvaluationContext(db, options = {}) {
   const skipGit = Boolean(options.skipGit);
   let headLoaded = options.repoHead !== undefined;
   let repoHead = options.repoHead;
   const ancestorCache = new Map();
   const ciLatestCache = new Map();
-  let activeCiSha;
+  const commandKeys = new Map();
+  let activeCiSha, passes;
+  const commandKey = command => {
+    if (!commandKeys.has(command)) commandKeys.set(command, normalizeCommandKey(command));
+    return commandKeys.get(command);
+  };
   return {
     skipGit,
+    // The passed checks of a command, oldest first.
+    passesOf(command) {
+      passes ??= Map.groupBy(db.prepare(`SELECT id, command, source, commit_sha, recorded_at, rowid FROM checks
+        WHERE status='pass' AND recorded_at>=? ORDER BY recorded_at ASC, rowid ASC`).all(options.since ?? 0), pass => commandKey(pass.command));
+      return passes.get(commandKey(command)) ?? [];
+    },
     get repoHead() {
       if (!headLoaded) { headLoaded = true; repoHead = skipGit ? null : currentRepoHead(db); }
       return repoHead;
@@ -97,23 +109,14 @@ function createCheckEvaluationContext(db, options = {}) {
   };
 }
 
-function findLaterPassForCheck(db, check) {
-  const key = normalizeCommandKey(check.command);
-  const rows = rowStatement(db, `SELECT id, command, source, commit_sha, recorded_at, rowid FROM checks
-    WHERE status='pass' AND (recorded_at>? OR (recorded_at=? AND rowid>?))
-    ORDER BY recorded_at ASC, rowid ASC`).all(check.recorded_at, check.recorded_at, check.rowid);
-  for (const later of rows) {
-    if (later.command !== check.command && normalizeCommandKey(later.command) !== key) continue;
-    if (check.source === 'ci_github' && later.source === 'ci_github' && check.commit_sha && later.commit_sha
-      && check.commit_sha !== later.commit_sha) continue;
-    return later;
-  }
-  return null;
+function findLaterPassForCheck(check, ctx) {
+  return ctx.passesOf(check.command).find(later => (later.recorded_at > check.recorded_at || later.recorded_at === check.recorded_at && later.rowid > check.rowid)
+    && !(check.source === 'ci_github' && later.source === 'ci_github' && check.commit_sha && later.commit_sha && check.commit_sha !== later.commit_sha)) ?? null;
 }
 
 function supersededCheckVerdict(db, check, ctx) {
   if (!check || (check.status !== 'fail' && check.status !== 'error')) return null;
-  const laterPass = findLaterPassForCheck(db, check);
+  const laterPass = findLaterPassForCheck(check, ctx);
   let ciRerun = null;
   if (!laterPass && check.source === 'ci_github' && check.commit_sha && check.ci_run_id) {
     const latest = ctx.latestCiFor(check.commit_sha);

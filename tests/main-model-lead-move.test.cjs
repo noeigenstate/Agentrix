@@ -5,7 +5,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const en = require('../electron/locales/en.json');
 
-function mainModel(language) {
+function mainModel(language, entry) {
   const t = (key, values = {}) => (language === 'en' ? en[key] ?? key : key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
   const load = rendererLoader({
     './i18n': { currentLanguage: () => language, t },
@@ -14,7 +14,7 @@ function mainModel(language) {
       effortWord: effort => ({ low: '低', high: '高', xhigh: '超高', max: '最高' })[effort] ?? effort },
     './Metric': { resetTime: () => '' },
     './action-text': { actionText: () => '' },
-    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => entry, resolveSwitch: own => own },
     './model-name': require('../src/shared/model-name.ts'),
     './useNow': require('../src/shared/useNow.ts'),
   });
@@ -47,8 +47,8 @@ test('a lead seat moved to another CLI is named as it is, not as a switch to thi
 });
 
 // The switch line straight from the hook: the running values are the session's own report, the target its switch or its saved seat.
-function lead(seat, patch = {}, agent = 'claude') {
-  const { useLeadSwitch } = mainModel('zh');
+function lead(seat, patch = {}, agent = 'claude', entry = undefined) {
+  const { useLeadSwitch } = mainModel('zh', entry);
   const running = { id: 't', sessionId: 'pty', agent, cliActive: true, prompts: [], agentUsage: { model: 'claude-opus-5-5' },
     agentSettings: { model: 'opus', effort: 'high', fast: false, ultracode: null }, ...patch };
   return useLeadSwitch(running, { conductor: true, leadAgent: agent, leads: { [agent]: seat }, catalog });
@@ -84,4 +84,14 @@ test('an Antigravity lead is read like any other: its reported settings, not its
   assert.equal(agy({ model: 'agy:gemini-3-flash', effort: 'high' }), '正在切换到 Gemini 3 Flash');
   assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }, { switchState: { changeId: 1, phase: 'waiting-turn', toModel: 'agy:gemini-3-flash' } }),
     '正在停止并切换到 Gemini 3 Flash');
+});
+
+test('a switch that is over is never said to be under way: what runs instead is told in the session’s own words, or nothing', () => {
+  const seat = { model: 'opus', effort: 'high', fast: true }, over = outcome => ({ switchState: { changeId: 6, phase: 'stable', outcome, toModel: 'opus', toEffort: 'high', toFast: true } });
+  const told = model => lead(seat, over('switched'), 'claude', { model: { routingNotice: null, speedNotice: null, ...model } });
+  assert.equal(told({ speedNotice: { text: '设置的是 快速模式，实际运行的是 普通模式。' } }), '设置的是 快速模式，实际运行的是 普通模式。');
+  assert.equal(told({ routingNotice: { text: '设置的是 a，实际运行的是 b。' } }), '设置的是 a，实际运行的是 b。');
+  assert.equal(told({}), null);
+  for (const outcome of ['switched', 'restored', 'stopped']) assert.equal(lead(seat, over(outcome)), null, `${outcome}, without a session of its own`);
+  assert.equal(lead({ model: 'opus', effort: 'high' }, over('switched'), 'claude', { model: { speedNotice: { text: 'old' } } }), null, 'what runs is what was saved');
 });

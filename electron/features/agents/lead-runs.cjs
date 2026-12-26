@@ -17,6 +17,16 @@ const TRANSIENT_READ_ERRORS = ['EMFILE', 'ENFILE', 'EIO'];
 const changedReadError = () => Object.assign(new Error('Lead runs changed during read'), { changedWhileRead: true });
 const retryableReadError = error => error?.changedWhileRead === true || TRANSIENT_READ_ERRORS.includes(error?.code);
 const shouldRetryLeadFile = error => retryableReadError(error) || process.platform === 'win32' && SHARING_ERRORS.includes(error?.code);
+// The rule of file-retry.cjs, which the dispatch helper does not carry beside this file (ssh-runtime.cjs).
+function retryLeadFileSync(action) {
+  for (let attempt = 0; ; attempt++) {
+    try { return action(); }
+    catch (error) {
+      if (attempt === 4 || !shouldRetryLeadFile(error)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+    }
+  }
+}
 const runsCache = new Map();
 const physicalDirectoryAsync = value => fsp.realpath(value).catch(() => value);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
@@ -205,7 +215,7 @@ function writePrivateJson(file, value, { flush = true } = {}) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
     fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush });
-    fs.renameSync(temporary, file);
+    retryLeadFileSync(() => fs.renameSync(temporary, file));
   } catch (error) {
     try { fs.rmSync(temporary, { force: true }); } catch {}
     throw error;
@@ -344,8 +354,9 @@ function validLeadRun(run, tempRoot) {
   try { return !path.relative(folder, fs.realpathSync(folder)) && hasArtifactStamp(run); } catch { return false; }
 }
 
+// A lock left behind names this live process, so nobody would ever clear it.
 function removeLeadLock(lock, owner) {
-  try { fs.unlinkSync(path.join(lock, owner)); } catch {}
+  try { retryLeadFileSync(() => fs.unlinkSync(path.join(lock, owner))); } catch {}
   try { fs.rmdirSync(lock); } catch {}
 }
 
@@ -754,10 +765,15 @@ function completedLeadTurn(spec, id) {
 const turnSession = sessionKey => createHash('sha256').update(`agentrix.lead-turn:${sessionKey}`).digest('hex');
 
 // The owner's input of a lead session, kept until a turn takes it: `message` is what the owner sent, text and images.
+// The oldest waiting ones go beyond the limit; those the running turn took stay until it ends.
 function rememberOwnerInput(record, { clientMessageId, text, images }) {
   const inputs = record.ownerInputs ||= new Map();
   inputs.set(clientMessageId, { text, images: Array.isArray(images) ? images : [] });
-  while (inputs.size > OWNER_INPUT_LIMIT) inputs.delete(inputs.keys().next().value);
+  const kept = [clientMessageId, ...record.leadTurn?.inputs ?? []];
+  for (const id of inputs.keys()) {
+    if (inputs.size <= OWNER_INPUT_LIMIT) break;
+    if (!kept.includes(id)) inputs.delete(id);
+  }
 }
 
 // Follows the session's events into record.leadTurn and says whether it changed. Owner input joins the running turn only once the

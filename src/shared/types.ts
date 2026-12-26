@@ -48,6 +48,12 @@ export type AgentTokens = { input: number; cached: number; output: number };
 // No samples yet means it has not finished a reply; null (where a rate is optional) means its records cannot be read.
 // AgentUsage.model is the main session's model as its latest reply records it, and its rate is that model's.
 export type TokenRate = { outputTokens: number; activeMs: number; samples: number; updatedAt: number; partial: boolean };
+// A start of Agentrix's own that waits until 10 % of the memory and CPU is free again (electron/features/resources/process-budget.cjs). It starts by itself
+// and the owner can stop it: never an input prompt, a decision or a notification. freePercent: how much of what is short was free.
+export type ResourceWait = { kind: 'resources'; reason: 'memory' | 'cpu'; freePercent: number | null };
+// The computer is short of memory or CPU: set while a start waits for room, or while background work runs and less than the reserve is free
+// (then every count may be 0). waiting: how many of each wait.
+export type SystemLoad = { reason: 'memory' | 'cpu'; freePercent: number; waiting: { roles: number; conversations: number; lab: number } };
 // done: a dispatched worker that ended cleanly — shown as 已完成 and removed 3 s later; a failure stays until the lead's next round.
 // modelUnconfirmed: the worker has not reported its model yet; model is then the one the lead asked for, or null.
 export type AgentCall = {
@@ -63,6 +69,8 @@ export type AgentCall = {
   stuck?: MemberStuck;
   // A live dispatched run whose task waits for the owner's confirmation (its task's `waiting` status); absent otherwise.
   awaiting?: string | boolean | null;
+  // A dispatched run held until the computer has room for its process; absent once it starts or is stopped.
+  waitingFor?: ResourceWait | null;
   expected: { model: string; effort: string; fast: FastMode } | null;
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;
@@ -108,6 +116,8 @@ export type ProjectTerminal = {
   agent: Project['agent'];
   codexActivity: Project['codexActivity'];
   needsInput: string | null;
+  // Its conversation's process is held until the computer has room for it, else null.
+  waitingFor?: ResourceWait | null;
   // This terminal's message that waits on the owner's decision, or null (see OwnerDecision).
   awaitingDecision?: OwnerDecision | null;
   shellReady: boolean;
@@ -159,6 +169,7 @@ export type SSHInfo = { hosts: string[]; configFile: string; configExists: boole
 export type SSHAuthPrompt = { id: string; host: string; message: string; kind: 'secret' | 'confirm' };
 export type Workspace = { projects: Project[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
   rolePermissionsNotice?: RolePermissionsNotice | null;
+  systemLoad: SystemLoad | null;
   // macOS: the native title-bar buttons 决策 / 工作台 are attached, so the page draws no copies of them.
   nativeTitlebar: boolean;
   // macOS and Linux: the shell new local terminals use and whether zsh is installed.

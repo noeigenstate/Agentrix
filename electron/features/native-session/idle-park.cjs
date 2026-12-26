@@ -3,6 +3,7 @@ const IDLE_PARK_MS = Object.freeze({
   idle: 15 * 60 * 1000,
   startupRestored: 2 * 60 * 1000,
   sweep: 30 * 1000,
+  recentUse: 60 * 1000,
 });
 
 function isParkCapableRuntime(runtime) {
@@ -79,12 +80,21 @@ function createIdleParker({
     }
   }
 
+  // Another process needs room now: free what the sweep would free once old enough, but nothing used a moment ago.
+  async function freeNow() {
+    if (closed) return 0;
+    const usedBefore = now() - IDLE_PARK_MS.recentUse;
+    const ready = [...entries()].filter(([id, record]) => dueAt(record) !== null && record.idleSince <= usedBefore && canPark(id, record));
+    const results = await Promise.allSettled(ready.map(([id, record]) => park(id, record)));
+    return results.filter(({ value }) => value === true).length;
+  }
+
   function clear() {
     closed = true;
     stopTimer();
   }
 
-  return { sync, clear };
+  return { sync, freeNow, clear };
 }
 
 module.exports = { IDLE_PARK_MS, isParkCapableRuntime, runtimeParkable, hasHandoffDraft, createIdleParker };

@@ -63,6 +63,10 @@ function createNativeSessions(options) {
     return result;
   } };
   const router = createRouter({ ...options, settings });
+  // A session answers /usage with what the usage view shows. The saved quotas count from the start, before that view first asks.
+  const holdLimits = (projectId, agents) => router.holdLimits(projectId,
+    Object.fromEntries(Object.entries(agents).map(([agent, { limits }]) => [agent, structuredClone(limits)])));
+  for (const key of startupKeys) holdLimits(key.slice(key.indexOf(':') + 1), usageCache.get(key));
 
   async function testConnection(projectId) {
     if (options.validateProject?.(projectId)?.kind === 'ssh') projectId = undefined;
@@ -131,6 +135,7 @@ function createNativeSessions(options) {
     const project = { revision: 1, floor: {}, usage: structuredClone(usage), diskCache, futureDisk: new Set() };
     projects.delete(key); projects.set(key, project);
     if (projects.size > HELD_PROJECTS) projects.delete(projects.keys().next().value);
+    holdLimits(projectId, usage.agents);
     for (const state of Object.values(usage.agents)) state.limits = expireQuotaWindows(state.limits, now);
     return { project, wire: usage };
   }
@@ -266,6 +271,7 @@ function createNativeSessions(options) {
     if (remote) usage.switches = { waiting: 0 };
     if (!closed && projects.get(key) === project) {
       project.usage = structuredClone(usage);
+      holdLimits(projectId, usage.agents);
       if (projectId && Object.keys(cachePatch).length) usageCache.update(key, cachePatch);
     }
     for (const state of Object.values(usage.agents)) state.limits = expireQuotaWindows(state.limits, now);

@@ -1,7 +1,7 @@
 /* The result panel of /status, /usage, /context and /cost, and the short note after /model, /effort and /fast (the owner's approved sheet). It stands over the
    conversation, centred above the message box: 520px wide (16px to spare each side in a narrow card), as high as the area allows down to 120px under its top,
    its body scrolling. Colour is the existing tokens and what is mixed from them; the only two meanings are the usage bar and the danger of a quota used up.
-   Radii: panel 16, buttons --radius-control, the alert 8, pills and bars 999. Spacing is on a 4px grid. Surfaces that would sit on the menu colour take the selected step: in
+   Radii: panel 16, buttons --radius-control, the alert the buttons' own, pills and bars 999. Spacing is on a 4px grid. Surfaces that would sit on the menu colour take the selected step: in
    the workbench the hover step is the menu colour itself. */
 /* The scrim and the shadows are the app's own (themes.css). The scrim covers the conversation's area only, never the message box. */
 .native-panel-scrim { position: absolute; inset: 0; z-index: 6; background: var(--scrim); }
@@ -50,7 +50,7 @@
 .native-panel-meter > .is-seg-4 { background: var(--seg-4); }
 .native-panel-hero-bar { padding-bottom: 14px; }
 
-.native-panel-alert { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.native-panel-alert { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); font-size: 13px; }
 .native-panel-alert svg { flex: none; color: var(--danger); }
 .native-panel-alert b { color: var(--danger); font-weight: 600; }
 
@@ -92,7 +92,7 @@
 .native-panel-suggest span { color: var(--text-2); font-size: 13px; }
 
 .native-panel-skeleton { display: grid; gap: 10px; }
-.native-panel-skeleton > i { position: relative; display: block; height: 12px; border-radius: 6px; overflow: hidden; background: var(--bg-hover); }
+.native-panel-skeleton > i { position: relative; display: block; height: 12px; border-radius: var(--radius-pill); overflow: hidden; background: var(--bg-hover); }
 .native-panel-skeleton > i::after { content: ''; position: absolute; inset: 0;
   background: linear-gradient(90deg, transparent, var(--bg-selected), transparent);
   animation: native-panel-shimmer 1.2s linear infinite; }
@@ -108,7 +108,7 @@
    below it. The anchor is styles.css's; a card with no conversation keeps its own bottom edge. */
 .terminal-split-body > .native-toast { bottom: calc(anchor(--conversation-end bottom, 0px) + 12px); }
 /* The @ list opens over the same place, inside the conversation's own layer (.reading-view, 2): the note waits under that layer until the list closes. */
-.terminal-split-body:has(.reading-composer > .reading-commands) > .native-toast { z-index: 1; }
+.reading-view.is-listing ~ .native-toast { z-index: 1; }
 .native-toast-dismissible { width: max-content; max-width: calc(100% - 24px); }
 .native-toast-dismissible svg { color: var(--text-2); }
 

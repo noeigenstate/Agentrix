@@ -39,7 +39,7 @@ function FieldValue({ row }: { row: FieldRow }) {
 
 function ProofRow({ proven, anchors }: { proven: boolean; anchors: MemoryAnchor[] }) {
   const Icon = proven ? SealCheck : Question;
-  const label = <><Icon size={14} weight={proven && anchors.length ? 'fill' : 'regular'} aria-hidden="true" />
+  const label = <><Icon size={12} weight={proven && anchors.length ? 'fill' : 'regular'} aria-hidden="true" />
     <span>{t(proven ? '程序已核实' : '仅为声称')}</span><span className="tm-num" data-count>{anchors.length}</span></>;
   const found = t(proven ? 'Agentrix 自己查到了这些记录。提交和检查是证明；文件和运行只说明出处。' : '写的人这么说，Agentrix 没有查到对应的记录。');
   return <Row label={label} mark={proven ? 'proven' : 'claimed'}>
@@ -79,7 +79,7 @@ function ReplaceForm({ memory, returnTo }: { memory: TeamMemory; returnTo: strin
   if (form?.kind !== 'replace') return null;
   const cancel = () => memory.closeForm(returnTo);
   return <div className="tm-form" data-form="replace" role="group" onKeyDown={escapeTo(cancel)}>
-    <div className="seats-banner is-warn"><Warning size={14} aria-hidden="true" />
+    <div className="seats-banner is-warn"><Warning size={16} aria-hidden="true" />
       <span>{t('这是你钉住的「{title}」（第 {version} 版）的新版本。确认后它替换旧版本并接过钉住，旧版本移到历史。', form.locked)}</span></div>
     <div className="tm-actions">
       <button type="button" className="seats-btn" data-cancel autoFocus onClick={cancel}>{t('取消')}</button>
@@ -90,7 +90,7 @@ function ReplaceForm({ memory, returnTo }: { memory: TeamMemory; returnTo: strin
 
 export function Failure({ memory, target }: { memory: TeamMemory; target: string }) {
   return memory.failure?.target === target
-    ? <div className="seats-banner is-bad" role="alert" data-failure><Prohibit size={14} aria-hidden="true" /><span>{memory.failure.message}</span></div> : null;
+    ? <div className="seats-banner is-bad" role="alert" data-failure><Prohibit size={16} aria-hidden="true" /><span>{memory.failure.message}</span></div> : null;
 }
 
 function EntryActions({ entry, memory }: { entry: MemoryEntry; memory: TeamMemory }) {
@@ -100,10 +100,10 @@ function EntryActions({ entry, memory }: { entry: MemoryEntry; memory: TeamMemor
     return <ReasonForm memory={memory} label={t('作废原因（必填）')} hint={t('作废后角色不再读到这条，记录留在历史里。这一步不能撤回。')}
       submitWord={t('确认作废')} returnTo={`${at} [data-action="invalidate"]`} />;
   }
-  const button = (action: string, word: string, run: () => void) =>
-    <button type="button" className="seats-btn" data-action={action} disabled={!!busy} onClick={run}>{word}</button>;
+  const button = (action: string, word: string, run: () => void, look = '') =>
+    <button type="button" className={'seats-btn' + look} data-action={action} disabled={!!busy} onClick={run}>{word}</button>;
   const invalidate = button('invalidate', t('作废…'), () => memory.openForm({ kind: 'invalidate', id: entry.id, reason: '' }));
-  if (entry.state === 'draft') return <div className="tm-actions">{button('confirm', t('确认'), () => { void memory.confirm(entry); })}{invalidate}</div>;
+  if (entry.state === 'draft') return <div className="tm-actions">{button('confirm', t('确认'), () => { void memory.confirm(entry); }, ' is-primary')}{invalidate}</div>;
   if (entry.state === 'verified') return <div className="tm-actions">{button('lock', t('钉住'), () => { void memory.lock(entry); })}{invalidate}</div>;
   if (entry.state !== 'locked') return null;
   return <div className="tm-actions">{button('unlock', t('取消钉住'), () => { void memory.unlock(entry); })}
@@ -138,19 +138,19 @@ export function MemoryEntryCard({ entry, memory, seatName, byDefault }: { entry:
   return <article className="tm-card" data-entry={entry.id} data-state={entry.state}>
     <div className="tm-card-head">
       <button type="button" className="tm-fold" data-toggle aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => memory.toggle(entry.id, byDefault)}>
-        <Caret size={14} aria-hidden="true" /><span className="seats-tag" data-entry-kind={entry.kind}>{kindWord(entry.kind)}</span>
+        <Caret size={12} aria-hidden="true" /><span className="seats-tag" data-entry-kind={entry.kind}>{kindWord(entry.kind)}</span>
         <span className="tm-title">{entry.title}</span>
       </button>
       <span className="tm-state" data-state-mark><Icon size={16} aria-hidden="true" /><span>{[words.state, how].filter(Boolean).join(' · ')}</span></span>
     </div>
     <p className="tm-meta">
       <span data-author>{t('写的人：{seat} · {model}', { seat, model })}</span>
-      <span className="tm-count is-proven" data-proven={proven.length}><SealCheck size={14} weight={proven.length ? 'fill' : 'regular'} aria-hidden="true" />
+      <span className="tm-count is-proven" data-proven={proven.length}><SealCheck size={12} weight={proven.length ? 'fill' : 'regular'} aria-hidden="true" />
         {t('程序已核实 {count}', { count: proven.length })}</span>
-      <span className="tm-count is-claimed" data-claimed={claimed.length}><Question size={14} aria-hidden="true" />{t('仅为声称 {count}', { count: claimed.length })}</span>
+      <span className="tm-count is-claimed" data-claimed={claimed.length}><Question size={12} aria-hidden="true" />{t('仅为声称 {count}', { count: claimed.length })}</span>
       <span>{relativeTime(entry.created_at, Date.now())}</span>
     </p>
-    {entry.flags?.map(flag => <div key={flag} className="seats-banner is-warn" data-flag={flag}><Warning size={14} aria-hidden="true" />
+    {entry.flags?.map(flag => <div key={flag} className="seats-banner is-warn" data-flag={flag}><Warning size={16} aria-hidden="true" />
       <span>{flagText(flag, entry, seatName)}</span></div>)}
     <Failure memory={memory} target={entry.id} />
     {open && <EntryBody entry={entry} memory={memory} id={body} />}

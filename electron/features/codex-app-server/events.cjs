@@ -4,6 +4,8 @@ const { commandPhrase } = require('../../command-phrase.cjs');
 const { isGeneratedImage } = require('../../generated-image-path.cjs');
 const { TokenRates } = require('../agents/token-rate.cjs');
 const { typedCommand } = require('../../shared/agentrix-shims.cjs');
+const { secretCleaner } = require('../../shared/readable-text.cjs');
+const { diagnosticLine } = require('../agents/start-failure.cjs');
 /** @typedef {import('../../../src/shared/agent-events').AgentEvent} AgentEvent */
 const KINDS = { userMessage: 'user-message', agentMessage: 'agent-message', reasoning: 'reasoning-summary', commandExecution: 'command',
   fileChange: 'file-change', mcpToolCall: 'tool', dynamicToolCall: 'tool', plan: 'plan', webSearch: 'web', imageGeneration: 'agent-message' };
@@ -40,6 +42,29 @@ function appendSummary(summaries, index, delta) {
   }
   return chunk;
 }
+const word = value => typeof value === 'string' && value.trim() ? value : null;
+const asItIs = value => value;
+// A call's arguments with their shape kept: long texts are cut and what is over the limit is left out, so a title after a brief still names the step.
+const ARGUMENTS_LIMIT = 65536, ARGUMENT_LIMIT = 16000;
+function boundedArguments(value, clean = asItIs) {
+  let room = ARGUMENTS_LIMIT;
+  const cut = (text, limit) => { const kept = bounded(clean(text), Math.max(0, Math.min(room, limit))); room -= kept.length; return kept; };
+  const visit = (part, depth) => {
+    room -= 8;
+    if (typeof part === 'string') return cut(part, ARGUMENT_LIMIT);
+    if (!part || typeof part !== 'object') return part ?? null;
+    if (depth > 8 || room <= 0) return null;
+    if (Array.isArray(part)) return part.slice(0, 100).map(entry => visit(entry, depth + 1));
+    return Object.fromEntries(Object.entries(part).slice(0, 100).map(([key, entry]) => [cut(key, 200), visit(entry, depth + 1)]));
+  };
+  return visit(value, 0);
+}
+// A provider's own sentence as one cleaned line; of an error sent as JSON, its message.
+function sentence(value, clean, limit) {
+  let text = word(value);
+  try { const said = JSON.parse(text); text = word(said?.error?.message) ?? word(said?.message) ?? text; } catch { }
+  return diagnosticLine(text, { limit, mask: clean });
+}
 // Both sides come from tokenUsage, so their keys always stand in the same order.
 const sameUsage = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -65,7 +90,10 @@ const handedBack = (spec, item) => spec.owner === 'dispatch' && item.type === 'm
   && item.tool === 'finish_role' && item.status === 'completed' && !item.error && item.result?.isError !== true;
 const ERRORS = {
   contextWindowExceeded: '输入超过上下文长度，本轮未能完成。', sessionBudgetExceeded: 'Codex 本轮预算已用完。',
-  usageLimitExceeded: 'Codex 用量已达上限。', rateLimitExceeded: 'Codex 请求受到限流。', unauthorized: 'Codex 身份验证失败。',
+  usageLimitExceeded: 'Codex 用量已达上限。', apiKeySpendLimitExceeded: '这个 API 密钥的花费上限已到。',
+  projectSpendLimitExceeded: '所在项目的花费上限已到。', organizationSpendLimitExceeded: '所在组织的花费上限已到。',
+  gatewaySpendLimitExceeded: '网关的花费上限已到。', bioPolicy: '生物安全策略阻止了本轮执行。',
+  inferenceHookDenied: '管理方设置的检查拒绝了本轮请求。', rateLimitExceeded: 'Codex 请求受到限流。', unauthorized: 'Codex 身份验证失败。',
   sandboxError: 'Codex 执行环境拒绝了本轮操作。', flexUnavailable: '弹性服务暂不可用。', serverOverloaded: '服务繁忙，本轮未能完成。',
   modelNotFound: '找不到请求的模型。', policyCapacityUnavailable: '当前策略下没有可用容量。', cyberPolicy: '安全策略阻止了本轮执行。',
   misalignmentPolicyViolation: '策略检查阻止了本轮执行。', tooManyDenials: '操作多次被拒绝，本轮已停止。',
@@ -73,9 +101,19 @@ const ERRORS = {
   httpConnectionFailed: '无法连接服务。', responseStreamConnectionFailed: '无法连接回复流。', responseStreamDisconnected: '回复连接已断开。',
   responseTooManyFailedAttempts: '回复重试次数已用完。', activeTurnNotSteerable: '当前回合不能接收追加消息。', other: 'Codex 本轮执行失败',
 };
+// While Codex tries again, the turn has not failed yet.
+const RETRYING = { serverOverloaded: '服务繁忙。', internalServerError: '服务内部出错。' };
+const errorCode = info => typeof info === 'string' ? info : info && Object.keys(info)[0];
+function errorCause(code, willRetry) {
+  if (code === 'other' || !Object.hasOwn(ERRORS, code)) return 'Codex 报告了错误';
+  return willRetry && RETRYING[code] || ERRORS[code];
+}
+// The limit notice a failed turn's reason raises (restrictedLimits' code), or null.
+const SPENT = new Set(['usageLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded']);
+const limitNotice = reason => SPENT.has(reason) ? 'spend_limit' : reason === 'rateLimitExceeded' ? 'rate_limited' : null;
 function turnCompletion(turn, usage) {
   const status = ['completed', 'failed', 'interrupted'].includes(turn.status) ? turn.status : 'failed';
-  const info = turn.error?.codexErrorInfo, code = typeof info === 'string' ? info : info && Object.keys(info)[0];
+  const code = errorCode(turn.error?.codexErrorInfo);
   const reason = Object.hasOwn(ERRORS, code) ? code : turn.error ? 'unknown' : status;
   const message = ERRORS[reason] || (status === 'completed' ? '本轮已完成。' : status === 'interrupted' ? '本轮已中断。' : 'Codex 本轮执行失败');
   return { status, error: status === 'failed' || turn.error ? message : null, terminalReason: reason, message,
@@ -109,7 +147,38 @@ function userContent(text, clientMessageId, images) {
   return content;
 }
 
-function itemPayload(item, completed, renderImage = () => null, translate = value => value) {
+// What a web step looked for: the search words, the page, or the words looked for in a page.
+function webQuery({ query, action }) {
+  const queries = Array.isArray(action?.queries) ? action.queries.filter(word).join('、') : '';
+  const found = action?.type === 'findInPage' ? [action.pattern, action.url].filter(word).join(' · ') : word(action?.query) ?? word(queries) ?? word(action?.url);
+  return word(found) ?? word(query);
+}
+// A helper is named by the last part of its path (/root/fix_tests).
+const helperName = path => (word(path)?.split('/').filter(Boolean).at(-1) ?? '').replace(/[_-]+/g, ' ').trim();
+// What a helper step is about: its task where Codex or this session knows it, else the helper's name.
+function helperArguments({ type, kind, prompt, agentPath }) {
+  const about = word(prompt) ? { prompt } : helperName(agentPath) ? { description: helperName(agentPath) } : {};
+  return type === 'subAgentActivity' ? { kind, ...about } : about;
+}
+function toolContent(item, clean) {
+  const error = sentence(item.error?.message ?? item.error, clean, 2000);
+  return { name: item.tool, tool: item.tool, server: item.server ?? null, ...(item.arguments != null && { arguments: boundedArguments(item.arguments, clean) }),
+    output: bounded((item.result?.content || item.contentItems || []).filter(block => block.type === 'text').map(block => block.text).join('\n')
+      || (typeof item.result === 'string' ? item.result : '')), ...(error && { error }) };
+}
+// An item type of Codex's own, with what its step is about.
+function providerContent(item, clean) {
+  const content = { text: bounded(item.text), providerType: item.type };
+  if (item.type === 'webSearch') return { ...content, query: bounded(clean(webQuery(item) ?? ''), 2000) };
+  if (item.type === 'imageView') return { ...content, path: bounded(item.path, 4096) };
+  if (['enteredReviewMode', 'exitedReviewMode'].includes(item.type)) return { ...content, text: bounded(item.review) };
+  if (item.type === 'collabAgentToolCall') return { ...content, name: item.tool, arguments: boundedArguments(helperArguments(item), clean) };
+  return item.type === 'subAgentActivity' ? { ...content, arguments: boundedArguments(helperArguments(item), clean) } : content;
+}
+const actionsOf = ({ commandActions }, clean) => boundedArguments(commandActions.map(action =>
+  typeof action?.command === 'string' ? { ...action, command: typedCommand(action.command) || action.command } : action), clean);
+
+function itemPayload(item, completed, renderImage = () => null, translate = asItIs, clean = asItIs) {
   const kind = KINDS[item.type] || 'other';
   let content;
   if (item.type === 'agentMessage' || item.type === 'plan') content = { text: bounded(item.text), phase: item.phase ?? null };
@@ -121,23 +190,29 @@ function itemPayload(item, completed, renderImage = () => null, translate = valu
   } else if (item.type === 'reasoning') content = { text: bounded((item.summary || []).join('\n')) };
   else if (item.type === 'commandExecution') content = { command: bounded(shownCommand(item)), ran: bounded(ranCommand(item)),
     phrase: commandPhrase(shownCommand(item)).phrase, cwd: item.cwd ?? null, output: bounded(item.aggregatedOutput), exitCode: item.exitCode ?? null,
-    durationMs: item.durationMs ?? null };
+    durationMs: item.durationMs ?? null, ...(item.commandActions?.length && { commandActions: actionsOf(item, clean) }) };
   else if (item.type === 'fileChange') content = { changes: (item.changes || []).slice(0, 100).map(x => ({ path: x.path, kind: x.kind, diff: bounded(x.diff) })) };
-  else if (kind === 'tool') content = { tool: item.tool, server: item.server ?? null, output: bounded((item.result?.content || item.contentItems || []).filter(block => block.type === 'text').map(block => block.text).join('\n') || (typeof item.result === 'string' ? item.result : '')) };
+  else if (kind === 'tool') content = toolContent(item, clean);
   else if (item.type === 'imageGeneration' && completed && isGeneratedImage(item.savedPath)) content = imageContent(item, renderImage(item), translate);
-  else content = { text: bounded(item.text), providerType: item.type };
+  else content = providerContent(item, clean);
   const status = { inProgress: 'in-progress', pending: 'pending', completed: 'completed', failed: 'failed', declined: 'failed', interrupted: 'interrupted' }[item.status]
     || (completed ? 'completed' : 'running');
   return { kind, status, content };
 }
 
+// The warnings Codex addresses to its user. The one about unfinished features is about those Agentrix itself turns on.
+const WARNINGS = new Set(['warning', 'guardianWarning', 'configWarning']), OWN_WARNING = /^Under-development features enabled/;
+
 // renderImage(item, mode) gives what is shown of a generated picture at once; settleImage(item, mode), when given,
 // resolves to what is known later (shown's fields), published under the same item. mode is 'live' for a picture
 // generated in this process; history replayed on resume says 'history' or 'later' (features/generated-images).
+// What Codex says of a helper in the lead's own steps: the calls that give it work, and the states of one that works no more.
+const HELPER_WORK = ['spawnAgent', 'sendInput', 'resumeAgent'], HELPER_OVER = ['completed', 'failed', 'errored', 'shutdown', 'notFound'];
 function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply, timers = globalThis) {
   const rates = new TokenRates('codex');
   let sequence = 0, dropped = false, compacting = false, turnClientId = null, turnClientItemId = null;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
+  const clean = secretCleaner(spec), helpers = new Map(), ended = new Set(), helperTurns = new Map(), warned = new Set();
   const completedSizes = new Map(), activeTools = new Set();
   let completedBytes = 0, lastUsageAt = -Infinity, usageTimer = null, pendingUsage = null, lastPublishedUsage = null;
   const binding = { connectionEpoch: randomUUID(), providerSessionId: null, turnId: null };
@@ -221,6 +296,34 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       publish('item.upsert', { ...first, content: imageContent(item, { images: first.content.images, ...later }, translate) }, { itemId, turnId, replay });
     }, () => {});
   }
+  // A line of the host's own among the steps. A role's messages have no reader.
+  function notice(text) {
+    if (spec.owner !== 'dispatch') publish('item.upsert', { kind: 'other', status: 'completed', content: { text, providerType: 'notice', name: text } }, { itemId: randomUUID() });
+  }
+  function warn(text) {
+    if (typeof text !== 'string' || OWN_WARNING.test(text)) return;
+    const line = sentence(text, clean, 500);
+    if (!line || warned.has(line) || warned.size >= 200) return;
+    warned.add(line);
+    notice(translate('Codex 提醒：') + line);
+  }
+  // The sub-agent threads of this conversation, with the name and the task known of each.
+  function meet(threadId, { name, task } = {}) {
+    const known = helpers.get(threadId) ?? { number: helpers.size + 1 };
+    helpers.set(threadId, { number: known.number, name: known.name || clean(name || '').slice(0, 80), task: known.task || word(task) });
+    if (helpers.size > 1000) helpers.delete(helpers.keys().next().value);
+  }
+  function meetThread({ id, parentThreadId, agentNickname, agentRole, source } = {}) {
+    if (typeof id !== 'string' || !parentThreadId || parentThreadId !== binding.providerSessionId && !helpers.has(parentThreadId)) return;
+    meet(id, { name: helperName(source?.subAgent?.thread_spawn?.agent_path) || agentNickname || agentRole });
+  }
+  // Remembers the helpers an item names; a helper's own step gets the task it was sent out with.
+  function withHelper(item) {
+    if (item.type === 'collabAgentToolCall') for (const id of item.receiverThreadIds || []) meet(id, item.tool === 'spawnAgent' ? { task: item.prompt } : {});
+    if (item.type !== 'subAgentActivity' || typeof item.agentThreadId !== 'string') return item;
+    meet(item.agentThreadId, { name: helperName(item.agentPath) });
+    return { ...item, prompt: helpers.get(item.agentThreadId).task };
+  }
   function captureCompletedReply(item, turnId) {
     if (item?.type === 'agentMessage' && typeof item.id === 'string' && typeof item.text === 'string') {
       captureReply?.(turnId, item.id, { text: item.text, final: true });
@@ -273,15 +376,19 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       // A message to a sub-agent (interacted) neither starts nor ends it.
       if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string' && item.kind !== 'interacted') {
         children[item.kind === 'started' ? 'add' : 'delete'](item.agentThreadId);
+        if (item.kind !== 'started') toldEnded(item.agentThreadId);
       }
       if (item.type === 'collabAgentToolCall') for (const id of item.receiverThreadIds || []) {
-        const status = item.agentsStates?.[id]?.status;
-        if (item.tool === 'closeAgent' || ['completed', 'failed', 'shutdown', 'notFound'].includes(status)) children.delete(id);
-        else if (['spawnAgent', 'sendInput', 'resumeAgent'].includes(item.tool)) children.add(id);
+        const over = HELPER_OVER.includes(item.agentsStates?.[id]?.status);
+        if (item.tool === 'closeAgent' || over) children.delete(id);
+        else if (HELPER_WORK.includes(item.tool)) children.add(id);
+        // A call that gives work can still report the state before it.
+        if (item.tool === 'closeAgent' && method === 'item/completed' && item.status !== 'failed') ended.add(id);
+        if (item.tool === 'wait' && over) toldEnded(id);
       }
       const live = method === 'item/completed';
       if (live) captureCompletedReply(item, params.turnId ?? binding.turnId);
-      const payload = itemPayload(item, live, image => renderImage?.(image, 'live'), translate);
+      const payload = itemPayload(withHelper(item), live, image => renderImage?.(image, 'live'), translate, clean);
       if (item.type === 'userMessage' && (params.turnId ?? binding.turnId) === binding.turnId) {
         if (payload.content.clientMessageId) {
           if (payload.content.clientMessageId === turnClientId) turnClientItemId = item.id;
@@ -309,11 +416,11 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         reason: mismatch ? 'model_mismatch' : spec.model == null ? params.reason ?? null : null,
       });
     }
+    else if (method === 'thread/started') meetThread(params.thread);
+    else if (WARNINGS.has(method)) warn(params.message ?? params.summary);
     else if (method === 'error') {
-      let message = 'Codex 报告了错误';
+      let code = errorCode(params.error?.codexErrorInfo), message = errorCause(code, params.willRetry);
       if (compacting) {
-        const info = params.error?.codexErrorInfo;
-        let code = typeof info === 'string' ? info : info && Object.keys(info)[0];
         // Providers may put an API error object in message. Classify its type,
         // never publish raw JSON, credentials, endpoints or arbitrary server text.
         if ((!code || code === 'other') && typeof params.error?.message === 'string' && params.error.message.length <= 8192) {
@@ -325,7 +432,25 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       publish('error', { code: 'provider_error', message, retryable: !!params.willRetry, willRetry: !!params.willRetry, stage: 'turn' });
     }
   }
-  return { binding, publish, notification, settle, flushUsage, clearTimers, tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
+  // helper(threadId): the name of a sub-agent thread of this conversation, or null for any other thread.
+  const helper = threadId => { const known = helpers.get(threadId); return known ? known.name || `#${known.number}` : null; };
+  // helperEnded(threadId): it works no more, until its own next turn. helperNotice: a notice of a thread other than the lead's; true for an end.
+  const helperEnded = threadId => ended.has(threadId);
+  function helperNotice(method, threadId, turnId) {
+    const known = helperTurns.get(threadId);
+    if (method === 'turn/started') { ended.delete(threadId); helperTurns.set(threadId, { running: turnId, again: !!known }); }
+    // The end of another turn than the one that runs came late.
+    const over = method === 'thread/closed' || method === 'turn/completed' && !(turnId && known?.running && known.running !== turnId);
+    if (over) { ended.add(threadId); helperTurns.set(threadId, { again: true }); }
+    return over;
+  }
+  // The lead's word of an end names no turn of the helper's. While a later turn of it runs, that may be the end of the one before: the
+  // helper's own notice tells when this one is over.
+  function toldEnded(threadId) {
+    const known = helperTurns.get(threadId);
+    if (!(known?.running && known.again)) ended.add(threadId);
+  }
+  return { binding, publish, notification, notice, helper, helperEnded, helperNotice, clean, translate, settle, flushUsage, clearTimers, tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
     finishTurn(status = 'interrupted', turnItems) {
       flushUsage();
       if (captureReply && Array.isArray(turnItems)) {
@@ -347,7 +472,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i]?.type)) events.splice(i, 1);
     },
     // The process that ran the sub-agents is gone, and they with it.
-    forgetChildren() { children.clear(); },
+    forgetChildren() { children.clear(); helpers.clear(); ended.clear(); },
     compacting: () => compacting,
     activity: () => ({ known: true, count: children.size + activeTools.size }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
@@ -357,4 +482,4 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
   };
 }
 
-module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion, inlineImage, userContent };
+module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion, limitNotice, inlineImage, userContent };

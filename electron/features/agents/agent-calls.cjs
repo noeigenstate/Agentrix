@@ -88,6 +88,12 @@ async function runBounded(items, limit, task) {
 
 const agentRoles = new Map(Object.entries({ Explore: '搜索', Plan: '规划', 'general-purpose': '通用', claude: '通用', none: '通用', fork: '分身' }));
 const dispatchLabel = agent => adapterOf(agent)?.manifest.label ?? adapterOf('claude').manifest.label;
+// A role held until the computer has room for its process (../resources/role-starts.cjs), as its receipt says: ResourceWait in src/shared/types.ts.
+function resourceWaitOf(receipt) {
+  const wait = receipt?.waiting;
+  if (wait?.kind !== 'resources' || !['memory', 'cpu'].includes(wait.reason) || receipt.startFailed || receipt.ended || receipt.settled) return null;
+  return { kind: 'resources', reason: wait.reason, freePercent: Number.isFinite(wait.freePercent) ? wait.freePercent : null };
+}
 const openRun = (call, now) => call.dispatch && !call.done && !call.reviewed && (call.startedAt ?? now) + LOST_WORK_TIMEOUT > now;
 
 class AgentCalls {
@@ -416,7 +422,7 @@ class AgentCalls {
       const state = retired ? 'done' : call.starting && !call.done ? 'starting' : stateOf(call);
       if (!retired && state !== 'done') group[state] = (group[state] || 0) + 1;
       group.items.push({ id: call.id, state, role: call.role, title: call.title,
-        startedAt: time(call.startedAt), endedAt: time(call.finishedAt), viewable: !!call.viewable, hidden: retired, expected: call.expected ?? null,
+        startedAt: time(call.clockFrom ?? call.startedAt), endedAt: time(call.finishedAt), viewable: !!call.viewable, hidden: retired, expected: call.expected ?? null,
         ...callSeat(call, route.model), ...(call.cwd ? { worktree: call.worktree || call.cwd } : {}),
         ...(call.dispatch ? { brief: !!call.artifacts?.brief, log: !!call.artifacts?.log } : {}),
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
@@ -424,6 +430,7 @@ class AgentCalls {
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
         ...(call.awaiting && !retired && state !== 'done' ? { awaiting: call.awaiting } : {}),
+        ...(call.waitingFor && !retired && state !== 'done' ? { waitingFor: call.waitingFor } : {}),
         ...(call.source != null ? { source: call.source } : {}),
         ...(call.controlFailure ? { controlFailure: call.controlFailure } : {}) });
       if (!retired && call.task) { group.tasks = group.tasks.filter(task => task !== call.task); group.tasks.push(call.task); group.tasks = group.tasks.slice(-5); }
@@ -460,7 +467,8 @@ class AgentCalls {
       done: false, rate: null, meter: new TokenRates(event.agent) };
     if (call) {
       clearTimeout(call.startNotice);
-      Object.assign(call, next, { starting: false }); delete call.notice;
+      if (call.waitingFor) call.clockFrom = this.now();
+      Object.assign(call, next, { starting: false }); delete call.notice; delete call.waitingFor;
       this.feeds.update(call);
     } else { this.calls.set(event.id, next); this.feeds.track(next); }
     this.schedule(); this.watchDispatch();
@@ -486,11 +494,7 @@ class AgentCalls {
         toOwner: event.toOwner === true,
         startedAt: time(event.at), done: false, rate: null, meter: new TokenRates(event.agent) };
       this.calls.set(event.id, next); this.feeds.track(next);
-      next.startNotice = setTimeout(() => {
-        if (this.calls.get(event.id) !== next || !next.starting || next.done) return;
-        next.notice = 'unconfirmed'; this.changed();
-      }, Math.max(0, 15000 - (this.now() - event.at)));
-      next.startNotice.unref?.(); this.schedule(); this.watchDispatch(); return true;
+      this.watchStart(next, event.at); this.schedule(); this.watchDispatch(); return true;
     }
     if (event.type === 'dispatch-start') return this.startDispatch(event, call);
     if (!call?.dispatch) return false;
@@ -525,7 +529,7 @@ class AgentCalls {
       return true;
     }
     if (event.type !== 'dispatch-end') return false;
-    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.stuck; delete call.awaiting;
+    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.stuck; delete call.awaiting; delete call.waitingFor;
     rememberFinished(this.finishedIds, event.id);
     call.done = true; call.finishedAt = event.endedAt; call.completedAt = this.now();
     try { this.finished(call, event); } catch {}
@@ -546,6 +550,30 @@ class AgentCalls {
     this.watchDispatch();
     this.dispatchEnded?.();
     return true;
+  }
+  watchStart(call, since) {
+    clearTimeout(call.startNotice);
+    call.startNotice = setTimeout(() => {
+      if (this.calls.get(call.key) !== call || !call.starting || call.done) return;
+      call.notice = 'unconfirmed'; this.changed();
+    }, Math.max(0, 15000 - (this.now() - since)));
+    call.startNotice.unref?.();
+  }
+  // The role's wait for free memory or CPU: presentation only. No warning comes of it, and the start's clocks run from its end.
+  noteResources(call, receipt, alive) {
+    if (!receipt && alive !== false) return;
+    const next = alive === false ? null : resourceWaitOf(receipt);
+    if (next) {
+      call.waitingFor = next;
+      clearTimeout(call.startNotice); delete call.notice; delete call.stuck;
+      return;
+    }
+    // A receipt keeps an empty `waiting` once a wait is over: a wait nobody here saw ended no later than now.
+    if (!call.waitingFor && (call.heldUntil != null || receipt?.waiting !== null || receipt.started)) return;
+    delete call.waitingFor;
+    call.heldUntil = this.now();
+    // The clock it shows tells its work, so not the wait before it.
+    if (call.starting) { delete call.notice; call.clockFrom = call.heldUntil; this.watchStart(call, call.heldUntil); }
   }
   // A dispatched role waits for the owner's confirmation while its task's status is `waiting` (main's readDispatchWaiting, read with
   // each refresh): presentation only, never completion or a notification. An ended or retired run drops it.
@@ -840,7 +868,7 @@ class AgentCalls {
   }
   signature(call) {
     return JSON.stringify(call && [call.model, call.effort, call.fast, call.preparing, call.title, call.role,
-      call.rate, call.viewable, call.done, call.failure, call.stuck, call.awaiting]);
+      call.rate, call.viewable, call.done, call.failure, call.stuck, call.awaiting, call.waitingFor]);
   }
   waitStuckRole(id) {
     const call = this.calls.get(id);
@@ -882,6 +910,7 @@ class AgentCalls {
         endedAt: Number.isFinite(receipt.endedAt) ? receipt.endedAt : ended.at } : null);
   }
   async checkLocalDispatch(id, call, calls) {
+    const { starting } = call;
     let alive, receipt;
     try { alive = await this.dispatchAlive(call); } catch { /* Unknown: the card stays. */ }
     if (!call.done && this.readDispatchReceipt) {
@@ -890,6 +919,8 @@ class AgentCalls {
     // The final wake may have been lost after the helper flushed its end. Drain that proof before inferring death.
     if (alive === false && this.dispatchReplay) { try { await this.dispatchReplay(); } catch { alive = null; } }
     if (this.calls !== calls || calls.get(id) !== call || call.done || call.reviewed) return;
+    // A receipt read before the start says nothing of the wait after it.
+    if (call.starting === starting) this.noteResources(call, receipt, alive);
     this.observeDispatchActivity(call, receipt, alive);
     // Past worker activity can explain a stall, but only the helper's continued absence proves a missing end.
     if (alive !== false) { call.missingSince = null; return; }
@@ -902,16 +933,17 @@ class AgentCalls {
     await this.endLostDispatch(id, call, unconfirmed);
   }
   observeDispatchActivity(call, receipt, alive) {
-    if (call.done || call.reviewed || !receipt?.activity) return;
+    if (call.done || call.reviewed || call.waitingFor || !receipt?.activity) return;
     const { confirmedAt, turnEndedAt, processExitedAt, lastMessageAt, commandRunning, workerPid } = receipt.activity;
     const at = this.now(), workerAlive = this.workerAlive(workerPid);
     call.activityExitAt = workerAlive === false && call.activityPid === workerPid ? (call.activityExitAt ?? at) : null;
     call.activityPid = workerPid;
+    const afterWait = time => time == null ? time : Math.max(time, call.heldUntil ?? 0);
     call.stuck = memberStuck(call.key, {
       confirmedAt: confirmedAt ?? receipt.confirmedAt,
-      startedAt: receipt.createdAt ?? call.startedAt, turnEndedAt,
-      processExitedAt: processExitedAt ?? call.activityExitAt,
-      lastMessageAt: call.awaiting || lastMessageAt == null ? null : Math.max(lastMessageAt, call.silenceRestartedAt ?? 0),
+      startedAt: afterWait(receipt.createdAt ?? call.startedAt), turnEndedAt: afterWait(turnEndedAt),
+      processExitedAt: afterWait(processExitedAt ?? call.activityExitAt),
+      lastMessageAt: call.awaiting || lastMessageAt == null ? null : Math.max(afterWait(lastMessageAt), call.silenceRestartedAt ?? 0),
       commandRunning, workerAlive: alive === false ? false : workerAlive,
       restartedAt: call.stuckRestartedAt, ended: !!receipt.ended || receipt.settled === true,
     }, at);

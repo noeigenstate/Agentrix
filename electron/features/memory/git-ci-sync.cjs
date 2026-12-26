@@ -15,6 +15,11 @@ const MAX_PACKED_REFS = 8 * 1024 * 1024;
 const GIT_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GH_REPO']);
 const ciFields = 'databaseId,headSha,workflowName,status,conclusion,url,startedAt,updatedAt';
 const MAX_WATCH_RUNS = 100;
+// Commits read by one git log; their ids fit a Windows command line.
+const COMMIT_BATCH = 200;
+const LOG_ARGS = ['log', '--diff-merges=first-parent', '--full-diff', '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev',
+  '--no-relative', '--no-ext-diff', '--no-textconv', '--find-renames', '--find-copies', '-z', '--no-walk=unsorted'];
+const overLimit = error => error?.killed === true || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const dateOf = value => Date.parse(value) || null;
 
@@ -231,7 +236,10 @@ function writeHeadKeys(db, roots, branch, head) {
   for (const root of roots) upsert.run(gitHeadKey(root, branch), head, now);
 }
 
-async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db), roots = null, onSynced = null } = {}) {
+// History is read and stored in batches, parents first, so a history of any size fits git's limits and an interrupted sync goes on
+// from its last batch. `stopped` ends it between two batches; `onStored` follows each batch that added commits.
+async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db), roots = null, onSynced = null,
+  onStored = null, stopped = () => false } = {}) {
   const fast = execFile === exec ? await readHeadStateFromFiles(repoRoot) : null;
   let head, branch;
   if (fast) {
@@ -254,17 +262,35 @@ async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMe
     return { added: 0, head };
   }
   const previous = SHA.test(last) && await revision(execFile, repoRoot, last);
-  const output = await git(execFile, repoRoot, ['log', '--topo-order', '--reverse', '--diff-merges=first-parent', '--full-diff',
-    '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv',
-    '--find-renames', '--find-copies', '-z', head, ...(previous ? ['^' + previous] : []), '--']);
-  const changes = commitsOf(output, branch);
-  const reverts = await provenReverts(execFile, repoRoot, changes);
-  const result = waitForMemoryWrite(db, () => storeCommits(db, writer, changes, reverts, allRoots(), branch, head));
+  const shas = (await git(execFile, repoRoot, ['rev-list', '--topo-order', '--reverse', head, ...(previous ? ['^' + previous] : []), '--']))
+    .split('\n').filter(Boolean);
+  if (!shas.length) waitForMemoryWrite(db, () => writeHeadKeys(db, allRoots(), branch, head));
+  let added = 0, cursor = previous, size = COMMIT_BATCH;
+  for (let at = 0; at < shas.length && !stopped();) {
+    const batch = shas.slice(at, at + size);
+    let changes;
+    try { changes = commitsOf(await git(execFile, repoRoot, [...LOG_ARGS, ...batch, '--']), branch); }
+    catch (error) {
+      if (batch.length === 1 || !overLimit(error)) throw error;
+      size = Math.ceil(batch.length / 4);
+      continue;
+    }
+    const reverts = await provenReverts(execFile, repoRoot, changes);
+    const last = batch.at(-1);
+    // Every ancestor of a batch's last commit is stored by then. A side branch's commit does not take the place of a later one.
+    if (last === head || !cursor || await isAncestor(execFile, repoRoot, cursor, last)) cursor = last;
+    const result = waitForMemoryWrite(db, () => storeCommits(db, writer, changes, reverts, allRoots(), branch, cursor));
+    added += result.added;
+    if (result.added) onStored?.();
+    if (!result.stored) break;
+    at += batch.length;
+    size = Math.min(COMMIT_BATCH, size * 2);
+  }
   onSynced?.();
-  return result;
+  return { added, head };
 }
 
-function storeCommits(db, writer, changes, reverts, roots, branch, head) {
+function storeCommits(db, writer, changes, reverts, roots, branch, cursor) {
   const existing = db.prepare('SELECT id FROM changes WHERE commit_sha = ?');
   let added = 0;
   for (const change of changes) {
@@ -280,8 +306,9 @@ function storeCommits(db, writer, changes, reverts, roots, branch, head) {
     }
   }
   // A deferred write can be retried from Git while the cursor still names the old head.
-  if (changes.every(change => existing.get(change.commit_sha))) writeHeadKeys(db, roots, branch, head);
-  return { added, head };
+  const stored = changes.every(change => existing.get(change.commit_sha));
+  if (stored) writeHeadKeys(db, roots, branch, cursor);
+  return { added, stored };
 }
 
 function checkStatus(run) {

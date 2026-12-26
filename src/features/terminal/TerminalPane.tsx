@@ -384,7 +384,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
       const line = buffer.getLine(index);
       if (!line) continue;
       // Keep spaces at a soft wrap; trimming every visual row changes commands.
-      const text = line.translateToString(!buffer.getLine(index + 1)?.isWrapped);
+      const wraps = buffer.getLine(index + 1)?.isWrapped, text = line.translateToString(!wraps, 0, wraps ? rowCells(buffer, index, terminal.cols) : undefined);
       if (line.isWrapped && rows.length) rows[rows.length - 1] += text;
       else rows.push(text);
     }

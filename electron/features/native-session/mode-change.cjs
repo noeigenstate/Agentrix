@@ -7,6 +7,9 @@ const { randomUUID } = require('node:crypto');
 const idle = { known: true, count: 0 };
 const busy = background => !background.known || background.count > 0;
 const stable = phase => !phase || phase === 'stable';
+// A change of model, depth or speed on the same CLI is on its way (the router's applyRouting). It takes no session over, so a mode
+// change waits for it and then asks and stops as it does without one.
+const rerouting = record => !!record.routingTarget;
 function background(record) {
   const seen = record.runtime.activity?.();
   if (!seen) return idle;
@@ -16,6 +19,13 @@ function background(record) {
 function fly(record, run) {
   const flight = record.modeFlight = run().finally(() => { if (record.modeFlight === flight) record.modeFlight = null; });
   return flight;
+}
+// Every mode change that waits for a reroute shares one wait, which lasts through a reroute that replaces it: they go on in the
+// order they came, so the newest one holds the question.
+function rerouted(record) {
+  return record.modeWait ||= (async () => {
+    while (rerouting(record) && record.routing) await record.routing.catch(() => {});
+  })().finally(() => { record.modeWait = null; });
 }
 
 // The open questions, one per session. `take(record, stopBackground, seen)` stops and applies; an entry's promise resolves as
@@ -68,6 +78,7 @@ function createQuestions({ live, switchPhase, publish, take, pollMs }) {
     const entry = pending.get(record);
     if (!entry || entry.taking) return;
     if (!live(record)) return settle(entry, null);
+    if (rerouting(record)) return;
     if (!stable(switchPhase(record))) return settle(entry, false);
     const now = background(record);
     if (!busy(now)) return finish(entry, false);
@@ -120,7 +131,8 @@ function createModeChanges({ live, switchPhase, stopTurn, publish, pollMs = 1000
       for (;;) {
         const entry = questions.of(record);
         if (entry && !entry.taking) { questions.settle(entry, null); return null; }
-        const before = entry ? entry.step : record.modeFlight;
+        const before = entry ? entry.step
+          : !leaving && record.modeWait || record.modeFlight || !leaving && rerouting(record) && record.routing && rerouted(record);
         if (!before) break;
         await Promise.resolve(before).catch(() => {});
       }

@@ -144,7 +144,7 @@ test('the Markdown worker lays out marks, callouts and diagrams as the quick par
 });
 
 const themes = readCss('src/shared/styles/themes.css'), sheet = readCss('src/features/reading/reading-marks.css');
-const workbench = '.workspace-layout:not(:has(> .home-layer))';
+const workbench = '.workspace-layout';
 const rgb = (value, tokens) => {
   const variable = /^var\((--[\w-]+)\)$/.exec(value);
   if (variable) return rgb(tokens[variable[1]], tokens);

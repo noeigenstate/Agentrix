@@ -100,7 +100,8 @@ const indicator = (html, name) => html.match(new RegExp(`${name}</b><span class=
 
 test('a stuck member or one waiting for the owner keeps no clock: the stuck card says its whole minutes and the tab does not tick', async t => {
   const html = await directory(t, [item('d', 'designer', { stuck }), item('q', 'qa', { awaiting: true })]);
-  assert.deepEqual(indicator(html, '设计师'), ['<span>卡了 5 分钟</span>', '已 5 分钟没有动静'], 'stuck: its minutes, no running time');
+  assert.deepEqual(indicator(html, '设计师'), ['<span>卡了 5 分钟</span>', '没有动静'], 'stuck: its minutes once, at the right, no running time');
+  assert.match(html, /aria-label="设计师，卡住了，已 5 分钟没有动静，/, 'the label, which has no indicator, says them once too');
   assert.deepEqual([...new Set(clocks)], [false], 'nothing in progress runs, so the directory never asks for the every-second clock');
   const { stuckChange } = source('features/agents/team-directory.ts');
   assert.equal(stuckChange({ stuck: { stuck } }, NOW), stuck.since + 6 * 60_000, 'at rest it wakes when the minutes go up');
@@ -131,6 +132,7 @@ test('in the stuck dialog 再等等 is a secondary button, as tall as the two en
   const html = renderToStaticMarkup(React.createElement(StuckDialog,
     { projectId: 'p', member: { seat: 'designer', name: '设计师', temporary: false }, stuck: { row, stuck }, now: NOW, onClose() {} }));
   assert.match(html, /<div class="dialog-footer"><button type="button" class="button secondary"[^>]*>再等等<\/button><span class="stuck-actions">/);
+  assert.match(html, /<dd class="is-bad">没有动静<\/dd><dt>卡了多久<\/dt><dd>5 分钟<\/dd>/, 'its minutes stand on their own line alone');
 });
 
 test('the member window takes its height from what it shows, 600px at most, with no fixed height', () => {

@@ -109,7 +109,7 @@ test('the Codex panels read main’s facts: the quota used up is the alert, the 
 test('Codex /usage puts the used-up window first and says what the session used; a failed read is the alert and gives its reason, never main’s private message', () => {
   const { codexPanel } = load('features/native-session/panel-codex.ts'), usage = codexPanel(statusLocal({ command: 'usage' }), NOW);
   assert.deepEqual([usage.title, usage.command, usage.hero], ['Codex 额度', '/usage', undefined]);
-  assert.deepEqual(usage.groups.map(group => group.title), ['额度', '本会话']);
+  assert.deepEqual(usage.groups.map(group => group.title), ['额度', '本会话 token']);
   assert.deepEqual(usage.groups[0].quotas.map(row => row.name), ['每周', '5 小时'], 'the window that is used up comes first');
   assert.deepEqual(rowsOf(usage.groups[1]), [['合计', '130', undefined], ['上下文', '60k / 200k', '30%']]);
   const failed = codexPanel(statusLocal({ account: { provider: 'openai', kind: 'unknown' }, limits: [], errors: [{ source: 'account', reason: 'RPC -32603' }, { source: 'limits', reason: '请求超时' }] }), NOW);
@@ -162,8 +162,8 @@ test('Claude /status and /usage: the session and account rows, the spend of the 
     session: { model: 'claude-opus-5-5', effort: 'high', cwd: '/work', sessionId: 'abc-123', version: '2.1.318', permission: 'default', mcp: [{ name: 'playwright', status: 'connected' }] } });
   assert.deepEqual([status.title, status.command, status.alert, status.hero.value], ['Claude 状态', '/status', undefined, '58.4k']);
   assert.deepEqual(status.groups.map(group => group.title), ['会话', '账号', 'MCP 服务']);
-  assert.deepEqual(rowsOf(status.groups[0]).map(row => row.slice(0, 2)), [['模型', 'claude-opus-5-5'], ['思考强度', 'high'], ['工作目录', '/work'], ['会话 ID', 'abc-123'], ['Claude Code 版本', '2.1.318'], ['权限模式', 'default']]);
-  assert.deepEqual([rowsOf(status.groups[1])[0].slice(0, 2), rowsOf(status.groups[2])[0].slice(0, 2)], [['登录方式', 'API 密钥'], ['playwright', 'connected']]);
+  assert.deepEqual(rowsOf(status.groups[0]).map(row => row.slice(0, 2)), [['模型', 'claude-opus-5-5'], ['思考强度', 'high'], ['工作目录', '/work'], ['会话 ID', 'abc-123'], ['Claude Code 版本', '2.1.318'], ['权限模式', '先询问']]);
+  assert.deepEqual([rowsOf(status.groups[1])[0].slice(0, 2), rowsOf(status.groups[2])[0].slice(0, 2)], [['登录方式', 'API 密钥'], ['playwright', '已连接']]);
   const failed = readPanel('claude', { command: 'status', context: null, errors: [{ source: 'context', reason: '原因未知' }], account: { kind: 'unknown' }, session: { model: null, effort: null, cwd: null, sessionId: null, version: null, permission: null, mcp: [] } });
   assert.deepEqual([failed.alert, failed.hero, failed.groups.map(group => group.title)], [{ strong: '上下文读取失败', text: '（原因未知）' }, undefined, ['会话', '账号']]);
   assert.deepEqual(rowsOf(failed.groups[0]).map(row => row[1]), ['未知', '未知', '未知', '未知'], 'what the session does not know is not left out of the core rows, and the optional ones are');
@@ -174,7 +174,7 @@ test('Claude /status and /usage: the session and account rows, the spend of the 
   const usage = readPanel('claude', local);
   assert.deepEqual([usage.title, usage.command, usage.hero.value, usage.hero.unit, usage.hero.caption, usage.hero.percent], ['Claude 用量', '/usage', '$36.52', undefined, '本月 API 花费', null]);
   assert.equal(usage.alert.strong, '5 小时额度已用完');
-  assert.deepEqual(usage.groups.map(group => group.title), ['用量限额', '花费', '本会话 token']);
+  assert.deepEqual(usage.groups.map(group => group.title), ['额度', '花费', '本会话 token']);
   assert.deepEqual(usage.groups[0].quotas.map(row => [row.name, row.used, row.full]), [['5 小时', '100%', true], ['每周', '40%', false]]);
   assert.deepEqual([rowsOf(usage.groups[1]).map(row => row.slice(0, 2)), rowsOf(usage.groups[2]).map(row => row.slice(0, 2))], [[['今天', '$1.84'], ['本月', '$36.52']], [['输入', '600,000'], ['输出', '13,900']]]);
   assert.deepEqual(readPanel('claude', { ...local, limits: [], notice: { code: 'credits_required', resetsAtMs: null } }).alert, { strong: 'API 余额不足', text: '' }, 'the notice the SDK gave is told in our words');
@@ -260,7 +260,7 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   assert.deepEqual([css.rule('.native-panel', low), css.rule('.native-panel-head', low), css.rule('.native-panel-body', low)],
     [{ 'max-height': 'max(calc(100% - 132px), min(calc(100% - 24px), 228px))', 'overflow-y': 'auto' }, { position: 'sticky', top: '0', 'z-index': '1' }, { flex: 'none', overflow: 'visible' }]);
   for (const selector of ['.native-panel-cmd', '.native-panel-chip', '.native-toast', '.native-panel-meter']) assertRule(css, selector, { 'border-radius': '999px' });
-  assertRule(css, '.native-panel-alert', { 'border-radius': '8px' }); assertRule(css, '.native-panel-suggest button', { 'border-radius': 'var(--radius-control)' });
+  assertRule(css, '.native-panel-alert', { 'border-radius': 'var(--radius-control)' }); assertRule(css, '.native-panel-suggest button', { 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
   assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise var(--motion-dialog) var(--ease-out)'));
   assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has');
@@ -981,7 +981,7 @@ test('a finished session says why and offers a new conversation; a Codex session
   assert.doesNotMatch(empty, /会话已就绪|result-status|reading-step/, 'nothing yet: no line of its own');
 });
 
-test('Antigravity has its own reading identity, approval and usage, without a Claude or Codex command panel', () => {
+test('Antigravity has its own reading identity, approval, usage and panels', () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts');
   const { NativeSession } = load('features/native-session/NativeSessionView.tsx');
   const render = build => {
@@ -1005,10 +1005,11 @@ test('Antigravity has its own reading identity, approval and usage, without a Cl
   assert.doesNotMatch(html, /native-model|native-context|select-trigger|上下文/, 'no model, effort or context bar of its own: those are in the Agent panel');
   assert.doesNotMatch(html, /输入 35|输出 8/, 'the finished round’s header is its end time alone');
   const { composerAction } = load('features/native-session/native-composer.ts');
-  for (const command of ['/usage', '/status', '/cost', '/context', '/permissions']) assert.equal(composerAction(command, 'agy'), null);
+  for (const command of ['/usage', '/status', '/context']) assert.deepEqual(composerAction(command, 'agy'), { kind: 'panel', command: command.slice(1) });
+  for (const command of ['/cost', '/permissions']) assert.equal(composerAction(command, 'agy'), null);
   assert.deepEqual(composerAction('/fast on', 'agy'), { kind: 'unsupported', reason: '此 CLI 不支持快速模式。' }, 'its adapter has no fast tier: told, never sent');
-  assert.equal(readPanel('agy', statusLocal()), null);
-  assert.equal(readPanel('agy', contextLocal), null);
+  assert.equal(readPanel('agy', statusLocal()).title, 'Antigravity 状态');
+  assert.equal(readPanel('agy', contextLocal).title, '上下文用量');
   const approval = render(ev => [
     ev('session.state', { state: 'waiting' }),
     ev('request.opened', { requestId: 'r1', kind: 'tool', title: 'agy 工具审批', preview: 'write_file' }),
@@ -1072,7 +1073,7 @@ function sessionView(events, bridge, base = {}) {
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },
     './native-entries.ts': base.entries ?? load('features/native-session/native-entries.ts'),
-    './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
+    './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './TaskLine': { TaskLine() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
     './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal },
     ...(base.handoffs && { './draft-handoff.ts': base.handoffs }), './NativeCutOff': { NativeCutOff }, './native-composer.ts': load('features/native-session/native-composer.ts'),
     './native-notices.ts': load('features/native-session/native-notices.ts'),
@@ -1113,10 +1114,10 @@ test('a limit notice goes when the provider said the limit recovers, woken once 
   const timeout = globalThis.setTimeout, armed = [];
   globalThis.setTimeout = (run, delay, ...rest) => { armed.push(delay); return timeout(run, delay, ...rest); };
   const limited = resetsAtMs => ev => [...idle(ev), ev('limits.updated', { scopeId: 's', notice: { code: 'rate_limited', message: '已达到使用上限。', resetsAtMs } })];
-  const notice = view => view.find(node => node.type === 'p' && node.props.className === 'reading-status' && /使用上限/.test(node.props.children));
+  const notice = view => view.find(node => node.type === 'p' && node.props.className === 'reading-status native-limit' && /使用上限/.test(node.props.children[1]));
   const view = sessionView(limited(NOW + 30_000), {}), plain = sessionView(limited(null), {});
   try {
-    assert.match(notice(view).props.children, /^已达到使用上限。 · 约 .+ 恢复$/);
+    assert.match(notice(view).props.children[1], /^已达到使用上限。 · 约 .+ 恢复$/);
     assert.ok(armed.includes(30_000), 'the view asks to be woken when the limit recovers');
     t.mock.timers.tick(30_000);
     assert.equal(notice(view), undefined, 'recovered: the notice is gone without another event');
@@ -1135,7 +1136,7 @@ test('a hidden card keeps the conversation it drew, its working line’s clock a
   const running = ev => [ev('session.state', { state: 'running', reason: null }), ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'hi' } }, { itemId: 'u1' }),
     ev('limits.updated', { scopeId: 's', notice: { code: 'rate_limited', message: '已达到使用上限。', resetsAtMs: NOW + 30_000 } })];
   const card = { paused: false }, view = sessionView(running, {}, { waits: card });
-  const line = () => [view.decorations().status, ...elements(view.tree())].find(node => node?.type === view.parts.WorkingLine);
+  const line = () => [...elements(view.decorations().status), ...elements(view.tree())].find(node => node?.type === view.parts.WorkingLine);
   try {
     view.tree(); card.paused = true; armed.length = 0;
     const hidden = view.decorations();
@@ -1555,7 +1556,7 @@ test('the working line is the round’s: each round counts from its own start, a
 
   const { WorkingLine } = load('features/reading/ResultCard.tsx'), now = Date.now();
   const drawn = quiet => renderToStaticMarkup(React.createElement(WorkingLine, { agent: 'claude', label: '正在思考', startedAt: now - 200000, lastActivityAt: now - quiet }));
-  assert.match(drawn(130000), /（3:20 · Esc 中断）.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
+  assert.match(drawn(130000), /3:20 · Esc 中断.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
   assert.doesNotMatch(drawn(100000), /没有新动静/, 'under 120 s it says nothing more');
 });
 
@@ -1987,7 +1988,8 @@ test('the working line says the step in hand, the result belongs to a round that
   const user = ev => ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1' });
   const view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: 'c1' }), user(ev), ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'npm test' } }, { itemId: 'k1' })], {});
   try {
-    const working = view.decorations().status;
+    const status = view.decorations().status, working = status.props.children;
+    assert.deepEqual([status.props.terminalId, status.props.sessionId], ['t1', 'rs1'], 'the to-do list beside it is this session’s');
     assert.equal(working.type, view.parts.WorkingLine); assert.deepEqual([working.props.agent, working.props.label], ['claude', '正在command:npm test']);
     assert.equal(view.decorations().running, true); assert.equal(view.decorations().anchor, undefined, 'no result while it works');
     view.show([...idle(view.ev), view.ev('turn.started', { origin: 'user', clientMessageId: 'c1' }), user(view.ev)]);
@@ -2217,7 +2219,7 @@ test('the requests and the switch question stand at the end of the timeline on t
 test('only what the reading view does not have stays in native-session.css', () => {
   const css = readCss('src/features/native-session/native-session.css');
   const classes = new Set(css.blocks.flatMap(({ selector }) => selector.match(/\.native-[a-z-]+/g) ?? []));
-  assert.deepEqual([...classes].sort(), ['.native-ask', '.native-ended', '.native-error', '.native-path-note', '.native-path-summary', '.native-preview', '.native-request', '.native-switch', '.native-switch-question', '.native-switch-text', '.native-tail', '.native-unsent'].sort(),
+  assert.deepEqual([...classes].sort(), ['.native-ask', '.native-ended', '.native-error', '.native-limit', '.native-path-note', '.native-path-summary', '.native-preview', '.native-request', '.native-switch', '.native-switch-question', '.native-switch-text', '.native-tail', '.native-unsent'].sort(),
     'no header, step, receipt, diff or plan style of its own');
 });
 
@@ -2252,10 +2254,10 @@ test('a "!" command’s folder reads as its last two parts on one line with the 
   assert.ok(html.includes('…/the/project')); assert.doesNotMatch(html.replace(/ title="[^"]*"/g, ''), /\/home\/someone/, 'the folder’s head is not drawn');
 });
 
-test('the message box always has a hint: the longest that fits, and the shortest when none does', async () => {
+test('the message box’s hint is the longest that fits, never a cut one; its name stays when none does', async () => {
   try {
     fit.index = 0; assert.match(await viewHtml(ev => idle(ev)), /placeholder="给它发消息 · Enter 发送，Shift\+Enter 换行"/);
-    fit.index = 9; assert.match(await viewHtml(ev => idle(ev)), /placeholder="发消息"/, 'a width that fits none of them still names the box');
+    fit.index = 9; assert.match(await viewHtml(ev => idle(ev)), /<textarea(?=[^>]* placeholder="")[^>]* aria-label="[^"]+"/);
   } finally { fit.index = 0; }
 });
 
@@ -4355,7 +4357,7 @@ const endedRound = (completed, { reply = true, extra = [], provider = {} } = {})
   ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1' }), ...extra.map(make => make(ev)),
   ...(reply ? [ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'here is the answer' } }, { itemId: 'a1' })] : []), ev('turn.completed', completed)], provider);
 // The round's status in the name line, and the sentence for a round that did not complete, under the quote.
-const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/(?:time|span)><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">[^<]*<\/p>/) ?? [''])[0];
+const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/(?:time|span)><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">(?:<svg[^>]*><\/svg>)?[^<]*<\/p>/) ?? [''])[0];
 
 test('a resumed Codex result shows only its completion time', async () => {
   const row = resultRow(await viewHtml(ev => [
@@ -4419,7 +4421,7 @@ test('the result row draws what the provider said: completed as its end time alo
   for (const [reason, status, label] of cases) {
     const html = await endedRound({ status, error: mainWords[reason], terminalReason: reason === 'owner' ? null : reason, message: mainWords[reason], durationMs: 2000, costUsdMicros: null, costEstimated: true, tokens: null }), row = resultRow(html);
     assert.match(row, new RegExp(`class="result-status is-failed(?: is-stopped)?" role="status" aria-label="${label}"`), reason); assert.doesNotMatch(row, /aria-label="已完成"|[0-9:]+ 完成/, `${reason} is never drawn as done`);
-    assert.match(row, new RegExp(`<p class="result-sub">${mainWords[reason]}</p>`), `${reason}: main’s sentence is the line under the row`); assert.doesNotMatch(row, /用时/);
+    assert.match(row, new RegExp(`<p class="result-sub">${status !== 'failed' ? '' : '<svg data-icon="XCircle"></svg>'}${mainWords[reason]}</p>`), `${reason}: main’s sentence is the line under the row`); assert.doesNotMatch(row, /用时/);
   }
   // A stopped round whose last step failed is still stopped; a round that failed says failed.
   const stopped = resultRow(await endedRound({ status: 'interrupted', error: mainWords.owner, message: mainWords.owner }, { extra: [ev => ev('item.upsert', { kind: 'command', status: 'failed', content: { command: 'npm test', exitCode: 1 } }, { itemId: 'k1' })], reply: false }));
@@ -4435,9 +4437,9 @@ test('the provider’s notice that a limit was reached is told in the conversati
   const html = notice => viewHtml(ev => [ev('session.state', { state: 'idle', reason: null }), ev('limits.updated', { scopeId: 's', billingRoute: 'api', providerStatus: 'rejected', notice }),
     ev('error', { code: 'credits_required', message: `${line}`, retryable: false, willRetry: false, stage: 'turn' })]);
   const timed = await html({ code: 'credits_required', message: `${line}`, resetsAtMs: when });
-  assert.ok(timed.includes(`<p class="reading-status" role="status">${line} · 约 ${words().clockWords(when)} 恢复</p>`)); assert.doesNotMatch(timed, /2026-11-04T|form-error/, 'no machine date, and the same limit is not said twice');
+  assert.ok(timed.includes(`<p class="reading-status native-limit" role="status"><svg data-icon="Warning"></svg>${line} · 约 ${words().clockWords(when)} 恢复</p>`)); assert.doesNotMatch(timed, /2026-11-04T|form-error/, 'no machine date, and the same limit is not said twice');
   const untimed = await html({ code: 'credits_required', message: `${line}`, resetsAtMs: null });
-  assert.ok(untimed.includes(`<p class="reading-status" role="status">${line}</p>`)); assert.doesNotMatch(untimed, /恢复|服务未提供/, 'no time is guessed or written when the provider gave none');
+  assert.ok(untimed.includes(`<p class="reading-status native-limit" role="status"><svg data-icon="Warning"></svg>${line}</p>`)); assert.doesNotMatch(untimed, /恢复|服务未提供/, 'no time is guessed or written when the provider gave none');
 });
 
 test('the console button is for the one fixed billing address only, and a notice’s sentence already in the conversation is not said again', () => {
@@ -4464,7 +4466,7 @@ test('a balance rejection’s notice has one 在控制台核对 button for the f
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: line } }, { itemId: 'a1' }),
     ev('limits.updated', { scopeId: 's', billingRoute: 'api', providerStatus: 'rejected', notice: notice({ resetsAtMs: when }) })]);
   assert.equal(count(replied, line), 1, 'the reply and the notice are one sentence'); assert.equal(count(replied, '>在控制台核对</button>'), 1);
-  assert.ok(replied.includes(`<p class="reading-status" role="status">约 ${words().clockWords(when)} 恢复</p>`), 'when it recovers is still told');
+  assert.ok(replied.includes(`<p class="reading-status native-limit" role="status"><svg data-icon="Warning"></svg>约 ${words().clockWords(when)} 恢复</p>`), 'when it recovers is still told');
   const failed = await viewHtml(ev => [ev('session.state', { state: 'idle', reason: null }), user(ev), ev('turn.started', {}),
     ev('limits.updated', { scopeId: 's', billingRoute: 'api', providerStatus: 'rejected', notice: notice() }),
     ev('turn.completed', { status: 'failed', error: line, terminalReason: 'api_error', message: line })]);
@@ -5247,7 +5249,7 @@ async function dictation(t, capture = {}, look = null) {
     './voice-context': { voiceContext: () => ({}) }, './i18n': { t: fill }, './platform': {}, './shortcuts': { shortcut: () => '' } })('src/features/voice/voice-input.ts');
   module.useVoice(); await turns();
   return { module, errors, heard, opens: () => opens, toggle: (id = 't1', session = 's1') => module.toggleDictation(id, session, message => errors.push(message)),
-    hide() { document.hidden = true; events.get('visibilitychange')(); document.hidden = false; } };
+    escape() { events.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); } };
 }
 
 test('clicks while the first dictation looks for a microphone are the same request; a box gone meanwhile starts nothing and tells nothing', async t => {
@@ -5262,17 +5264,17 @@ test('clicks while the first dictation looks for a microphone are the same reque
 });
 
 test('a dictation cancelled while its end is still being taken, or while the microphone opens, is dropped without a word', async t => {
-  for (const cancel of ['hide', 'leave']) {
+  for (const cancel of ['escape', 'leave']) {
     const tail = Promise.withResolvers(), f = await dictation(t, { stop: () => tail.promise, close: () => { if (f.module.useVoice().busy) tail.reject(new Error('closed')); } });
     const leave = f.module.dictateInto('t1', assert.fail);
     await f.toggle(); const ending = f.toggle();
-    if (cancel === 'hide') f.hide(); else leave();
+    if (cancel === 'escape') f.escape(); else leave();
     await ending;
     assert.deepEqual([f.heard, f.errors, f.module.useVoice().busy, f.module.useVoice().recording], [[], [], null, null], cancel);
     await f.toggle('t2'); assert.equal(f.module.useVoice().recording, 't2', 'the next one starts');
   }
   const open = Promise.withResolvers(), f = await dictation(t, { open: () => open.promise }), opening = f.toggle();
-  await turns(); f.hide(); await turns(); open.reject(new TypeError('null context')); await opening;
+  await turns(); f.escape(); await turns(); open.reject(new TypeError('null context')); await opening;
   assert.deepEqual([f.errors, f.module.useVoice().recording], [[], null]);
 });
 

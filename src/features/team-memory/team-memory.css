@@ -1,7 +1,8 @@
 /* The 团队记忆 tab of the routing dialog. Buttons, tags, banners and the notice are the dialog's own (seats-dialog.css); the
    sizes here are its set: 16/24 section headings, 14/20 text, 12/16 hints; the shared --radius-panel for a card, --radius-control for a control.
-   The panel and a form's text box scroll: each paints its colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale. */
-.tm-panel { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 24px 24px; background: var(--bg-app); }
+   The panel and a form's text box scroll: each paints its colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale.
+   The panel stands on the header's edges and keeps its scrollbar's 6px free, so nothing moves when it shows. */
+.tm-panel { flex: 1; min-width: 0; min-height: 0; overflow: auto scroll; padding: 0 14px 24px 20px; background: var(--bg-app); }
 .tm-column { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 1040px; margin-inline: auto; padding-top: 16px; }
 .tm-lead, .tm-empty { color: var(--text-2); }
 .tm-hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
@@ -83,7 +84,7 @@
 .tm-form > :is(input, textarea):focus { outline: none; box-shadow: var(--focus-soft); }
 .tm-older { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--divider); }
 @media (max-width: 700px) {
-  .tm-panel { padding-inline: 12px; }
+  .tm-panel { padding-inline: 12px 6px; }
   .tm-row { grid-template-columns: minmax(0, 1fr); }
 }
 

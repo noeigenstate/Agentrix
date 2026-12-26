@@ -183,6 +183,8 @@ function terminalStartPath(deps, project, id) {
   const saved = deps.store.findTerminal(id)?.record.restore?.cwd;
   const startPath = plan?.cwd || saved || project.path;
   if (project.kind === 'ssh' || startPath === project.path || localDirectory(deps.fs, startPath)) return startPath;
+  // With the project folder gone too (its drive is not connected), the conversation's own folder may come back with it.
+  if (!localDirectory(deps.fs, project.path)) return startPath;
   if (plan) delete plan.cwd;
   deps.store.setRestore(id, { cwd: null });
   return project.path;

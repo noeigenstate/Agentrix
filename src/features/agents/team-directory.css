@@ -17,12 +17,14 @@
 .team-member .team-member-main:active { --row: var(--bg-selected); opacity: 1; }
 .team-member-main:active + .team-member-actions { background: var(--bg-selected); }
 .team-member-main:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.team-member-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
+/* On the name's line whether the line under it is one or two. */
+.team-member-avatar { position: relative; grid-row: 1 / span 2; align-self: start; margin-top: 2px; display: flex; align-items: center; justify-content: center;
   width: var(--avatar); height: var(--avatar); border-radius: var(--radius-pill); background: var(--bg-hover); color: var(--text-2); }
 /* One status mark per card, the same as the member window and the @ list (src/shared/member-state.ts): green online, blue working, amber waiting
    for the owner, red stuck or failed; offline fades the avatar and puts a grey clock where the dot was. */
 .team-member-dot { position: absolute; right: -2px; bottom: -2px; box-sizing: border-box; width: 12px; height: 12px; border: 2px solid var(--row); border-radius: 50%; background: var(--success); }
 .team-member.is-working .team-member-dot { background: var(--running); }
+.team-member.is-resources .team-member-dot { background: var(--text-3); }
 .team-member.is-awaiting .team-member-dot { background: var(--warning); }
 .team-member:is(.is-failed, .is-stuck) .team-member-dot { background: var(--danger); }
 .team-member-clock { position: absolute; right: -3px; bottom: -3px; padding: 1px; border-radius: 50%; background: var(--row); color: var(--text-2); }
@@ -37,7 +39,10 @@
 /* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour. */
 .team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: var(--fw-strong); }
 /* A stuck or offline member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its dot or clock says which it is). */
-.team-member:is(.is-stuck, .is-offline) .team-member-preview { white-space: normal; }
+.team-member:is(.is-stuck, .is-offline) .team-member-preview { white-space: normal; text-wrap: pretty; }
+/* A failure's own words can be long: four lines hold the reason, and the task after it is cut. */
+.team-member.is-failed .team-member-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: normal;
+  text-wrap: pretty; overflow-wrap: anywhere; }
 
 /* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right, three buttons of one height
    and in one row in either language, which sets the width. */
@@ -63,8 +68,10 @@
 .team-member:is(:hover, :focus-within):has(.team-member-actions:not(:empty)) .team-member-indicator { visibility: hidden; }
 @media (hover: none) { .team-member-actions { opacity: 1; } }
 
-/* The 15-second notice of a worker that has not confirmed it started, under its card. */
+/* The 15-second notice of a worker that has not confirmed it started, or 停止 of one held for room, under its card. */
 .team-member-notice { margin: 0 var(--space-2) var(--space-1) calc(var(--space-2) + var(--avatar) + var(--space-3)); }
+/* A held role’s 停止 has no icon before it: it stands under the card’s words. */
+.team-member-notice > .activity-call-notice.is-held { padding-left: 0; }
 /* The Orchestrator's own line: the switch it is on its way to. */
 p.team-member-notice { color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 

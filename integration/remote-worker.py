@@ -1016,6 +1016,8 @@ class Worker:
             try: rules = [re.compile(rule, re.IGNORECASE | re.ASCII) for rule in hidden]
             except re.error: raise ValueError("Invalid remote Claude Code environment.") from None
             env = {name: value for name, value in env.items() if not any(rule.search(name) for rule in rules)}
+        # A depth set on the server would override the one chosen in Agentrix (as electron/features/claude-sdk/credentials.cjs).
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
         for name, value in overrides.items():
             if not CLAUDE_SWITCH.fullmatch(str(name)) or CLAUDE_CREDENTIAL.match(name) or not isinstance(value, str) or "\0" in value:
                 raise ValueError("Invalid remote Claude Code environment.")

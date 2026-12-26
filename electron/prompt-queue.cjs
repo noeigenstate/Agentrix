@@ -7,8 +7,8 @@
 // the record shows takes the oldest waiting prompt and replaces its text.
 //
 // An item keeps the original text for its hover and a sentence computed when it arrives.
-// Slash commands, shell mode and memory notes are not prompts.
-const NOT_A_PROMPT = /^[/!#]/;
+// A line that is a slash command or shell mode is not a prompt; a heading, a path or several lines are.
+const isTypedCommand = text => /^(?:\/[^\s/]+(?:\s|$)|!)/.test(text) && !/[\r\n]/.test(text);
 // Main records session identities locally. This remains pure in-memory state:
 // no CLI flags, prompt matching, filesystem access or process launch here.
 const claudeSources = new Map();
@@ -125,14 +125,14 @@ class PromptQueue {
   // Typed in the terminal. While the agent works it waits for its turn; otherwise it should start at once.
   submit(text, working, at = this.now()) {
     const value = promptText(text);
-    if (value === null || NOT_A_PROMPT.test(value.trim())) return;
+    if (value === null || isTypedCommand(value.trim())) return;
     this.items.push({ id: `p${++this.count}`, text: value, summary: promptSummary(value, { keepFollowUp: true }), state: 'queued', at, expires: working ? Infinity : at + this.grace });
     this.schedule(); this.changed();
   }
   // The transcript confirms acceptance. Recorded work waits for its own receipt, without the unrecorded grace.
   enqueue(text, at, id) {
     const value = promptText(text);
-    if (value === null || NOT_A_PROMPT.test(value.trim()) || !id || this.seen.has(id) || this.items.some(item => item.recordId === id)) return;
+    if (value === null || isTypedCommand(value.trim()) || !id || this.seen.has(id) || this.items.some(item => item.recordId === id)) return;
     const key = promptKey(value);
     const item = this.items.find(item => item.state === 'queued' && !item.recordId && item.at <= at + 500 && promptKey(item.text) === key);
     if (item) Object.assign(item, { recordId: id, expires: Infinity });
@@ -234,4 +234,4 @@ class PromptQueue {
   }
 }
 
-module.exports = { PromptQueue, PICTURE_ONLY, messageText, ownMessage, promptText, promptKey, promptCommand, promptSummary, rememberClaudeSource, claudeSessionSource };
+module.exports = { PromptQueue, PICTURE_ONLY, isTypedCommand, messageText, ownMessage, promptText, promptKey, promptCommand, promptSummary, rememberClaudeSource, claudeSessionSource };

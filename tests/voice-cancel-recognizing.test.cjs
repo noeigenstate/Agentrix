@@ -21,16 +21,16 @@ async function dictation(t, phrased) {
     './voice-context': { voiceContext: () => ({}) }, './i18n': { t: text => text }, './platform': {}, './shortcuts': { shortcut: () => '' } })('src/features/voice/voice-input.ts');
   useVoice(); await turns();
   return { answers, pasted, errors, cancelled, voice: useVoice, toggle: (id = 't1') => toggleDictation(id, 's1', message => errors.push(message)),
-    hide() { document.hidden = true; events.get('visibilitychange')(); document.hidden = false; },
+    hide() { document.hidden = true; events.get('visibilitychange')?.(); document.hidden = false; },
     escape() { let taken = false; events.get('keydown')({ key: 'Escape', preventDefault() { taken = true; }, stopPropagation() {} }); return taken; } };
 }
 
-for (const phrased of [false, true]) for (const way of ['hide', 'escape']) {
-  test(`${way} while the words are being recognized pastes nothing and frees the microphone at once, ${phrased ? 'in phrases' : 'whole'}`, async t => {
+for (const phrased of [false, true]) {
+  test(`Escape while the words are being recognized pastes nothing and frees the microphone at once, ${phrased ? 'in phrases' : 'whole'}`, async t => {
     const f = await dictation(t, phrased);
     await f.toggle(); const ending = f.toggle(); await turns();
     assert.deepEqual([f.voice().recording, f.voice().busy, f.answers.length], [null, 't1', 1]);
-    f[way](); await ending;
+    f.escape(); await ending;
     assert.deepEqual([f.voice().busy, f.cancelled.length], [null, phrased ? 1 : 0]);
     assert.equal(f.escape(), false, 'with nothing left to cancel, Escape is the terminal’s again');
     // The next recording is under way when the dropped words arrive: they neither go in nor disturb it.
@@ -40,6 +40,25 @@ for (const phrased of [false, true]) for (const way of ['hide', 'escape']) {
     assert.deepEqual([f.pasted, f.errors, f.voice().busy], [[['t2', 'kept']], [], null]);
   });
 }
+
+test('a window covered or minimized while the owner talks, and while the words are recognized, cancels nothing', async t => {
+  const f = await dictation(t, true);
+  await f.toggle(); f.hide(); await turns();
+  assert.equal(f.voice().recording, 't1');
+  const ending = f.toggle(); await turns(); f.hide(); f.answers[0]('all of it'); await ending;
+  assert.deepEqual([f.pasted, f.errors, f.cancelled], [[['t1', 'all of it']], [], []]);
+});
+
+test('the time limit of a recording is told by its sound, however slow the window’s timers are', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { MicrophoneCapture } = require('../src/features/voice/voice-audio.ts'), rate = 100;
+  let ended = 0;
+  const capture = Object.assign(new MicrophoneCapture(), { context: { sampleRate: rate } });
+  capture.startRecording(); capture.onLimit = () => ended++;
+  capture.record(new Float32Array(299 * rate), .1); assert.equal(ended, 0);
+  capture.record(new Float32Array(2 * rate), .1);
+  assert.deepEqual([ended, capture.count], [1, 300 * rate], 'five minutes, and no sound past them');
+});
 
 test('two recordings in a row both go in, and one asked for while the last is recognized is refused as before', async t => {
   const f = await dictation(t, true);

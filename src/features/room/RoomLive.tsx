@@ -15,6 +15,7 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
 import { modelName } from '../../shared/model-name.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
+import { resourceWords } from '../../shared/project-state.ts';
 import { roleName } from '../../shared/role-steps.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
@@ -29,6 +30,7 @@ import { paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunI
 import { nameOf, wordsOf } from './RoomTalk';
 import { RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
+import { useRunWait } from './run-waits';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
 
@@ -87,20 +89,22 @@ function useRunPhase(runId: string, live: boolean) {
   return phase;
 }
 
-// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", or "等你确认 任务标题" while it waits on the owner. Only this line holds the
+// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", "等你确认 任务标题" while it waits on the owner, or "等待系统资源（内存剩余 8%） 任务标题"
+// with no clock while it is held until the computer has room for it. Only this line holds the
 // clock (while running and visible) and listens for its run's steps, so a second's tick or a new step redraws it and nothing else of the conversation. A click
 // opens the member window on this run.
 function RunLine({ item, dispatch, projectId, paused, pauseSignal }: {
   item: RunItem; dispatch: Dispatch; projectId: string; paused?: boolean; pauseSignal?: PauseSignal;
 }) {
-  const held = usePaused(paused, pauseSignal), running = dispatch.state === 'running', live = running && !held;
+  const held = usePaused(paused, pauseSignal), running = dispatch.state === 'running';
+  const wait = useRunWait(item.runId, running && !held), atWork = running && !wait, live = atWork && !held;
   const now = useNow(Date.now, live), phase = useRunPhase(item.runId, live);
   return <button type="button" className="room-run-line" title={t('查看进度')} onClick={openMember(projectId, item)}>
-    <i className={`room-run-dot is-${dispatch.state}`} aria-hidden="true" />
-    <span className="room-run-what"><span className="room-run-state">{t(running ? '正在处理' : '等你确认')}</span> {dispatch.title}
-      {running && phase && <><Dot /><span className="room-run-phase">{t(PHASES[phase])}</span></>}
+    <i className={`room-run-dot is-${running && wait ? 'held' : dispatch.state}`} aria-hidden="true" />
+    <span className="room-run-what"><span className="room-run-state">{running && wait ? resourceWords(wait, t) : t(running ? '正在处理' : '等你确认')}</span> {dispatch.title}
+      {atWork && phase && <><Dot /><span className="room-run-phase">{t(PHASES[phase])}</span></>}
       {item.others > 0 && <><Dot />{t('另有 {count} 个进行中', { count: item.others })}</>}</span>
-    {running && Number.isFinite(dispatch.startedAt) && <time className="room-run-clock">{elapsedClock(now - dispatch.startedAt)}</time>}
+    {atWork && Number.isFinite(dispatch.startedAt) && <time className="room-run-clock">{elapsedClock(now - dispatch.startedAt)}</time>}
   </button>;
 }
 

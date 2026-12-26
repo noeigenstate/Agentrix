@@ -1416,6 +1416,7 @@ test('agy live and replay use the same splitting rules across mid-reply thoughts
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
   ]);
   assert.deepEqual(wsBeforeTool.replay, wsBeforeTool.live, 'whitespace before tool is discarded identically on live and replay');
-  assert.deepEqual(wsBeforeTool.live, [['tool', 'completed', { tool: 'read_file' }], ['agent-message', 'completed', { text: '  done' }]]);
+  assert.deepEqual(wsBeforeTool.live, [
+    ['tool', 'completed', { tool: 'read_file', name: 'read_file', arguments: { path: 'a.js' }, path: 'a.js' }], ['agent-message', 'completed', { text: '  done' }]]);
   assert.equal(wsBeforeTool.replayPublished.some(event => event.payload?.kind === 'agent-message' && !event.payload.content.text.trim()), false);
 });

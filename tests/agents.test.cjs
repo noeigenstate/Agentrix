@@ -39,6 +39,16 @@ test('status checks a fake PATH without spawning tools and ignores directories',
   assert.equal(fake.calls.length, 0);
 });
 
+test('the CLI states alone never look for npm; the settings page keeps it', t => {
+  const { env, add } = fixture(t), asked = [];
+  add('codex'); add('npm');
+  const manager = new AgentsManager({ env, detect: (name, value) => { asked.push(name); return onPath(name, value); } });
+  assert.deepEqual(manager.cliStates(), { agy: { installed: false }, claude: { installed: false }, codex: { installed: true } });
+  assert.equal(asked.filter(name => name === 'npm').length, 0);
+  assert.equal(manager.getState().npm, true);
+  assert.equal(asked.filter(name => name === 'npm').length, 1);
+});
+
 test('outside Windows a command is an executable file on a colon-separated PATH', { skip: windows }, t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-agents-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));

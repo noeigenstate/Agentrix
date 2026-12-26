@@ -265,16 +265,19 @@ function workerOutput(normalizeRecord) {
   return { output, records };
 }
 
+// A date or context suffix names the same release.
+const claudeRelease = model => model?.replace(/(?:\[(?:1m|fast)\]|-\d{8})+$/gi, '');
+
 function claudeRoutingVerdict(actual, declared) {
   // Bundled alias floor (major, minor): bump this one line with a supported release.
   const CLAUDE_ALIAS_FLOOR = [5, 5];
-  const target = declared?.model;
-  const current = /^(opus|sonnet|haiku)$/.test(target) && CLAUDE_ALIAS_FLOOR;
-  const model = actual.model?.replace(/(?:\[(?:1m|fast)\]|-\d{8})+$/gi, '');
+  const target = claudeRelease(declared?.model), model = claudeRelease(actual.model);
+  // Fable has its own release numbers, so any release since 5 is current.
+  const current = target === 'fable' ? [5, 0] : /^(opus|sonnet|haiku)$/.test(target) && CLAUDE_ALIAS_FLOOR;
   const resolved = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d+))?(?:[.-]\d+)*$/.exec(model || '');
   const follows = current && resolved?.[1] === target && (Number(resolved[2]) > current[0]
     || Number(resolved[2]) === current[0] && Number(resolved[3] || 0) >= current[1]);
-  return strictRoutingVerdict(actual, follows ? { ...declared, model: actual.model } : declared);
+  return strictRoutingVerdict(actual, follows || model && model === target ? { ...declared, model: actual.model } : declared);
 }
 
 function agyUsage({ input, cachedInput, cacheWrite, output }) {

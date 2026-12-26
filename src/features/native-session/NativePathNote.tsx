@@ -52,7 +52,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
     <div className="native-path-summary"><Info size={14} aria-hidden="true" /><span title={switchNoteCode(state)}>{note.text}</span>
       {requestId && binding && <button type="button" className="button secondary small" disabled={retrying === requestId}
         onClick={() => void retry()}>{t('重试切换')}</button>}
-      <button type="button" className="icon-button" title={t('知道了')} aria-label={t('知道了')} onClick={note.dismiss}><X size={13} /></button>
+      <button type="button" className="icon-button" title={t('知道了')} aria-label={t('知道了')} onClick={note.dismiss}><X size={16} /></button>
     </div>
     {unsent?.map(item => <details key={item.id} className="native-unsent"><summary>{t('未发送的消息')}</summary>
       <textarea readOnly aria-label={t('未发送的消息')} value={messageText(item)} />

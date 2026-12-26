@@ -1,12 +1,14 @@
 // What a role would otherwise spend its first seconds finding out: the project's source and test files and its test command.
-// Plain Node, synchronous, and never throws: a folder it cannot read, or one with nothing to say, gives ''. The same folder with
+// Plain Node, and never throws: a folder it cannot read, or one with nothing to say, gives ''. The same folder with
 // the same files gives the same bytes (fixed order, no time, no absolute path), so the text can sit in a cached prompt prefix.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
 const TIME_LIMIT_MS = 300;
+const THREAD_WAIT_MS = 5000;
 const MAX_LISTED = 200;
 const SOURCE = new Set(['js', 'cjs', 'mjs', 'jsx', 'ts', 'cts', 'mts', 'tsx', 'vue', 'svelte', 'py', 'go', 'rs', 'java', 'kt', 'kts', 'scala',
   'rb', 'php', 'cs', 'fs', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'm', 'mm', 'swift', 'dart', 'lua', 'sh', 'ps1', 'sql', 'ex', 'exs', 'erl',
@@ -31,6 +33,27 @@ function projectFacts(cwd, { now = () => performance.now(), includePackageMeta =
       includePackageMeta && files && testSample(cwd, files, maxInlineBytes, left),
       maxTotalInlineBytes > 0 && files && entryFiles(cwd, files, maxInlineBytes, maxTotalInlineBytes, left)].filter(Boolean).join('\n');
   } catch { return ''; }
+}
+
+// The same text for a caller whose thread must not wait for Git: projectFacts itself, on a thread of its own, so its time limit
+// counts none of the caller's other work. Callers that ask the same while it is read share one reading; nothing is kept after it.
+// A thread that fails or never answers must not hold a team's start: the caller's own thread then reads.
+const reading = new Map();
+function projectFactsAsync(cwd, options = {}, { startWorker = data => new Worker(__filename, { workerData: data }), wait = THREAD_WAIT_MS } = {}) {
+  const key = JSON.stringify([cwd, options]);
+  let request = reading.get(key);
+  if (!request) {
+    let late;
+    request = new Promise((resolve, reject) => {
+      const worker = startWorker({ projectFacts: { cwd, options } });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('Project facts worker stopped')));
+      late = setTimeout(() => { reject(new Error('Project facts worker is silent')); void worker.terminate(); }, wait);
+    }).catch(() => projectFacts(cwd, options)).finally(() => { clearTimeout(late); reading.delete(key); });
+    reading.set(key, request);
+  }
+  return request;
 }
 
 const fenced = text => {
@@ -125,4 +148,6 @@ function testCommand(cwd) {
   return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script.trim().replace(/\s+/g, ' ') : null;
 }
 
-module.exports = { projectFacts };
+if (!isMainThread && workerData?.projectFacts) parentPort.postMessage(projectFacts(workerData.projectFacts.cwd, workerData.projectFacts.options));
+
+module.exports = { projectFacts, projectFactsAsync };

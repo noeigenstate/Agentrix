@@ -65,13 +65,15 @@
 .exp-card { transition: border-color var(--hover-ms) ease, background-color var(--hover-ms) ease; }
 .exp-card:hover { border-color: var(--border); transition-duration: 0s; }
 .exp-card:has(.card-open:active) { background: var(--bg-selected); }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.card-head { display: flex; align-items: start; justify-content: space-between; gap: 8px 16px; }
 .card-head h2 { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 .card-open { padding: 0; border: 0; background: none; color: var(--text-1); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .card-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-panel); }
 /* Deleting is quiet: the button shows when the card is hovered or has focus, and sits above the stretched title link. It stands before the status, so at rest the status
    ends where the figures under it do. */
-.exp-card .status { order: 1; }
+.exp-card .status { order: 1; min-height: 24px; }
+/* A long name wraps; its state and the delete button (24px of the row) stay on its first line. */
+.exp-card .card-head h2 { padding: 2px 0; }
 .exp-card .card-delete { position: relative; z-index: 1; margin: -4px 0; opacity: 0;
   transition: opacity var(--hover-ms) ease, background-color var(--hover-ms) ease, color var(--hover-ms) ease, scale var(--press-ms) var(--ease-out); }
 .exp-card:is(:hover, :focus-within) .card-delete { opacity: 1; }
@@ -121,10 +123,10 @@
 .choice { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px;
   border: 1px solid var(--bg-card); border-radius: var(--radius-panel); background: var(--bg-card); color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
 .choice:hover:not(:disabled, [aria-pressed="true"]) { border-color: var(--border); }
-/* A card that cannot be chosen dims its icon and words, but not the reason: that is the one thing the owner can act on, so it keeps the muted text colour. */
-.choice:disabled { opacity: 1; color: var(--text-3); cursor: default; }
-.choice:disabled > :not(.reason) { opacity: .45; }
-.choice:disabled .reason { opacity: 1; color: var(--text-2); }
+/* A card that cannot be chosen steps down in ink, never faded: its words say why. The reason, the one thing the owner can act on, stands with its name; the icon is the weakest. */
+.choice:disabled { opacity: 1; color: var(--text-2); cursor: default; }
+.choice:disabled > svg { color: var(--text-disabled); }
+.choice:disabled .muted:not(.reason) { color: var(--text-3); }
 /* The chosen card has the selected fill, the stronger border and a tick; an unchosen one has none of them. */
 .choice[aria-pressed="true"] { border-color: var(--border-hover); background: var(--bg-selected); }
 .choice[aria-pressed="true"]:disabled { color: var(--text-1); }

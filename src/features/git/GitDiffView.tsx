@@ -92,7 +92,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   for (const hunk of hunks) { before.push(total); total += hunk.lines.length; }
 
   let body;
-  if (loading && !diff && (slow || !error)) body = <div className="file-preview-message">{slow && <><SpinnerGap size={22} className="loading-spinner" />{t('正在读取更改…')}</>}</div>;
+  if (loading && !diff && (slow || !error)) body = <div className="file-preview-message">{slow && <><SpinnerGap size={20} className="loading-spinner" />{t('正在读取更改…')}</>}</div>;
   else if (error) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{error}</p><button className="button secondary small" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></div>;
   else if (diff?.binary) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{t('二进制文件，无法按行显示更改。')}</p><button className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button></div>;
   else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
@@ -105,16 +105,16 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   </div>;
 
   return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
-    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button><div className="selected-file-tab"><GitDiffIcon size={15} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={14} /></button></div><span className="preview-readonly" role="status">{t('更改 · 逐块保留或还原')}</span></div>
+    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button><div className="selected-file-tab"><GitDiffIcon size={16} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={16} /></button></div><span className="preview-readonly" role="status">{t('更改 · 逐块保留或还原')}</span></div>
     <div className="file-preview-toolbar"><span title={filePath}>{filePath.split('/').join('  /  ')}</span><div>
       <span className="git-diff-summary">{staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}{diff && !diff.binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
       {hunks.length > 1 && diff?.text && <>
         <button className="preview-option editor-action" disabled={waiting} aria-busy={pending === 'keep:all'} title={keepTitle}
-          onClick={() => void keep('keep:all', diff.patch)}><StepIcon busy={pending === 'keep:all'} icon={Check} size={14} />{staged ? t('全部取消暂存') : t('全部保留')}</button>
+          onClick={() => void keep('keep:all', diff.patch)}><StepIcon busy={pending === 'keep:all'} icon={Check} />{staged ? t('全部取消暂存') : t('全部保留')}</button>
         {!staged && <button className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
-          onClick={() => void revert('revert:all', diff.patch, hunks.length)}><StepIcon busy={pending === 'revert:all'} icon={ArrowCounterClockwise} size={14} />{t('全部还原')}</button>}
+          onClick={() => void revert('revert:all', diff.patch, hunks.length)}><StepIcon busy={pending === 'revert:all'} icon={ArrowCounterClockwise} />{t('全部还原')}</button>}
       </>}
-      <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={15} />{t('打开文件')}</button>
+      <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>
       <button className="icon-button" disabled={!!pending} title={t('刷新更改')} aria-label={t('刷新更改')} onClick={() => setRevision(value => value + 1)}>
         <ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
     </div></div>
@@ -124,8 +124,8 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
 }
 
 // A step's own icon, or a turning mark in its place and size while the step is on its way.
-function StepIcon({ busy, icon: Icon, size, weight }: { busy: boolean; icon: Icon; size: number; weight?: 'bold' }) {
-  return busy ? <SpinnerGap size={size} weight={weight} className="loading-spinner" /> : <Icon size={size} weight={weight} />;
+function StepIcon({ busy, icon: Icon }: { busy: boolean; icon: Icon }) {
+  return busy ? <SpinnerGap size={16} className="loading-spinner" /> : <Icon size={16} />;
 }
 
 // A line's text with the words that changed in it on a deeper fill.
@@ -186,9 +186,9 @@ function HunkView({ hunk, index, shown, disabled, pending, keepLabel, keepTitle,
     <div className="git-hunk-bar">
       <span title={hunk.header}>{title} · {place} · <b className="git-added">+{added}</b> <b className="git-deleted">−{removed}</b></span>
       <button type="button" className="git-hunk-action git-keep" disabled={disabled} aria-busy={pending === 'keep'} title={keepTitle}
-        aria-label={`${keepLabel} ${title}`} onClick={onKeep}><StepIcon busy={pending === 'keep'} icon={Check} size={13} weight="bold" />{keepLabel}</button>
+        aria-label={`${keepLabel} ${title}`} onClick={onKeep}><StepIcon busy={pending === 'keep'} icon={Check} />{keepLabel}</button>
       {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} aria-busy={pending === 'revert'} title={revertTitle}
-        aria-label={`${t('还原')} ${title}`} onClick={onRevert}><StepIcon busy={pending === 'revert'} icon={ArrowCounterClockwise} size={13} weight="bold" />{t('还原')}</button>}
+        aria-label={`${t('还原')} ${title}`} onClick={onRevert}><StepIcon busy={pending === 'revert'} icon={ArrowCounterClockwise} />{t('还原')}</button>}
     </div>
     <div className="git-hunk-lines" data-widest={widest}>{rows}</div>
   </div>;

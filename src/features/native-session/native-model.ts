@@ -3,7 +3,9 @@
 //
 // The payload fields read here (the contract fixes the envelope and the event types, not these; native-words.ts reads the item content):
 //   item.upsert  kind, status, content (content.discarded: a stream a newer message replaced; content.internal: main's own message, no entry)     item.delta  channel (text|output|plan; a reasoning summary is no part of the model), text
-//   request.opened  requestId, kind, blocking, title, preview, questions[{ id, header, question, options[{ label, description }], multiSelect, isSecret }]
+//   request.opened  requestId, kind, blocking, title, preview, questions[{ id, header, question, options[{ label, description }], multiSelect, isSecret, allowFreeText,
+//                   type ('string' | 'number' | 'integer' | 'boolean'), required (true unless false) }], asker (the helper that asks), link { url } (a page to visit),
+//                   facts (what Agentrix itself states, a line each; preview is the agent's own words alone)
 //   session.state  state, reason     input.receipt  clientMessageId, status     path.changed  previous, selected, reason
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
@@ -12,7 +14,8 @@
 //   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), declared (what the
 //                    owner chose), reason ('model_mismatch', 'effort_mismatch', 'fast_mismatch': another one runs; 'fast_unsupported': a slower tier than asked for runs;
 //                    'model_fallback': a resumed conversation's saved model or thinking level is gone and it keeps its own; one event for each), notice (main's sentence)
-// turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs); they, a reasoning
+//   plan.updated  steps[{ step, status }] (the to-do list of the turn under way: the line beside the working line, TaskLine.tsx, and no part of the conversation)
+// turn.diff is the agent's work, which the conversation does not show (a step is the working line while it runs); it, a reasoning
 // summary's delta and every other sign of work (ACTIVITY) count only as the turn under way still moving.
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
@@ -31,7 +34,12 @@ export type TurnEnd = {
   reason: string | null; message: string | null; durationMs: number | null; costUsdMicros: number | null; costEstimated: boolean | null; tokens: TokenCounts | null;
 };
 export type LimitNotice = NonNullable<LimitsPayload['notice']>;
-export type NativeRequest = { id: string; kind: string; blocking: boolean; title: string; preview: string; questions: Payload[]; at: number };
+export type NativeRequest = { id: string; kind: string; blocking: boolean; title: string; preview: string; questions: Payload[]; at: number;
+  // The helper that asks (absent for the conversation itself), and the address the owner is asked to visit, as it was given.
+  asker?: string; link?: string;
+  // What Agentrix itself states about the request, in the owner's language (absent when it states nothing).
+  facts?: string[] };
+export type NativeTasks = { round: string; steps: { step: string; status: 'pending' | 'in-progress' | 'completed' }[] };
 export type NativeModel = {
   identity: { runtimeSessionId: string; epoch: string; provider: AgentProvider; transport: string } | null;
   lastSequence: number | null; refused: string[];
@@ -42,6 +50,8 @@ export type NativeModel = {
   // The turn under way (null when none): when it began and when it last gave any sign of work, by the time main heard it. The working line counts
   // from the one and tells a long silence from the other.
   round: { id: string; startedAt: number; lastActivityAt: number } | null;
+  // The agent's to-do list in the turn under way (null: none given, or that turn is over). round: the turn's id.
+  tasks: NativeTasks | null;
   // items is read by id: its own keys are only the top layer of the items (nextItems), the others inherited.
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
   path: { previous: string | null; selected: string; reason: string | null; at: number } | null;
@@ -74,7 +84,7 @@ export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loadin
 const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
 export const emptyModel = (): NativeModel => ({
-  identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null,
+  identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null, tasks: null,
   order: [], items: bottom(), requests: [], receipts: {}, path: null, error: null,
   limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, speedNotice: null, opening: null, history: NO_HISTORY,
 });
@@ -94,6 +104,24 @@ const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(
 // The words a message or plan gives itself: a text, or the text blocks of a list. The view reads them so too (native-words.ts).
 export const textOf = (value: unknown) => (Array.isArray(value) ? value.map(entry => typeof entry === 'string' ? entry : text(object(entry).text) ?? '').filter(Boolean).join('\n')
   : text(value) ?? '');
+
+// A link nobody can read is kept as it came: without it the card would ask to allow something the owner cannot see.
+const linkOf = (value: unknown) => (value == null ? undefined : text(object(value).url) ?? JSON.stringify(value));
+const factsOf = (value: unknown) => { const facts = Array.isArray(value) ? value.filter(filled) as string[] : []; return facts.length ? facts : undefined; };
+// The address a link opens, whole and as the browser gets it; null for anything but a web page.
+export function webAddress(url: string) {
+  const address = URL.canParse(url) ? new URL(url) : null;
+  return address && ['http:', 'https:'].includes(address.protocol) ? address.href : null;
+}
+
+// A step without words is none, and one whose state is not known has not begun as far as anyone said.
+function tasksOf(round: string, value: unknown): NativeTasks | null {
+  const steps = objects(value).flatMap(({ step, status }): NativeTasks['steps'] => {
+    const words = text(step)?.trim();
+    return words ? [{ step: words, status: status === 'completed' || status === 'in-progress' ? status : 'pending' }] : [];
+  });
+  return steps.length ? { round, steps } : null;
+}
 
 // A turn's counts as it gave them; a count it did not give is null, and a turn that gave none has no tokens.
 function tokensOf(value: unknown): TokenCounts | null {
@@ -246,23 +274,28 @@ function handle(draft: NativeModel, event: AgentEvent) {
       if (!draft.session && state === 'starting') draft.opening = 'opening';
       else if (draft.opening === 'opening' && state !== 'starting') draft.opening = 'none';
       draft.session = { state, reason: text(payload.reason) };
-      if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; draft.round = null; }
+      if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; draft.round = null; draft.tasks = null; }
       break;
     }
     case 'turn.started':
       draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null;
       draft.round = { id: event.turnId ?? `sequence:${event.sequence}`, startedAt: heard, lastActivityAt: heard };
+      draft.tasks = null;
       // Main's fallback sentence is about the resume; once a turn begins it is no longer news (main's next routing state drops it too).
       if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
       break;
-    case 'turn.completed': draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) }; draft.compacting = false; draft.round = null; break;
+    case 'turn.completed':
+      draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) };
+      draft.compacting = false; draft.round = null; draft.tasks = null;
+      break;
+    case 'plan.updated': if (draft.round) draft.tasks = tasksOf(draft.round.id, payload.steps); break;
     case 'item.upsert': upsert(draft, event, payload); break;
     case 'item.delta': delta(draft, event, payload); break;
     case 'request.opened': {
       const id = text(payload.requestId);
       if (id && !draft.requests.some(request => request.id === id)) own(draft, 'requests').push({
         id, kind: text(payload.kind) ?? 'tool', blocking: payload.blocking !== false, title: text(payload.title) ?? '', preview: text(payload.preview) ?? '',
-        questions: objects(payload.questions), at: event.occurredAtMs ?? event.receivedAtMs,
+        questions: objects(payload.questions), at: event.occurredAtMs ?? event.receivedAtMs, asker: text(payload.asker) || undefined, link: linkOf(payload.link), facts: factsOf(payload.facts),
       });
       break;
     }

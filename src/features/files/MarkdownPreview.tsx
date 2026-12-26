@@ -13,7 +13,8 @@ const LONG = 32_000;
 
 // Markdown writes 100%.png as it is: a lone "%" is escaped before parsing, and a correct escape (%25, %20) is kept as is.
 const escapePercent = (value: string) => value.replace(/%(?![0-9a-f]{2})/gi, '%25');
-const headingSlug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+// As GitHub names a heading: a sign that goes leaves both spaces beside it ("Install & Run" is install--run).
+const headingSlug = (text: string) => text.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
 const remoteLabel = (alt?: string) => alt ? t('加载远程图片：{alt}', { alt }) : t('加载远程图片');
 const remoteImage = (source: string) => /^https?:/i.test(source.trim().replace(/[\t\r\n]/g, ''));
 

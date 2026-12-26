@@ -104,8 +104,9 @@ test('a room push for a closed terminal takes no pane back, until the workspace 
 
 test('the explorer reads in front only, slows to 30 s while nothing changes, and a change or a return is read at once', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = { focused: true, visibilityState: 'visible' }, target = new EventTarget();
-  stubGlobals(t, { window: target, document: { hasFocus: () => page.focused, get visibilityState() { return page.visibilityState; } } });
+  const page = { focused: true, visibilityState: 'visible', unseen: false }, target = new EventTarget();
+  stubGlobals(t, { window: target, document: { hasFocus: () => page.focused, get visibilityState() { return page.visibilityState; },
+    documentElement: { hasAttribute: () => page.unseen } } });
   assert.deepEqual([0, 2, 3, 4, 5, 6, 9].map(nextPoll), [3000, 3000, 6000, 12000, 24000, 30000, 30000]);
   let reads = 0;
   const poll = foregroundPoll(() => { reads++; });
@@ -116,7 +117,8 @@ test('the explorer reads in front only, slows to 30 s while nothing changes, and
   poll.restart(); t.mock.timers.tick(3000); assert.equal(reads, 5, 'a change brings back 3 s');
   target.dispatchEvent(new Event('blur')); t.mock.timers.tick(120_000); assert.equal(reads, 5);
   target.dispatchEvent(new Event('focus')); target.dispatchEvent(new Event('visibilitychange')); assert.equal(reads, 6, 'one read on return');
-  page.visibilityState = 'hidden'; t.mock.timers.tick(3000); t.mock.timers.tick(120_000); assert.equal(reads, 6);
+  page.visibilityState = 'hidden'; t.mock.timers.tick(3000); assert.equal(reads, 7, 'the window the owner works in is read, even if Chromium takes it for covered');
+  page.unseen = true; t.mock.timers.tick(3000); t.mock.timers.tick(120_000); assert.equal(reads, 7);
   poll.dispose();
 });
 

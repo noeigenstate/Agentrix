@@ -179,7 +179,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     <div className="setting-row runtime-test-row"><span><PlugsConnected size={19} /><span><b>{t('检查连接')}</b><small>{t('只在你点击时运行，不会自动检查')}</small></span></span>
       <button type="button" ref={testButton} className="button secondary small" disabled={!confirmed || busy || testing}
         title={saved === false ? t('先保存 API 密钥') : undefined} onClick={() => void runTest()}>{t('测试连接')}</button></div>
-    {testing && <p className="runtime-testing" role="status"><CircleNotch size={14} className="loading-spinner" aria-hidden="true" />{t('正在测试连接…')}</p>}
+    {testing && <p className="runtime-testing" role="status"><CircleNotch size={16} className="loading-spinner" aria-hidden="true" />{t('正在测试连接…')}</p>}
     {testError && <p className="form-error runtime-error" role="alert">{t('测试没有完成：{message}', { message: testError })}</p>}
     {test && <div className="runtime-test">
       <ul aria-label={t('连接测试结果')}>{connectionLines({ ...test, billing: test.billing ?? { status: 'unknown', source: null } }).map(line => <li key={line.id} className={`is-${line.tone}`} title={line.title ?? undefined}>

@@ -53,14 +53,23 @@ test('the messages and blocks in and near the view are laid out with their turn,
 test('a reply’s blocks keep the height they last had, and one held in sight stands where it stood', () => {
   const css = readCss('src/features/reading/held-blocks.css'), held = css.blocks.find(({ properties }) => properties['content-visibility']);
   assertRule(css, `${BLOCK}:is(p, ul, ol, table, .reading-code)`, { 'contain-intrinsic-block-size': 'auto 48px' });
-  const boxes = ':has(table, blockquote, hr, h1, h2, .reading-code, .reading-math-display)';
   assert.equal(held.selector.replace(/\s+/g, ' '),
-    `.app-shell[data-turns-held] ${BLOCK}:is(p:not(:has(> .reading-math-display)), :is(ul, ol):not(${boxes}), table, .reading-code):not([data-turn-settled])`);
+    `.app-shell[data-turns-held] ${BLOCK}:is(p, ul, ol, table, .reading-code):not(.is-unheld, [data-turn-settled])`);
   assert.deepEqual(held.properties, { 'content-visibility': 'auto', 'overflow-clip-margin': '8px' });
   // Contained, a list no longer shares its last item's margin with its own: the same lists take it back, and no others.
   const back = css.blocks.find(({ selector }) => selector.endsWith('::after'));
-  assert.equal(back.selector.replace(/\s+/g, ' '), `.app-shell[data-turns-held] ${BLOCK}:is(ul, ol):not(:last-child, [data-turn-settled], ${boxes})::after`);
+  assert.equal(back.selector.replace(/\s+/g, ' '), `.app-shell[data-turns-held] ${BLOCK}:is(ul, ol):not(:last-child, .is-unheld, [data-turn-settled])::after`);
   assert.deepEqual(back.properties, { content: "''", display: 'block', 'margin-top': 'calc(-1 * var(--space-1))' });
+});
+
+test('a block that is laid out always is marked as the reply is laid out: a paragraph with a display formula, a list with a box or a large heading in it', t => {
+  stubGlobals(t, { window: {}, document: {}, MutationObserver: class { observe() {} } });
+  const parts = ['dompurify', './markdown-escape', './PathText', './reading-paths', './owner-mention.ts', './code-paint.ts', './markdown-diagram.ts', './reply-lead.ts', './useLongMarkdown', './i18n'];
+  const { markUnheld } = rendererLoader(Object.fromEntries(parts.map(name => [name, { DOCUMENTS: {}, __esModule: true, default: () => ({}) }])))('src/features/reading/Markdown.tsx');
+  const marks = [], asked = [], block = { classList: { add: name => marks.push(name) } };
+  markUnheld({ querySelectorAll: selector => { asked.push(selector); return [block]; } });
+  assert.deepEqual(asked, [':scope > :is(p:has(> .reading-math-display), :is(ul, ol):has(table, blockquote, hr, h1, h2, .reading-code, .reading-math-display))']);
+  assert.deepEqual(marks, ['is-unheld']);
 });
 
 test('no rule reaches from the last of something into it, which has every new turn go through each reply there is', () => {

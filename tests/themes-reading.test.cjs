@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
 
 const themes = readCss('src/shared/styles/themes.css'), reading = readCss('src/features/reading/reading.css');
-const workbench = '.workspace-layout:not(:has(> .home-layer))';
+const workbench = '.workspace-layout';
 
 function color(value, tokens) {
   const variable = /^var\((--[\w-]+)\)$/.exec(value);

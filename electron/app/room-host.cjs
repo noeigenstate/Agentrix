@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
+const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote } = require('./room-send.cjs');
 const { hasSegment, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
@@ -438,7 +439,10 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
     }
   }
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
-  const write = async (room, ...entries) => accepted(await memory.openProjectMemory(room.project, 'write', { entries }, room.cwd));
+  async function write(room, ...entries) {
+    history.pageChanged?.(room.terminalId);
+    return accepted(await memory.openProjectMemory(room.project, 'write', { entries }, room.cwd));
+  }
   async function readOwner(room, query) {
     const result = await read(room, 'room-records', query);
     if (result?.available !== true) throw new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。');
@@ -514,7 +518,10 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
   async function entries(room) {
     if (!room.segmentId) return { conversation: null, entries: [] };
     const earlierSegments = room.segmentIds.filter(id => id !== room.segmentId);
-    const stored = await read(room, 'room-records', { segmentId: room.segmentId, earlierSegments });
+    // The history asks for one row more than is drawn here, so that it can take this page as its own.
+    const reading = read(room, 'room-records', { segmentId: room.segmentId, earlierSegments, limit: PAGE_ROWS + 1 });
+    const page = await (history.sharePage?.(room, reading) ?? reading);
+    const stored = page?.rows ? { ...page, rows: page.rows.slice(0, PAGE_ROWS) } : page;
     // A read may span a switch. Its rows still belong to the requested chain.
     return {
       conversation: currentConversation(history, room.project.id, room.terminalId),
@@ -540,6 +547,8 @@ function sameDispatch(room, load, entry) {
     .then(([stored]) => !!stored && JSON.stringify(stored.blocks) === JSON.stringify(entry.blocks));
 }
 
+const START_LIMIT = 60_000;
+
 function createRoomStartWaits(checkTarget) {
   const pending = new Map();
   function resolve(item, ready) {
@@ -547,15 +556,26 @@ function createRoomStartWaits(checkTarget) {
     pending.delete(item.id);
     item.resolve(ready);
   }
+  function limit(item, ms) {
+    item.timer = setTimeout(() => expire(item), ms);
+    item.timer.unref?.();
+  }
+  // Time held until the computer has room is no part of the limit: it runs whole from the end of the wait (AgentCalls.noteResources).
+  function expire(item) {
+    let call;
+    try { call = checkTarget(item.room, item.seat).session?.calls?.calls?.get(item.id); } catch { /* The conversation or its seat is gone. */ }
+    const left = call?.waitingFor ? START_LIMIT : (call?.heldUntil ?? -Infinity) + START_LIMIT - Date.now();
+    if (left > 0) limit(item, Math.min(left, START_LIMIT));
+    else resolve(item, false);
+  }
   return {
     wait(room, id, seat) {
       room = checkTarget(room, seat);
       const call = room.session?.calls?.calls?.get(id);
       if (call?.done || call && !call.unconfirmed) return !call.done;
       if (pending.has(id)) return pending.get(id).promise;
-      const item = { ...Promise.withResolvers(), id, terminalId: room.terminalId };
-      item.timer = setTimeout(() => resolve(item, false), 60_000);
-      item.timer.unref?.();
+      const item = { ...Promise.withResolvers(), id, seat, room, terminalId: room.terminalId };
+      limit(item, START_LIMIT);
       pending.set(id, item);
       return item.promise;
     },

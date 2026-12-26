@@ -41,7 +41,7 @@ function EntryRow({ icon, title, hint, onClick }: { icon: React.ReactNode; title
 }
 
 function LinkRow({ title, page }: { title: string; page: ProjectPage }) {
-  return <button type="button" className="about-link" onClick={() => open(page)}><span>{title}</span><ArrowUpRight size={14} /></button>;
+  return <button type="button" className="about-link" onClick={() => open(page)}><span>{title}</span><ArrowUpRight size={16} /></button>;
 }
 
 // The update channel: a select for stable or beta. Beta waits behind the agreement dialog and is only asked for with the version that was read; stable switches at once.
@@ -108,7 +108,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
   const [returned, setReturned] = useState<{ against: AppUpdateState | null; state: AppUpdateState } | null>(null);
   const updates = returned && returned.against === broadcast ? returned.state : broadcast;
   const version = updates?.currentVersion;
-  const back = <button type="button" className="text-button" onClick={() => setPage(null)}><ArrowLeft size={15} />{t('返回更新与关于')}</button>;
+  const back = <button type="button" className="text-button" onClick={() => setPage(null)}><ArrowLeft size={16} />{t('返回更新与关于')}</button>;
   if (page === 'changelog') return <div className="about-page">{back}
     <h3 className="about-heading">{t('更新日志')}{version && <span>v{version}</span>}</h3>
     <Changelog />
@@ -136,10 +136,10 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
         {updates && <span className="about-chip">{distributionName(updates.distribution)}</span>}
       </div>
       {block && updates && <section className="update-module" data-drawn-later aria-label={t('应用更新')}>
-        <div className="update-module-title"><DownloadSimple size={18} /><b>{t('应用更新')}</b></div>
+        <div className="update-module-title"><DownloadSimple size={16} /><b>{t('应用更新')}</b></div>
         <p role="status">{block.line}</p>
         {block.progress && <progress aria-label={t('更新下载进度')} max={100} value={updates.percent} />}
-        {block.download && <button className="button primary" onClick={onDownloadPage}>{block.download}<ArrowUpRight size={14} /></button>}
+        {block.download && <button className="button primary" onClick={onDownloadPage}>{block.download}<ArrowUpRight size={16} /></button>}
         {block.install && <button className="button primary" onClick={onInstall}>{block.install}</button>}
         {block.check && <button className="button secondary" onClick={onCheck}>{block.check}</button>}
       </section>}

@@ -15,7 +15,7 @@ const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => v
 
 test('settings hints wrap with no lone last word', () => {
   const css = readCss('src/features/settings/settings.css');
-  assertRule(css, '.setting-row small', { 'text-wrap': 'balance' });
+  assertRule(css, '.setting-row small', { 'text-wrap': 'pretty' });
   assertRule(css, '.about-channel-note', { 'text-wrap': 'pretty' });
 });
 

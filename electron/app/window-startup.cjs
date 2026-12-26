@@ -11,7 +11,10 @@ function createMainWindow({ BrowserWindow, t, windowBackgroundColor, root, proce
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 12 } } : { frame: false }),
     show: false, icon: path.join(root, 'assets/icon.png'),
     webPreferences: { preload: path.join(electronDir, 'preload.cjs'), nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true,
-      spellcheck: false, backgroundThrottling: false },
+      spellcheck: false, backgroundThrottling: false,
+      // Windows pauses the page while others cover it (window-events.cjs), its drawing only: slowed, the chained timers that parse a terminal's output would
+      // fall ever further behind it.
+      ...(process.platform === 'win32' && { additionalArguments: ['--disable-background-timer-throttling'] }) },
   });
 }
 

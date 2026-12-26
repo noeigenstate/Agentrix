@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { records } = require('../../session-files.cjs');
 const { ConversationLog } = require('../../conversation.cjs');
+const { promptText } = require('../../prompt-queue.cjs');
 const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 
 const TEXT_LIMIT = 4000, CHECKS = new Set(['运行测试', '检查类型', '构建项目', '检查代码格式']);
@@ -26,7 +27,7 @@ function roundsOf(entries, agent, session) {
   let round;
   for (const entry of entries) {
     if (entry.role === 'user' && entry.sender?.kind === 'system') { round = null; continue; }
-    if (entry.role === 'user' && !entry.answer && !entry.queued && entry.text && !entry.text.trim().startsWith('<')) {
+    if (entry.role === 'user' && !entry.answer && !entry.queued && entry.text && promptText(entry.text) !== null) {
       const at = Number(entry.at) || 0;
       const key = `${agent}:${session}:${crypto.createHash('sha1').update(`${at}\n${entry.text}`).digest('hex').slice(0, 16)}`;
       round = { key, agent, session, at, ask: entry.text.slice(0, TEXT_LIMIT), reply: '', files: [], checks: [] };

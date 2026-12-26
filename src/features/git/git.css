@@ -4,8 +4,10 @@
   border-bottom-left-radius: calc(var(--radius-panel) - 1px); }
 /* What stands at a row's right end (the refresh icon, the counts, the letters, a commit's caret) ends on one line, 8px in: an icon button gives up the room around its icon. */
 .git-toolbar, .git-branch { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); min-width: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); }
-.git-toolbar { justify-content: space-between; }.git-toolbar > span { display: flex; align-items: center; gap: var(--space-2); }
+.git-toolbar { justify-content: space-between; }
 .git-toolbar .icon-button { width: var(--h-control); height: var(--h-control); margin-right: calc(-1 * var(--space-2)); }.git-branch { padding-top: 0; }
+/* A long name is cut; the icon keeps its size. */
+.git-branch > svg { flex-shrink: 0; }
 .git-branch strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-strong); }
 .git-branch > span { margin-left: auto; white-space: nowrap; font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-mono); color: var(--text-3); }
 .git-working h3, .git-history h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-2) var(--space-1);
@@ -29,8 +31,8 @@ button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2)
 .git-file-path { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); min-width: 0; height: var(--lh-ui); overflow: hidden; }
 .git-file-name, .git-file-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-file-dir { flex: 1 1 var(--space-8); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-3); }
-.git-badge { flex-shrink: 0; min-width: var(--space-3); text-align: center; font: var(--fw-strong) var(--fs-meta)/var(--lh-meta) var(--font-mono); }
-/* A folder of the tree has a dot in the letters' own column. */
+.git-badge { flex-shrink: 0; min-width: var(--space-3); text-align: right; font: var(--fw-strong) var(--fs-meta)/var(--lh-meta) var(--font-mono); }
+/* A folder of the tree has a dot that ends where the letters do. */
 .git-badge:empty::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; vertical-align: middle; }
 /* Git's colours, on letters, dots and counts alone. */
 .git-added { color: var(--success-text); }.git-modified { color: var(--warning); }.git-deleted, .git-conflict { color: var(--danger-text); }.git-renamed { color: var(--accent-text); }

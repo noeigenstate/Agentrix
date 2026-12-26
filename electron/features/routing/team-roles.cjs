@@ -6,7 +6,7 @@ const {
 const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { roleDefinitionText, roleCardKey } = require('../agents/role-definition.cjs');
 const { writeSeatMap, SEAT_BYTES } = require('../agents/call-seat.cjs');
-const { adapterOfModel, agentOfModel, modelSeatFast, noFastMode, validModel } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, validModel } = require('./seat-rules.mjs');
 const { agentIds } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
 
@@ -92,7 +92,7 @@ function customFields(id, raw, entry, stored, names) {
   return { name, definition, ...(raw.from && { from: raw.from }), ...(duty && { duty }), ...(outputs && { outputs }) };
 }
 
-function roleConfig(id, raw, entry, catalog, stored, ignored, names, remote, saved) {
+function roleConfig(id, raw, entry, catalog, stored, ignored, reasons, names, remote, saved) {
   if (stored && !validRoleId(id)) fail('bad-format');
   if (!object(raw)) fail('invalid-role', id);
   if (unknownKey(raw, roleKeys)) fail('unknown-key', id);
@@ -131,6 +131,7 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, names, remote, sav
     catch (error) {
       if (!ignored) throw error;
       ignored.push('roles.' + id + '.seat');
+      reasons['roles.' + id + '.seat'] = `roles.${id}: ${error.message}`;
     }
   }
   return fields;
@@ -143,14 +144,15 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
   // reported or kept in the normalized config.
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
-  const ignored = stored && !rejectIgnored ? [] : null;
+  // `ignoredReasons` says in words why an ignored entry that has more to tell than its place is left out.
+  const ignored = stored && !rejectIgnored ? [] : null, ignoredReasons = {};
   const names = Object.fromEntries(Object.entries(raw.roles)
     .flatMap(([id, value]) => validCustomRoleId(id) && typeof value?.name === 'string' && value.name.trim() ? [[id, value.name.trim()]] : []));
   const roles = Object.fromEntries(Object.entries(raw.roles).flatMap(([id, value]) => {
     if (file && unsafeFileModel(value?.model)) fail('bad-format', id);
     const input = stored && object(value) ? { ...value } : value;
     if (stored && object(input) && legacyCopies.includes(id)) delete input.definition;
-    const fields = roleConfig(id, input, entry, catalog, stored, ignored, names, remote, Object.hasOwn(saved, id) ? saved[id] : null);
+    const fields = roleConfig(id, input, entry, catalog, stored, ignored, ignoredReasons, names, remote, Object.hasOwn(saved, id) ? saved[id] : null);
     if (!fields) return [];
     const configured = Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
     delete fields[LEGACY_DEFAULT];
@@ -162,7 +164,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     return [[id, fields]];
   }));
   const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }) };
-  return { config, ignored: ignored?.slice(0, 16) ?? [] };
+  return { config, ignored: ignored?.slice(0, 16) ?? [], ...(Object.keys(ignoredReasons).length && { ignoredReasons }) };
 }
 
 function baseRows(entry, { roles }) {
@@ -192,7 +194,8 @@ const seatFrom = override => override.model === undefined ? undefined : Object.f
 
 function libraryDefault(defaults, lead) {
   const model = 'sonnet', provider = agentOfModel(model);
-  return lead && (Object.values(defaults).some(seat => agentOfModel(seat.model) === provider) ? { model, effort: 'high' } : lead);
+  const seats = Object.values(defaults), effort = seats.find(seat => seat.model === model)?.effort ?? 'high';
+  return lead && (seats.some(seat => agentOfModel(seat.model) === provider) ? { model, effort } : lead);
 }
 
 function codexDefault(defaults) {
@@ -235,6 +238,8 @@ function resolveTeam(entry, config, defaults) {
     const kind = definedKind(id, entry.seats[0], definition, fresh);
     const resolved = { inherited, seat: seatFrom(override) ?? inherited, row: {
       ...row, definition, definitionEnglish: override.definition ?? row.definitionEnglish, kind, ...(inherits ? { inherits } : { defaultSeat }),
+      // The window copies a role into the template from its shipped text, never from this project's.
+      ...(override.definition && { shipped: { definition: row.definition, definitionEnglish: row.definitionEnglish } }),
       enabled: override.enabled ?? row.defaultEnabled, fresh,
     } };
     picks.set(id, resolved);
@@ -320,11 +325,8 @@ function compactConfig(entry, config, activeDefaults) {
   return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
-function dispatchChoice(choice, catalog, remote) {
-  const { manifest } = adapterOfModel(choice.model);
-  if (noFastMode(manifest) ? !choice.fast : choice.fast !== 'ultrafast' || remote && manifest.models.sshRoutingCatalog) return choice;
-  return { ...choice, fast: modelSeatFast(choice.fast, manifest, catalog?.find(row => row.model === choice.model)) };
-}
+const dispatchChoice = (choice, catalog, remote, isLead = false) =>
+  modelSeats.lowerSeat(choice, catalog?.find(row => row.model === choice.model), { isLead, remote });
 
 function buildSeatSnapshot(map, catalog, roles, { localCard, remote = false, roleDir, lead = 'orchestrator', issues = [] } = {}) {
   if (!map) return null;
@@ -337,18 +339,21 @@ function buildSeatSnapshot(map, catalog, roles, { localCard, remote = false, rol
     if (message) blocking.set(issue.slot, message);
   }
   const seats = Object.fromEntries(Object.entries(map).map(([id, choice]) => {
-    const unavailable = modelSeats.unreadableSeat(choice) ?? blocking.get(id);
-    choice = dispatchChoice(modelSeats.startSeat(choice), catalog, remote);
+    const unavailable = modelSeats.unreadableSeat(choice) ?? blocking.get(id), written = modelSeats.writtenSeat(choice);
+    choice = dispatchChoice(modelSeats.startSeat(choice), catalog, remote, id === lead);
     const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
       : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
-    const extra = unavailable ? { unavailable } : {};
+    const extra = { ...(unavailable && { unavailable }), ...(written && { written }) };
     if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel, ...extra }];
     const text = roleDefinitionText(role), card = roleCardKey(text);
     localCard?.(card, text);
     return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card, ...extra }];
   }));
   if (roleDir && seats[lead]) seats[lead] = { ...seats[lead], roleDir };
-  if (blocking.size && Buffer.byteLength(writeSeatMap(seats)) > SEAT_BYTES) {
+  // Past its limit the file cannot be read at all. The notices go first: the window tells them from the seat issues too.
+  const tooLarge = () => Buffer.byteLength(writeSeatMap(seats)) > SEAT_BYTES;
+  if (tooLarge()) for (const seat of Object.values(seats)) delete seat.lowered;
+  if (blocking.size && tooLarge()) {
     for (const id of blocking.keys()) if (seats[id] && !modelSeats.unreadableSeat(map[id])) delete seats[id].unavailable;
   }
   return seats;
@@ -368,6 +373,7 @@ function maxSeatSnapshotBytes(effective, catalog, roles, { lead = 'orchestrator'
     const snap = buildSeatSnapshot(effective, catalog, roles, { remote: isRemote, lead, roleDir: dir });
     if (!snap) return 0;
     for (const [id, entry] of Object.entries(snap)) {
+      delete entry.lowered;
       if (id === lead) continue;
       const aliases = adapterOfModel(entry.model).manifest.models.aliases;
       if (entry.agentModel == null && aliases.length && !entry.model.includes('[')) {

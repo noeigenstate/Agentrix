@@ -88,7 +88,7 @@ test('Claude commands and skills preserve metadata, precedence and sorted source
     [path.join(projectPath, '.claude/commands/z.md'), '\n## Project body\nmore'],
     [path.join(projectPath, '.claude/commands/frontend/review.md'), '---\ndescription: "Frontend review"\n---\n# ignored'],
     [path.join(projectPath, '.claude/commands/shared.md'), '---\ndescription: Project wins\n---\n'],
-    [path.join(projectPath, '.claude/commands/help.md'), '# Cannot override builtin'],
+    [path.join(projectPath, '.claude/commands/help.md'), '# Runs instead of the builtin'],
     [path.join(home, '.claude/commands/shared.md'), '# User loses'],
     [path.join(home, '.claude/commands/a.md'), '# ' + 'a'.repeat(100)],
     [path.join(home, '.claude/commands/oversized.md'), 'x'.repeat(64 * 1024 + 1)],
@@ -101,12 +101,11 @@ test('Claude commands and skills preserve metadata, precedence and sorted source
   const commands = await listAgentCommands({ agent: 'claude', projectPath, home });
   const custom = commands.filter(item => item.source !== 'builtin');
   assert.deepEqual(custom.map(item => [item.name, item.source]), [
-    ['/frontend:review', 'project'], ['/shared', 'project'], ['/z', 'project'],
-    ['/a', 'user'], ['/boundary', 'user'], ['/folder-name', 'skill'], ['/frontend:skill', 'skill'],
+    ['/frontend:review', 'project'], ['/help', 'project'], ['/shared', 'project'], ['/z', 'project'],
+    ['/a', 'user'], ['/boundary', 'user'], ['/frontend:skill', 'user'], ['/folder-name', 'skill'],
   ]);
   assert.ok(custom.every(item => item.view === 'reading'));
   assert.equal(commands.length, new Set(commands.map(item => item.name)).size);
-  assert.equal(commands.find(item => item.name === '/help').source, 'builtin');
   assert.equal(custom.find(item => item.name === '/frontend:review').description, 'Frontend review');
   assert.equal(custom.find(item => item.name === '/shared').description, 'Project wins');
   assert.equal(custom.find(item => item.name === '/z').description, 'Project body');
@@ -137,7 +136,7 @@ test('the 300-file read budget is shared across roots and includes duplicate com
   await write(path.join(home, '.claude/commands/b.md'), '# Over budget');
   await write(path.join(home, '.claude/skills/skill/SKILL.md'), '---\ndescription: Over budget\n---\n');
   const commands = await listAgentCommands({ agent: 'claude', projectPath, home });
-  assert.equal(commands.filter(item => item.source !== 'builtin').length, 299);
+  assert.equal(commands.filter(item => item.source !== 'builtin').length, 300);
   assert.ok(commands.some(item => item.name === '/a'));
   assert.ok(!commands.some(item => ['/b', '/skill'].includes(item.name)));
 });

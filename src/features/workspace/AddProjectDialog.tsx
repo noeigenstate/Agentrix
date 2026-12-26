@@ -33,12 +33,12 @@ function RecentList<T>({ label, icon, load, forget, clear, view, busy, onOpen, o
   useEffect(() => { live.current = true; void update(load); return () => { live.current = false; }; }, []);
   if (!items.length) return null;
   return <section className="recent-projects" aria-label={label}>
-    <div className="recent-heading"><span><ClockCounterClockwise size={14} />{label}</span>
+    <div className="recent-heading"><span><ClockCounterClockwise size={12} />{label}</span>
       <button type="button" className="text-button" disabled={busy} onClick={() => void update(clear, [])}>{t('清空')}</button></div>
     <ul>{items.map(item => { const row = view(item), adding = opening === row.key; return <li key={row.key} className={row.missing ? 'is-missing' : ''}>
       <button type="button" className="recent-open" disabled={busy || row.missing} aria-busy={adding} title={row.title}
         onClick={() => { setOpening(row.key); void onOpen(item).finally(() => setOpening('')); }}>
-        {adding ? <SpinnerGap size={17} className="loading-spinner" /> : icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
+        {adding ? <SpinnerGap size={16} className="loading-spinner" /> : icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
       </button>
       <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')}
         aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item), items.filter(other => other !== item))}><X size={12} /></button>
@@ -55,37 +55,45 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const press = useRef(false);
+  const press = useRef(false), live = useRef(true);
   useEffect(() => {
+    live.current = true;
     const release = showModalHeld(dialog.current);
     window.agentrix.getSSHInfo().then(result => { if (result.ok) setInfo(result.value); }).catch(() => {});
-    return release;
+    return () => { live.current = false; release?.(); };
   }, []);
+  // Closed while it adds, the dialog can tell no failure itself, and a new one may be open that is not its to close.
   const add = async (request: () => Promise<Result<string | string[]>>) => {
     setBusy(true); setError('');
     try {
       const result = await request();
-      if (!result.ok) { setError(result.error); return; }
-      if (typeof result.value === 'string' || result.value.length) { onAdded(); onClose(); }
+      if (!result.ok) { (live.current ? setError : onError)(result.error); return; }
+      if (typeof result.value === 'string' || result.value.length) { onAdded(); if (live.current) onClose(); }
     } catch (error) { const message = String(error); setError(message); onError(message); }
     finally { setBusy(false); }
   };
   const setRemotePath = (value: string) => {
-    if (value.startsWith('vscode-remote://ssh-remote+')) {
-      try { const uri = new URL(value); setHost(decodeURIComponent(uri.host.slice('ssh-remote+'.length))); setFolder(decodeURIComponent(uri.pathname)); return; } catch { }
-    }
+    // Not read by URL, which takes "ssh-remote+me@" for a user name. VS Code itself writes the + and the @ encoded.
+    const [, authority = '', path = ''] = /^vscode-remote:\/\/([^/?#]+)([^?#]*)/.exec(value) ?? [];
+    try {
+      const target = decodeURIComponent(authority), folder = decodeURIComponent(path);
+      if (target.startsWith('ssh-remote+')) { setHost(target.slice('ssh-remote+'.length)); setFolder(folder); return; }
+    } catch { }
     setFolder(value);
   };
-  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+  // Escape waits for the adding to end, but the browser closes the dialog all the same at a second one: onClose tells of it, or it would never open again.
+  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} onClose={onClose}
     onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={event => { if (backdropClicked(press, event) && !busy) onClose(); }}>
     <form className="dialog-content" onSubmit={event => { event.preventDefault(); void add(() => kind === 'local' ? window.agentrix.addProjects() : window.agentrix.addSSHProject({ host, path: folder, name })); }}>
       <div className="dialog-heading"><h2>{t('添加项目')}</h2><button type="button" className="icon-button" aria-label={t('关闭添加项目')} onClick={onClose}><X size={16} /></button></div>
       <div className="project-kind-selector">
-        <button type="button" aria-pressed={kind === 'local'} onClick={() => { setKind('local'); setError(''); }}><FolderSimple size={22} /><span><b>{t('本地项目')}</b><small>{t('这台电脑上的文件夹')}</small></span></button>
-        <button type="button" aria-pressed={kind === 'ssh'} onClick={() => { setKind('ssh'); setError(''); }}><Globe size={22} /><span><b>{t('SSH 远程项目')}</b><small>{t('Linux 服务器上的项目')}</small></span></button>
+        <button type="button" aria-pressed={kind === 'local'} onClick={() => { setKind('local'); setError(''); }}>
+          <FolderSimple size={20} /><span><b>{t('本地项目')}</b><small>{t('这台电脑上的文件夹')}</small></span></button>
+        <button type="button" aria-pressed={kind === 'ssh'} onClick={() => { setKind('ssh'); setError(''); }}>
+          <Globe size={20} /><span><b>{t('SSH 远程项目')}</b><small>{t('Linux 服务器上的项目')}</small></span></button>
       </div>
       {kind === 'local' ? <><p className="project-add-note">{t('选择一个或多个文件夹，每个文件夹是一个项目，打开就进入它的群聊。')}</p>
-        <RecentList<RecentProject> key="local" label={t('最近的项目')} icon={<FolderSimple size={17} />} busy={busy}
+        <RecentList<RecentProject> key="local" label={t('最近的项目')} icon={<FolderSimple size={16} />} busy={busy}
           onOpen={item => add(() => window.agentrix.addRecentProject(item.path))} onError={setError}
           load={() => window.agentrix.getRecentProjects()} forget={item => window.agentrix.forgetRecentProject(item.path)} clear={() => window.agentrix.clearRecentProjects()}
           view={item => ({ key: item.path, name: item.name, detail: item.exists ? item.path : t('文件夹不存在 · {path}', { path: item.path }), at: item.lastOpenedAt, missing: !item.exists, title: item.exists ? t('添加 {path}', { path: item.path }) : t('文件夹已不存在') })} /></> : <><div className="remote-project-fields">
@@ -99,7 +107,7 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
           : t('沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；{agents} 都在远端运行，都可做 Agentrix 版面的总指挥。', { agents: cliNames('and', true) })}</p>
         {info?.configExists && <p className="ssh-config-path" title={info.configFile}>{t('SSH 配置：{file}', { file: info.configFile })}</p>}
       </div>
-        <RecentList<RecentSSH> key="ssh" label={t('最近的连接')} icon={<Globe size={17} />} busy={busy}
+        <RecentList<RecentSSH> key="ssh" label={t('最近的连接')} icon={<Globe size={16} />} busy={busy}
           onOpen={item => add(() => window.agentrix.addSSHProject({ host: item.host, path: item.path, name: item.name }))} onError={setError}
           load={() => window.agentrix.getRecentSSH()} forget={item => window.agentrix.forgetRecentSSH(item.host, item.path)} clear={() => window.agentrix.clearRecentSSH()}
           view={item => ({ key: `${item.host}\n${item.path}`, name: item.name, detail: `${item.host}:${item.path}`, at: item.lastOpenedAt, title: t('连接 {target}', { target: `${item.host}:${item.path}` }) })} /></>}

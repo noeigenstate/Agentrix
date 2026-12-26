@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { PictureThumbnails, dataImage } = require('./features/files/picture-thumbnail.cjs');
 const pictureValues = require('./picture-values.json');
-const { messageText, promptText, promptKey, promptCommand } = require('./prompt-queue.cjs');
+const { isTypedCommand, messageText, promptText, promptKey, promptCommand } = require('./prompt-queue.cjs');
 const { clean, claudeText, claudeApiError, apiErrorText } = require('./conversation-record.cjs');
 const { editsFiles, internalKind, noChangeReply } = require('./features/terminal-events/memory-input.cjs');
 let conversationTranslator = text => text;
@@ -260,9 +260,8 @@ function cancelledCard(log, key, at) {
 function claudeQueue(log, record, queueOnly) {
   const original = promptText(record.content, record), text = original === null ? '' : clean(original);
   if (record.operation === 'enqueue') {
-    // A slash command or shell line sent while it works is not a message (the reading view's isTypedCommand).
-    const command = /^\s*<command-name>/.test(original || '') || (/^\/[^\s/]+(?:\s|$)/.test(text) || text.startsWith('!')) && !/[\r\n]/.test(text);
-    if (original === null || command) return;
+    // A slash command or shell line sent while it works is not a message. The whole text decides, as in PromptQueue.
+    if (original === null || /^\s*<command-name>/.test(original) || isTypedCommand(original.trim())) return;
     const id = `q:${record.uuid || createHash('sha256').update(JSON.stringify(record)).digest('hex')}`;
     if (log.queue.some(entry => entry.id === id) || log.list.some(entry => entry.id === id && entry.undeliveredAt !== undefined)) return;
     const entry = withImages({ id, at: Date.parse(record.timestamp) || Date.now(), role: 'user', text: bounded(text), original, queued: true }, record.content, log);

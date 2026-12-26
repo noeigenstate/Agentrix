@@ -11,6 +11,7 @@ const { createSessionPresentation } = require('../electron/app/session-presentat
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { validEvent, validHandoff } = require('../electron/features/native-session/validate.cjs');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { waitFor } = require('../scripts/wait.mjs');
 
 const sdk = { agent: 'claude', path: 'api', model: 'claude-opus-4-6' };
 const codex = { agent: 'codex', path: 'native', model: 'gpt-6.2-sol' };
@@ -469,11 +470,12 @@ async function timedOutRollback(t) {
   return { ...f, exit: exit.resolve };
 }
 
-test('a late rollback exit keeps the conversation reserved until the isolated pane is forgotten', async t => {
+test('after a late rollback exit its own pane opens the conversation again, and another only once that pane is forgotten', async t => {
   const f = await timedOutRollback(t);
   f.exit();
   await f.pending;
-  await assert.rejects(f.router.start('pane', f.resume), { code: 'process_stop_timeout' });
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  await f.router.start('pane', f.resume);
   await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
   await f.router.forget('pane');
   await f.router.start('other', f.resume);
@@ -665,6 +667,60 @@ test('background work appearing during handoff does not defer an explicit lead s
   await f.route(agy);
   await f.transfer();
   assert.equal(f.state().outcome, 'switched');
+});
+test('a background helper that asks while the lead moves is denied and the owner told; after a failed move its next request has its card', async t => {
+  const f = await fixture(t, sdk), asked = Promise.withResolvers(), answers = [];
+  f.source.background = 1;
+  f.source.answer = (requestId, answer) => { answers.push([requestId, answer]); asked.resolve(); };
+  f.stages.set('codex', { failure: 'codex_start_failed' });
+  const hold = Promise.withResolvers();
+  f.preflight = () => hold.promise;
+  const switching = f.route(codex);
+  assert.notEqual(f.state().phase, 'stable');
+  f.source.api.publish('request.opened', { requestId: 'helper', title: '它要运行命令' });
+  assert.deepEqual(answers, [], 'the runtime finishes opening the request first');
+  await asked.promise; await waitFor(() => f.events.some(e => e.type === 'error'), 'the owner is told');
+  assert.deepEqual(answers, [['helper', { decision: 'deny', reason: 'lead-moving' }]]);
+  const opened = () => f.events.filter(e => e.type === 'request.opened').map(e => e.payload.requestId);
+  assert.deepEqual([opened(), f.events.findLast(e => e.type === 'error').payload.message], [[], '换总指挥期间已自动拒绝：它要运行命令']);
+  hold.reject(error('native_cli_required'));
+  await switching; await f.router.settled();
+  assert.deepEqual([f.state().phase, f.state().outcome], ['stable', 'failed']);
+  f.source.api.publish('request.opened', { requestId: 'later', title: 'Bash' });
+  assert.deepEqual([opened(), answers.length], [['later'], 1]);
+});
+for (const end of ['failed', 'cancelled']) test(`after a ${end} lead move the session’s own events are its own again, and a model change with only background work holds its request`, async t => {
+  const f = await fixture(t, sdk), change = Promise.withResolvers(), answers = [];
+  f.source.background = 1;
+  Object.assign(f.source, { answer: (...answer) => { answers.push(answer); }, onlyBackground: () => true, applyRouting: () => change.promise });
+  if (end === 'failed') f.preflight = () => { throw error('native_cli_required'); };
+  await f.route(codex);
+  if (end === 'cancelled') await f.route(sdk);
+  await f.router.settled();
+  assert.deepEqual([f.state().phase, f.source.closed], ['stable', false]);
+  const of = type => f.events.filter(event => event.type === type).map(event => event.payload);
+  f.source.api.turn('own-turn');
+  f.source.api.publish('turn.started', { origin: 'automatic', clientMessageId: null });
+  f.source.api.publish('turn.completed', { status: 'completed' });
+  assert.deepEqual([of('turn.started').length, of('turn.completed').at(-1)?.status], [1, 'completed']);
+  const changing = f.router.applyRouting('pane', { model: 'claude-sonnet-4-5' });
+  await waitFor(() => f.state().phase === 'switching', 'the change runs');
+  f.source.api.publish('request.opened', { requestId: 'helper', title: '它要运行命令' });
+  change.resolve({}); await changing; await f.router.settled();
+  assert.deepEqual([of('request.opened').map(row => row.requestId), answers, of('error')], [['helper'], [], []]);
+});
+test('a model change that takes the place of a lead move leaves background work its request', async t => {
+  const f = await fixture(t, sdk), hold = Promise.withResolvers(), change = Promise.withResolvers();
+  f.source.background = 1;
+  Object.assign(f.source, { answer: () => assert.fail('nothing is denied'), onlyBackground: () => true, applyRouting: () => change.promise });
+  f.preflight = () => hold.promise;
+  void f.route(codex);
+  await waitFor(() => f.state()?.phase !== 'stable', 'the lead moves');
+  const changing = f.router.applyRouting('pane', { model: 'claude-sonnet-4-5' });
+  await waitFor(() => f.state().phase === 'switching', 'the change runs');
+  f.source.api.publish('request.opened', { requestId: 'helper', title: '它要运行命令' });
+  change.resolve({}); hold.resolve(); await changing; await f.router.settled();
+  assert.deepEqual(f.events.filter(event => event.type === 'request.opened').map(event => event.payload.requestId), ['helper']);
 });
 test('a known missing CLI fails before the handoff runs', async t => {
   const f = await fixture(t, codex);

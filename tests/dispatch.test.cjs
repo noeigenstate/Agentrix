@@ -44,6 +44,37 @@ test('Antigravity routing clears the prior turn and never borrows the configured
   assert.deepEqual(codex.routing(), legacy);
 });
 
+test('a resumed Claude role counts as observed only once a reply names its model', () => {
+  const output = new WorkerOutput('claude'), none = { model: null, effort: null, fast: null };
+  output.nativeRouting({ effective: { ...none, model: 'opus' }, observed: none });
+  assert.deepEqual([output.modelSource(), output.routing().model], ['configured', 'unreported']);
+  output.nativeRouting({ effective: { ...none, model: 'opus' }, observed: { model: 'claude-opus-5-6', effort: 'high', fast: false } });
+  assert.deepEqual([output.modelSource(), output.routing()], ['observed', { model: 'claude-opus-5-6', effort: 'high', fast: false }]);
+});
+
+test('a role’s helper starts two file threads on Windows and hands its own number to no child', { skip: process.platform !== 'win32' }, async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-helper-threads-')), probe = path.join(folder, 'probe.cjs');
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  await fs.writeFile(probe, `const fs = require('fs'), stat = fs.stat; let first;
+fs.stat = function (...args) { first ??= [process.env.UV_THREADPOOL_SIZE ?? null]; return stat.apply(this, args); };
+process.on('exit', () => console.log(JSON.stringify([...first ?? [], process.env.UV_THREADPOOL_SIZE ?? null])));`);
+  const env = dispatchEnvironment();
+  delete env.UV_THREADPOOL_SIZE;
+  const script = `require(${JSON.stringify(helper)}).runDetached(${JSON.stringify(path.join(folder, 'none.json'))}, { helperLog: { write() {} } }).catch(() => {})`;
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['-r', probe, '-e', script], { env, encoding: 'utf8', windowsHide: true })), ['2', null]);
+});
+
+test('module notes are inlined up to 12 KiB in all, and named by location above that', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-brief-notes-')), file = 'src/BOUNDARY.md', head = '# Boundary: Src\n\n## Owns\n- `src/**`\n\n';
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  await fs.mkdir(path.join(cwd, 'src'));
+  for (const [size, inlined] of [[12 * 1024, true], [12 * 1024 + 1, false]]) {
+    await fs.writeFile(path.join(cwd, file), head + 'x'.repeat(size - head.length));
+    const text = briefOf({ cwd, allow: ['src/**'] }, Buffer.from('Task.'), null, { repo: { root: cwd, files: [file, 'src/a.js'] } }).toString();
+    assert.deepEqual([text.includes('x'.repeat(64)), text.includes(`${file}\n\nRead this file from the repository root before editing.`)], [inlined, !inlined]);
+  }
+});
+
 test('custom and enabled specialty seats supply dispatch defaults while the original spelling is reported', () => {
   const base = ['codex', '--role', 'exec', '--title', 'Fixture', '--cwd', '.', '--brief', 'brief.md', '--out', 'answer.md', '--seat'];
   const developer = { model: 'gpt-6.1-sol', effort: 'high', fast: false };
@@ -248,7 +279,7 @@ async function fixture(t, lines = codex, { agent = 'codex', role = '执行', dec
   await fs.writeFile(runner, `${captureWakeScript}const {run}=require(${JSON.stringify(helper)});
 process.on('message', signal => process.emit(signal));
 run(process.argv.slice(2), {startTimeout:${timeout},
-  ${detached ? 'detached: { id: require("node:crypto").randomUUID(), admitted() {} },' : ''}
+  ${detached ? 'detached: { id: require("node:crypto").randomUUID(), admitted() {}, routing: value => console.error("receipt routing " + JSON.stringify(value)) },' : ''}
   ${lab ? 'labMeter: event => process.send(event),' : ''}
   resolveExecutable:(_,args)=>({file:process.execPath,args:[${JSON.stringify(worker)},...args]})})
 .then(code=>{process.exitCode=code;process.disconnect?.();});`);
@@ -548,8 +579,9 @@ test('a model app-server reports after the start reaches the called-models row a
   // The runtime names the model at thread start, so the start carries it; a configured model other than the declared one is a
   // mismatch, and a reroute while the worker runs updates the row.
   const reroute = { notify: { method: 'model/rerouted', params: { fromModel: 'gpt-6.1-terra', toModel: 'gpt-6.1-mini', reason: 'highRiskCyberActivity' } } };
-  const named = await fixture(t, [...afterStart, reroute], { thread: { model: 'gpt-6.1-terra' } });
+  const named = await fixture(t, [...afterStart, reroute], { thread: { model: 'gpt-6.1-terra' }, detached: true });
   assert.match((await named.finished).stdout, /started [\w-]+ codex model gpt-6\.1-terra effort unreported fast unreported · routing MISMATCH \(declared gpt-6\.1-sol max fast on\)/);
+  assert.match(named.stderr(), /receipt routing \{"model":"gpt-6\.1-mini",.*"verdict":"mismatch"\}/, 'the lead’s receipt follows the model the role moved to');
   assert.deepEqual(named.events.map(event => [event.type, event.model]), [['dispatch-start', 'gpt-6.1-terra'], ['dispatch-routing', 'gpt-6.1-mini'], ['dispatch-end', 'gpt-6.1-mini']]);
   assert.deepEqual(named.events[0].declared, { model: 'gpt-6.1-sol', effort: 'max', fast: true });
   for (const event of named.events.slice(0, 2)) assert.equal(acceptDispatch(terminal, event, calls), true);
@@ -992,8 +1024,8 @@ test('detached Codex and Claude expose engine timing and decisions through the r
     assert.equal(await waitDetached({ ids: [id], timeout: 0 }, {
       store, onTiming: status => timing.push(status), stdout: { write: value => { output += value; } },
     }), 0);
-    const routing = agent === 'claude' ? { model: 'claude-sonnet-5-5', effort: 'high', fast: false, verdict: 'ok' } : null;
-    assert.deepEqual(timing, [{ id, startedAt, confirmedAt, endedAt, ...(needsDecision && { needsDecision }), ...(routing && { routing }) }]);
+    const routing = { model, effort: 'high', fast: false, verdict: 'ok' };
+    assert.deepEqual(timing, [{ id, startedAt, confirmedAt, endedAt, ...(needsDecision && { needsDecision }), routing }]);
     assert.equal(endedLine.includes(' · needs decision'), needsDecision);
     assert.doesNotMatch(endedLine, /Private options/);
     assert.equal(output.trimEnd().split('\n').at(-1), endedLine);

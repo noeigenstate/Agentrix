@@ -5,6 +5,7 @@ import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
+import { followSeats } from '../../shared/routing-store.ts';
 import { draftOf, heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
@@ -29,7 +30,8 @@ type Seat = AgentProvider | null | 'unreadable';
 // The CLIs on this computer: null while they are being looked for, 'unreadable' when that failed (main then says at the start what is wrong).
 type Installed = AgentsState | null | 'unreadable';
 
-// The message box's hints, as the conversation that takes the pane over writes them: the longest that fits its line is shown.
+// The message box's hints, as the conversation that takes the pane over writes them: the longest that fits its line is shown, and none when
+// even the shortest does not.
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
@@ -42,19 +44,13 @@ const failedWords = (reason: string) => reasonWords(reason) ?? t('没有启动�
 function useSeat(projectId: string) {
   const [seat, setSeat] = useState<{ projectId: string; agent: Seat } | null>(null);
   useEffect(() => {
-    const api = window.agentrix;
-    if (!api?.routingSeats) { setSeat({ projectId, agent: 'unreadable' }); return; }
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request, settle = (agent: Seat) => { if (active && request === mine) setSeat({ projectId, agent }); };
-      void api.routingSeats(projectId, null).then(info => {
-        const model = info?.effective[info.lead]?.model;
-        settle(!info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent);
-      }, () => settle('unreadable'));
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
+    // The same seat stays the same object, so a team that changed elsewhere draws nothing here.
+    const settle = (agent: Seat) => setSeat(known => known?.projectId === projectId && known.agent === agent ? known : { projectId, agent });
+    if (!window.agentrix?.routingSeats) { settle('unreadable'); return; }
+    return followSeats(projectId, null, info => {
+      const model = info?.effective[info.lead]?.model;
+      settle(!info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent);
+    });
   }, [projectId]);
   return seat?.projectId === projectId ? seat.agent : undefined;
 }
@@ -205,7 +201,7 @@ export function LeadStart({
     return leave;
   }, [terminalId]);
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
-  const shown = hints(), hint = useFittingHint(box, shown) || shown.at(-1)!, hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
+  const shown = hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
   const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
   const begin = (current: AgentProvider, withWords: boolean) => {
@@ -267,6 +263,7 @@ export function LeadStart({
       </div>
       {marked && <div className="lead-start-mark" aria-hidden="true">
         {image ? <img className="project-image" src={image} alt="" draggable={false} data-audit-ignore /> : Mark && <Mark size={64} />}</div>}
+      <div className="reading-ring" aria-hidden="true" />
     </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
     <div className="reading-composer">

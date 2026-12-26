@@ -27,7 +27,8 @@ function Row({ row }: { row: DashboardModelRow }) {
       <div className="rel-bar" role="img" aria-label={t('{model}：{parts}', { model: title, parts: said })}>
         {parts.map(part => <i key={part.outcome} className={`seg ${part.outcome}`} style={{ width: `${part.share * 100}%` }} />)}
       </div>
-      <div className="rel-counts">{parts.map(part => <span key={part.outcome}><Swatch outcome={part.outcome} />{outcomeName(part.outcome)} {part.count}</span>)}</div>
+      {/* The numbers alone: the key above names the swatches, and the bar's label says both. */}
+      <div className="rel-counts" aria-hidden="true">{parts.map(part => <span key={part.outcome} title={outcomeName(part.outcome)}><Swatch outcome={part.outcome} />{part.count}</span>)}</div>
     </div>
     <span className="tasks">{t('{count} 次任务', { count: row.tasks })}</span>
   </li>;

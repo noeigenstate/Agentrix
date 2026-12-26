@@ -323,3 +323,9 @@ test('clean preserves inline wrapper tag literals in prose and Markdown code blo
   const assistant = { type: 'assistant', message: { content: [{ type: 'text', text: `${inline}\n${fenced}\n<system-reminder>内部提示</system-reminder>` }] } };
   assert.equal(claudeText(assistant), `${inline}\n${fenced}`);
 });
+
+test('a tag ends before the next one opens, so a run of unclosed tags is read once', () => {
+  assert.equal(clean('<pasted_content'.repeat(3) + ' id="1">正文</pasted_content>'), '<pasted_content'.repeat(2) + '正文');
+  const unclosed = '<command-name '.repeat(3) + '>';
+  assert.equal(clean(unclosed), unclosed);
+});

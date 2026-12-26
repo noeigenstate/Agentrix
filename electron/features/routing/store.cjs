@@ -288,7 +288,7 @@ class RoutingStore {
     const sharedLocal = targetProjects.some(project => project.kind !== 'ssh') ? this.routingContext(null) : null;
     for (const project of targetProjects) {
       const context = project.kind === 'ssh' ? this.routingContext(project) : sharedLocal;
-      const seats = this.seatsInfoWithContext(project, null, false, context);
+      const seats = this.seatsInfoWithContext(project, false, context);
       const previous = this.localLeads.get(project.id);
       snapshots.set(project.id, seats);
       if (seats?.leadAgent) {
@@ -636,6 +636,11 @@ class RoutingStore {
     const accepted = trust?.config && trust.digest === file.digest
       ? restore(trust.config, { legacyCopies: file.legacyCopies, expandV1: file.version === 1 })
       : undefined;
+    // A depth the file leaves open stays the one that was accepted, whatever the model's default is now.
+    for (const id of accepted && file.openDepths || []) {
+      const seat = file.config.roles[id], prior = accepted.roles[id];
+      if (prior?.model === seat.model) seat.effort = prior.effort;
+    }
     const { config, source, reason } = routingState(project, file, stored, this.routingSeen.has(project?.id), accepted);
     const expandAccepted = source.layer === 'accepted' && !isTrustV2(stored, project?.id, trust);
     const active = source.layer === 'file' ? config : restore(config, { expandV1: expandAccepted });
@@ -664,29 +669,33 @@ class RoutingStore {
     return structuredClone(review);
   }
 
-  seatsInfoWithContext(project, binding, review, context, rawUsedSeats) {
+  // What the settings say, whatever runs: runningSeats adds the conversation of one terminal.
+  seatsInfoWithContext(project, review, context, rawUsedSeats) {
     if (!context) return null;
     const { entry, installed, usable, absent, catalog, defaults, template } = context, lead = entry.seats[0];
     const { config, source } = this.routingSelection(context, project, review, rawUsedSeats);
     const activeConfig = config ?? template;
     const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
-    const session = project && binding?.projectId === project.id ? binding : null;
-    const snapshot = session && this.sessionSnapshot(session.projectId, session.sessionId);
     const roles = team.team.map(item => item.row);
     const remote = project?.kind === 'ssh';
     const leadConfig = modelSeats.leadConfiguration(effective, lead, usable, catalog, remote, absent);
-    const runningLead = currentLead(session?.confirmedLead, snapshot?.seatsMap?.[lead]);
-    const applied = remote ? session?.appliedRouting : null;
-    const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: runningLead } : null;
     const issues = modelSeats.seatIssues(effective, catalog, remote, {
       installed, agents: context.agents, cliStates: context.cliStates, catalogAt: context.catalogAt,
       catalogErrors: context.catalogErrors, catalogPending: context.catalogPending, remoteRefusals: context.remoteRefusals,
     });
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
-      ...leadConfig, defaults, template, config, routing: source, conductor: applied?.conductor ?? !!activeConfig.conductor,
-      effective, current, currentRoles: current ? applied?.roles ?? roles : null, savedDigests: context.savedDigests,
+      ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
+      effective, current: null, currentRoles: null, savedDigests: context.savedDigests,
       catalog, installed, cliStates: context.cliStates, issues,
       catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, catalogPending: context.catalogPending, remoteRefusals: context.remoteRefusals };
+  }
+
+  runningSeats(info, project, binding) {
+    if (!info || !project || binding?.projectId !== project.id) return info;
+    const { lead, effective, roles } = info, applied = project.kind === 'ssh' ? binding.appliedRouting : null;
+    const runningLead = currentLead(binding.confirmedLead, this.sessionSnapshot(binding.projectId, binding.sessionId)?.seatsMap?.[lead]);
+    const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: runningLead } : null;
+    return { ...info, conductor: applied?.conductor ?? info.conductor, current, currentRoles: current ? applied?.roles ?? roles : null };
   }
 
   seatsCacheStamp(project, usedSeats) {
@@ -702,7 +711,8 @@ class RoutingStore {
           if (BigInt(parts[3]) >= cutoff || BigInt(parts[4]) >= cutoff) return null;
         } catch { return null; }
       }
-      watchSig = sig;
+      // No file reads differently once this store has seen one: it was deleted.
+      watchSig = sig || this.routingSeen.has(project.id);
     }
     const agents = this.getAgents();
     const agentSig = agentIds().map(id => [modelSeats.cliStateOf(agents, id), agents?.[id]?.installed ?? null]);
@@ -716,20 +726,22 @@ class RoutingStore {
     if (!terminalId && !review && this.publishing?.has(projectId)) return this.publishing.get(projectId);
     const binding = terminalId ? this.seatSession(terminalId) : null;
     const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
-    if (!terminalId && !review) {
-      const usedSeats = project ? this.getUsedSeats(project) : null;
-      const stamp = this.seatsCacheStamp(project, usedSeats), cacheKey = project?.id ?? null;
-      const cached = stamp ? this.seatsCache.get(cacheKey) : null;
-      if (cached && cached.options === this.options && cached.stamp === stamp) return cached.value;
-      const value = this.seatsInfoWithContext(project, binding, review, this.routingContext(project), usedSeats ?? undefined);
-      if (stamp && value) {
-        this.seatsCache.delete(cacheKey);
-        this.seatsCache.set(cacheKey, { options: this.options, stamp, value });
-        if (this.seatsCache.size > SEATS_CACHE_LIMIT) this.seatsCache.delete(this.seatsCache.keys().next().value);
-      }
-      return value;
+    return this.runningSeats(this.projectSeats(project, review), project, binding);
+  }
+
+  // One answer for every view, team chat and start that asks while nothing it is made from has changed.
+  projectSeats(project, review) {
+    const usedSeats = project ? this.getUsedSeats(project) : null;
+    const stamp = this.seatsCacheStamp(project, usedSeats), cacheKey = JSON.stringify([project?.id ?? null, review]);
+    const cached = stamp ? this.seatsCache.get(cacheKey) : null;
+    if (cached && cached.options === this.options && cached.stamp === stamp) return cached.value;
+    const value = this.seatsInfoWithContext(project, review, this.routingContext(project), usedSeats ?? undefined);
+    if (stamp && value) {
+      this.seatsCache.delete(cacheKey);
+      this.seatsCache.set(cacheKey, { options: this.options, stamp, value });
+      if (this.seatsCache.size > SEATS_CACHE_LIMIT) this.seatsCache.delete(this.seatsCache.keys().next().value);
     }
-    return this.seatsInfoWithContext(project, binding, review, this.routingContext(project));
+    return value;
   }
 
   sessionRoles(projectId, sessionId) {

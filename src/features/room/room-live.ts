@@ -147,7 +147,8 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
     const block = liveBlock(entry), speaker = agentOf(entry.speaker);
     if (!block || block.kind === 'role-talk') continue;
     const run = runOf(block.runId);
-    run.at = latest(run.at, entry.at);
+    // A dispatch keeps its start time in the record; ended, the run stands where it ended, also with nothing handed back.
+    run.at = latest(run.at, progressOf(entry).at);
     // The role sent answers from the start in its own name; its own question or handback, when it speaks, names it after that.
     if (block.kind === 'dispatch') { run.dispatch = block; run.lead = speaker; run.seat = block.seat; run.speaker ??= block.speaker ?? null; continue; }
     run.speaker = speaker ?? run.speaker; run.seat ??= speaker?.seatId ?? null;

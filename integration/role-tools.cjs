@@ -9,9 +9,9 @@ const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { validateSmallScope, seatUnavailable, detachedRuns,
-  renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
+  renderDispatchLine, renderDispatchStart, loweredText, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
-  RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
+  RETENTION, ORPHAN_RETENTION, validInput, words, sameFile, contains } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
@@ -62,7 +62,6 @@ const MEMORY_READS = [
 // One tool writes team memory and it only proposes: the input has no state, layer, author or verification, and the entry is stored
 // as a draft. The schema is written here, as an SSH helper carries no project memory, and a test holds it equal to the shape the
 // write gate checks (electron/features/memory/entry-shape.cjs). The gate names the key or field it refuses.
-const words = maxLength => ({ ...str, maxLength });
 const listOf = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
 const part = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const proposalFields = lead => ({
@@ -74,17 +73,16 @@ const proposalFields = lead => ({
   tried: words(600), failed_because: words(600), constraint: words(600), ...(lead && { task_id: words(200) }),
 });
 const proposeMemory = lead => definition('propose_memory',
-  'Propose team memory: a decision, contract, constraint, pitfall or dead_end. It is stored as an UNVERIFIED 待核实 draft under your name; Agentrix alone '
+  'Propose team memory: a decision, contract, constraint, pitfall or dead_end. It is stored as an UNVERIFIED 待核实 draft under your name; only Agentrix '
   + 'verifies it: when its task is verified by a check or CI and the draft holds proof, on a review by another model family, or on the owner’s confirmation. '
-  + 'Proof is a check anchor naming a check Agentrix itself observed (the exact command you ran, or a check id) that passed on the code you hand back, '
-  + 'or a commit anchor of a commit recorded for the task. A check you only report in finish_role, a file and a run say where the entry came from and '
-  + 'prove nothing. Agentrix observes the commands of Claude and Codex roles only: for any other role the proof is a commit of the task, a review or '
-  + 'the owner. For a dead_end the observed check may have failed: the failure is its proof. Give only the fields of the kind: '
+  + 'Proof is a check anchor naming a check Agentrix observed (its id or the exact command you ran) that passed on the code you hand back (for a dead_end it '
+  + 'may have failed), or a commit anchor of a commit recorded for the task. A check only reported in finish_role, a file and a run prove nothing. '
+  + 'Agentrix observes Claude and Codex roles only: any other role needs a commit of the task, a review or the owner. Give only the fields of the kind: '
   + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check; pitfall symptom, cause, avoid; '
   + 'dead_end tried, failed_because, constraint. paths: the repository paths or globs it applies to (required for a constraint, pitfall and dead_end). '
-  + 'anchors: evidence as a commit, check (id or exact command), file path or run id, never another memory entry. Reuse key to propose a new version '
-  + 'of an entry; a version the owner locked is replaced only by the owner. A constraint with check names the command Agentrix must see pass before a '
-  + 'task on its paths is verified: a Claude or Codex role runs it on the handed-back code, or the owner accepts the task.',
+  + 'anchors: a commit, check, file path or run id, never another memory entry. Reuse key to propose a new version; only the owner replaces a version the '
+  + 'owner locked. A constraint’s check is the command Agentrix must see pass before a task on its paths is verified: a Claude or Codex role runs it on the '
+  + 'handed-back code, or the owner accepts the task.',
   proposalFields(lead), ['kind', 'title']);
 const ROLE_MEMORY = [...MEMORY_READS, proposeMemory(false),
   definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
@@ -138,22 +136,23 @@ const SUGGEST_SCOPE_TOOL = definition(
 const ALWAYS_LOAD = { _meta: { 'anthropic/alwaysLoad': true } };
 const OWNER_MESSAGE = 'Attach the owner\'s words verbatim with images. In an automatic turn use the latest owner message in this conversation. '
   + 'Use brief only for this role\'s part. SSH and terminal leads must supply the task in brief.';
+const option = description => ({ ...flag, description });
 const START_FIELDS = {
   seat: text('Seat id from the team table, for example developer, developer/frontend or reviewer'),
   title: text('One line: what the role does'),
   brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules. '
     + 'Required unless toOwner or ownerMessage; never copy the owner\'s message into it'),
-  ownerMessage: { ...flag, description: OWNER_MESSAGE + ' Defaults to true for toOwner without brief.' },
+  ownerMessage: option(OWNER_MESSAGE + ' Defaults to true for toOwner without brief.'),
   ownerSections: { ...strings, description: 'With ownerMessage, match words in #, ## or ### headings outside code fences. Keep the opening, ancestor headings and introductions, '
     + 'and each matching section with its subsections. A selection links to the full message. No match gives the full message.' },
   shared: text('Text every role started this turn reads before its brief (contracts, common rules): the turn\'s first call with it sets it, '
     + 'later calls reuse it, a non-empty one replaces it, an empty string leaves it out of that call; without a turn (SSH, terminal lead) it is that call\'s only.'),
-  readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
-  small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
-  toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message (a turn Agentrix starts needs a brief).' },
-  wakeAlone: { type: 'boolean', description: 'Wake you for this role\'s end on its own, outside its turn\'s batch (its result feeds the next role).' },
+  readOnly: option('Leave project files untouched. Claude roles can run commands and tests.'),
+  small: option('Use a short brief for a precise read-only lookup or an edit to one or two named files.'),
+  toOwner: option('The role answers the owner directly; once per turn. Without brief its task is the owner\'s message (a turn Agentrix starts needs a brief).'),
+  wakeAlone: option('Wake you for this role\'s end on its own, outside its turn\'s batch (its result feeds the next role).'),
   allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
-  autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
+  autoAllowTests: option('Automatically allow direct tests of the allowed source files (defaults to true).'),
   cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
   worktree: text('New work/<suffix> worktree for a writable role. Without from or cwd, uses the last role’s valid same-repository HEAD, then the project HEAD.'),
   from: text('Base branch or commit in this repository. HEAD uses a supplied same-repository cwd or the project checkout. Requires worktree.'),
@@ -162,12 +161,14 @@ const START_FIELDS = {
   depends_on: strings,
 };
 const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = START_FIELDS;
-const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: { ...flag, description: OWNER_MESSAGE },
+const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: option(OWNER_MESSAGE),
   roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: ROLE_FIELDS } } } };
+const BY_ID = { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } };
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
       + 'In a local turn it returns once the run is recorded; routing, task id or a failed start then show in role_result. '
+      + 'When the computer is short of memory or CPU a role waits for system resources (activity in roles_status and role_result) and starts by itself; never start it again. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
       + 'Reuse a busy seat for up to 4 parallel runs. Replicas are automatic. Give writers non-overlapping allow paths. '
@@ -187,11 +188,9 @@ const TOOLS = [
       ids: { type: 'array', items: { type: 'string' }, description: 'Run ids; defaults to all running roles in this conversation' },
       seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: defaults to 0 and waits at most 15 seconds. SSH: defaults to 240.' },
     } } },
-  { name: 'role_result', ...ALWAYS_LOAD, description: 'Read a role’s full status, refusal details and final answer when available.',
-    annotations: { readOnlyHint: true },
-    inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
-  { name: 'stop_role', description: 'Stop a running role.',
-    inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
+  { name: 'role_result', ...ALWAYS_LOAD, inputSchema: BY_ID, description: 'Read a role’s full status, refusal details and final answer when available.',
+    annotations: { readOnlyHint: true } },
+  { name: 'stop_role', description: 'Stop a running role.', inputSchema: BY_ID },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
   WAIVE,
@@ -557,8 +556,6 @@ async function createWorktree(cwd, suffix, folder, from, lastRoleCwd) {
   return { cwd: work, branch, base: shortCommit.trim(), baseSource, rollback };
 }
 
-const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
-
 async function readRoleAnswer(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) return null;
@@ -604,8 +601,7 @@ function buildStartRouting(started, choice) {
 }
 
 function mergeRouting(current, incoming) {
-  if (!incoming) return current;
-  if (current?.source !== 'configured' && current?.source !== 'observed') return incoming;
+  if (!incoming || !current?.source) return incoming ?? current;
   if (!hasObservedModel(incoming.model)) return current;
   const observed = routeTriple(incoming);
   return { ...current, ...observed, source: 'observed', observed, verdict: incoming.verdict ?? current.verdict ?? null };
@@ -619,8 +615,9 @@ const helperFacts = event => ({ ...(Number.isInteger(event?.exitCode) && { helpe
 // A start that returned at launch takes its routing and task, or its failure as its end.
 async function settleLaunch(run, { events = [], timing, started, pending, error }, choice, registry) {
   const failure = !started && !pending
-    && (events.find(event => /^dispatch\.(start-)?failed$/.test(event.type)) ?? { message: error ?? 'The role did not start.' });
-  if (run.end || !started && !failure) return;
+    && (events.find(isFailure) ?? { message: error ?? 'The role did not start.' });
+  // A run stopped while it waited to start has its own end in its receipt, which the next read takes.
+  if (run.end || !started && (!failure || endedUnstarted(events))) return;
   const status = started && timing.get(started.id);
   Object.assign(run, { activity: null, ...(failure ? { end: failure.type ? renderDispatchLine(failure) : failure.message, observedEndAt: Date.now(),
     detail: failure.message, reason: ['timeout', 'unconfirmed'].includes(failure.code) ? 'unconfirmed' : 'error',
@@ -629,8 +626,11 @@ async function settleLaunch(run, { events = [], timing, started, pending, error 
   await registry?.save([run]);
 }
 
+const isFailure = event => /^dispatch\.(start-)?failed$/.test(event.type);
+const endedUnstarted = events => !events.some(isFailure) && events.find(event => event.type === 'dispatch.ended');
+
 function startError(events) {
-  const failure = events.find(event => event.type === 'dispatch.failed' || event.type === 'dispatch.start-failed');
+  const failure = events.find(isFailure) ?? endedUnstarted(events);
   if (failure?.code?.startsWith('memory.')) return Object.assign(new Error(failure.message), { code: failure.code });
   return new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
 }
@@ -644,6 +644,8 @@ function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, al
   if (typeof autoAllowTests !== 'boolean') throw new Error('autoAllowTests must be a boolean.');
   if (small) validateSmallScope(readOnly, allow);
   if (!readOnly && !allow.length) throw new Error('A role that changes files needs allow: the file globs it may change.');
+  const bad = !readOnly && /[!?+@*]\([^)\n]*\)?|\?|\{[^}\n]*,[^}\n]*\}/.exec(allow.join('\n'));
+  if (bad) throw new Error(`allow does not support ${bad[0]}: list the files or use * and **.`);
   if (typeof brief !== 'string' || !brief.trim()) throw new Error('A role needs a non-empty brief.');
   if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
 }
@@ -731,11 +733,6 @@ function writeOwnerImages(folder, images) {
     fs.writeFileSync(file, Buffer.from(data, 'base64'), { mode: 0o600 });
     return ['--image', file];
   });
-}
-
-function contains(parent, dir) {
-  const rel = path.relative(parent, dir);
-  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
 }
 
 function checkReplicaScope(base, work, allow, active) {
@@ -843,14 +840,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return result?.state === 'ended' ? { ...result, outcome: roleOutcome(result) } : result?.state === 'running' ? result : null;
     } finally { memory.close?.(); }
   }
-  function recordResultRead(id, { found, source, empty }) {
+  const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();
+  function recordResultRead(id, { found, source, answer }) {
     if (ssh || !cwd || typeof id !== 'string' || !id.trim()) return;
     let memory;
     try {
       memory = openMemory(cwd, { env, readOnly: false, waitForLock: false, existing: true });
       if (memory?.reason === 'memory_db_missing') return;
       memory?.writer?.run_fact?.({
-        type: 'role-result-read', id, callId: randomUUID(), found: Boolean(found), source, empty: Boolean(empty), at: now(),
+        type: 'role-result-read', id, callId: randomUUID(), found: Boolean(found), source, empty: isEmptyAnswer(answer), at: now(),
       });
     } catch { /* Recording a read observation must never break role_result. */ }
     finally { memory?.close?.(); }
@@ -895,7 +893,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return run;
   };
   // A lost run has its own wording in its end line; every other end says whether the role handed back.
-  const ended = run => run.lost ? {} : { outcome: roleOutcome(run), ...(run.reason === 'no-result' && { failed: true, lastWords: run.detail ?? null }) };
+  const ended = run => ({ reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }), ...(!run.lost && { outcome: roleOutcome(run) }),
+    ...(run.reason === 'no-result' ? { failed: true, lastWords: run.detail ?? null } : run.detail && { detail: run.detail }) });
   // A run that ended without an answer because its start or its helper failed: how the helper exited and its log's last 20 lines,
   // from its failed start's event, else read from its folder's helper.log and scrubbed.
   const helperDiagnostics = run => {
@@ -914,9 +913,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       ...(run.routing && { routing: run.routing }),
       ...(run.needsDecision && { needsDecision: true }),
       ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
-      ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }),
-        ...(run.detail && run.reason !== 'no-result' && { detail: run.detail }), ...ended(run) }
-        : { activity: run.activity ?? null }) };
+      ...(run.end ? { end: run.end, ...ended(run) } : { activity: run.activity ?? null }) };
   };
 
   // The lead's current turn: the owner's words a role starts with (ownerMessage), the turn a toOwner role answers, one per turn,
@@ -1069,8 +1066,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const refused = timing.get(id)?.refused;
     const status = { id, state: end ? 'ended' : 'running', answer: null, refused: validRefusals(refused) ? refused : [],
       ...(failure && { startFailed: renderDispatchLine(failure), helperExitCode: end?.exitCode ?? null, helperLogTail: [], ...helperFacts(failure) }),
-      ...(end && { end: renderDispatchLine(end), reason: end.reason, ...ended(end), ...(end.stoppedBy && { stoppedBy: end.stoppedBy }),
-        ...(end.needsDecision && { needsDecision: true }), ...(end.detail && end.reason !== 'no-result' && { detail: end.detail }) }) };
+      ...(end && { end: renderDispatchLine(end), ...ended(end), ...(end.needsDecision && { needsDecision: true }) }) };
     const { roleArtifacts: artifacts, out } = receipt, { folder, token } = artifacts ?? {};
     if (!end || !artifacts) return status;
     if (typeof folder !== 'string' || path.relative(await fs.promises.realpath(tempRoot), path.dirname(folder))
@@ -1110,6 +1106,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
+    const lowered = choice.lowered?.fast && { lowered: loweredText(choice.lowered.fast) };
     const claim = { seat, title, readOnly, allow, cwd: worktree === undefined ? folder || cwd : null };
     let release = () => {}, checkout, trackedId;
     try {
@@ -1144,20 +1141,20 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (launchedId) {
         preface.commit(true);
         lastRoleCwd = work;
-        return { id: launchedId, ...slot, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
+        return { id: launchedId, ...slot, title, state: 'starting', ...lowered, ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
       }
       const { events, timing, started, pending } = await starting;
       if (!started && !pending) throw startError(events);
       const id = (started ?? pending).id, status = timing.get(id);
       await bind(id);
       const routing = buildStartRouting(started, choice);
-      const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
-      const run = register(id, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
-        startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
+      const waiting = !started && status?.waiting ? renderDispatchLine(status.waiting) : null;
+      const run = register(id, { routing: mergeRouting(routing, status?.routing), ...(started?.taskId && { taskId: started.taskId }),
+        startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: waiting });
       await launchRegistry?.save([run]);
       preface.commit(true);
       lastRoleCwd = work;
-      return { id, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
+      return { id, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting', ...(waiting && { waiting }) }), routing, ...lowered,
         ...(started?.taskId && { task_id: started.taskId }),
         ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
         ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
@@ -1219,17 +1216,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
       if (localLead) await loadRuns();
       const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
-      const waitState = run => [run.end];
-      const before = selected.map(waitState);
+      const before = selected.map(run => run.end);
       const timeout = ssh ? seconds : Math.min(seconds, LOCAL_WAIT_LIMIT);
       await refresh(selected, selected.some(run => run.end) ? 0 : timeout, true, signal);
-      const roles = selected.map((run, index) => waitState(run).some((value, field) => value !== before[index][field]) ? describe(run) : summarize(run));
+      const roles = selected.map((run, index) => run.end !== before[index] ? describe(run) : summarize(run));
       const unchanged = roles.length && roles.every(role => role.state === 'running' && !('startSeconds' in role));
       if (!ssh && (seconds > LOCAL_WAIT_LIMIT || unchanged)) roles.advice = END_TURN_ADVICE;
       return roles;
     },
     async role_result({ id }) {
-      const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();
       if (localLead) await loadRuns();
       const resultRegistry = registry;
       if (!runs.has(id)) {
@@ -1237,10 +1232,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const stored = storedResult(id);
         if (stored) {
           const hasResult = stored.state === 'ended' || !isEmptyAnswer(stored.answer);
-          recordResultRead(id, { found: hasResult, source: hasResult ? 'memory' : 'running', empty: isEmptyAnswer(stored.answer) });
+          recordResultRead(id, { found: hasResult, source: hasResult ? 'memory' : 'running', answer: stored.answer });
           return stored;
         }
-        recordResultRead(id, { found: false, source: 'not-found', empty: true });
+        recordResultRead(id, { found: false, source: 'not-found' });
       }
       const run = own(id);
       await refresh([run], 1);
@@ -1251,13 +1246,13 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         run.answerRead = true;
         await resultRegistry?.save([run]);
         const source = result.answerSource ?? result.source ?? 'answer-file';
-        recordResultRead(id, { found: true, source, empty: isEmptyAnswer(result.answer) });
+        recordResultRead(id, { found: true, source, answer: result.answer });
         return { ...status, ...result };
       }
       if (run.end) {
         const stored = storedResult(id);
         if (stored?.state === 'ended') {
-          recordResultRead(id, { found: true, source: 'memory', empty: isEmptyAnswer(stored.answer) });
+          recordResultRead(id, { found: true, source: 'memory', answer: stored.answer });
           // The run's own end keeps why it failed to start when project memory has no reason.
           return { ...stored, ...(!stored.detail && run.detail && { detail: run.detail }), ...helperDiagnostics(run) };
         }
@@ -1266,11 +1261,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const days = run.cleanupDays !== undefined ? run.cleanupDays : elapsed >= ORPHAN_RETENTION ? 30 : elapsed >= RETENTION ? 7 : null;
         if (run.cleanupDays !== undefined || missing && (days || run.answerRead)) {
           const notice = days ? `Answer removed by cleanup after ${days} days.` : 'Answer removed by cleanup to make room for newer role folders.';
-          recordResultRead(id, { found: false, source: 'cleanup-removed', empty: true });
+          recordResultRead(id, { found: false, source: 'cleanup-removed' });
           return { ...status, answer: notice, answerRemoved: true };
         }
       }
-      recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running', empty: true });
+      recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running' });
       return { ...status, answer: null, ...helperDiagnostics(run) };
     },
     async stop_role({ id }) {
@@ -1310,21 +1305,32 @@ function taskArguments(taskId, parentTaskId, dependsOn) {
     ...(dependsOn?.length ? ['--depends-on', [...new Set(dependsOn)].join(',')] : [])];
 }
 
-function formatRoleRows(roles, indent) {
-  const padding = ' '.repeat(indent);
-  const rows = roles.map(role => padding + JSON.stringify(role, null, 'startSeconds' in role ? 2 : 0).replaceAll('\n', '\n' + padding));
-  return rows.length ? `[\n${rows.join(',\n')}\n${padding.slice(2)}]` : '[]';
+// An end line that says no more than its row. Any other part (a refusal, warning, check, deletion or scope finding) keeps it.
+const PLAIN_END = new RegExp('^\\[dispatch\\] ended \\S+ [^·]+ · [^·]+ · exit 0 reason exit(?: · scope ok)? · out (?:(?! · ).)+'
+  + '(?: · routing ok)?(?: · needs decision)?(?: · changed \\d+, added \\d+(?: \\([^)]*\\))?, deleted 0)?$');
+const RUN_REPLIES = new Set(['start_role', 'start_roles', 'roles_status', 'wait_roles', 'role_result']);
+
+// A reply leaves out what tells the lead nothing; the stored result stays whole.
+function briefRun(run) {
+  if (!run.id) return run;
+  const { calls, at, ...row } = run;
+  for (const key of ['refused', 'needsDecision', 'needsApproval', 'risks', 'deadEnds']) if (row[key]?.length === 0) delete row[key];
+  if (row.source === 'finish-role') delete row.source;
+  if (PLAIN_END.test(row.end)) delete row.end;
+  if (!row.routing) return row;
+  // model, effort and fast are what was seen (or, by source, configured); requested is what was asked for.
+  const { observed, effective, ...routing } = row.routing, { source, verdict, requested } = routing;
+  if (source === 'observed' && verdict === 'ok') delete row.routing;
+  else row.routing = { ...routing, ...(source === 'observed' && effective && JSON.stringify(effective) !== JSON.stringify(requested) && { effective }) };
+  return row;
 }
 
 function toolResultText(name, result, args) {
-  if (name === 'wait_roles') return formatRoleRows(result, 2);
-  if (name === 'roles_status') {
-    const { roles, ...details } = result;
-    const fields = [`"roles": ${formatRoleRows(roles, 4)}`, ...Object.entries(details).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`)];
-    return `{\n  ${fields.join(',\n  ')}\n}`;
-  }
   if (Object.hasOwn(readOps, name) || name === 'my_task' || name === 'check_result') return memoryResultText(name, result, args.offset);
-  return JSON.stringify(result, null, 2);
+  if (!RUN_REPLIES.has(name)) return JSON.stringify(result);
+  if (Array.isArray(result)) return JSON.stringify(result.map(briefRun));
+  const rows = ['roles', 'started'].filter(key => Array.isArray(result[key])).map(key => [key, result[key].map(briefRun)]);
+  return JSON.stringify({ ...briefRun(result), ...Object.fromEntries(rows) });
 }
 
 function memoryResultText(name, result, offset = 0) {

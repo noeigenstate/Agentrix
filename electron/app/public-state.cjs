@@ -342,6 +342,7 @@ function createPublicState(host) {
             savedConversation: Boolean(record?.restore?.threadId),
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
             nativeMode: s?.nativeMode || null, nativeRuntimeSessionId: s?.nativeRuntimeSessionId || null, nativePathReason: s?.nativePathReason || null, switchState: s?.switchState || null,
+            waitingFor: host.nativeSessions?.waitingFor?.(id) ?? null,
             // The model, effort and fast mode its records show, above the reading view's message box.
             agentSettings: s?.cliActive ? s.agentSettings || null : null,
             // The service its model is reached through, the context it fills and the tokens it took, for the activity pane.
@@ -379,6 +380,8 @@ function createPublicState(host) {
         };
       }),
       settings: store.settings,
+      // Why starts wait or the system is slow; null while there is room.
+      systemLoad: host.processBudget?.load() ?? null,
       uiZoom: windowZoom?.percent ?? 100,
       warning: store.warnings?.map(message => t(message)).join(' ') || null,
       platform: process.platform,

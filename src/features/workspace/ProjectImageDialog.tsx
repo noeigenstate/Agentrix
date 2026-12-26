@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import { X } from '@phosphor-icons/react';
 import type { Project, ProjectImageCandidate, ProjectImageMode } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -17,7 +17,7 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
   const scanRequest = useRef(0);
   const savingNow = useRef(false);
   const dirty = useRef(false);
-  const press = useRef(false);
+  const press = useRef(false), live = useRef(true);
   const titleId = useId(), noteId = useId(), candidatesId = useId();
   const projectMode = project.imageMode || (project.image ? 'custom' : 'auto');
   const [image, setImage] = useState(project.image || '');
@@ -53,9 +53,10 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
   };
   const close = () => { request.current++; scanRequest.current++; onClose(); };
   useEffect(() => {
+    live.current = true;
     const release = showModalHeld(dialog.current);
     void scan();
-    return () => { request.current++; scanRequest.current++; release?.(); };
+    return () => { live.current = false; request.current++; scanRequest.current++; release?.(); };
   }, []);
   useEffect(() => {
     if (dirty.current || savingNow.current) return;
@@ -90,12 +91,21 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
     try {
       const result = await window.agentrix.setProjectImage(project.id, image, mode);
       if (!result.ok) { setError(t(result.error)); return; }
-      close();
+      // Closed meanwhile, another project's dialog may be open in its place.
+      if (live.current) close();
     } catch { setError(t('项目图片未能保存，请重试')); }
     finally { savingNow.current = false; setSaving(false); }
   };
+  // A file picker given up inside the dialog sends its own cancel up here: only the dialog's own closes it. While it saves, the browser closes the dialog
+  // all the same at a second Escape: onClose tells of it, or it would never open again.
+  const cancel = (event: SyntheticEvent) => {
+    event.stopPropagation();
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    if (!saving) close();
+  };
   return <dialog ref={dialog} className="settings-dialog project-image-dialog" aria-labelledby={titleId} aria-describedby={noteId}
-    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!saving) close(); }}
+    onCancel={cancel} onClose={close}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
     onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={event => { if (backdropClicked(press, event) && !saving) close(); }}>
     <form className="dialog-content" onSubmit={event => { event.preventDefault(); void save(); }}>

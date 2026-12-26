@@ -15,7 +15,10 @@ const native = { load: async () => (await import('./index.cjs')).createAgyRuntim
 const nativePolicy = {
   path: 'native',
   transport: 'agy-acp',
-  observationCommands: [],
+  get observationCommands() { return require('./messages.cjs').observationCommands; },
+  // The session answers them from what it was told, so a freed one stays freed. Main adds the account's quota windows to these answers.
+  observationsWithoutProcess: true,
+  quotaObservations: ['/status', '/usage'],
   launchOptions: true,
   historyList: true,
   rememberModelOptions: true,
@@ -45,14 +48,18 @@ async function serverTranscript(channel, sessionId) {
   return value && { ...await require('./index.cjs').readTranscriptLines(Readable.from([text]), value.tail === true), mtimeMs: value.mtimeMs, birthtimeMs: value.birthtimeMs };
 }
 
+// Nobody sees this wait for free memory and CPU, so it waits no longer than a conversation of the owner.
 async function modelProbe(host, cwd, installed) {
   if (!installed()) return null;
-  const createAgyRuntime = await native.load();
-  return createAgyRuntime({ dataDir: host.dataDir ?? host.app?.getPath('userData'), spawnProcess: host.spawn, report: host.report })
-    .models({ cwd, env: host.process?.env }).catch(error => {
-      const catalogCode = { agy_auth_required: 'auth_required', agy_cli_required: 'cli_required', agy_cli_outdated: 'cli_outdated' }[error.code];
-      throw Object.assign(error, { catalogCode });
-    });
+  const release = await host.processBudget?.acquire('probe', { owner: true });
+  try {
+    const createAgyRuntime = await native.load();
+    return await createAgyRuntime({ dataDir: host.dataDir ?? host.app?.getPath('userData'), spawnProcess: host.spawn, report: host.report })
+      .models({ cwd, env: host.process?.env });
+  } catch (error) {
+    const catalogCode = { agy_auth_required: 'auth_required', agy_cli_required: 'cli_required', agy_cli_outdated: 'cli_outdated' }[error.code];
+    throw Object.assign(error, { catalogCode });
+  } finally { release?.(); }
 }
 
 module.exports = { createInstall, modelProbe, native, nativePolicy };

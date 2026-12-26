@@ -117,7 +117,7 @@ test('native sessions keep the arguments of a role call on its step, and every o
   }, receipts: {}, session: { state: 'running' }, turn: { running: true } };
   const tools = nativeEntries(model).map(entry => entry.tool);
   assert.deepEqual(tools.map(tool => tool.role ?? null), [{ call: 'start_role' }, { call: 'wait_roles', ids: ['r1'] }, { call: 'stop_role' }, null]);
-  assert.deepEqual([tools[3].kind, tools[3].target], ['mcp', 'github · create_issue']);
+  assert.deepEqual([tools[3].kind, tools[3].target], ['mcp', 'github · create issue']);
   const records = nativeEntries({ order: ['e', 'f'], items: { e: item('e', { tool: 'memory_search', server: 'agentrix', input: json({ query: '登录', limit: 5 }) }),
     f: item('f', { name: 'mcp__agentrix__sync_ci', input: json({ commit_sha: '9a36df3958c2' }) }) }, receipts: {}, session: { state: 'running' }, turn: { running: true } });
   assert.deepEqual(records.map(entry => entry.tool.role), [{ call: 'memory_search', query: '登录' }, { call: 'sync_ci', sha: '9a36df3958c2' }], 'a record step keeps what it looks up');

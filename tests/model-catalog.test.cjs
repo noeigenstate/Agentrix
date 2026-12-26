@@ -125,7 +125,7 @@ test('newest numeric Sol defaults do not rewrite choices; unsupported effort is 
   const raw = { developer: { model: 'gpt-6.2-sol', effort: 'ultra', fast: true } };
   assert.deepEqual(seats.cleanStoredSeats(raw, ['developer']), raw);
   assert.equal(seats.seatIssues(raw, models).length, 2);
-  assert.deepEqual(seats.resolveSeat(raw.developer, null, { codex: true }, models), { model: 'gpt-6.2-sol', effort: 'ultra', fast: false });
+  assert.deepEqual(seats.resolveSeat(raw.developer, null, { codex: true }, models), { model: 'gpt-6.2-sol', effort: 'ultra', fast: false, lowered: { fast: { from: true, to: false } } });
   assert.equal(raw.developer.fast, true);
   const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
   const text = '<!-- agentrix:team -->\n| developer | Developer | Implementation | Code | Opus | Agent |\n<!-- /agentrix:team -->';

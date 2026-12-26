@@ -8,12 +8,32 @@ import { aliasTarget, modelLabel, routingRoleName } from '../../shared/routing-c
 import {
   checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS, validCustomRoleId,
 } from '../../../electron/features/routing/role-rules.mjs';
-import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameSeat, seatOf } from './routing-seats';
+import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameSeat, seatOf, unreadSpeed } from './routing-seats';
 import { escapeRoutingText, routingError } from './RoutingReview';
 import {
   ACCESS_TIERS, accessLabel, charCount, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
 } from './role-definition';
 
+export const roleColon = () => currentLanguage() === 'en' ? ': ' : '：';
+// Why a model has no fast switch.
+export const FAST_REASONS = { unsupported: '这个模型不支持快速', unknown: '还不确定这个模型是否支持快速', 'agent-tool': '通过 Agent 工具运行，没有快速模式' };
+// What another model changed in a seat's settings beside the model, in words: a depth, speed or Ultracode never goes unsaid.
+export function fitNotes(catalog: SeatModel[], before: Seat | undefined, after: Seat | undefined): string[] {
+  if (!before || !after) return [];
+  const notes: string[] = [], note = (why: string, from: string, to: string) => notes.push(`${why}${roleColon()}${from} → ${to}`);
+  if (before.effort !== after.effort) {
+    // A model that takes the depth has another one only when it comes back with what the role held on it before.
+    note(t(allowedEffortsFor(after.model, catalog).includes(before.effort) ? '强度' : '这个模型不支持该强度'), effortWord(before.effort, t), effortWord(after.effort, t));
+  }
+  const unread = unreadSpeed(before.fast) && !unreadSpeed(after.fast), speed = fastValue(before.fast), now = fastValue(after.fast), row = rowFor(catalog, after.model);
+  if (unread) note(t('速度'), String(before.fast), fastWord(now, t, t('普通')));
+  else if (speed !== now) {
+    const why = fastTiers(row).includes(speed) ? '速度' : row?.fast ? '这个模型不能开极速' : FAST_REASONS[row?.fastReason ?? 'unsupported'];
+    note(t(why), fastWord(speed, t, t('普通')), fastWord(now, t, t('普通')));
+  }
+  if (!!before.ultracode !== !!after.ultracode) note('Ultracode', t(before.ultracode ? '开' : '关'), t(after.ultracode ? '开' : '关'));
+  return notes;
+}
 export const roleName = (role: TeamRole) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
 export function sameRoleConfig(a?: RoleConfig, b?: RoleConfig) {
   if (a === b) return true;
@@ -57,12 +77,14 @@ function copyName(from: TeamRole, id: string, roles: TeamRole[]) {
 }
 
 const runOf = (seat?: Seat) => seat && { model: seat.model, effort: seat.effort, ...(seat.fast !== undefined && { fast: seat.fast }) };
+// What a copy takes along. Main refuses a speed that is none on a new role: the copy starts without one.
+const copiedRun = (seat?: Seat) => runOf(seat && unreadSpeed(seat.fast) ? { ...seat, fast: false } : seat);
 
 // Copying takes the role's content once; `from` stays only as the model the copy inherits until it picks its own. A source that
 // runs another model than the copy would inherit passes it on.
 export function copyRole(id: string, draft: { from: TeamRole; roles: TeamRole[]; models?: SeatMap }): RoleConfig {
   const { from, models = {} } = draft, parent = from.source === 'custom' ? from.from : from.id;
-  const own = models[from.id], run = own && !sameSeat(own, models[parent ?? 'developer']) ? runOf(own) : undefined;
+  const own = models[from.id], run = own && !sameSeat(own, models[parent ?? 'developer']) ? copiedRun(own) : undefined;
   return { ...(parent && { from: parent }), name: copyName(from, id, draft.roles), definition: roleDefinition(from), enabled: true, ...run };
 }
 
@@ -90,7 +112,7 @@ function spawnName(from: TeamRole, id: string, roles: TeamRole[]) {
 export function spawnRole(id: string, from: TeamRole, roles: TeamRole[], seat?: Seat & { fresh?: boolean }): RoleConfig {
   const parent = from.source === 'custom' ? from.from : from.id;
   return { ...(parent && { from: parent }), name: spawnName(from, id, roles), definition: roleDefinition(from), enabled: true,
-    ...runOf(seat), fresh: seat?.fresh ?? from.fresh };
+    ...copiedRun(seat), fresh: seat?.fresh ?? from.fresh };
 }
 
 function nameIssue(text: string) {
@@ -179,15 +201,15 @@ function modelOptions(catalog: SeatModel[], shown?: string) {
       description: !row.available ? row.reason : row.listed === false ? t('不在最新列表') : undefined }))];
 }
 
-type RoleModelProps = { catalog: SeatModel[]; seat?: Seat; inherited?: Seat; kept: { current: Seat[] }; update: (seat: Seat | undefined) => void };
-function RoleModel({ catalog, seat, inherited, kept, update }: RoleModelProps) {
+type RoleModelProps = { catalog: SeatModel[]; seat?: Seat; inherited?: Seat; kept: { current: Seat[] }; told?: string[]; update: (seat: Seat | undefined, told?: string[]) => void };
+function RoleModel({ catalog, seat, inherited, kept, told, update }: RoleModelProps) {
   const selected = seat && rowFor(catalog, seat.model), shown = seat && (aliasTarget(catalog, seat.model) ?? seat.model);
   const options = [{ value: '', label: t('继承模型') + (inherited ? ` · ${modelLabel(catalog, inherited.model)}` : '') }, ...modelOptions(catalog, shown)];
-  const change = (next: Seat | undefined) => { kept.current = keepSeat(kept.current, seat); update(next); };
+  const change = (next: Seat | undefined, told?: string[]) => { kept.current = keepSeat(kept.current, seat); update(next, told); };
   const choose = (model: string) => {
     if (!model) { change(undefined); return; }
     const prior = seat ?? inherited, result = assignModel(prior ? { role: prior } : {}, 'role', model, catalog, kept.current);
-    if (result.ok) change(result.map.role);
+    if (result.ok) change(result.map.role, fitNotes(catalog, prior, result.map.role));
     else if (result.reason === 'same') change(prior);
   };
   // The chosen depth is listed even where the model's list lacks it, with the note that says so.
@@ -198,19 +220,22 @@ function RoleModel({ catalog, seat, inherited, kept, update }: RoleModelProps) {
       {seat && selected && <>
         <Select label={t('强度')} value={seat.effort} onChange={effort => change({ ...seat, effort })}
           options={[...efforts, ...(missing ? [seat.effort] : [])].map(effort => ({ value: effort, label: effortWord(effort, t) }))} />
-        <RoleFast seat={seat} row={selected} update={change} />
+        <RoleFast seat={seat} row={selected} update={next => change(next)} />
       </>}
     </div>
+    {!!told?.length && <p className="seats-role-hint" role="status" data-role-adjusted>{told.join(t('；'))}</p>}
     {seat && refusedEffort(seat, catalog) && <p className="seats-role-hint" role="status" data-role-effort-note>
       {t('当前强度「{effort}」不被此模型支持，请改选上方强度或更换模型。', { effort: effortWord(seat.effort, t) })}</p>}
   </>;
 }
 
 // A model with ultrafast picks off, fast or ultrafast from a list; any other keeps the one fast check box.
+// A saved speed that is none is listed as it reads until the owner picks another.
 function RoleFast({ seat, row, update }: { seat: Seat; row: SeatModel; update: (seat: Seat) => void }) {
-  const tiers = fastTiers(row), value = fastValue(seat.fast);
-  if (tiers.length > 2) {
-    return <Select label={t('快速')} value={String(value)} options={tiers.map(tier => ({ value: String(tier), label: fastWord(tier, t, t('关')) }))}
+  const tiers = fastTiers(row), value = fastValue(seat.fast), unread = unreadSpeed(seat.fast) ? [{ value: String(seat.fast), label: String(seat.fast) }] : [];
+  if (tiers.length > 2 || unread.length) {
+    return <Select label={t('快速')} value={String(seat.fast ?? false)}
+      options={[...tiers.map(tier => ({ value: String(tier), label: fastWord(tier, t, t('关')) })), ...unread]}
       onChange={next => update({ ...seat, fast: tiers.find(tier => String(tier) === next) ?? false })} />;
   }
   return <label className="seats-check">
@@ -228,6 +253,8 @@ type Shown = 'name' | 'description';
 type Form = {
   id: string; value: RoleConfig & { definition: RoleDefinition }; start: RoleConfig; editedId: boolean; source: string; tried: number; advanced: boolean;
   touched: Shown[];
+  // What the last picked model changed beside itself.
+  told?: string[];
 };
 
 // A new role started from another shows the role it was copied from; one already saved keeps its content and has no copy choice.
@@ -341,16 +368,16 @@ function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; 
   const { value } = editor.form, { catalog, models, roles, idLocked } = props;
   const parent = roles.find(role => role.id === value.from);
   const seat = seatOf(value, false, catalog);
-  const updateSeat = (next: Seat | undefined) => {
+  const updateSeat = (next: Seat | undefined, told?: string[]) => {
     const { model, effort, fast, ultracode, ...rest } = value;
-    editor.setValue({ ...rest, ...runOf(next) });
+    editor.setForm(previous => ({ ...previous, value: { ...rest, ...runOf(next) }, told }));
   };
   return <section className="seats-role-section" aria-labelledby="role-section-run" data-role-section="run">
     <div className="seats-role-section-head">
       <h4 id="role-section-run">{t('运行设置')}</h4>
       <p className="seats-role-hint">{t('用哪个模型、是否加入团队、是否每次都用全新会话。')}</p>
     </div>
-    <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} kept={editor.kept} update={updateSeat} />
+    <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} kept={editor.kept} told={editor.form.told} update={updateSeat} />
     {props.listNotes}
     <div className="seats-role-model">
       <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled

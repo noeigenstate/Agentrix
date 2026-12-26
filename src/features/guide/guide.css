@@ -9,7 +9,7 @@
 .guide-logo-cell { fill: var(--text-2); }
 .guide-logo-cell.is-lit { fill: var(--text-1); }
 .guide-badge { position: absolute; right: -12px; bottom: -8px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--bg-card); color: var(--button-primary-text); background: var(--button-primary); }
-.guide-content h2 { flex: none; margin: 0; font-size: 20px; font-weight: 600; }
+.guide-content h2 { flex: none; margin: 0; font-size: var(--fs-verdict); line-height: var(--lh-verdict); font-weight: 600; }
 .guide-body { display: flex; flex-direction: column; width: 100%; min-height: 60px; margin: 12px 0 4px; font-size: 14px; line-height: 1.8; color: var(--text-2); }
 .guide-body p { margin: 0 0 8px; }
 /* A long list (a small window, more notes) scrolls in its own quiet region and shrinks to the room the card has; the right padding keeps the scrollbar off the text. */
@@ -17,10 +17,13 @@
 /* Each column takes what its rows need: in two equal ones the longest name wrapped beside its keys. */
 .guide-keys { display: grid; grid-template-columns: auto auto; gap: 8px 24px; margin: 8px 0 0; text-align: left; }
 .guide-keys > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.guide-keys dt { font-size: 12px; }
+/* A name on two lines stays one name: the page's 1.8 set its lines as far apart as two rows. */
+.guide-keys dt { font-size: 12px; line-height: 16px; }
 .guide-keys dd { display: flex; margin: 0; }
 .guide-keys kbd { padding: 2px 8px; font-size: 11px; }
 .guide-body .guide-note { margin-top: 12px; font-size: 12px; }
+/* The tutorial's bubble (GuideTour.tsx) is narrow: no line of its text is left with one word or character alone. */
+.tour-bubble p { text-wrap: pretty; }
 .guide-dots { flex: none; display: flex; justify-content: center; gap: 8px; margin: 8px 0 16px; }
 .guide-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border-hover); }
 .guide-dots i.is-current { width: 18px; border-radius: 3px; background: var(--text-1); }

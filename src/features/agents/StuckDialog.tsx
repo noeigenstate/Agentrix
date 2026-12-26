@@ -17,6 +17,9 @@ const problem = (error: unknown) => String((error as Error)?.message || error);
 // The last thing it said in its run's record, if anything.
 const lastWords = (steps: readonly RunStep[] | undefined) => [...steps ?? []].reverse().find(step => step.act === 'say' && step.said?.trim())?.said?.trim() ?? null;
 
+// Why it is stuck, for a place that says its minutes beside it: a silent run's reason leaves them out.
+export const stuckReason = (stuck: MemberStuck, now: number) => stuck.reason === 'silent' ? t('没有动静') : stuckWords(stuck, now, t);
+
 // Stop the run; with `resume`, then ask the member in the room to carry on (main resumes its last conversation). Resolves to an error in words, or null.
 export async function settleStuck({ projectId, row, runId, resume }: { projectId: string; row: CallRow; runId: string; resume: boolean }) {
   const api = window.agentrix;
@@ -28,8 +31,8 @@ export async function settleStuck({ projectId, row, runId, resume }: { projectId
   return result.ok ? result.value.status === 'rejected' ? result.value.reason ?? t('未能确认角色已经停止，请稍后重试。') : null : result.error;
 }
 
-export function StuckDialog({ projectId, member, stuck, now, onClose }: {
-  projectId: string; member: Member; stuck: { row: CallRow; stuck: MemberStuck }; now: number; onClose: () => void;
+export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {
+  projectId: string; member: Member; stuck: { row: CallRow; stuck: MemberStuck }; now: number; onAct?: () => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null), [busy, setBusy] = useState<Busy>(null), [error, setError] = useState<string | null>(null);
   useEffect(() => showModalHeld(dialog.current), []);
@@ -38,7 +41,7 @@ export function StuckDialog({ projectId, member, stuck, now, onClose }: {
   const read = useRunView(projectId, stuck.stuck.runId), view = read.view && 'steps' in read.view ? read.view : null;
   const said = lastWords(view?.steps), titleId = `stuck-${projectId}-${member.seat}`;
   const act = (kind: Exclude<Busy, null>, run: () => Promise<string | null>) => async () => {
-    setBusy(kind); setError(null);
+    setBusy(kind); setError(null); onAct?.();
     const failed = await run().catch(problem);
     setBusy(null);
     if (failed) setError(failed); else close();
@@ -55,7 +58,7 @@ export function StuckDialog({ projectId, member, stuck, now, onClose }: {
         <button type="button" className="icon-button" aria-label={t('关闭')} disabled={!!busy} onClick={close}><X size={16} /></button></div>
       <dl className="stuck-facts">
         <dt>{t('卡在')}</dt><dd>{stuck.row.item.title}</dd>
-        <dt>{t('情况')}</dt><dd className="is-bad">{stuckWords(stuck.stuck, now, t)}</dd>
+        <dt>{t('情况')}</dt><dd className="is-bad">{stuckReason(stuck.stuck, now)}</dd>
         <dt>{t('卡了多久')}</dt><dd>{t('{minutes} 分钟', { minutes: stuckMinutes(stuck.stuck, now) })}</dd>
         {said && <><dt>{t('最后说的话')}</dt><dd className="stuck-said">{said}</dd></>}
       </dl>

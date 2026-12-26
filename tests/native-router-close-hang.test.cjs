@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
+const { waitFor } = require('../scripts/wait.mjs');
 
 const BOUND_MS = 1000;
 const SAVED_ID = 'saved-conversation';
@@ -172,4 +173,20 @@ test('router.close() closes a runtime already closing once, and stop() after a p
   await f.router.close();
   assert.equal(f.router.has('u'), false);
   assert.equal(keptRuntime.closes, 1, 'a stopped record is not closed again by router.close()');
+});
+
+for (const kind of ['reconnect', 'model change']) test(`router.close() shares the close a ${kind} already waits for, and does not ask the stuck process again`, async t => {
+  const f = sshFixture(t), closeGate = Promise.withResolvers();
+  await f.router.start('t', { agent: 'codex', resume: true });
+  const [old] = f.created;
+  let asked = 0;
+  old.close = async () => { asked++; await closeGate.promise; throw new Error('process_stop_timeout'); };
+  old.applyRouting = async () => { throw new Error('refused'); };
+  if (kind === 'reconnect') old.disconnect();
+  else f.router.applyRouting('t', { model: 'B' }).catch(() => {});
+  await waitFor(() => asked, 'the old process is asked to stop');
+  const closing = f.router.close();
+  closeGate.resolve();
+  assert.equal(await within(closing), 'settled');
+  assert.deepEqual([asked, f.created.length], [1, 1]);
 });

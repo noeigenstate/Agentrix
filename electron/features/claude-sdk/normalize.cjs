@@ -1,9 +1,82 @@
 const { createHash } = require('node:crypto');
 const { claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
 const { claudeToolInterrupted, commandPhrase } = require('../../agent-actions.cjs');
-const LIMIT = 2000, PREVIEW = 65536, MARKER = '<secret>', MARKER_MASK = '\0'.repeat(MARKER.length), PENDING_PLAIN_LIMIT = 4;
+const { DISPLAY, savedNote, readSaved } = require('./saved-output.cjs');
+const LIMIT = 2000, PREVIEW = 65536, MARKER = '<secret>', MARKER_MASK = '\0'.repeat(MARKER.length), PENDING_PLAIN_LIMIT = 4, TRUNCATED = '\n[输出已截断]';
 // A slice can keep an oversized provider frame alive; copy when clipping.
 const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
+// The tools that run a command line and state its exit status, and those that change the file they name.
+const SHELLS = new Set(['Bash', 'PowerShell']), EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+// The shared event stream drops every picture of an event over 1 MB (native-events.cjs), so what fits is chosen here, as the
+// other adapters do; a message can be sent with eight. The room left is for the rest of the payload.
+const EVENT_BYTES = 1024 * 1024, EVENT_SPARE = 4096, PICTURES = 8;
+// The pictures that tools read in this process may add to the stream's 4 MB, so that they do not push its messages out.
+const TOOL_PICTURES = 1024 * 1024;
+function inlinePicture({ source }, room) {
+  if (source?.type !== 'base64' || typeof source.data !== 'string' || !/^image\/(?:png|jpeg|webp)$/.test(source.media_type)) return null;
+  const image = `data:${source.media_type};base64,`;
+  return image.length + source.data.length + 3 <= room && /^[A-Za-z0-9+/]+={0,2}$/.test(source.data) ? image + source.data : null;
+}
+// An item's content with the pictures of its blocks that fit; `imagesOmitted` where one is left out.
+function withPictures(content, blocks, limit = EVENT_BYTES) {
+  const pictures = blocks.filter(block => block?.type === 'image'), images = [];
+  if (!pictures.length) return content;
+  let room = Math.min(limit, EVENT_BYTES - EVENT_SPARE - Buffer.byteLength(JSON.stringify(content)));
+  for (const block of pictures) {
+    const image = images.length < PICTURES && inlinePicture(block, room);
+    if (!image) continue;
+    images.push(image);
+    room -= image.length + 3;
+  }
+  return { ...content, images, ...(images.length < pictures.length ? { imagesOmitted: true } : {}) };
+}
+// The session's task list, from the results of the calls that changed it: TaskCreate and TaskUpdate change one task, TodoWrite
+// gives the whole list. A list that was done when its turn ended is past: it stays out of the next one.
+const STEPS = 100, STEP_CHARS = 200, STEP_STATUS = { pending: 'pending', in_progress: 'in-progress', completed: 'completed' };
+function createTaskList() {
+  const tasks = new Map(), named = value => typeof value === 'string' && value.trim() !== '';
+  function put(id, step, status) {
+    tasks.set(id, { step: copyPrefix(step, STEP_CHARS), status: STEP_STATUS[status] ?? 'pending', past: false });
+    if (tasks.size > STEPS) tasks.delete(tasks.keys().next().value);
+  }
+  function update(id, { subject, status }) {
+    const task = tasks.get(id);
+    if (!task || !named(subject) && !status) return false;
+    if (status === 'deleted') return tasks.delete(id);
+    if (named(subject)) task.step = copyPrefix(subject, STEP_CHARS);
+    task.status = STEP_STATUS[status] ?? task.status;
+    task.past = false;
+    return true;
+  }
+  return {
+    steps: () => [...tasks.values()].filter(task => !task.past).map(({ step, status }) => ({ step, status })),
+    endTurn() {
+      const all = [...tasks.values()];
+      if (all.every(task => task.past || task.status === 'completed')) for (const task of all) task.past = true;
+    },
+    // Whether the call changed the list. `input` is the item's own: cleaned JSON, cut only where it is over the item limit.
+    // A saved conversation keeps no structured result, so the CLI's sentence is read there.
+    apply({ name, input: json }, text, result) {
+      if (!['TaskCreate', 'TaskUpdate', 'TodoWrite'].includes(name)) return false;
+      let input;
+      try { input = JSON.parse(json); } catch { return false; }
+      if (name === 'TaskUpdate') {
+        const done = typeof result?.success === 'boolean' ? result.success : /^Updated task #\d/.test(text);
+        return done && update(String(input?.taskId), input);
+      }
+      if (name === 'TaskCreate') {
+        const id = result?.task?.id ?? /^Task #(\d+) created/.exec(text)?.[1];
+        if (id == null || !named(input?.subject)) return false;
+        put(String(id), input.subject);
+        return true;
+      }
+      if (!Array.isArray(input?.todos)) return false;
+      tasks.clear();
+      input.todos.filter(todo => named(todo?.content)).slice(0, STEPS).forEach((todo, index) => put(`todo:${index}`, todo.content, todo.status));
+      return true;
+    },
+  };
+}
 function remember(map, key, value) {
   map.set(key, value);
   if (map.size > LIMIT) map.delete(map.keys().next().value);
@@ -11,20 +84,22 @@ function remember(map, key, value) {
 const textOf = block => block.text ?? block.thinking ?? '';
 // What a seen record or final block is remembered by: its digest, so the text itself is not kept to recognise it again.
 const digest = text => createHash('sha256').update(text).digest('hex');
-// The exit status a foreground Bash result itself states, which the feed shows and the check observer rests on: 0 where
+// The exit status a foreground shell result itself states, which the feed shows and the check observer rests on: 0 where
 // the result is no error, N where an error result opens with "Exit code N". Null where it states none: a refusal or a
 // timeout, a command asked into the background (input, the JSON of the call) or moved there by the CLI, and a non-zero
 // status the CLI read as no error (returnCodeInterpretation, as for a grep that matched nothing).
-function bashExit(record, block, text, input) {
+function shellExit(record, block, text, input) {
   if (/"run_in_background":(?:true|"true")/.test(input)) return null;
   if (block.is_error) return /^Command timed out/m.test(text) ? null : Number(/^Exit code ([1-9]\d{0,2})\b/.exec(text)?.[1] ?? 0) || null;
   const result = record.tool_use_result ?? record.toolUseResult ?? {};
   const unstated = result.backgroundTaskId || result.backgroundedByUser || result.timedOutAfterMs != null || result.returnCodeInterpretation;
   return unstated || /^Command\b[^\n]*\bbackground/i.test(text) ? null : 0;
 }
-function createNormalizer(emit, clean = value => value, captureReply) {
-  const records = new Map(), messages = new Map(), tools = new Map();
-  let current, compacted = false;
+// savedHere: the saved output files are on this computer; an SSH session's are on its server, so no local file is ever read for it.
+function createNormalizer(emit, clean = value => value, captureReply, savedHere = true) {
+  const records = new Map(), messages = new Map(), tools = new Map(), taskList = createTaskList();
+  let current, compacted = false, endedTurns = 0, pictureRoom = TOOL_PICTURES;
+  const endTurn = () => { endedTurns++; taskList.endTurn(); };
   function redactedAt(raw, cleaned, start) {
     if (cleaned === raw || !cleaned.startsWith(MARKER, start)) return false;
     return !raw.includes(MARKER) || clean(raw.replaceAll(MARKER, MARKER_MASK)).startsWith(MARKER, start);
@@ -46,24 +121,40 @@ function createNormalizer(emit, clean = value => value, captureReply) {
   const cleanObject = value => typeof clean.value === 'function' ? clean.value(value) : value;
   const cleanUserContent = value => typeof value === 'string' ? clean(value)
     : Array.isArray(value) ? value.map(block => block && typeof block.text === 'string' ? { ...block, text: clean(block.text) } : block) : value;
-  const output = value => {
+  // `shown`: how many of the pictures travel with the item. A mark stands where one does not.
+  const output = (value, shown = 0) => {
     if (typeof value === 'string') return preview(conversationClean(clean(value)));
     if (Array.isArray(value)) {
-      const joined = value.map(block => block.type === 'text' ? block.text : block.type === 'image' ? '[Image result]' : '').filter(Boolean).join('\n');
+      const left = value.filter(block => block.type === 'image').length - shown;
+      const joined = [...value.map(block => block.type === 'text' ? block.text : ''), ...Array(left).fill('[Image result]')].filter(Boolean).join('\n');
       return preview(conversationClean(clean(joined)));
     }
     if (value == null) return '';
     const serialized = typeof clean.value === 'function' ? JSON.stringify(clean.value(value)) : clean(JSON.stringify(value));
     return copyPrefix(conversationClean(serialized), PREVIEW);
   };
+  // The whole output Claude Code saved to a file, up to the display limit. The end of a cut read may hold half a secret: `split` keeps that back.
+  function savedOutput({ text, cut, rest }) {
+    const cleaned = cut && typeof clean.split === 'function' ? clean.split(text).ready : clean(text);
+    const after = output(rest);
+    return preview(conversationClean(cleaned) + (cut || cleaned.trim().length > DISPLAY ? TRUNCATED : '') + (after && `\n${after}`));
+  }
+  // The pictures of a tool's result beside its text. What a replay holds was chosen when it was read (history.cjs).
+  function toolPictures(previous, block, replay) {
+    if (!Array.isArray(block.content)) return {};
+    const text = block.content.map(part => typeof part?.text === 'string' ? part.text.slice(0, PREVIEW) : '').join('\n').slice(0, PREVIEW);
+    const found = withPictures({ ...previous?.content, output: text }, block.content, replay ? undefined : pictureRoom);
+    if (!replay) for (const image of found.images ?? []) pictureRoom -= image.length + 3;
+    return found;
+  }
   function toolUsePayload(block) {
-    const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.path;
-    const isFile = ['Edit', 'Write', 'MultiEdit'].includes(block.name);
+    const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.notebook_path || input.path;
+    const isFile = EDITS.has(block.name), added = input.content ?? (block.name === 'NotebookEdit' ? input.new_source ?? '' : null);
     const cleanedJson = typeof input !== 'string' && typeof clean.value === 'function';
     const description = typeof input === 'string' ? input : JSON.stringify(cleanObject(input));
     const changes = isFile && typeof path === 'string'
-      ? [{ path: preview(path), kind: block.name === 'Write' ? 'write' : 'edit', diff: preview(input.content ?? `${input.old_string || ''}\n->\n${input.new_string || ''}`) }] : null;
-    return { kind: block.name === 'Bash' ? 'command' : isFile ? 'file-change' : 'tool', status: 'in-progress', content: {
+      ? [{ path: preview(path), kind: block.name === 'Write' ? 'write' : 'edit', diff: preview(added ?? `${input.old_string || ''}\n->\n${input.new_string || ''}`) }] : null;
+    return { kind: SHELLS.has(block.name) ? 'command' : isFile ? 'file-change' : 'tool', status: 'in-progress', content: {
       name: block.name, input: cleanedJson ? copyPrefix(description, PREVIEW) : preview(description),
       ...(command ? { command: preview(command), phrase: commandPhrase(command).phrase ?? null } : {}),
       ...(typeof path === 'string' ? { path: preview(path) } : {}), ...(changes ? { changes } : {}),
@@ -255,6 +346,7 @@ function createNormalizer(emit, clean = value => value, captureReply) {
       return;
     }
     if (message.type === 'result') {
+      endTurn();
       flushCurrent(publish, capture, 'abort');
       publish('context.compacting', { active: false });
       for (const [itemId, payload] of tools) publish('item.upsert', { ...payload, status: 'interrupted' }, { itemId });
@@ -273,23 +365,31 @@ function createNormalizer(emit, clean = value => value, captureReply) {
       for (const block of blocks.filter(block => block.type === 'tool_result')) {
         const previous = tools.get(block.tool_use_id);
         const interrupted = claudeToolInterrupted(message, block), agent = ['Agent', 'Task'].includes(previous?.content.name);
-        const shown = interrupted || agent ? '' : output(block.content), bash = previous?.content.name === 'Bash';
-        const exit = bash ? { exitCode: interrupted ? null : bashExit(message, block, shown, previous.content.input) } : {};
-        publish('item.upsert', { kind: previous?.kind || 'tool', status: interrupted ? 'interrupted' : block.is_error ? 'failed' : 'completed',
-          content: { ...previous?.content, output: shown, ...exit } }, { itemId: block.tool_use_id });
+        const { images, imagesOmitted } = interrupted || agent ? {} : toolPictures(previous, block, message.isReplay);
+        const text = interrupted || agent ? '' : output(block.content, images?.length), shell = SHELLS.has(previous?.content.name);
+        const exit = shell ? { exitCode: interrupted ? null : shellExit(message, block, text, previous.content.input) } : {};
+        const payload = { kind: previous?.kind || 'tool', status: interrupted ? 'interrupted' : block.is_error ? 'failed' : 'completed',
+          content: { ...previous?.content, output: text, ...exit, ...(images ? { images } : {}), ...(imagesOmitted ? { imagesOmitted } : {}) } };
+        publish('item.upsert', payload, { itemId: block.tool_use_id });
+        const listed = payload.status === 'completed' && previous && taskList.apply(previous.content, text, message.tool_use_result ?? message.toolUseResult);
+        // A replay tells the list once, as it stands at its end (settleReplay).
+        if (listed && !message.isReplay) publish('plan.updated', { explanation: null, steps: taskList.steps() });
         tools.delete(block.tool_use_id);
+        const note = savedHere && text && !message.isReplay && savedNote(message, block, shell), turn = endedTurns;
+        // The preview stands until the file is read, and for good once the turn is over: nothing may follow its end.
+        if (note) void readSaved(message, note).then(whole => {
+          if (whole && turn === endedTurns) publish('item.upsert', { ...payload, content: { ...payload.content, output: savedOutput(whole) } }, { itemId: block.tool_use_id });
+        });
       }
       const rawText = claudeText(message);
       if (rawText === null) return;
       const totalLen = typeof content === 'string' ? content.length
         : Array.isArray(content) ? content.reduce((sum, block) => sum + (typeof block?.text === 'string' ? block.text.length : 0), 0) : 0;
       const text = totalLen > 60000 ? claudeText({ ...message, message: { ...message.message, content: cleanUserContent(content) } }) ?? rawText : rawText;
-      const images = blocks.filter(block => block.type === 'image' && block.source?.type === 'base64' && /^image\/(?:png|jpeg|webp)$/.test(block.source.media_type)
-        && typeof block.source.data === 'string' && block.source.data.length <= 4 * 1024 * 1024).slice(0, 4)
-        .map(block => `data:${block.source.media_type};base64,${block.source.data}`);
-      if (!text && !images.length) return;
-      const clientMessageId = message.uuid || id;
-      publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: preview(text), clientMessageId, ...(images.length ? { images } : {}) } }, { itemId: clientMessageId });
+      const clientMessageId = message.uuid || id, said = withPictures({ text: preview(text), clientMessageId }, blocks);
+      if (!text && !said.images) return;
+      if (message.isReplay) taskList.endTurn();
+      publish('item.upsert', { kind: 'user-message', status: 'completed', content: said }, { itemId: clientMessageId });
       return;
     }
     if (claudeText(message) !== null) assistantBlocks(id, blocks, publish, capture);
@@ -302,10 +402,14 @@ function createNormalizer(emit, clean = value => value, captureReply) {
     'abort',
   );
   normalize.settleReplay = () => {
+    taskList.endTurn();
+    const steps = taskList.steps();
+    if (steps.length) emit('plan.updated', { explanation: null, steps }, { replay: true });
     for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status: 'unknown' }, { itemId, replay: true });
     tools.clear();
   };
   normalize.settleTools = (status = 'interrupted') => {
+    endTurn();
     for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status }, { itemId, occurredAtMs: null, replay: false });
     tools.clear();
   };

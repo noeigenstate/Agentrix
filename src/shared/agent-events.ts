@@ -53,8 +53,11 @@ export type LimitsPayload = {
 };
 export type RequestQuestion = { id: string; question: string; header?: string; options?: { label: string; description?: string }[]; multiSelect?: boolean; isSecret?: boolean; allowFreeText?: boolean };
 export type RequestPayload = {
-  requestId: string; kind: 'command' | 'file-change' | 'permissions' | 'tool' | 'question' | 'elicitation';
+  requestId: string; kind: 'command' | 'file-change' | 'permissions' | 'tool' | 'question' | 'elicitation' | 'plan';
   blocking: boolean; title: string; preview: string | null; actions: string[];
+  // facts: what Agentrix itself states about the request, one line each, in the owner's language; absent when there is nothing to state.
+  // preview holds only what the agent wrote, so the two are never shown as one text.
+  facts?: string[];
   questions?: RequestQuestion[]; providerData: Record<string, unknown> | null;
 };
 export type AgentEventPayloads = {

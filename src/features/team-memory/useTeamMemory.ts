@@ -22,6 +22,15 @@ export type MemoryForm =
 
 // What a form is about, as an action names it.
 const formTarget = (form: MemoryForm) => form.id ?? 'new-rule';
+// The open form with the words it opened with, and those left for another form with words typed in them: they come back as they are opened again.
+type OpenForm = { form: MemoryForm; start: MemoryForm };
+type Forms = { open: OpenForm | null; aside: OpenForm[] };
+const NO_FORMS: Forms = { open: null, aside: [] };
+const typed = ({ form, start }: OpenForm) => JSON.stringify(form) !== JSON.stringify(start);
+const openIn = ({ open, aside }: Forms, next: MemoryForm): Forms => {
+  const kept = open && typed(open) ? [...aside, open] : aside, same = ({ form }: OpenForm) => form.kind === next.kind && form.id === next.id;
+  return { open: kept.find(same) ?? { form: next, start: next }, aside: kept.filter(each => !same(each)) };
+};
 
 const START: Loaded = { ready: false, loading: true, entries: [], hasMore: false, rules: [], unavailable: '', entriesError: '', rulesError: '' };
 // Each project's lists as last read, shown for that project alone while they are read again.
@@ -83,7 +92,7 @@ export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat
   const [doing, setBusy] = useState<{ target: string; action: Action; change: Change } | null>(null);
   const [failure, setFailure] = useState<{ target: string; message: string } | null>(null);
   const [notice, setNotice] = useState('');
-  const [asked, setForm] = useState<MemoryForm | null>(null);
+  const [forms, setForms] = useState(NO_FORMS), asked = forms.open?.form ?? null;
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [kind, setKind] = useState('');
   const root = useRef<HTMLElement>(null), focusNext = useRef(''), alive = useRef(true), acting = useRef<object | null>(null), readFor = useRef(''), projectRef = useRef(projectId);
@@ -103,7 +112,7 @@ export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat
   useEffect(() => {
     if (projectRef.current === projectId) return;
     projectRef.current = projectId; focusNext.current = ''; acting.current = null;
-    setHeld(startOf(projectId)); setBusy(null); setFailure(null); setNotice(''); setForm(null); setFolded({}); setKind('');
+    setHeld(startOf(projectId)); setBusy(null); setFailure(null); setNotice(''); setForms(NO_FORMS); setFolded({}); setKind('');
   }, [projectId]);
   // Read once when the dialog opens, for the tab's count, and again each time the tab is shown: a role may have proposed since.
   useEffect(() => { if (shown || readFor.current !== projectId) void reload(); }, [projectId, shown]);
@@ -129,10 +138,11 @@ export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat
       if (receipt?.available !== false && known) last.set(originProjectId, { ...known, ...change(known) });
       // A read begun before main took the write may not hold it.
       if (!current()) { if (receipt?.available !== false && !projectGone(originProjectId)) void readLists(originProjectId); return; }
-      if (receipt?.available === false && receipt.locked) return setForm({ kind: 'replace', id: target, locked: receipt.locked });
+      if (receipt?.available === false && receipt.locked) return setForms(forms => openIn(forms, { kind: 'replace', id: target, locked: receipt.locked! }));
       if (receipt?.available === false) throw new Error(refusalText(receipt.reason));
       setHeld(previous => previous.projectId === originProjectId ? { ...previous, ...change(previous) } : previous);
-      setForm(open => open && formTarget(open) === target ? null : open); setNotice(done);
+      const others = ({ form }: OpenForm) => formTarget(form) !== target;
+      setForms(({ open, aside }) => ({ open: open && others(open) ? open : null, aside: aside.filter(others) })); setNotice(done);
       void reload();
     } catch (error) {
       if (!current()) return;
@@ -174,10 +184,13 @@ export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat
   return {
     ...data, unavailable: data.unavailable && refusalText(data.unavailable), groups: groupEntries(data.entries), ruleLines: groupRules(data.rules),
     busy, failure, notice, form, kind, root, entryCard, ruleCard,
-    reload, setKind, setForm, submit,
-    openForm: (next: MemoryForm) => { setFailure(null); setForm(next); },
+    // Whether a form holds words that closing the panel would lose; one being sent is main's to answer.
+    unsaved: !!form && !!forms.open && typed(forms.open) || forms.aside.length > 0,
+    reload, setKind, submit,
+    setForm: (form: MemoryForm) => setForms(forms => ({ ...forms, open: { form, start: forms.open?.start ?? form } })),
+    openForm: (next: MemoryForm) => { setFailure(null); setForms(forms => openIn(forms, next)); },
     // returnTo: the selector of the control that opened the form, which takes the focus back.
-    closeForm: (returnTo: string) => { setForm(null); setFailure(null); focusNext.current = returnTo; },
+    closeForm: (returnTo: string) => { setForms(forms => ({ ...forms, open: null })); setFailure(null); focusNext.current = returnTo; },
     isOpen,
     toggle: (id: string, byDefault: boolean) => setFolded(previous => ({ ...previous, [id]: !(previous[id] ?? byDefault) })),
     confirm: entryAction('confirm', t('已确认，这条现在在「已核实」里。')),

@@ -418,7 +418,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const markdownBody = markdown && previewUrl ? <MarkdownPreview key={sheet} content={editing ? draft : text || ''} baseUrl={previewUrl} onOpenLink={onOpenLink} /> : null;
   let body;
   if (editing && text !== null) body = markdown ? <div className="markdown-editor-surface"><div className="markdown-source-pane" hidden={mode === 'preview'}>{editorField}</div>{mode === 'preview' && markdownBody}</div> : editorField;
-  else if (loading && !preview) body = <div className="file-preview-message">{slow && <><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
+  else if (loading && !preview) body = <div className="file-preview-message">{slow && <><SpinnerGap size={20} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
   else if (error) body = <div className="file-preview-message" role="status"><FileText size={28} /><p>{error}</p>
       <button className="button secondary small" onClick={reload}>{t('重试')}</button></div>;
   else if (preview?.kind === 'image') body = imageError
@@ -447,10 +447,10 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const notice = saveMessage || (onDisk === 'changed' && dirty ? t(CHANGED) : '');
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
     <div className="file-tabs">
-      <button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button>
-      <div className="selected-file-tab"><Icon size={15} /><span>{filePath.split('/').at(-1)}</span>
+      <button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button>
+      <div className="selected-file-tab"><Icon size={16} /><span>{filePath.split('/').at(-1)}</span>
         {dirty && <i className="file-tab-dirty" role="img" aria-label={t('未保存')} title={t('未保存')} />}
-        <button className="icon-button" title={t('关闭文件预览')} aria-label={t('关闭文件预览')} onClick={onClose}><X size={14} /></button>
+        <button className="icon-button" title={t('关闭文件预览')} aria-label={t('关闭文件预览')} onClick={onClose}><X size={16} /></button>
       </div>
       <span className={`preview-readonly ${editing && (dirty || conflictCount) ? 'is-dirty' : ''}`} role="status">
         {status}{editing && conflictCount ? t(' · {count} 处冲突', { count: conflictCount }) : ''}
@@ -473,7 +473,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
         <button className="preview-option" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>{t('预览')}</button>
       </div>}
       {text !== null && !editing && !markdown && preview?.kind !== 'html' && <button className="preview-option editor-action" disabled={loading} onClick={beginEditing}>
-        <PencilSimple size={15} />{paged ? t('编辑当前段') : t('编辑')}</button>}
+        <PencilSimple size={16} />{paged ? t('编辑当前段') : t('编辑')}</button>}
       <button className="icon-button" disabled={saving} title={t('刷新文件')} aria-label={t('刷新文件')} onClick={refresh}>
         <ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
       {text !== null && <button className="icon-button" title={copyLabel} aria-label={copyLabel}

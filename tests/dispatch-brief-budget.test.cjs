@@ -25,19 +25,19 @@ async function modules(t, sizes) {
   return { texts, render };
 }
 
-test('matched module notes up to 32 KiB in all are inlined in full, as before', async t => {
-  const { texts, render } = await modules(t, [16 * 1024, 16 * 1024]);
+test('matched module notes up to 12 KiB in all are inlined in full', async t => {
+  const { texts, render } = await modules(t, [6 * 1024, 6 * 1024]);
   const brief = render();
   for (const [file, text] of Object.entries(texts)) assert.ok(brief.includes(section(file, text) + '\n\n'), file);
   assert.ok(!brief.includes(POINTER));
 });
 
-test('matched module notes over 32 KiB in all are listed by location only', async t => {
-  const { texts, render } = await modules(t, [16 * 1024, 16 * 1024 + 1]);
+test('matched module notes over 12 KiB in all are listed by location only', async t => {
+  const { texts, render } = await modules(t, [6 * 1024, 6 * 1024 + 1]);
   const brief = render();
   for (const file of Object.keys(texts)) assert.ok(brief.includes(section(file, POINTER) + '\n\n'), file);
   assert.ok(!brief.includes('x'.repeat(64)), 'no module note body');
-  assert.ok(Buffer.byteLength(brief) < 16 * 1024, `${Buffer.byteLength(brief)} bytes`);
+  assert.ok(Buffer.byteLength(brief) < 6 * 1024, `${Buffer.byteLength(brief)} bytes`);
 });
 
 test('a role allowed the whole repository gets a brief well inside the launch limit', () => {

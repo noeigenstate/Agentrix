@@ -49,7 +49,7 @@ const Card = memo(function Card({ experiment, onOpen, onRemove }: CardProps) {
     {confirm && <div className="card-confirm" role="alert">
       <span>{t('删除“{name}”？这不能撤销。', { name: experiment.name })}</span>
       <button type="button" className="button small" disabled={removing} aria-busy={removing} onClick={() => void remove()}>
-        {removing && <SpinnerGap size={14} className="loading-spinner" />}{t('确认删除')}</button>
+        {removing && <SpinnerGap size={12} className="loading-spinner" />}{t('确认删除')}</button>
       <button type="button" className="button small" disabled={removing} onClick={() => setConfirm(false)}>{t('取消')}</button>
     </div>}
   </article>;

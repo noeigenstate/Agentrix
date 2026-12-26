@@ -58,16 +58,16 @@ function buttonIcons(file) {
   return found;
 }
 
-test('icons of one kind have one size: 16 in a 32px button, 20 for 更多, 12 for a row’s own ×, 14 to close a file tab', () => {
+test('icons of one kind have one size: 16 in a 32px button, 20 for 更多, 12 for a row’s own ×', () => {
   const expected = {
     'features/workspace/AddProjectDialog.tsx': [['X', 12], ['X', 16]], 'features/workspace/ProjectImageDialog.tsx': [['X', 16]], 'features/workspace/ProjectPanel.tsx': [['DotsThree', 20]],
     'features/ssh/SSHAuthDialog.tsx': [['X', 16]], 'features/agents/StuckDialog.tsx': [['X', 16]],
     'features/files/ProjectExplorer.tsx': [['FolderOpen', 16], ['FilePlus', 16], ['ArrowClockwise', 16], ['DotsThree', 20]], 'features/files/ExplorerFileActions.tsx': [['X', 16], ['X', 12]],
-    'features/files/RemoteFilesDialog.tsx': [['DownloadSimple', 15], ['X', 16], ['ArrowUp', 16], ['ArrowClockwise', 16]],
+    'features/files/RemoteFilesDialog.tsx': [['DownloadSimple', 16], ['X', 16], ['ArrowUp', 16], ['ArrowClockwise', 16]],
     'features/files/CodeEditor.tsx': [['ArrowUp', 16], ['ArrowDown', 16], ['X', 16]],
-    'features/files/FilePreview.tsx': [['X', 14],
+    'features/files/FilePreview.tsx': [['X', 16],
       ['MagnifyingGlassMinus', 16], ['MagnifyingGlassPlus', 16], ['ArrowClockwise', 16], ['Check', 16], ['Copy', 16], ['CaretLeft', 16], ['CaretRight', 16]],
-    'features/git/GitDiffView.tsx': [['X', 14], ['ArrowClockwise', 16]], 'features/git/GitPanel.tsx': [['ArrowClockwise', 16]],
+    'features/git/GitDiffView.tsx': [['X', 16], ['ArrowClockwise', 16]], 'features/git/GitPanel.tsx': [['ArrowClockwise', 16]],
   };
   for (const [file, sizes] of Object.entries(expected)) assert.deepEqual(buttonIcons(file), sizes, file);
 });

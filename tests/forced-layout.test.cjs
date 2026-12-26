@@ -3,7 +3,7 @@
 // DOM renderer (兼容模式) draws no rows until it shows again.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const noop = () => {};
@@ -378,4 +378,76 @@ test('the message box’s hint reads its room only when the browser reports a si
   browser.report();
   assert.equal(log.styles, 1);
   assert.equal(view.render('useFittingHint', box, hints).result, 'short', 'a hint that does not fit still gives way to the shorter one');
+});
+
+test('a project gone back to fits its routing list as it was, with no size read; other words or sizes are measured, and a size not reported twice is not kept', async t => {
+  const log = { reads: 0 }, frames = [], live = new Set();
+  const above = { height: 300 }, card = { textContent: 'lead M high', get offsetTop() { log.reads++; return above.height; } };
+  let size = 500;
+  const mounted = [], mount = async terminalId => {
+    const attributes = new Set(), rows = { closest: name => name === '.activity-pane' ? pane : card, hasAttribute: name => attributes.has(name),
+      removeAttribute: name => attributes.delete(name), toggleAttribute: (name, on) => { if (on) attributes.add(name); else attributes.delete(name); return on; } };
+    const pane = { children: [above, card], get clientHeight() { log.reads++; return size; }, get clientWidth() { log.reads++; return 300; },
+      get scrollHeight() { log.reads++; return Math.max(size, above.height + (attributes.has('data-compact') ? 150 : 240)); } };
+    const view = hookHarness('src/features/agents/RoutingKeyCard.tsx', {
+      '@phosphor-icons/react': icons, './i18n': { t: text => text }, './routing-command.ts': { modelLabel: () => 'M', routingRoleName: name => name },
+      './routing-seats': { displayedSeat: () => ({ model: 'm', effort: 'high' }) },
+    }, { useRef: initial => ({ current: initial === null ? rows : initial }) });
+    mounted.push(view);
+    return { view, attributes, pane };
+  };
+  // One view, taken off and drawn again as a switch does: the module, and so what it keeps, is the same one.
+  const first = await mount('t'), { view, attributes, pane } = first;
+  const heights = target => target === pane ? size : target === above ? above.height : attributes.has('data-compact') ? 150 : 240;
+  class ResizeObserver {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); live.add(this); }
+    observe(target) { this.targets.add(target); } disconnect() { this.targets.clear(); }
+  }
+  const report = () => {
+    for (const { callback, targets } of [...live]) if (targets.size) callback([...targets].map(target => ({ target, contentRect: { width: 300, height: heights(target) } })));
+    frames.splice(0).forEach(run => run());
+  };
+  const info = () => ({ roles: [{ id: 'lead', name: 'lead' }], effective: {}, catalog: [], conductor: true, lead: 'lead' });
+  stubGlobals(t, { ResizeObserver, MutationObserver: class { observe() {} disconnect() {} }, document: { documentElement: { lang: 'zh' } },
+    window: { agentrix: { routingSeats: async () => info() } }, requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop }, () => mounted.forEach(item => item.dispose()));
+  const show = async sessionId => {
+    attributes.clear(); live.clear(); log.reads = 0;
+    view.render('RoutingKeyCard', { projectId: sessionId, terminalId: sessionId, sessionId });
+    for (let round = 0; round < 6; round++) await Promise.resolve();
+    view.render('RoutingKeyCard', { projectId: sessionId, terminalId: sessionId, sessionId });
+  };
+  await show('a'); report();
+  assert.ok(log.reads > 0 && attributes.has('data-compact'), 'the first time it is measured, and tightened');
+  report();
+  await show('b'); report();
+  assert.deepEqual([log.reads, [...attributes]], [0, ['data-dense', 'data-compact']], 'the same list in the same room is fitted unread');
+  card.textContent = 'lead M low'; await show('c'); report();
+  assert.ok(log.reads > 0, 'other words are measured');
+  log.reads = 0; size = 560; report();
+  assert.ok(log.reads > 0, 'and so is another height');
+  assert.deepEqual([...attributes], [], 'which has room for the loose list');
+  // The pane grew between a report and its frame: what was measured then is not kept for the size reported.
+  size = 520; card.textContent = 'lead M max'; await show('d');
+  for (const { callback, targets } of [...live]) if (targets.size) callback([...targets].map(target => ({ target, contentRect: { width: 300, height: heights(target) } })));
+  size = 700; frames.splice(0).forEach(run => run()); report();
+  size = 520; await show('e'); report();
+  assert.ok(attributes.has('data-compact'), 'the size reported first still gets its own fit');
+});
+
+test('the box of an opened card takes the focus once the browser has laid it out, a key before that at once, and never from a focus given elsewhere meanwhile', t => {
+  const browser = observers(t), window = new EventTarget(), focused = [], box = { focus: () => { focused.push('box'); document.activeElement = box; } };
+  stubGlobals(t, { window, document: { activeElement: null } });
+  const stands = Object.fromEntries(['useFittingHint', 'action-text', 'ConversationFeed', 'feed-parts', 'voice-input', 'VoiceButton', 'VoiceUndoBar', 'NativeRequestCard', 'NativePanel',
+    'NativeToast', 'NativeCutOff'].map(name => [`./${name}`, {}]));
+  const { focusLaidOut } = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text }, ...stands },
+    /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/native-session/NativeSessionView.tsx');
+  const open = () => { document.activeElement = null; focused.length = 0; return focusLaidOut({ current: box }); };
+  open(); assert.deepEqual(focused, [], 'nothing is laid out by the commit');
+  browser.report(); browser.report(); window.dispatchEvent(new Event('keydown'));
+  assert.deepEqual(focused, ['box'], 'once');
+  open(); window.dispatchEvent(new Event('keydown')); assert.deepEqual(focused, ['box'], 'the first key lands in it');
+  browser.report(); assert.equal(focused.length, 1);
+  open(); window.dispatchEvent(new Event('focusin')); browser.report(); assert.deepEqual(focused, [], 'the owner went elsewhere');
+  open()(); browser.report(); window.dispatchEvent(new Event('keydown')); assert.deepEqual(focused, [], 'the card closed first');
+  document.activeElement = box; assert.equal(focusLaidOut({ current: box }), undefined, 'a box that has it is left alone');
 });

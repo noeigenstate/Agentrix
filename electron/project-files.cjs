@@ -61,7 +61,8 @@ async function projectFileList(root) {
   if (!files.length) {
     let visited = 0;
     const walk = async relative => {
-      const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
+      // A subfolder that cannot be read (System Volume Information on a drive's root) or is gone by now hides only itself.
+      const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true }).catch(error => { if (!relative) throw error; return []; });
       entries.sort((a, b) => pathCollator.compare(a.name, b.name));
       for (const entry of entries) {
         if (visited >= WALK_LIMIT) return;
@@ -76,7 +77,8 @@ async function projectFileList(root) {
   const entries = new Map();
   for (const file of files) {
     if (hidden(file)) continue;
-    entries.set(file, { path: file, kind: 'file' });
+    // Git names a repository inside this one by its folder alone, with a slash at the end.
+    if (!file.endsWith('/')) entries.set(file, { path: file, kind: 'file' });
     for (let index = file.lastIndexOf('/'); index > 0; index = file.lastIndexOf('/', index - 1)) {
       const directory = file.slice(0, index);
       if (entries.get(directory)?.kind === 'dir') break;

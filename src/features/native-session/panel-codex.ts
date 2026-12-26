@@ -78,7 +78,7 @@ export function codexPanel(local: Record<string, unknown> | null, now = Date.now
   const quota: PanelGroup = { kind: 'quota', title: t('额度'), quotas: (usage ? [...list].sort((a, b) => Number(b.full) - Number(a.full)) : list).map(({ id, resetsAtMs, ...rest }) => rest) };
   const contextRow: Row = { label: t('上下文'), value: tokens.window === null ? grouped(tokens.context) : `${compact(tokens.context)} / ${compact(tokens.window)}`, ...(context === null ? {} : { note: percentWords(Math.round(context)) }) };
   const base = { agent: 'codex' as const, title: panelTitle('codex', facts.command), command: `/${facts.command}`, alert: alertOf(facts, list, now), readAt: now };
-  if (usage) return { ...base, groups: [quota, { kind: 'rows', title: t('本会话'), rows: [{ label: t('合计'), value: grouped(tokens.total) }, contextRow] }] };
+  if (usage) return { ...base, groups: [quota, { kind: 'rows', title: t('本会话 token'), rows: [{ label: t('合计'), value: grouped(tokens.total) }, contextRow] }] };
   return { ...base,
     ...(tokens.context === null ? {} : { hero: { value: compact(tokens.context), unit: tokens.window === null ? undefined : `/ ${compact(tokens.window)}`,
       caption: context === null ? t('上下文') : t('上下文已用 {value}', { value: percentWords(Math.round(context)) }), percent: context } }),

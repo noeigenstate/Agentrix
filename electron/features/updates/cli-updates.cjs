@@ -5,6 +5,8 @@ const { listProcesses, endProcesses, holdersOf, describe } = require('./program-
 
 // The first check waits until the window and restored sessions are up; nothing on the startup path waits for it.
 const CHECK_DELAY_MS = 20_000, CHECK_TIMEOUT_MS = 8000, UPDATE_TIMEOUT_MS = 5 * 60_000, STOP_TIMEOUT_MS = 30_000;
+// How long the end of a finished command's output may still arrive.
+const LAST_OUTPUT_MS = 1000;
 const REGISTRY = 'https://registry.npmjs.org/';
 // On Windows npm reports EBUSY, or EPERM on an unlink or rename, when a running window holds the program file; that is not a rights problem.
 const locked = text => /\bEBUSY\b|resource busy or locked/i.test(text) || (/\bEPERM\b/.test(text) && /\b(?:unlink|rename)\b/i.test(text));
@@ -20,6 +22,7 @@ function withTimeout(start, ms) {
 }
 
 // Runs one fixed update command; resolves null on success, otherwise why it failed and the end of its output.
+// 'close' waits for everyone holding the output, so a process the command left running must not keep the update open.
 function runCommand({ launch, kill, platform, env }, [file, args], timeoutMs) {
   return new Promise(resolve => {
     let output = '', finished = false, timedOut = false, timer, child;
@@ -29,7 +32,9 @@ function runCommand({ launch, kill, platform, env }, [file, args], timeoutMs) {
       const collect = data => { output = (output + data.toString()).slice(-2000); };
       child.stdout?.on('data', collect); child.stderr?.on('data', collect);
       child.once('error', error => finish({ error: error.message }));
-      child.once('close', code => finish(timedOut ? { timeout: true } : code === 0 ? null : { code }));
+      const ended = code => finish(timedOut ? { timeout: true } : code === 0 ? null : { code });
+      child.once('close', ended);
+      child.once('exit', code => { clearTimeout(timer); timer = setTimeout(ended, LAST_OUTPUT_MS, code); });
       timer = setTimeout(() => {
         timedOut = true;
         // Killing only cmd.exe leaves npm running, so its whole tree is stopped.

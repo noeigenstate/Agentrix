@@ -1,8 +1,9 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { turnItems, toolOutput, parseTimestamp } = require('./events.cjs');
 const { readActualModel, transcriptOffset } = require('./models.cjs');
-const { errorWithCode, SESSION_ID } = require('./session.cjs');
+const { errorWithCode, SESSION_ID, TRANSPORT } = require('./session.cjs');
 const { toolIntent } = require('./requests.cjs');
+const { turnRefusal } = require('./messages.cjs');
 const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
 const MAX_QUEUE = 32;
@@ -12,6 +13,7 @@ const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: null })
 // Even a missing final tool update must eventually give the ordinary prompt watchdogs control again.
 const TASK_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
 const TASK_RECHECK_MS = 60_000;
+// The tools whose call can end while what it started goes on.
 const BACKGROUND_TOOLS = new Set(['run_command', 'schedule', 'run_workflow']);
 // A turn agy does not end within this long after session/cancel disconnects the session, which stops the process tree.
 const CANCEL_TIMEOUT_MS = 15_000;
@@ -63,6 +65,15 @@ function taskOptions(name, input) {
   return { name, ms, condition, daemon: input?.IsDaemon === true || input?.IsDaemon === 'true', hasInput: input != null };
 }
 
+const isTask = (sessionId, id) => !!id?.startsWith(sessionId + '/') && /^task-\d+$/.test(id.slice(sessionId.length + 1));
+
+// The task a call's own result says it became. Output that only quotes these words, or names another session's task, starts nothing.
+function backgroundId(sessionId, text) {
+  if (typeof text !== 'string') return;
+  const id = /^(?:Created At: [^\n]*\n)?Tool is running as a background task with task id: (\S+)/.exec(text.slice(0, 512))?.[1];
+  if (isTask(sessionId, id)) return id;
+}
+
 const callId = row => row.tool_call_id ?? row.call_id ?? row.toolCallId;
 
 // ACP supplies the task ID in the output of the named call. A transcript may repeat that launch without its call ID.
@@ -110,17 +121,10 @@ function taskLaunches(tools) {
 
 // ACP completes a background launch before the work finishes. agy appends the eventual reply as a SYSTEM_MESSAGE
 // from the task or sub-agent, leaving the original RUNNING row intact. Only the current prompt owns these IDs.
+// It says how long a silent prompt is waited for; what keeps the process is runningWork.
 function promptWork(sessionId, now, readLog) {
   const tools = new Map(), jobs = new Map(), inactive = new Set();
   const started = now(), launches = taskLaunches(tools);
-  function isTask(id) {
-    return id?.startsWith(sessionId + '/') && /^task-\d+$/.test(id.slice(sessionId.length + 1));
-  }
-  function backgroundId(text) {
-    if (typeof text !== 'string') return;
-    const id = /^(?:Created At: [^\n]*\n)?Tool is running as a background task with task id: (\S+)/.exec(text.slice(0, 512))?.[1];
-    if (isTask(id)) return id;
-  }
   function retire(id) {
     jobs.delete(id);
     inactive.add(id);
@@ -135,7 +139,7 @@ function promptWork(sessionId, now, readLog) {
   }
   function launch(tool, id, at) {
     if (!id || inactive.has(id)) return;
-    if (tool.daemon) return retire(id);
+    if (tool.daemon) { retire(id); return; }
     // ACP and the transcript can describe the same launch with different amounts of detail.
     const previous = jobs.get(id);
     jobs.set(id, { until: Math.min(previous?.until ?? Infinity, at + tool.ms), condition: tool.condition ?? previous?.condition, replies: tool.replies });
@@ -144,7 +148,7 @@ function promptWork(sessionId, now, readLog) {
     if (row.type === 'PLANNER_RESPONSE') return launches.plan(row.tool_calls);
     if (row.type === 'GENERIC') {
       if ((row.status === 'DONE' || row.status === 'RUNNING') && agentStarted(row.content)) return;
-      const id = row.status === 'RUNNING' && backgroundId(row.content);
+      const id = row.status === 'RUNNING' && backgroundId(sessionId, row.content);
       if (id) launch(launches.match(row, id), id, parseTimestamp(row.created_at) ?? started);
       return;
     }
@@ -153,7 +157,7 @@ function promptWork(sessionId, now, readLog) {
     if (!message) return;
     const [, sender, content] = message;
     if (content.startsWith('Background command is still running after ')) return;
-    if (!isTask(sender) && !SESSION_ID.test(sender)) return;
+    if (!isTask(sessionId, sender) && !SESSION_ID.test(sender)) return;
     const replies = jobs.get(sender)?.replies;
     if (replies) replies.remaining--;
     retire(sender);
@@ -168,7 +172,7 @@ function promptWork(sessionId, now, readLog) {
       if (status === 'failed') return;
       if (name === OWN_AGENT_TOOL) agentStarted(toolOutput(frame));
       else if (BACKGROUND_TOOLS.has(name)) {
-        const task = backgroundId(toolOutput(frame));
+        const task = backgroundId(sessionId, toolOutput(frame));
         if (readLog) launches.confirm(id, tool, task);
         launch(tool, task, now());
       }
@@ -188,18 +192,104 @@ function promptWork(sessionId, now, readLog) {
   return { update, deferMs };
 }
 
+// A row of agy's log that could not be read (index.cjs openTaskLog).
+const UNREADABLE = Object.freeze({ type: 'UNREADABLE' });
+// The words agy's own reader of its log goes by.
+const AGENT_LAUNCHED = /^(?:Created At: [^\n]*\n)?Created the following subagent:/;
+const MESSAGE = /^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=(.*)/m;
+const ALL_STOPPED = /^\[Notice\] All your (?:subagents and )?background tasks have been stopped/;
+const HEAD = 1024;
+const bare = value => String(value ?? '').replace(/^"|"$/g, '');
+
+// What one agy process started and was not seen to end, over all its turns. ACP's frames and agy's log each tell of a start, and only they
+// tell of an end: a stop, a finished reply or time that passed is none. What stays in doubt counts as running.
+function runningWork(sessionId, readLog) {
+  const calls = new Map(), tasks = new Map(), ended = new Set();
+  // `due`: the logged calls whose results are still to come. `planned`: the tools of those calls, null while the log has not said.
+  let due = 0, planned = null, agents = false, doubt = false, behind = true;
+
+  function start(id, { name, input } = {}) {
+    if (ended.has(id) || !name && tasks.has(id)) return;
+    const timer = name === 'schedule';
+    tasks.set(id, { once: timer && Number(bare(input?.DurationSeconds)) > 0, waits: timer && bare(input?.IsDaemon) !== 'true' });
+  }
+  function end(id) {
+    tasks.delete(id);
+    ended.add(id);
+  }
+  function kill(target) {
+    refresh();
+    for (const id of [...tasks.keys()]) if (id === target || id.endsWith('/' + target)) end(id);
+  }
+
+  function update(frame) {
+    const { toolCallId: id, status } = frame, previous = calls.get(id);
+    const call = { name: frame.name ?? previous?.name, kind: frame.kind ?? previous?.kind, input: frame.rawInput ?? frame.args ?? previous?.input };
+    if (status !== 'completed' && status !== 'failed') { calls.set(id, call); return; }
+    calls.delete(id);
+    // A call no frame named may be any tool.
+    const output = toolOutput(frame), starter = BACKGROUND_TOOLS.has(call.name);
+    const task = (starter || !call.name) && backgroundId(sessionId, output);
+    if (task) start(task, call);
+    else if (status === 'failed') return;
+    else if (call.name === OWN_AGENT_TOOL) agents = true;
+    else if (call.name === 'manage_task' && bare(call.input?.Action) === 'kill') kill(bare(call.input.TaskId));
+    // Without a word of what came of it, a command may as well have gone to the background.
+    else if (!output && (starter || call.kind === 'execute')) calls.set(id, call);
+  }
+
+  function result({ status, content }) {
+    due = Math.max(0, due - 1);
+    const text = typeof content === 'string' ? content.slice(0, HEAD) : '';
+    // agy's log names no tool in a result: the calls it answers say what it can have started.
+    if (AGENT_LAUNCHED.test(text) && (!planned || planned.has(OWN_AGENT_TOOL))) agents = true;
+    else if (status === 'RUNNING') {
+      const task = (!planned || [...BACKGROUND_TOOLS].some(name => planned.has(name))) && backgroundId(sessionId, text);
+      if (task) start(task); else doubt = true;
+    }
+  }
+  function record(row) {
+    if (row === UNREADABLE) doubt = true;
+    else if (row.type === 'PLANNER_RESPONSE') {
+      doubt ||= due > 0;
+      const made = Array.isArray(row.tool_calls) ? row.tool_calls : [];
+      due = made.length;
+      planned = new Set(made.map(call => call?.name));
+    } else if (row.type === 'GENERIC') result(row);
+    else if (row.type === 'SYSTEM_MESSAGE' && typeof row.content === 'string') {
+      const [, sender, content] = MESSAGE.exec(row.content.slice(0, HEAD)) ?? [];
+      if (sender === 'system' && ALL_STOPPED.test(content)) { tasks.clear(); agents = false; }
+      else if (sender && (content.startsWith(`Task id "${sender}" `) || tasks.get(sender)?.once)) end(sender);
+    }
+  }
+  // Only a log read to its end says that nothing else was started.
+  function refresh() { behind = readLog?.(record) !== false; }
+
+  return {
+    update,
+    unfinished() { refresh(); return behind || doubt || agents || due > 0 || calls.size > 0 || tasks.size > 0; },
+    // The commands known to go on by themselves. A timer agy waits for is none.
+    background() { refresh(); return [...tasks.values()].filter(task => !task.waits).length; },
+  };
+}
+
 class TurnQueue {
   queue = [];
   receipts = new Map();
   active = null;
   stopped = false;
+  running = null;
+  // The last limits.updated of this conversation.
+  limits = null;
 
-  constructor({ events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff }) {
-    Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff });
+  constructor({ events, spec, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited = new Set() }) {
+    Object.assign(this, { events, spec, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited });
   }
 
+  // Binds the queue to a new process, which starts with nothing running.
   bind({ rpc, requests, profile, sessionId, openTaskLog, turnTimeoutMs = TURN_TIMEOUT, cancelTimeoutMs = CANCEL_TIMEOUT_MS }) {
     Object.assign(this, { rpc, requests, profile, sessionId, openTaskLog, turnTimeoutMs, cancelTimeoutMs });
+    this.running = runningWork(sessionId, openTaskLog?.());
   }
 
   awaitingApproval() {
@@ -235,10 +325,13 @@ class TurnQueue {
   }
 
   update(update) {
-    const turn = this.active;
+    const turn = this.active, called = ['tool_call', 'tool_call_update'].includes(update?.sessionUpdate);
+    // An end can come after its turn.
+    if (called) this.running?.update(update);
     if (!turn || turn.settling) return;
+    turn.heardAt = this.now();
     let tool;
-    if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate) && typeof update.toolCallId === 'string') {
+    if (called && typeof update.toolCallId === 'string') {
       const id = update.toolCallId, intent = toolIntent(update);
       if (id) turn.work?.update(update);
       if (update.kind === 'execute' || intent.operation === 'command') turn.commands.add(id);
@@ -308,11 +401,33 @@ class TurnQueue {
     const tokens = this.events.tokens(result?.usage), terminalReason = reasonText(outcome.terminalReason);
     this.events.publish('turn.completed', { ...outcome, terminalReason, error: outcome.error == null ? null : reasonText(outcome.error),
       durationMs: Math.max(0, this.now() - turn.startedAt), tokens });
+    if (outcome.status === 'completed') this.clearLimits();
     this.active = null;
   }
 
+  // A completed turn proves the account usable again for every conversation of it. Each project shows its own notice, so the conversation that
+  // told of the limit takes it back; for one that has ended, the next completed turn of its project does.
+  clearLimits() {
+    const remote = ({ spec }) => spec.kind === 'ssh';
+    for (const queue of [...this.limited]) {
+      const sameProject = queue.spec.projectId === this.spec.projectId;
+      if (remote(queue) !== remote(this) || remote(this) && !sameProject || queue.stopped && !sameProject) continue;
+      this.limited.delete(queue);
+      (queue.stopped ? this : queue).reportLimit(null);
+    }
+  }
+
+  // The shared notice of a limit agy refused a prompt for, until a turn completes again. agy names no time for its end.
+  reportLimit(notice) {
+    if (notice) this.limited.add(this);
+    this.limits = { scopeId: this.spec?.kind === 'ssh' ? 'agy-ssh-account' : 'agy-account', billingRoute: 'subscription', observedAtMs: this.now(),
+      state: notice ? 'unavailable' : 'ready', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: !notice, source: TRANSPORT,
+      ...(notice && { providerStatus: 'rejected', notice: { ...notice, resetsAtMs: null } }) };
+    this.events.publish('limits.updated', this.limits);
+  }
+
   complete(turn, result) {
-    const outcome = turn.cancelling ? turnOutcome({ stopReason: 'cancelled' }) : turnOutcome(result);
+    const outcome = turnOutcome(turn.cancelling ? { stopReason: 'cancelled' } : result);
     this.settle(turn, outcome, 'consumed', result);
   }
 
@@ -325,7 +440,12 @@ class TurnQueue {
       let deadline = this.turnTimeoutMs;
       if (deadline && typeof deadline === 'object') {
         turn.work = promptWork(this.sessionId, this.now, this.openTaskLog?.());
-        deadline = { ...deadline, deferMs: turn.work.deferMs };
+        turn.heardAt = this.now();
+        deadline = { ...deadline, deferMs: () => {
+          // An approval waits for its owner, however long.
+          if (this.requests.snapshot().length) { turn.heardAt = this.now(); return TASK_RECHECK_MS; }
+          return turn.work.deferMs(this.now() - turn.heardAt);
+        } };
       }
       turn.submitted = true;
       turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, deadline, {
@@ -345,7 +465,11 @@ class TurnQueue {
       const code = errorCode(error);
       if (error.uncertain) this.onDisconnect(code);
       else if (turn.cancelling) this.settle(turn, turnOutcome({ stopReason: 'cancelled' }), turn.written ? 'unknown' : 'rejected');
-      else this.settle(turn, { status: 'failed', terminalReason: code, error: code }, 'rejected');
+      else {
+        const refusal = turnRefusal(error, this.spec);
+        if (refusal.limit) this.reportLimit(refusal.limit);
+        this.settle(turn, { status: 'failed', terminalReason: refusal.code, error: refusal.message ?? refusal.code, ...(refusal.message && { message: refusal.message }) }, 'rejected');
+      }
     } finally {
       if (!this.active && !this.stopped) this.pump();
     }
@@ -440,4 +564,4 @@ class TurnQueue {
   }
 }
 
-module.exports = { TurnQueue, turnOutcome };
+module.exports = { TurnQueue, turnOutcome, UNREADABLE };

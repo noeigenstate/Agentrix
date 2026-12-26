@@ -1,0 +1,4 @@
+.system-load-spoken { position: fixed; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* It can stand for minutes in the place every message shares: it steps aside while another one shows. The others all come
+   after it in the shell (App.tsx), or in the settings there; asked of the page's body, every block added to a reply would restyle the page. */
+.system-load-notice:has(~ .notice-toast, ~ .settings-dialog > .notice-toast) { visibility: hidden; }

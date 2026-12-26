@@ -76,7 +76,7 @@ test('under a scrollbar the colour is the content\'s: no scroller\'s colour is "
 
 // A round clip around words costs them their sub-pixel edges from 150% scale, and so does a see-through dim under a window that clips them.
 test('the project\'s side draws its round corners over its content instead of clipping it', () => {
-  const sheet = readCss('src/shared/styles/workbench.css'), panel = '.focus-mode .main-workspace', beside = '.focus-mode .workspace-layout:has(> .focus-sidebar) > .main-workspace';
+  const sheet = readCss('src/shared/styles/workbench.css'), panel = '.focus-mode .main-workspace', beside = '.focus-mode .workspace-layout > .focus-sidebar + .main-workspace';
   for (const { selector, properties } of sheet.blocks) if (/\.main-workspace$/.test(selector)) assert.equal(properties.overflow, undefined, selector);
   const { 'border-radius': radius, 'box-shadow': shadow } = sheet.rule(panel), frame = sheet.rule(`${panel}::after`);
   assert.equal(radius, 'var(--radius-panel)');
@@ -88,7 +88,7 @@ test('the project\'s side draws its round corners over its content instead of cl
   assert.equal(sheet.rule(panel)['--bg-app'], 'var(--bg-card)');
   assert.deepEqual([sheet.rule(beside)['border-left'], sheet.rule(`${beside}::after`)['justify-self']], ['0', 'start'], 'beside the sidebar there is no left edge to draw');
   // Over a panel with an open menu, under everything that opens over the page.
-  const menu = Number(readCss('src/features/workspace/workspace.css').rule('.project-panel:has(.panel-menu)')['z-index']);
+  const menu = Number(readCss('src/features/workspace/workspace.css').rule('.project-panel.has-menu')['z-index']);
   assert.ok(Number(frame['z-index']) > menu && Number(frame['z-index']) < 50, frame['z-index']);
 });
 

@@ -1,5 +1,5 @@
 /* The dashboard window. Tokens come from themes.css and the buttons, title bar and Select from the shared styles; this file only lays the page out.
-   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for tips and banners; a bar of shares is 8px (4 in a table)
+   Spacing 2 4 8 12 16 24 32. Radius: --radius-control for controls, --radius-panel for cards, 8 for the chart's tip; a bar of shares is 8px (4 in a table)
    with its two ends round. Type: 20/600 a model's pass rate (the page's figure),
    14/600 panel titles, model names and buttons, 13/400 body, 12/400 labels, hints, counts and axes. Controls are 32px high.
    Outcomes use the semantic tokens only: passed --success, failed --danger, untested and unfinished neutral grey; each also has its own
@@ -24,11 +24,10 @@
 .select-wrap { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
 .dash-select { min-width: 160px; max-width: 240px; }
 
-/* The one button is the shared .button (32px, border); the one that is on takes the selected fill, the stronger border and a 2px bar, so it reads without colour. */
-.dash .button { position: relative; padding: 0 12px; color: var(--text-2); }
-.dash .button:hover:not(:disabled) { color: var(--text-1); border-color: var(--border-hover); }
-.dash .button[aria-pressed="true"] { border-color: var(--border-hover); color: var(--text-1); background: var(--bg-selected); }
-.dash .button[aria-pressed="true"]::after { content: ""; position: absolute; right: 12px; bottom: 3px; left: 12px; height: 2px; background: var(--select-bar); }
+/* The one button is the shared .button (32px, border); the one that is on takes the selected fill alone. */
+.dash .button { padding: 0 12px; color: var(--text-2); }
+.dash .button:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text-1); border-color: var(--border-hover); }
+.dash .button[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
 .dash :is(.scroll, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* A table's words reach its region's edges: its ring stands clear of them, 8px inside the panel and round as it is. Round only while focused: words under a round clip
    lose their sub-pixel edges from 150% scale. */
@@ -42,7 +41,7 @@
 .panel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 12px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .panel h2 .hint { color: var(--text-3); font-size: 12px; font-weight: 400; }
 .empty { padding: 16px; color: var(--text-2); text-align: center; }
-.banner { padding: 12px 16px; border: 1px solid var(--border-hover); border-radius: 8px; color: var(--text-1); }
+.banner { padding: 12px 16px; border: 1px solid var(--border-hover); border-radius: var(--radius-control); color: var(--text-1); }
 .note { margin-top: 12px; color: var(--text-2); font-size: 12px; }
 .muted { color: var(--text-2); }
 .who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }

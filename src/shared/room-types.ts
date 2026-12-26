@@ -1,5 +1,5 @@
 import type { AgentProvider } from './agent-events';
-import type { Result } from './types';
+import type { ResourceWait, Result } from './types';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
 import { onWorkspaceGone } from './workspace-gone.ts';
 
@@ -114,6 +114,8 @@ export type RoomMember = {
   billing: 'subscription' | 'api' | Exclude<AgentProvider, 'claude'>;
   // Its one status mark's facts (src/shared/member-state.ts): a run waiting for the owner, a stuck run, its presence; absent is online.
   awaiting?: boolean; stuck?: MemberStuck; presence?: MemberPresence;
+  // Its run held until the computer has room for it; it starts by itself. Absent once it starts or ends.
+  waitingFor?: ResourceWait;
 };
 // The roles marked; a message to nobody (or to the lead) goes the box's own way to the lead. withLead: the lead was marked too and got the
 // same message its own way; main records the send once as the lead's as well (RoomEntry.withLead). messageId: a lowercase UUID the window gives the message, which

@@ -10,6 +10,7 @@ const first = require('../src/shared/first-message.ts');
 const { workspaceShown } = require('../src/shared/workspace-gone.ts');
 const capabilities = require('../electron/features/cli-adapters/capabilities.mjs');
 const fitting = require('../src/shared/useFittingHint.ts');
+const { followTeamMode } = require('../src/features/agents/team-mode.ts');
 
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
 const elements = node => Array.isArray(node) ? node.flatMap(elements)
@@ -142,9 +143,9 @@ test('a pane not in use is the conversation: pressing, typing and Tab start noth
   } finally { view.done(); }
 });
 
-test('in a narrow card the box shows the longest hint that fits, and keeps the full one as its tooltip and description', async () => {
+test('in a narrow card the box shows the longest hint that fits, none when even the shortest does not, and keeps the full one as its tooltip and description', async () => {
   const full = '给它发消息 · Enter 发送，Shift+Enter 换行';
-  for (const [fit, hint] of [[0, full], [2, '给它发消息'], [9, '发消息']]) {
+  for (const [fit, hint] of [[0, full], [2, '给它发消息'], [3, '发消息'], [9, '']]) {
     const view = leadStart([], { armed: false, fit });
     try {
       await view.run();
@@ -153,6 +154,27 @@ test('in a narrow card the box shows the longest hint that fits, and keeps the f
       assert.equal(elements(view.render()).find(node => note && node.props.id === note)?.props.children, title, 'the description is the full hint');
     } finally { view.done(); }
   }
+});
+
+test('the pane reads its lead with the project’s names and team mode: one read for all, none drawn again for the same team', async t => {
+  const view = leadStart([], { armed: false }), names = hookHarness('src/shared/useSeatNames.ts'), reads = [];
+  let answer = async () => routingOf('opus'), change;
+  Object.assign(window.agentrix, { onRouting: listener => { change = listener; return () => {}; },
+    routingSeats: (...ids) => { reads.push(ids); return answer(); } });
+  const stop = followTeamMode('p');
+  t.after(() => { stop(); names.dispose(); view.done(); });
+  names.render('useTeam', 'p');
+  await view.run();
+  assert.deepEqual(reads.splice(0), [['p', null]]);
+  const before = view.changes();
+  change(); await drained();
+  assert.deepEqual([reads.splice(0), view.changes()], [[['p', null]], before], 'a change is read once, and the same lead draws nothing');
+  answer = async () => routingOf('gpt-6.2-sol');
+  change(); await drained();
+  assert.equal(view.box().props['aria-label'], '给 Codex 发消息', 'a saved lead reaches the pane');
+  answer = async () => { throw new Error('no answer'); };
+  change(); await drained();
+  assert.match(view.text(), /读不到模型路由里的总指挥/, 'a failed read is said');
 });
 
 test('an empty box sends nothing, and the send button sends the words as Enter does', async () => {

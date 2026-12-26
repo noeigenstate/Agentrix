@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { Image as ImageIcon } from '@phosphor-icons/react';
+import { Image as ImageIcon, XCircle } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
 import { jumpToMessage } from '../../shared/message-jump.ts';
@@ -120,7 +120,7 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
 export function ResultLead({ result }: { result: LatestResult }) {
   const step = result.failedStep;
   return <>
-    {result.facts?.message && <p className="result-sub">{result.facts.message}</p>}
+    {result.facts?.message && <p className="result-sub">{result.failure && <XCircle size={16} weight="fill" aria-hidden="true" />}{result.facts.message}</p>}
     {step && <p className="result-failure" role="note">{step.reason ? t('{step} 失败：{reason}', { step: step.target, reason: step.reason }) : t('{step} 失败', { step: step.target })}</p>}
   </>;
 }

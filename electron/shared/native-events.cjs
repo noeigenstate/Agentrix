@@ -79,6 +79,9 @@ function collectTailSnapshot(ordered, tailVisible, tailRaw) {
   const latestTurnStarted = ordered.findLast(event => event.type === 'turn.started');
   const latestTurnCompleted = ordered.findLast(event => event.type === 'turn.completed');
   const kept = new Set(), pendingIds = new Set();
+  // The running turn's list of tasks, as it stands.
+  const plan = ordered.findLast(event => event.type === 'plan.updated');
+  if (plan && latestTurnStarted && plan.sequence > latestTurnStarted.sequence) kept.add(plan);
   for (const event of ordered) {
     if (CONTROL_TYPES.has(event.type) || event.type === 'turn.completed') kept.add(event);
     else if (event.type === 'error' && (!latestTurnStarted || event.sequence > latestTurnStarted.sequence)) kept.add(event);

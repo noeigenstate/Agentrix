@@ -136,7 +136,9 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
       finally { signal?.removeEventListener('abort', abort); }
     }
     let stop;
-    return { ...launched, rpc, pid: child.pid, close: () => stop ??= Promise.resolve().then(stopProcess),
+    // A local stop that failed is tried again by the next close.
+    const close = () => stop ??= Promise.resolve().then(stopProcess).catch(error => { if (!remote) stop = null; throw error; });
+    return { ...launched, rpc, pid: child.pid, close,
       backendRequest: (method, params) => rpc.request(method, params, { ...SILENCE_DEADLINE, silenceMs }) };
   };
 }
@@ -155,8 +157,10 @@ async function projectExtensions(cwd) {
   return { hooks, mcp: names.length > 0 };
 }
 
-async function initialize(peer, version = '0.0.0') {
-  const result = await backendSend(peer, 'initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Agentrix', title: 'Agentrix', version } });
+// forms: the session has an owner who can fill one in (requests.cjs openForm). agy asks its questions in the chat otherwise.
+async function initialize(peer, version = '0.0.0', { forms = false } = {}) {
+  const clientCapabilities = forms ? { elicitation: { form: {} } } : {};
+  const result = await backendSend(peer, 'initialize', { protocolVersion: 1, clientCapabilities, clientInfo: { name: 'Agentrix', title: 'Agentrix', version } });
   if (result?.protocolVersion !== 1) throw errorWithCode('agy_unsupported_protocol');
   return result;
 }
@@ -199,7 +203,7 @@ async function configure(peer, session, spec, hooks = {}) {
   const select = async (id, value) => {
     try { options = await setConfig(peer, session.sessionId, id, value); }
     catch (error) {
-      if (error.configOptions) applied?.(options = error.configOptions);
+      if (error.configOptions) { options = error.configOptions; applied?.(options); }
       throw error;
     }
     applied?.(options);
@@ -224,6 +228,14 @@ async function configure(peer, session, spec, hooks = {}) {
     // With only concrete levels, selecting the model supplies its default. A change of model already did that.
     else if ((resumed || applied) && !refused && previousModel && (!model || model === previousModel))
       await select('model', previousModel);
+  } else if (!applied && chosen(depth) && effort?.currentValue !== depth
+    && !config(options, 'model')?.currentValue?.toLowerCase().endsWith('-' + depth)) {
+    // No depths were named: the program itself takes the chosen one, or it is told as not applied.
+    try { await select('thought_level', depth); }
+    catch (error) {
+      if (!isConfigRejection(error)) throw error;
+      onFallback?.('effort');
+    }
   }
   const mode = config(options, 'mode');
   if (mode && mode.currentValue !== 'default') {

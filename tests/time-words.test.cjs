@@ -19,22 +19,24 @@ test('no time, 0 or a negative time is no time: no words and nothing to wake for
   assert.equal(knownTime(NOW), NOW);
 });
 
-test('within an hour minutes, then hours, then one day, then the date', () => {
+test('within an hour minutes, then hours, then yesterday, then the date', () => {
   assert.equal(relativeTime(NOW - 3_000, NOW), '刚刚');
   assert.equal(relativeTime(NOW - 25_000, NOW), '25 秒前');
   assert.equal(relativeTime(NOW - 42 * MINUTE, NOW), '42 分钟前');
   assert.equal(relativeTime(NOW - 5 * HOUR - MINUTE, NOW), '5 小时前');
-  assert.equal(relativeTime(NOW - DAY, NOW), '1 天前');
-  assert.equal(relativeTime(NOW - 47 * HOUR, NOW), '1 天前');
+  assert.equal(relativeTime(NOW - DAY, NOW), '昨天');
+  assert.equal(relativeTime(NOW - 36 * HOUR, NOW), '昨天', 'from its first minute');
+  assert.doesNotMatch(relativeTime(NOW - 37 * HOUR, NOW), /昨天|前/, 'the day before yesterday is a date, though not yet 48 hours ago');
   const old = NOW - 498_944 * HOUR;
   assert.equal(relativeTime(old, NOW), new Date(old).toLocaleDateString('zh-CN'), 'long ago is a date, never a count of hours');
   assert.doesNotMatch(relativeTime(NOW - 2 * DAY, NOW), /前/);
 });
 
-test('the words wake once a day at most past a day, and never once they are a date', () => {
-  assert.equal(relativeTimeChange(NOW - DAY - HOUR, NOW), DAY - HOUR, 'one day ago turns into a date at the end of the second day');
-  assert.notEqual(relativeTime(NOW - DAY - HOUR, NOW + DAY - HOUR), relativeTime(NOW - DAY - HOUR, NOW));
-  assert.equal(relativeTime(NOW - DAY - HOUR, NOW + DAY - HOUR - 1), '1 天前');
+test('yesterday wakes once, at the midnight that ends it, and a date never does', () => {
+  const midnight = 12 * HOUR;
+  assert.equal(relativeTimeChange(NOW - DAY - HOUR, NOW), midnight);
+  assert.equal(relativeTime(NOW - DAY - HOUR, NOW + midnight - 1), '昨天');
+  assert.doesNotMatch(relativeTime(NOW - DAY - HOUR, NOW + midnight), /昨天|前/);
   assert.equal(relativeTimeChange(NOW - 3 * DAY, NOW), null);
 });
 

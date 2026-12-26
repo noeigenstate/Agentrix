@@ -3,10 +3,12 @@ const { LOADING_DEADLINE } = require('./codex-rpc.cjs');
 // 0.166's built-ins are local controls, never prompts. Unknown/custom names
 // remain provider input; only known built-ins without a mapping are refused.
 const descriptions = {
-  new: '开始新的对话', clear: '开始新的对话',
+  new: '开始新的对话', clear: '开始新的对话', init: '分析项目并编写 AGENTS.md',
   compact: '压缩上下文', review: '审查当前改动', status: '查看账号和额度', usage: '查看额度', permissions: '切换本会话的权限',
 };
-const unsupported = new Set(('presets ide keymap vim setup-default-sandbox app init config recap plan voice goal experimental skills approve memories import hooks rename archive delete resume fork worktree agents agent side copy raw diff mention daemon warnings cd pwd title mcp export statusline theme pets tui logout login quit exit feedback ps personality debug undo reset approvals').split(' '));
+const unsupported = new Set(('presets ide keymap vim setup-default-sandbox app config recap plan voice goal experimental skills approve memories import hooks rename archive delete resume fork worktree agents agent side copy raw diff mention daemon warnings cd pwd title mcp export stop subagents plugins statusline theme pets tui logout login quit exit feedback ps personality debug undo reset approvals').split(' '));
+// Codex's terminal turns /init into a prompt; the app-server has no call for it. A resumed conversation shows this text.
+const INIT_PROMPT = '请分析这个项目，并在项目根目录编写 AGENTS.md，作为 AI 编码助手的工作指南：目录结构、构建和测试命令、代码风格，以及提交约定。只写能从项目中确认的内容，保持简短。如果 AGENTS.md 已经存在，请在原文上改进，不要整篇覆盖。';
 const commandName = text => /^\/([\w][\w:.-]*)(?:\s|$)/.exec(text.trim())?.[1] || null;
 const builtinCommands = () => Object.entries(descriptions).map(([name, description]) => ({ name: '/' + name, description, source: 'builtin', view: 'reading' }));
 
@@ -78,4 +80,4 @@ function startupMessage(error, spec = {}) {
   return line ? `${message} ${line}` : message;
 }
 
-module.exports = { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, startupMessage, REMOTE_MISSING, MISSING_RESUME };
+module.exports = { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, INIT_PROMPT, startupMessage, REMOTE_MISSING, MISSING_RESUME };

@@ -10,15 +10,18 @@ const MAX = 8;
 const segment = String.raw`[^\s\x60'"<>|*?()（）\[\]{}，。；：、！？“”:\\/]`;
 const BARE = new RegExp(String.raw`(?<![\w.\\/:-])((?:[A-Za-z]:[\\/]|~?/|\.{1,2}[\\/])?(?:${segment}+[\\/])*${segment}+\.(?:${EXTENSIONS}))(?!\w|\.\w)`, 'gi');
 
+// A link's path: in <>, up to its closing bracket where that leaves a file shown here (spaces allowed), or up to a space.
+const LINK = new RegExp(String.raw`!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|(?:[^()<>\n]|\([^()<>\n]*\))+\.(?:${EXTENSIONS})(?=\s*\))|(?:[^()\s]|\([^()\s]*\))+)`, 'gi');
+
 export function replyFiles(text: string): string[] {
   if (!MENTIONED.test(text)) return [];
   // Where each was named, so the cards come in the reply's order.
   const named: [number, string][] = [];
-  const link = /!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)/g, code = /`([^`\n]+)`/g, url = /(file:\/\/[^\s<>"'`()（）]+)/gi;
-  for (const pattern of [link, code, url]) for (const match of text.matchAll(pattern)) named.push([match.index, match[1]]);
+  const code = /`([^`\n]+)`/g, url = /(file:\/\/[^\s<>"'`()（）]+)/gi;
+  for (const pattern of [LINK, code, url]) for (const match of text.matchAll(pattern)) named.push([match.index, match[1]]);
   // What is left once those are blanked out: part of a path with a space in it is no path of its own.
   const blank = (match: string) => ' '.repeat(match.length);
-  for (const match of text.replace(link, blank).replace(code, blank).replace(url, blank).matchAll(BARE)) named.push([match.index, match[1]]);
+  for (const match of text.replace(LINK, blank).replace(code, blank).replace(url, blank).matchAll(BARE)) named.push([match.index, match[1]]);
   const found = new Map<string, string>();
   for (const [, raw] of named.sort((a, b) => a[0] - b[0])) {
     let file = raw.trim().replace(/^<(.*)>$/, '$1').replace(/^file:\/\/(?:localhost)?\/?(?=[A-Za-z]:|\/)/i, '');

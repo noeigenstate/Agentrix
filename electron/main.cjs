@@ -39,6 +39,8 @@ const { writeBootstrap, removeBootstrap, updateBootstrapBackground, updateBootst
 const { refreshRemoteRouting } = require('./features/ssh/routing.cjs');
 const { claudeBackgroundEnvironment } = require('./shared/claude-background.cjs');
 const { createNativeHost } = require('./features/native-session/host.cjs');
+const { createProcessBudget } = require('./features/resources/process-budget.cjs');
+const { registerRoleStarts } = require('./features/resources/role-starts.cjs');
 const { createCiWatch } = require('./features/ci-watch/index.cjs');
 const { createRoleWaits } = require('./features/role-waits/index.cjs');
 const { createNativeSessions, createNativeUsage } = require('./features/native-session/index.cjs');
@@ -146,6 +148,8 @@ registerAppSchemes(protocol);
 // Text shown by the main process follows the language chosen in settings (Chinese source -> locales/en.json).
 const t = createTranslator(() => store);
 setConversationTranslator(t);
+// The one budget of memory and CPU every local child process asks before it starts.
+const processBudget = createProcessBudget({ report: error => report(t(String(error?.message || error))), onLoad: () => broadcast() });
 let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null, labWindow = null;
 let macTitlebar = null;
 const sessions = new Map();
@@ -186,9 +190,10 @@ let startupRestores;
 const pendingStartupRestore = id => startupRestores?.pending(id);
 const refreshProxy = () => adoptSystemProxy({ session: electronSession.defaultSession }).catch(() => console.warn('System proxy unavailable'));
 const { findProject, folderOf, publicState: readPublicState, reorderTerminals, disposeProjectTerminals } = createPublicState({
-  app, t, sessions, startupErrors, restorePlans, getBranch,
+  app, t, sessions, startupErrors, restorePlans, getBranch, processBudget,
   get store() { return store; }, get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; },
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
+  get nativeSessions() { return nativeSessions; },
 });
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
 const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview } = createImageTools({ nativeImage, BrowserWindow, previewResources });
@@ -261,7 +266,7 @@ class RoomRemoteConnection extends RemoteConnection {
 }
 
 const host = {
-  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
+  processBudget, sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
@@ -273,7 +278,7 @@ const host = {
     readStored: (project, filter, cwd) => memory.openProjectMemory(project, 'lead-role-result', filter, cwd),
     readArtifact: (folder, runId) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, runId),
   }),
-  projectFacts: (cwd, options) => require(path.join(integrationDir, 'project-facts.cjs')).projectFacts(cwd, options),
+  projectFacts: (cwd, options) => require(path.join(integrationDir, 'project-facts.cjs')).projectFactsAsync(cwd, options),
   summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage, forgetModeNote,
   // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH. An AppImage's
   // command folder lies in its mount, which vanishes when the app quits; like the rest of the mount it stays out (withoutAppImage).
@@ -301,13 +306,14 @@ const host = {
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
   isStartupRestore, startRestored,
-  createNativeSessions: options => createNativeSessions({ ...options, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
+  createNativeSessions: options => createNativeSessions({ ...options, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
-    registerClaudeWorker(options);
+    registerRoleStarts({ control: options.control, processBudget });
+    registerClaudeWorker({ ...options, processBudget });
     let factory;
     // A role's run names its pane; it shares the agy profile of the pane's project with the lead.
-    registerAgyWorker({ control: options.control, adapterOf, adapterOfModel, roleResultServer: options.roleResultServer,
+    registerAgyWorker({ processBudget, control: options.control, adapterOf, adapterOfModel, roleResultServer: options.roleResultServer,
       geminiDirOf: run => agyProfileDir({ dataDir: app.getPath('userData'), projectId: store?.findTerminal(run.projectId)?.project.id ?? run.projectId }),
       readRoleResult: (folder, id) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, id),
       env: () => withoutAppImage(process.env),
@@ -373,7 +379,7 @@ function refreshMemberPresence() {
   if (!window || quitting || presenceTimer) return;
   presenceTimer = setTimeout(() => {
     presenceTimer = null;
-    if (!quitting) send('routing:changed');
+    if (!quitting && memberAvailability.toldDiffers((...question) => host.memberPresence(routing.seatsInfo(...question, true), ...question))) send('routing:changed');
   }, 150);
   presenceTimer.unref();
 }
@@ -533,9 +539,10 @@ app.whenReady()
     startupRestores = createStartupRestores(store);
     void host.warmRoleNotices();
     const modelProbes = createModelProbes({
-      app, path, fs, seatModelRuntimes, agents, adapters, probeCodex, spawn: require('node:child_process').spawn, codexExecutable, report,
+      app, path, fs, seatModelRuntimes, agents, adapters, processBudget, spawn: require('node:child_process').spawn, codexExecutable, report,
       loadCodexProbe: () => import('./features/codex-app-server/index.cjs'),
-      probeClaude, createSdkLoader, resolveClaudeExecutable, claudeLocator, netRequest, electronNet,
+      probeCodex: options => probeCodex({ ...options, processBudget }), probeClaude: options => probeClaude({ ...options, processBudget }),
+      createSdkLoader, resolveClaudeExecutable, claudeLocator, netRequest, electronNet,
       get apiEnvironment() { return claudeSdk().apiEnvironment; }, get listModels() { return claudeSdk().listModels; },
       get claudeRuntime() { return claudeRuntime; },
     });
@@ -552,7 +559,7 @@ app.whenReady()
         return { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
           appliedRouting: session.remoteConnection?.appliedRouting, confirmedLead, switchState: session.switchState || null };
       },
-      getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
+      getProjects: () => store.projects, getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
@@ -610,7 +617,7 @@ app.whenReady()
       saveTarget, adapterOf, folderHistory, nativeSpecs,
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
-      rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,
+      rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
@@ -622,7 +629,7 @@ app.whenReady()
     const windowStartup = {
       store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
-      ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
+      ipcMain, devUrl, dashboard, windowBackgroundColor, createLab: options => createLab({ ...options, processBudget }), integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
       resetRenderer: page => { detachTerminalViews(sessions, page); setActiveTerminal(null); activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
@@ -651,6 +658,8 @@ app.whenReady()
     cliUpdates.start();
     sweepLeadHandoffs();
     try {
+      // The temp folder is shared: a test profile never sweeps it.
+      if (!process.env.AGENTRIX_DATA_DIR) require('./features/claude-sdk/settings-sweep.cjs').startSettingsSweep();
       require('./app/role-sweep.cjs').startRoleSweep({ app, sessions, isQuitting: () => quitting,
         sweep: (dir, opts) => require(path.join(integrationDir, 'role-artifacts.cjs')).sweepRoleArtifacts(dir, opts) });
     } catch (error) { report(error); }
@@ -671,7 +680,7 @@ registerQuit({
   flushMemory: memory.flush,
   cliUpdates, disposeSessionFiles, roomHost,
   closeRemoteLinks: () => remoteConnection.closeAllLinks?.({ force: true }),
-  clearTimers: () => { stateBroadcaster.dispose(); for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
+  clearTimers: () => { stateBroadcaster.dispose(); processBudget.close(); for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },

@@ -304,7 +304,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
             const item = items[ii];
             let mode = null;
             const picture = image => render(image, mode = pictures++ < RECENT_PICTURES ? 'history' : 'later');
-            const serialized = JSON.stringify({ payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status), itemId: item.id, turnId: turn.id, mode });
+            const serialized = JSON.stringify({ payload: settleReplayed(itemPayload(item, true, picture, translate, events.clean), turn.status), itemId: item.id, turnId: turn.id, mode });
             const size = Buffer.byteLength(serialized) + 1024;
             if (history.length === 0 && size > HISTORY_MAX_BYTES) {
               events.publish('item.dropped', { reason: 'too_large', bytes: size }, { replay: true });
@@ -396,7 +396,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
         const picture = image => render(image, 'later');
         const serialized = JSON.stringify({
           type: 'item.upsert',
-          payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status),
+          payload: settleReplayed(itemPayload(item, true, picture, translate, events.clean), turn.status),
           itemId: item.id, turnId: turn.id, occurredAtMs: null,
         });
         const size = Buffer.byteLength(serialized) + 1024;

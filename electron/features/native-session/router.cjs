@@ -1,9 +1,9 @@
 const { randomUUID } = require('node:crypto');
 const { validEvent, validHistoryPageRequest, id: validId } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
-const { createStartGate } = require('./start-gate.cjs');
+const { createStartGate, createStartRoom } = require('./start-gate.cjs');
 const { readRuntimeDiagnostics } = require('./diagnostics.cjs');
-const { nextPath } = require('./usage.cjs');
+const { nextPath, hasMeasuredWindows } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
 const { createModeChanges } = require('./mode-change.cjs');
 const { IDLE_PARK_MS, createIdleParker, hasHandoffDraft, isParkCapableRuntime, runtimeParkable } = require('./idle-park.cjs');
@@ -13,6 +13,7 @@ const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
 const { isNoticeText, rememberOwnerInput, trackLeadTurn, writeLeadTurn } = require('../agents/lead-runs.cjs');
+const { processAlive: runningProcess } = require('../team/run-liveness.cjs');
 const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
 const DELTA_COALESCE_MS = 20, DELTA_TEXT_LIMIT = 262144;
 const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
@@ -210,6 +211,8 @@ function startupError(error, message, fallback) {
   return result;
 }
 function switchStartupError(error, spec) {
+  // The owner's stop is no failure of the CLI.
+  if (error.code === 'interrupted') return error;
   const code = error.code ?? (/^[a-z][\w.-]+$/.test(error.message) ? error.message : 'switch_start_failed');
   const policy = adapterOf(spec.agent)?.nativePolicy;
   const reason = (Object.hasOwn(switchStartReasons, code) && switchStartReasons[code]) || (error.beforeInput ? error.message : null)
@@ -239,7 +242,8 @@ function untilAborted(step, signal) {
   });
 }
 function reconnectFailureReason(error, spec, nativePolicy, isSsh, attempts, fallback) {
-  if (!isSsh) return nativePolicy.startupMessage?.(error, spec) || fallback || null;
+  // A stop ended the reconnect: what is left to tell is why the session closed.
+  if (!isSsh) return error?.code !== 'interrupted' && nativePolicy.startupMessage?.(error, spec) || fallback || null;
   if (error?.code === 'ssh_auth_cancelled') return '已取消 SSH 连接，自动重连已停止。请点击重新连接重试。';
   const raw = typeof error?.message === 'string' ? error.message.trim() : '';
   const detail = nativePolicy.startupMessage?.(error, spec) || (raw && !/^[a-z][\w.-]*$/i.test(raw) ? raw : null);
@@ -358,8 +362,8 @@ function createRouter({
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, observeSubagents = null,
   settleStart = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
   isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
-  onForgetProject = null, onClose = null,
-  diagnosticLog = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
+  onForgetProject = null, onClose = null, processAlive = runningProcess,
+  diagnosticLog = null, processBudget = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
 }) {
   const reconnectDelays = Array.isArray(reconnectOptions.delays) && reconnectOptions.delays.length ? reconnectOptions.delays : DEFAULT_SSH_RECONNECT_DELAYS;
   const reconnectStableMs = Number.isFinite(reconnectOptions.stableMs) ? reconnectOptions.stableMs : DEFAULT_SSH_RECONNECT_STABLE_MS;
@@ -369,6 +373,11 @@ function createRouter({
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
+  // Closed sessions whose process would not stop and still runs. Each keeps its conversation reserved until that process has gone.
+  const lingering = new Set();
+  // Ends the waits for a process that is slow to exit when the router closes.
+  const quitting = Promise.withResolvers();
+  quitting.promise.catch(() => {});
   const sessions = new Map(), busy = new Map(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
   // The pane's own start() in flight, settled once busy is released; a send that arrives meanwhile waits for it.
   const starting = new Map(), forgotten = new Map(), resolvingSpec = new Set();
@@ -387,6 +396,7 @@ function createRouter({
       && !ended.has(record.lastState) && !ended.has(runtimeStatus(record).state);
   }
   const enterStart = createStartGate(), failedStarts = new Map();
+  const startRoom = createStartRoom(processBudget, id => { if (!closed) changed(id); });
   const startupBlocked = id => failedStarts.get(id) === 'blocked';
   // A cancelled SSH shell login and a refused native start wait for the same owner action.
   function setStartupBlocked(id, blocked) {
@@ -420,7 +430,8 @@ function createRouter({
     return kept?.agent === agent ? kept : null;
   }
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
-  const projectLimits = new Map(), historyReads = new Map(), draftPanes = new Set();
+  // `accountLimits`: per project and agent, the account reading that usage() or holdLimits() was last given.
+  const projectLimits = new Map(), accountLimits = new Map(), historyReads = new Map(), draftPanes = new Set();
   let closed = false, focusedId = null;
   const ended = new Set(['stopped', 'failed', 'disconnected']);
   const isParked = record => record?.runtime?.parked === true;
@@ -461,13 +472,14 @@ function createRouter({
     });
     record.parking = task;
     await task;
-    if (parked) record.wakeFailure = null;
+    if (parked) { record.wakeFailure = null; freeRoom(record); }
     return parked;
   }
   const parker = createIdleParker({
     entries: () => sessions.entries(), isCandidate: isParkCandidate, canPark: canParkRecord,
     park: parkRecord, dueAt: parkDueAt, now, sweepMs: parkSweepMs,
   });
+  processBudget?.setFreeIdle(parker.freeNow);
   function touchRecord(record, { clearRestored = true, idle = !record?.turnActive } = {}) {
     if (!record) return;
     if (clearRestored) record.restoredUntouched = false;
@@ -475,6 +487,44 @@ function createRouter({
     parker.sync();
   }
   const interrupted = () => Object.assign(new Error('本轮已中断。'), { code: 'interrupted' });
+  function freeRoom(record) {
+    const release = record.room;
+    record.room = null;
+    release?.();
+  }
+  const roomWaits = new Set();
+  // Closing the record, or the owner's stop, ends the wait.
+  async function takeRoom(record) {
+    if (record.room) return;
+    const wait = record.roomWait = new AbortController();
+    roomWaits.add(record);
+    try {
+      record.room = await startRoom.acquire(record.spec, wait.signal, () => {
+        const id = record.spec.terminalId;
+        if (starting.has(id) && sessions.get(id) === record) announceStart(record);
+      });
+    } catch (error) {
+      // The budget's own error is not worded for the owner.
+      throw wait.signal.aborted ? interrupted() : error;
+    } finally { record.roomWait = null; roomWaits.delete(record); }
+    if (wait.signal.aborted) { freeRoom(record); throw interrupted(); }
+  }
+  async function launchWithRoom(record, open) {
+    await takeRoom(record);
+    if (record.releasing) throw interrupted();
+    try { return await open(); }
+    catch (error) { freeRoom(record); throw error; }
+  }
+  // Every start, resume and wake of a conversation's process. It holds its room until the process ends or is released.
+  function launch(record, method, ...args) {
+    const open = () => record.runtime[method](...args);
+    return startRoom.guards(record.spec) ? launchWithRoom(record, open) : open();
+  }
+  function announceStart(record) {
+    if (record.announced) return;
+    record.announced = true;
+    record.stream.publish('session.state', { state: 'starting', reason: null });
+  }
   // A session whose wake failed stays released: its reason is told once, by the runtime or else here, and the owner's next order
   // tries again. One that cannot go on is disconnected and waits for Reconnect.
   function failWake(record, error) {
@@ -509,7 +559,7 @@ function createRouter({
       if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
       if (!isParked(record) || typeof record.runtime.wake !== 'function') return false;
       if (record.stops !== stops) throw interrupted();
-      try { await record.runtime.wake(); }
+      try { await launch(record, 'wake'); }
       catch (error) { throw error?.code === 'interrupted' ? error : failWake(record, error); }
       if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
       const status = runtimeStatus(record);
@@ -639,6 +689,7 @@ function createRouter({
     const { spec, nativePolicy } = record, { native } = nativeAdapterOf(spec.agent);
     const receive = (event, memoryOnly = false) => {
       if (record.receive !== receive) return;
+      if (!event.replay && event.type === 'session.state' && ended.has(event.payload.state)) freeRoom(record);
       if (nativePolicy.structuredHistory && !memoryOnly && !event.replay && event.providerSessionId !== (record.providerSessionId ?? null)) {
         confirmThread(record, event);
       }
@@ -656,6 +707,8 @@ function createRouter({
     nativePolicy.configure?.(spec, () => settings.get(), () => selection(spec).path === nativePolicy.path);
     record.receive = receive;
     spec[ROUTER_MANAGED] = true;
+    // What a freed conversation does itself (a !command's output, older history, a permission change) waits for room as a message does.
+    spec.requestWake = () => wakeFor(record, arrival(record));
     record.runtime = native.create(spec, receive);
     record.runtimeClose = null;
   }
@@ -818,7 +871,7 @@ function createRouter({
     entry.attempt = next;
     let connected = false;
     try {
-      let startup = await untilAborted(next.runtime[providerSessionId ? 'resume' : 'start'](nextSpec), signal);
+      let startup = await untilAborted(launch(next, providerSessionId ? 'resume' : 'start', nextSpec), signal);
       if (startup !== ABORTED && isSsh && providerSessionId && nativePolicy.prepareResume) {
         startup = await untilAborted(prepareRemoteResume(id, next, startup), signal);
       }
@@ -989,11 +1042,29 @@ function createRouter({
     }
     return false;
   }
+  // Background work that asks while the lead moves gets no card, and no answer would leave it waiting: it is denied and the owner told.
+  async function denyWhileMoving(record, { requestId, title }) {
+    // The runtime tells of a request while it still opens it.
+    await Promise.resolve();
+    try { await record.runtime.answer(requestId, { decision: 'deny', reason: 'lead-moving' }); }
+    catch { return; /* The stop or the process's end took it back first. */ }
+    record.stream.publish('error', { code: 'switch_request_denied', message: `换总指挥期间已自动拒绝：${title || '操作'}`,
+      retryable: false, willRetry: false, stage: 'switch' });
+  }
+  // The change is over and this session goes on: once a stop under way has ended, what its CLI starts or asks is its own again.
+  function endSwitchStop(record) {
+    const end = () => { if (settledPhase(record.spec.terminalId)) record.switchStop = false; };
+    if (record.interrupting) record.interrupting.then(end, end); else end();
+  }
   function afterSwitchStop(record, event) {
     if (event.replay) return event;
     if (event.type === 'turn.completed' && event.turnId && record.liveTurnId && (event.turnId !== record.liveTurnId || !record.turnActive)) return;
     if (record.switchStop) {
-      if (event.type === 'request.opened' || event.type === 'turn.started') return;
+      if (event.type === 'turn.started') return;
+      if (event.type === 'request.opened' && (!settledPhase(record.spec.terminalId) || record.routingTarget)) {
+        void denyWhileMoving(record, event.payload);
+        return;
+      }
       if (event.type === 'turn.completed') return { ...event, payload: { ...event.payload, status: 'interrupted' } };
     }
     if (event.type === 'routing.updated') {
@@ -1042,6 +1113,7 @@ function createRouter({
       if (turn && record.leadTurn?.id !== turn) void leadTurnEnded(spec, turn);
     }
     if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
+    trackStoppedWork(record, event);
     if (event.provider === agent) roomEvent(record, event);
     if (event.providerSessionId && !nativePolicy.structuredHistory && !nativePolicy.rememberModelOptions
       && (!remoteNative(spec) || !event.replay && (event.type === 'turn.started' || record.turnActive))) rememberSession(record, event.providerSessionId);
@@ -1115,12 +1187,28 @@ function createRouter({
     writeLeadTurn(record.spec.bootstrapFile, record);
     void leadTurnEnded(record.spec, turn);
   }
+  // Whether the process of a close that failed still runs, or null where nobody can tell: what a server runs cannot be looked at. The
+  // runtime knows its own process. The system gives a process id out again, so it is asked only where the runtime cannot tell.
+  function processLives({ runtime, unstopped, spec }) {
+    if (spec.kind === 'ssh') return null;
+    const exited = runtime.exited?.() ?? null;
+    if (exited !== null) return !exited;
+    return unstopped?.pid ? processAlive(unstopped.pid) !== false : null;
+  }
   function closeRuntime(record) {
     if (record.runtimeClose) return record.runtimeClose;
-    const closing = Promise.resolve().then(() => record.runtime.close()).catch(error => {
+    const { runtime, unstopped } = record, pid = unstopped ? unstopped.pid : record.spec.kind === 'ssh' ? null : runtime.pid ?? null;
+    const closing = Promise.resolve().then(async () => {
+      try { await runtime.close(); }
+      catch (error) { if (!unstopped || processLives(record) !== false) throw error; }
+      if (unstopped && processLives(record)) throw unstopped.error;
+    }).catch(error => {
       if (record.runtimeClose === closing) record.runtimeClose = null;
+      record.unstopped = { pid, error };
       throw error;
     });
+    const free = () => freeRoom(record);
+    closing.then(free, free);
     return record.runtimeClose = closing;
   }
   function clearTransientRecord(record) {
@@ -1153,6 +1241,9 @@ function createRouter({
   async function closeRecord(record, forReuse = false) {
     record.releasing = true;
     if (!forReuse) record.disposed = true;
+    record.roomWait?.abort();
+    const left = record.releaseQuarantine?.();
+    record.releaseQuarantine = null;
     parker.sync();
     if (closed) record.stream.discard();
     else { record.stream.drain(); emit.flush?.(); }
@@ -1165,28 +1256,51 @@ function createRouter({
       const closing = closeRuntime(record).finally(() => {
         if (closed) record.stream.discard();
         else { record.stream.drain(); emit.flush?.(); }
-        releaseLock(record);
       }).then(() => {
         record.receive = null;
         clearTransientRecord(record);
         record.closeSettled = true;
+        const free = () => { releaseLock(record); lingering.delete(record); };
+        // A close can be done before a process that is slow to exit: until then it keeps its conversation, though nobody waits.
+        const leaving = processLives(record) ? record.runtime.whenExited?.() : null;
+        if (!leaving) return free();
+        lingering.add(record);
+        record.leaving = leaving.then(free);
       }, error => {
         if (record.closing === closing) record.closing = null;
+        if (processLives(record)) lingering.add(record);
+        else releaseLock(record);
         throw error;
       });
       record.closing = closing;
     }
     // The source may already have closed before it took over a failed resume's reservation.
-    if (record.releaseQuarantine) {
-      const release = record.releaseQuarantine;
-      record.releaseQuarantine = null;
-      const chained = record.closing.finally(release).catch(error => {
+    if (left) {
+      const chained = record.closing.finally(() => left).catch(error => {
         if (record.closing === chained) record.closing = null;
         throw error;
       });
       record.closing = chained;
     }
     return record.closing;
+  }
+  // Closed for the next start of its conversation: the process itself has to be gone.
+  async function closeProcess(record, forReuse) {
+    await closeRecord(record, forReuse);
+    if (record.leaving) await Promise.race([record.leaving, quitting.promise]);
+  }
+  // The next start of the pane, or of the conversation in any pane, asks a lingering process again and is refused while it lives. The
+  // target of a lead move that failed holds another conversation than the pane's.
+  async function endLingering(id, lock) {
+    for (const record of [...lingering]) {
+      const own = record.spec.terminalId === id;
+      if (!(own && !record.spec.switchStaged) && !(lock && [record.lock, record.renewed?.lock].includes(lock))) continue;
+      try {
+        await withinDeadline(() => closeProcess(record), routeTimeout, 'process_stop_timeout');
+        record.renewed?.release();
+      }
+      catch (error) { if (own) throw record.unstopped?.error ?? error; }
+    }
   }
   // A start that fails leaves no session on the pane: main drops it with the reason, so the pane is the conversation with its message box
   // again. A failed session kept there shut the box and left the owner only a separate button.
@@ -1203,7 +1317,6 @@ function createRouter({
     failedStarts.set(id, blocked ? 'blocked' : 'start');
     const failDiag = diagnosticLog ? readRuntimeDiagnostics(record.runtime, error) : null;
     record.releasing = true;
-    releaseLock(record);
     recordDiagnostic('startup_failed', record, { error, diagnostics: failDiag });
     if (remoteNative(spec) && resume && nativePolicy.invalidateResume?.(error)) invalidateSession(id, spec.providerSessionId, spec.agent);
     // Drop the active slot before closing so teardown's stopped event cannot clear saved restore state.
@@ -1323,7 +1436,11 @@ function createRouter({
     const code = transientStartCode(error, nativePolicy);
     const canJoin = run.join && !failedStarts.has(id) && (pendingStartupRestore || record && isStartupRestore);
     if (!code || run.attempt >= RESTORE_DELAYS.length || !run.automatic && !canJoin) return false;
-    if (record) { record.receive = null; await closeRuntime(record); }
+    if (record) {
+      record.receive = null;
+      await closeRuntime(record);
+      if (processLives(record)) await withinDeadline(() => record.runtime.whenExited?.(), routeTimeout, 'process_stop_timeout', signal);
+    }
     if (!await waitReconnectDelay(RESTORE_DELAYS[run.attempt++], signal)) throw new Error('session_closed');
     if (!run.automatic) {
       const timer = pendingStartupRestore?.(id);
@@ -1338,7 +1455,7 @@ function createRouter({
   }
   // A send waits for the whole start. Only the successful attempt's buffered events reach the pane.
   async function openRuntime(record, resume, run) {
-    const { spec, nativePolicy, stream } = record, signal = AbortSignal.any([run.controller.signal, run.opening.signal]);
+    const { spec, nativePolicy } = record, signal = AbortSignal.any([run.controller.signal, run.opening.signal]);
     // Buffer a window-first resume too, so a scheduled restore joining mid-attempt can retry it quietly.
     const shared = (run.automatic || run.join) && spec.kind !== 'ssh' && spec.owner !== 'dispatch';
     const replays = resume && !!spec.providerSessionId && !!nativePolicy.replayHistory;
@@ -1348,15 +1465,12 @@ function createRouter({
       run.slot = null;
       let failure;
       try {
-        if (!record.announced && (record.staged || slot?.wait)) {
-          record.announced = true;
-          stream.publish('session.state', { state: 'starting', reason: null });
-        }
+        if (record.staged || slot?.wait) announceStart(record);
         if (slot?.wait) await slot.wait;
         if (signal.aborted || record.releasing) throw new Error('session_closed');
         run.syncProxy?.();
         if (!record.receive) attachRuntime(record);
-        const opening = record.runtime[resume ? 'resume' : 'start'](spec);
+        const opening = launch(record, resume ? 'resume' : 'start', spec);
         let startup = await untilAborted(opening, signal);
         if (replays && !signal.aborted && !record.releasing) startup = await untilAborted(replaySavedHistory(spec.terminalId, record, startup), signal);
         return startup;
@@ -1382,33 +1496,108 @@ function createRouter({
     record.ownerStopped = true;
     if (record.nativePolicy.canContinueInterrupted) saveInterrupted(record.spec.terminalId, false);
   }
-  // The pane stays isolated if a process it was replacing could still own the conversation.
-  function closeBeforeReuse(owner, outgoing) {
+  // The pane stays isolated if a process it was replacing could still own the conversation. `renewed`: the pane goes on in another
+  // conversation (/new), so it does not wait for a slow exit, and any pane may open the old one once its process has gone.
+  function closeBeforeReuse(owner, outgoing, renewed = false) {
     if (outgoing.retirement) return outgoing.retirement;
     // Keep the reservation across a rejected close and a late exit after the deadline alike.
     const lock = outgoing.lock;
     outgoing.lock = null;
-    const closing = closeRecord(outgoing, true);
-    const release = () => { occupied.delete(lock); };
-    return outgoing.retirement = withinDeadline(() => closing, routeTimeout, 'process_stop_timeout').then(release, error => {
+    const closing = renewed ? closeRecord(outgoing, true) : closeProcess(outgoing, true);
+    let held = !!lock;
+    // Another pane can take the conversation once it is free, so it is given back only once.
+    const release = () => { if (held) occupied.delete(lock); held = false; };
+    if (renewed) outgoing.renewed = { lock, release };
+    // The pane goes. On this computer the process is asked again and keeps its conversation itself while it lives.
+    const leave = () => {
+      if (outgoing.spec.kind === 'ssh' || outgoing.closeSettled && !lingering.has(outgoing)) return closing.then(release, release);
+      if (held) outgoing.lock = lock;
+      held = false;
+      return outgoing === owner ? null : closeRecord(outgoing, true).catch(() => {});
+    };
+    return outgoing.retirement = withinDeadline(() => closing, routeTimeout, 'process_stop_timeout').then(() => {
+      if (lingering.has(outgoing)) outgoing.leaving.then(release);
+      else release();
+    }, error => {
       owner.retiring = true;
       owner.stopError = error;
-      closing.then(() => { owner.exitedLate = true; }, () => {});
-      if (lock) {
-        // The owner's close may have settled before the outgoing process even started.
-        const releaseAfterClose = () => closing.then(release, release);
-        if (!owner.disposed && sessions.get(owner.spec.terminalId) === owner) owner.releaseQuarantine = releaseAfterClose;
-        else releaseAfterClose();
-      }
+      owner.stuck = { outgoing, release };
+      // The owner's close may have settled before the outgoing process even started.
+      if (!owner.disposed && sessions.get(owner.spec.terminalId) === owner) owner.releaseQuarantine = leave;
+      else leave();
       throw error;
     });
   }
+  // The isolation ends with that process: the next order asks the close again.
+  function regain(record) {
+    return record.regaining ||= (async () => {
+      const { stopError, releaseQuarantine, stuck: { outgoing, release } } = record;
+      // Closing the pane gives the reservation up; asking again must not.
+      record.releaseQuarantine = null;
+      try {
+        // A server's process cannot be looked at from here.
+        if (outgoing.unstopped && outgoing.spec.kind === 'ssh') throw stopError;
+        await withinDeadline(() => closeProcess(outgoing, true), routeTimeout, 'process_stop_timeout');
+      } catch {
+        if (record.disposed || sessions.get(record.spec.terminalId) !== record) releaseQuarantine?.();
+        else record.releaseQuarantine = releaseQuarantine;
+        throw stopError;
+      }
+      release();
+      outgoing.retirement = Promise.resolve();
+      record.stopError = record.stuck = null;
+      if (outgoing === record) return;
+      releaseRecord(outgoing);
+      // The process was one this session replaced, or its replacement: a session that still runs goes on.
+      if (!record.releasing && !ended.has(runtimeStatus(record).state)) { record.retiring = false; flushHeld(record); }
+    })().finally(() => { record.regaining = null; });
+  }
+  // A message, a notice or /new opens the isolated conversation again, on the seat saved last. A lead move that failed on the process
+  // keeps its failure and its retry.
+  function recoverPane(id, record) {
+    return record.recovering ||= (async () => {
+      if (record.stopError) await regain(record);
+      if (record.routing) await record.routing;
+      if (closed || sessions.get(id) !== record || record.stopping || record.disposed || !record.retiring) return;
+      if (!settledPhase(id)) throw new Error('switch_in_progress');
+      if (!await switches.restore(id)) await applyRouting(id, routes.get(id)?.target ?? record.spec);
+      if (sessions.get(id) === record) throw new Error('switch_in_progress');
+    })().finally(() => { record.recovering = null; });
+  }
+  const isolated = record => !!record.stopError || !!record.recovering;
+  const runningWork = record => record.runtime.activity?.().count || 0;
+  const startedSince = (record, { laterTurn, count }) => laterTurn && runningWork(record) > count;
+  // The owner's Stop covers the work that runs once the turn it met is over. More than that is work a later turn started, however its
+  // steps were told.
+  function trackStoppedWork(record, event) {
+    if (event.type === 'turn.started' && !event.replay) record.renewAsked = null;
+    const { stoppedWork } = record;
+    if (!stoppedWork || event.replay || event.type === 'item.delta') return;
+    if (startedSince(record, stoppedWork)) { record.stoppedWork = null; return; }
+    stoppedWork.count = runningWork(record);
+    if (event.type === 'turn.started') stoppedWork.laterTurn = true;
+  }
+  // Why /new has to wait for what this session runs, or null. A background task's end may never be seen: the owner's Stop is enough, and with
+  // no turn to stop, asking for /new again after the refusal said what it ends. A repeat within a second is a held key, not an answer.
+  function unfinishedWork(record) {
+    const { state } = runtimeStatus(record), background = runningWork(record) > 0;
+    if (background && !record.turnActive && ['idle', 'waiting'].includes(state)) {
+      if (state !== 'idle') return '后台任务还在运行，请先按停止，再开始新对话。';
+      if (record.stoppedWork && !startedSince(record, record.stoppedWork) || record.renewAsked != null && now() - record.renewAsked >= 1000) return null;
+      record.renewAsked ??= now();
+      return '后台任务还在运行。再新建一次对话，就会停止它并开始新对话。';
+    }
+    return background || state !== 'idle' ? '请等待当前任务结束后再开始新对话。' : null;
+  }
   async function retireForSwitch(record) {
+    if (record.stopError) await regain(record);
     record.retiring = true;
-    if (record.stopError) throw record.stopError;
     // A fallback starts only after the source exits. Until commit, every later save still sees that same source.
     await closeBeforeReuse(record, record.resuming ?? record);
   }
+  // Nothing of the conversation's own runs or is on its way: a change of its seat has only background work to leave alone.
+  const onlyBackground = record => !record.retiring && !record.interrupting && !record.turnActive && !record.ownerSends
+    && !(record.queuedCount > 0) && record.runtime.onlyBackground?.() === true;
   // Cut off approvals and automatic continuation before interrupt can synchronously publish a late turn end.
   async function stopSource(record) {
     ownerStop(record);
@@ -1445,9 +1634,11 @@ function createRouter({
     if (closed) throw new Error('session_closed');
     const { agent, sessionId, launch, join } = options;
     const automatic = isStartupRestore?.(id) ?? options.restoring === true;
+    if (sessions.get(id)?.stopError) {
+      await regain(sessions.get(id));
+      if (closed) throw new Error('session_closed');
+    }
     const pending = starting.get(id), active = sessions.get(id);
-    // Once the late process is gone and the owner has stopped the pane, nothing of it can still own the conversation.
-    if (active?.stopError && !(active.exitedLate && active.closeSettled)) throw active.stopError;
     if (pending && !launch && pending.agent === agent) {
       if (sessionId && sessionId !== (pending.sessionId ?? pending.spec?.providerSessionId)) throw new Error('会话正在启动。');
       if (join || sessionId || automatic || pending.automatic) return joinStart(id, pending, automatic);
@@ -1568,11 +1759,12 @@ function createRouter({
       if (previous?.resuming) { await cleanup; checkAlive(); if (previous.stopError) throw previous.stopError; }
       if (!restoring) { restoredPanes.delete(id); savePendingLeadSwitch(id, null); }
       if (previous) { sessions.delete(id); if (!previous.closeSettled) await closeRecord(previous); checkAlive(); }
+      const lock = spec.providerSessionId ? `${agent}:${spec.providerSessionId}` : null;
+      if (lingering.size) { await endLingering(id, lock); checkAlive(); }
       if (nativePolicy.refresh) { await nativePolicy.refresh(native); checkAlive(); }
       nativePolicy.claimTrial?.(native, spec);
       const decision = nativePolicy.select?.(native, spec, id, settings.get(), {}) ?? { path: nativePolicy.path, wire: null };
       if (!decision.path) throw new Error(decision.message || nativePolicy.unavailable);
-      const lock = spec.providerSessionId ? `${agent}:${spec.providerSessionId}` : null;
       if (lock && occupied.has(lock)) throw new Error('该会话正在其他终端运行。');
       if (refreshHandoff) {
         await refreshHandoff(spec);
@@ -1707,13 +1899,14 @@ function createRouter({
     if (restoreId) {
       // Closing the source released its lock. Another pane could have taken that conversation during warmup.
       const lock = `${spec.agent}:${restoreId}`;
+      if (lingering.size) { await endLingering(spec.terminalId, lock); signal?.throwIfAborted(); }
       if (occupied.has(lock)) throw new Error('该会话正在其他终端运行。');
       record.lock = lock;
       occupied.add(lock);
     }
     // A session that names no conversation (a move to another CLI) starts one: there is no history its preparation could miss.
     const resumes = !!spec.providerSessionId;
-    const initialized = await runtime[resumes ? 'resume' : 'start'](spec);
+    const initialized = await launch(record, resumes ? 'resume' : 'start', spec);
     signal?.throwIfAborted();
     if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
     if (nativePolicy.prepareResume) {
@@ -1767,7 +1960,7 @@ function createRouter({
     const confirmed = () => checksReady && !restoring && (spec.providerSessionId || record?.providerSessionId);
     const cancel = () => closing ||= Promise.resolve().then(() => record && (transition.routing ? closeBeforeReuse(session.record, record) : closeRecord(record)))
       .finally(() => finishPreparation?.(false));
-    const start = async () => {
+    const open = async () => {
       if (!crossProvider && !transition.routing && refreshHandoff) await refreshHandoff(spec);
       signal?.throwIfAborted();
       if (crossProvider) spec.switchStaged = true;
@@ -1776,11 +1969,17 @@ function createRouter({
         transition.onStageLost?.();
       });
       if (transition.routing) session.record.resuming = record;
+      // Waiting for room is no part of the time the CLI has to answer.
+      if ((crossProvider || transition.routing) && startRoom.guards(spec)) await untilAborted(takeRoom(record), signal);
+    };
+    const start = async () => {
       try { await startStagedNative(record, transition); }
       catch (error) { startFailure = error; throw error; }
     };
     try {
       const timeout = switchOptions.nativeReadyTimeoutMs ?? 35000 * Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
+      await open();
+      signal?.throwIfAborted();
       if (!crossProvider && !transition.routing) await start();
       else if (checksReady && switchOptions.nativeReadyTimeoutMs == null) {
         await untilAborted(start(), signal);
@@ -1936,6 +2135,7 @@ function createRouter({
       }
       if (state.phase !== 'stable') modeChanges.observe(session.record);
       else {
+        if (state.outcome !== 'stopped') endSwitchStop(session.record);
         parker.sync();
         if (!switches.awaitingLeadInput(session.spec.terminalId, session.spec.runtimeSessionId)) return settleSwitch(session.record, state);
       }
@@ -2061,7 +2261,8 @@ function createRouter({
   }
   async function changeRoute(session, target, signal) {
     const { record } = session;
-    await stopSource(record);
+    // Background work left alone may still ask, also when this change takes the place of a move that stopped the turn.
+    if (onlyBackground(record)) record.switchStop = false; else await stopSource(record);
     // The old write may already have reached the provider. Serialize writes, but never commit an obsolete reply.
     if (record.updating) await record.updating.catch(() => {});
     signal.throwIfAborted();
@@ -2189,7 +2390,8 @@ function createRouter({
       throw new Error('session_closed');
     }
     const state = runtimeStatus(record).state;
-    if (record.lastState === 'disconnected' || state === 'disconnected') {
+    // One isolated on a process of this computer asks its close again (send) instead of waiting for Reconnect.
+    if ((record.lastState === 'disconnected' || state === 'disconnected') && !(isolated(record) && record.spec.kind !== 'ssh')) {
       if (automatic) return { status: 'rejected', reason: reconnectForNotice(id, record) ? 'reconnecting' : 'disconnected' };
       throw new Error(record.spec.kind === 'ssh'
         ? 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。'
@@ -2233,6 +2435,13 @@ function createRouter({
       if (!record.retiring || error.code === 'interrupted') return rejectOrUnsent(error.code || 'wake_failed', error);
     }
     return blocked();
+  }
+  // An answer about the quota with the account's windows usage() was last given, and when they were read. Nothing is read for it.
+  function withQuota({ spec, nativePolicy }, { text }, receipt) {
+    const held = accountLimits.get(spec.projectId)?.[spec.agent];
+    if (!receipt.local || !nativePolicy.quotaObservations?.includes(text.trim()) || !hasMeasuredWindows(held)) return receipt;
+    const { limitsById, observedAtMs } = held;
+    return { ...receipt, local: { ...receipt.local, limits: { ...receipt.local.limits, limitsById, observedAtMs } } };
   }
   // Orders that come while a session is released or wakes reach its runtime one after another, as they came.
   function serializeWakeOrder(record) {
@@ -2307,8 +2516,11 @@ function createRouter({
       parker.sync();
       return stopped;
     },
-    async shell(id, runtimeSessionId, clientMessageId, command) {
+    shell: async function shell(id, runtimeSessionId, clientMessageId, command) {
       const record = current(id, runtimeSessionId), { trackShellInput } = record.nativePolicy;
+      if (isolated(record) && await recoverPane(id, record).then(() => true, () => false)) {
+        return shell(id, sessions.get(id)?.spec.runtimeSessionId, clientMessageId, command);
+      }
       const requireReady = () => { requireStable(record); if (trackShellInput) requireStarted(record); };
       requireReady();
       if (!record.runtime.shell) throw new Error('此会话不支持运行命令。');
@@ -2342,10 +2554,15 @@ function createRouter({
     newConversation: async function newConversation(id, runtimeSessionId, reroute) {
       const previous = current(id, runtimeSessionId), phase = switches.state(id)?.phase;
       if (previous.disposed || previous.stopping) throw new Error('session_closed');
-      if (busy.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable'
-        || runtimeStatus(previous).state !== 'idle' || previous.runtime.activity?.().count > 0)) {
+      if (!reroute && isolated(previous)) {
+        if (await recoverPane(id, previous).then(() => true, () => false)) return newConversation(id, sessions.get(id)?.spec.runtimeSessionId);
+        if (sessions.get(id) === previous && previous.stopError) throw previous.stopError;
+      }
+      if (busy.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable')) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
+      const unfinished = reroute ? null : unfinishedWork(previous);
+      if (unfinished) throw new Error(unfinished);
       let next, finishPreparation, retry = false;
       const version = revision(id);
       busy.set(id, version);
@@ -2369,7 +2586,7 @@ function createRouter({
         next = makeRecord(spec, true);
         next.abort = new AbortController();
         conversations.set(id, next);
-        const started = await untilAborted(next.runtime.start(), next.abort.signal);
+        const started = await untilAborted(launch(next, 'start'), next.abort.signal);
         if (started === ABORTED || route !== routes.get(id)) throw new Error(closed || previous.stopping || previous.disposed ? 'session_closed' : 'session_changed');
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
         current(id, runtimeSessionId); live();
@@ -2394,7 +2611,12 @@ function createRouter({
         bindHost(next, true);
         const selected = wirePath(path);
         publishPath(next, { previous: selected, selected, reason: null });
-        if (!reroute) await closeBeforeReuse(next, previous); releaseRecord(previous);
+        if (!reroute) await closeBeforeReuse(next, previous, true).catch(error => {
+          // Its close can fail for a background task alone, with the process gone: asked again, it says so.
+          if (!previous.unstopped) throw error;
+          return regain(next);
+        });
+        releaseRecord(previous);
         parker.sync();
       } catch (error) {
         // Binding needs the new record in the pane. Until the old runtime starts closing it can still take the pane back.
@@ -2403,7 +2625,7 @@ function createRouter({
             sessions.set(id, previous);
             if (next.savedId !== undefined) saveSession(id, { agent: previous.spec.agent, providerSessionId: historyId(previous) });
           }
-        } finally { if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next); }
+        } finally { if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next, true); }
         if (closed || previous.stopError || previous.stopping || previous.disposed || sessions.get(id) !== previous || version === revision(id) || !routes.has(id)) throw error;
         retry = true;
       } finally {
@@ -2431,7 +2653,7 @@ function createRouter({
       if (current(id, runtimeSessionId) !== record) throw new Error('会话已变化，请刷新后重试。');
       return commands;
     },
-    async send(id, runtimeSessionId, message, source = 'unknown') {
+    send: async function send(id, runtimeSessionId, message, source = 'unknown') {
       // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and
       // reads the record again, so a start that failed or was replaced refuses it as a changed session.
       const before = revision(id), automatic = source === 'system';
@@ -2442,12 +2664,20 @@ function createRouter({
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
       const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
       if (record.inputs.has(message.clientMessageId)) return { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) };
-      if (!automatic && !observation && record.wakeFailure
+      if (!automatic && !observation && record.wakeFailure && !isolated(record)
         && (record.lastState === 'disconnected' || runtimeStatus(record).state === 'disconnected')) {
         return unsent(record, message, record.retiring ? 'switch_in_progress' : record.wakeFailure.code || 'wake_failed');
       }
       const refused = rejectInactiveSend(id, record, automatic);
       if (refused) return refused;
+      if (isolated(record)) {
+        const recovery = recoverPane(id, record).then(() => true, () => false);
+        if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
+        if (await recovery) return send(id, sessions.get(id)?.spec.runtimeSessionId, message, source);
+        current(id, runtimeSessionId);
+        if (observation) throw new Error('会话正在切换，请稍后重试。');
+        return unsent(record, message, 'switch_in_progress');
+      }
       const switchState = switches.state(id), phase = switchState?.phase;
       const submission = !observation && !automatic, ownerMessage = source === 'owner' && !observation;
       if (phase && phase !== 'stable' || record.retiring || before !== revision(id)) {
@@ -2464,7 +2694,9 @@ function createRouter({
         }
       }
       record.activeSends = (record.activeSends || 0) + 1;
-      const ordered = serializeWakeOrder(record);
+      // One the session answers without its process neither waits for a wake nor starts one. With a picture it is a message.
+      const processless = observation && nativePolicy.observationsWithoutProcess && !message.images?.length;
+      const ordered = processless ? null : serializeWakeOrder(record);
       let countedOwner = false;
       try {
         if (ordered) {
@@ -2492,7 +2724,7 @@ function createRouter({
         if (automatic && receipt.status === 'queued') recordInputStatus(record, message.clientMessageId, 'queued');
         if (automatic && receipt.status === 'rejected') clearPendingInternal(record, message.clientMessageId);
         return !automatic && receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId)
-          ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
+          ? unsent(record, message, receipt.reason || 'input_rejected') : withQuota(record, message, receipt);
       }
       catch (error) {
         if (!automatic && !observation && !record.inputs.has(message.clientMessageId)
@@ -2510,10 +2742,15 @@ function createRouter({
       const record = current(id, runtimeSessionId);
       ownerStop(record);
       // The orders held for a wake go back with a plain stop, and go on with one of the reply alone.
-      if (options?.keepQueue !== true) record.stops++;
+      if (options?.keepQueue !== true) {
+        record.stops++;
+        record.stoppedWork = { laterTurn: false, count: 0 };
+        // A new chat, a reopening or a reconnect waits for room in a record of its own.
+        for (const { spec, roomWait } of roomWaits) if (spec.terminalId === id) roomWait.abort();
+      }
       // Only a stop while it opens, reconnects or switches keeps the notices held for that; a round stopped later is woken by a member's end as before.
       if (startingPane(id) || reconnectingPane(id) || !settledPhase(id)) record.ownerInterrupted = true;
-      if (record.announced && starting.has(id)) return stopOpening(record);
+      if ((record.announced || record.roomWait) && starting.has(id)) return stopOpening(record);
       return record.runtime.interrupt(options);
     },
     answer(id, runtimeSessionId, requestId, answer) {
@@ -2597,7 +2834,7 @@ function createRouter({
         const extCursor = providerHistoryCursor(record);
         if (extCursor) { snap.hasEarlier = true; snap.historyCursor = registerExternalCursor(record, extCursor); }
       }
-      return { ...snap, switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
+      return { ...snap, waitingFor: startRoom.waitingFor(id), switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
     },
     async historyPage(id, runtimeSessionId, request) {
       if (!validHistoryPageRequest(request)) throw new Error('无效的原生会话请求。');
@@ -2640,6 +2877,7 @@ function createRouter({
       for (const { manifest: { id: agent } } of adapters()) {
         const { native, nativePolicy } = nativeAdapterOf(agent);
         if (projectId) {
+          if (limits[agent]) accountLimits.set(projectId, { ...accountLimits.get(projectId), [agent]: retainLimits(accountLimits.get(projectId)?.[agent], limits[agent]) });
           snapshot[agent].limits = structuredClone(projectLimits.get(projectId)?.[agent] || null);
           const running = localSessions().findLast(session => session.spec.projectId === projectId && session.spec.agent === agent);
           snapshot[agent].path = running?.path || null;
@@ -2685,6 +2923,7 @@ function createRouter({
     input: (id, runtimeSessionId) => switches.input(id, runtimeSessionId),
     failed: (id, runtimeSessionId) => switches.failed(id, runtimeSessionId),
     switchState: id => switches.state(id),
+    waitingFor: startRoom.waitingFor,
     async forget(id) {
       const ownDispose = resolvingSpec.has(id);
       const gen = ownDispose ? (forgotten.get(id) || 0) : (forgotten.get(id) || 0) + 1;
@@ -2720,9 +2959,10 @@ function createRouter({
       const conversation = !ownDispose ? conversations.get(id) : null;
       if (conversation) conversation.abort.abort();
       const conversationClose = conversation ? closeRecord(conversation) : null;
+      const left = [...lingering].filter(({ spec }) => spec.terminalId === id).map(process => closeRecord(process));
       const task = (async () => {
         try {
-          await Promise.allSettled([prior, switchCleanup, record?.stopTask, pendingReconnect?.cancel(), recordClose, conversationClose]);
+          await Promise.allSettled([prior, switchCleanup, record?.stopTask, pendingReconnect?.cancel(), recordClose, conversationClose, ...left]);
           // The switch task can time out. Removing the pane still waits for the actual process exit.
           if (resuming) await (resuming.closing ?? closeRecord(resuming)).catch(() => {});
           let lingering = null;
@@ -2746,8 +2986,10 @@ function createRouter({
       closing.set(id, task);
       return task;
     },
+    // What the usage view shows of each account's quota (index.cjs): the last reading, a saved one or one read on a server alike.
+    holdLimits(projectId, limits) { accountLimits.set(projectId, limits); },
     forgetProject(projectId) {
-      projectLimits.delete(projectId);
+      projectLimits.delete(projectId); accountLimits.delete(projectId);
       onForgetProject?.(projectId);
     },
     async close() {
@@ -2760,14 +3002,15 @@ function createRouter({
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       for (const run of [...starting.values()]) run.release(true);
       for (const record of conversations.values()) record.abort.abort();
-      const pendingReconnects = [...reconnecting.values()];
-      await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
+      quitting.reject(new Error('session_closed'));
+      const reconnects = [...reconnecting.values()].map(entry => entry.cancel());
       modeChanges.close();
-      await switches.close();
-      await Promise.allSettled(allRecords.map(record => closeRecord(record))
-        .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));
+      const switching = switches.close();
+      // Beside those waits, not after them: a close one of them already waits for is shared, and no stuck process is asked twice.
+      await Promise.allSettled([...allRecords, ...lingering].map(record => closeRecord(record))
+        .concat([...closing.values()], reads.map(entry => entry.task), reconnects, switching));
       for (const record of allRecords) releaseRecord(record);
-      sessions.clear(); closing.clear(); occupied.clear(); projectLimits.clear(); emptySegments.clear(); forgotten.clear(); failedStarts.clear();
+      sessions.clear(); closing.clear(); occupied.clear(); lingering.clear(); projectLimits.clear(); accountLimits.clear(); emptySegments.clear(); forgotten.clear(); failedStarts.clear();
       redirecting.clear(); finishingReconnect.clear(); routes.clear(); restoredPanes.clear(); conversations.clear(); historyReads.clear();
       onClose?.();
     },

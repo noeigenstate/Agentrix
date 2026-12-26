@@ -69,7 +69,7 @@ test('a resumed thread’s unfinished history is not running work: a new convers
   await until(() => session.snapshot().state === 'idle');
   assert.equal(session.activity().count, 1, 'the sub-agent started in this process is still background work');
   assert.deepEqual(['command-live', 'command-crashed', 'command-stopped'].map(status), ['interrupted', 'unknown', 'interrupted'], 'a later turn’s end does not rewrite history');
-  await assert.rejects(router.newConversation('t', runtimeSessionId), /请等待当前任务结束/);
+  await assert.rejects(router.newConversation('t', runtimeSessionId), /后台任务还在运行/);
   peer.notify('item/completed', { turnId: 'live', item: { id: 'close', type: 'collabAgentToolCall', tool: 'closeAgent', receiverThreadIds: ['child-thread'], status: 'completed' } });
   await until(() => session.activity().count === 0);
   assert.notEqual((await router.newConversation('t', runtimeSessionId)).runtimeSessionId, runtimeSessionId);

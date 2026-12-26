@@ -13,7 +13,7 @@ const { decide, nameOf } = require('../claude-runtime/decide.cjs');
 const { CLAUDE_BILLING } = require('../../claude-billing.mjs');
 function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader(), resolveExecutable = resolveClaudeExecutable,
   now = Date.now, timers = globalThis, onCost, onSession, audit, request, inspectCli = inspectClaudeExecutable, initializationTimeoutMs, launchRemote, permissions,
-  connectionSpec = () => ({ agent: 'claude', owner: 'gui', cwd: process.cwd(), effort: 'high', fast: true }) } = {}) {
+  translate, connectionSpec = () => ({ agent: 'claude', owner: 'gui', cwd: process.cwd(), effort: 'high', fast: true }) } = {}) {
   const sessions = new Set(), leases = new Map(), secretListeners = new Set();
   let credentialVersion = 0;
   // Settings → Claude 计费方式 (native-session/index.cjs sets it): 'subscription' leaves a saved key unused; 'api' or never
@@ -125,7 +125,7 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
           observe: observation => resolver.observe({ ...observation, scope, card, spec }) };
       const onSecret = listener => { secretListeners.add(listener); return () => secretListeners.delete(listener); };
       const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, launchRemote, credentials, usage, now, timers, onCost,
-        generation: resolver.generation, initializationTimeoutMs, permissions, onSecret, ...route,
+        generation: resolver.generation, initializationTimeoutMs, permissions, translate, onSecret, ...route,
         canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
         onSession: id => { acquire(id); remember(id); onSession?.(spec, id); }, audit: decision => recordDecision({ runId: spec.runId || null, ...decision }) });
       // A billing refusal or a provider limit held for this project closes the session before it asks the SDK anything.

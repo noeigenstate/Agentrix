@@ -893,7 +893,7 @@ test('Claude Code 权限 on the real CLI: 先询问 asks for a write and not a r
     // 先询问: the CLI starts in its default mode.
     log.askRead = await turn('READ'); log.askWrite = await turn('WRITE');
     assert.deepEqual(log.askRead.opened, [], `a read asks nothing: ${JSON.stringify(log.askRead.asked)}`);
-    assert.deepEqual(log.askWrite.opened, ['Write'], `a write asks first: ${JSON.stringify(log.askWrite.asked)}`);
+    assert.deepEqual(log.askWrite.opened, ['它要写入文件'], `a write asks first: ${JSON.stringify(log.askWrite.asked)}`);
     assert.equal(fs.readFileSync(path.join(f.cwd, 'made.txt'), 'utf8'), 'written');
     fs.rmSync(path.join(f.cwd, 'made.txt'));
     // 风险操作时询问: bypassPermissions from the next message.
@@ -911,7 +911,7 @@ test('Claude Code 权限 on the real CLI: 先询问 asks for a write and not a r
     setting.value = 'ask';
     log.backWrite = await turn('WRITE');
     assert.deepEqual(modes, ['bypassPermissions', 'default']);
-    assert.deepEqual(log.backWrite.opened, ['Write']);
+    assert.deepEqual(log.backWrite.opened, ['它要写入文件']);
     // What the default mode (先询问, and a root CLI) asks with for the same cd-then-rm and for an ordinary compound command.
     remover(); log.askRemove = await turn('REMOVE'); log.askCompound = await turn('COMPOUND');
     for (const [step, seen] of Object.entries(log)) t.diagnostic(`${step}: cards ${JSON.stringify(seen.opened)}; the CLI asked ${JSON.stringify(seen.asked.map(({ name, decisionReasonType, requiresUserInteraction, matchedAskRule, suppressAlwaysAllowRule }) => ({ name, decisionReasonType, requiresUserInteraction, matchedAskRule, suppressAlwaysAllowRule })))}`);

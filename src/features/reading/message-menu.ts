@@ -15,20 +15,21 @@ export function selectedWithin(element: Pick<Element, 'contains'> & Partial<Pick
   if (!element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return '';
   if (selection.rangeCount === 1 && selection.getRangeAt && element.querySelectorAll) {
     const range = selection.getRangeAt(0);
-    const math = [...element.querySelectorAll(mathSelector)].filter(node => range.intersectsNode(node));
-    if (math.length) return selectedMathSource(range, math).trim();
+    // A range's words leave out its line breaks too.
+    const pieces = [...element.querySelectorAll(`${mathSelector}, br`)].filter(node => range.intersectsNode(node));
+    if (pieces.some(node => node.tagName !== 'BR')) return selectedMathSource(range, pieces).trim();
   }
   return selection.toString().trim();
 }
 
-function selectedMathSource(range: Range, math: Element[]) {
+function selectedMathSource(range: Range, pieces: Element[]) {
   const rest = range.cloneRange();
   const parts: string[] = [];
-  for (const formula of math) {
+  for (const piece of pieces) {
     const before = rest.cloneRange();
-    before.setEndBefore(formula);
-    parts.push(before.toString(), decodeMathSource(formula));
-    rest.setStartAfter(formula);
+    before.setEndBefore(piece);
+    parts.push(before.toString(), piece.tagName === 'BR' ? '\n' : decodeMathSource(piece));
+    rest.setStartAfter(piece);
   }
   return parts.join('') + rest.toString();
 }

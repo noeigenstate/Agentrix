@@ -16,6 +16,7 @@ const { createHistorySource } = require('./sources/history.cjs');
 const { createOssSource } = require('../lab-oss/index.cjs');
 const { createAaSource } = require('../lab-aa/index.cjs');
 const CLEANUP_RETRY_MS = 30000;
+const WAITING_FOR = { memory: '等待系统资源（内存）', cpu: '等待系统资源（CPU）' };
 
 function stopRemaining(experiment, now, error, source) {
   for (const run of experiment.runs) if ((!source || run.source === source) && ['queued', 'running'].includes(run.state)) {
@@ -40,10 +41,10 @@ class LabEngine {
   constructor({ userData, getProjects = () => [], helper, prices, records, now = Date.now, store = new LabStore(userData),
     runner = runTask, referenceRunner = validateReference, nodePath, env, timeoutMs, testTimeoutMs, reviewTimeoutMs,
     providers = [createHistorySource(), createOssSource(), createAaSource()], sourceTools = tools,
-    platform = process.platform, sessionFactory, safeStorage, laneConcurrency, recovery = recoverRuns,
+    platform = process.platform, sessionFactory, safeStorage, laneConcurrency, recovery = recoverRuns, processBudget,
     t = (source, values) => translate('zh', source, values) }) {
     Object.assign(this, { store, getProjects, helper, prices, records, now, runner, referenceRunner,
-      nodePath, env, timeoutMs, testTimeoutMs, reviewTimeoutMs, sourceTools, platform, sessionFactory, safeStorage, laneConcurrency, recovery, t });
+      nodePath, env, timeoutMs, testTimeoutMs, reviewTimeoutMs, sourceTools, platform, sessionFactory, safeStorage, laneConcurrency, recovery, processBudget, t });
     this.providers = new Map(providers.map(provider => [assertProvider(provider).id, provider]));
     if (this.providers.size !== providers.length) throw new TypeError('Duplicate lab source provider.');
     this.experiments = []; this.listeners = new Set(); this.active = null;
@@ -298,13 +299,27 @@ class LabEngine {
     const { input, lanes } = await this.canonical(value, true);
     return (await this.estimates(input, lanes)).estimate;
   }
-  async references(lane, signal, directory) {
+  // One place in the budget covers a run and all it starts: a lead that waits for its own worker must never wait for room too.
+  // While it waits, the run shows this where the working model stands.
+  async withRoom(run, signal, action) {
+    if (!this.processBudget) return action();
+    const { state } = run;
+    let release;
+    try {
+      release = await this.processBudget.acquire('lab', { signal, onWait: ({ reason }) => {
+        run.state = 'running'; run.activeModel = this.t(WAITING_FOR[reason]); this.changed();
+      } });
+    } catch (error) { aborted(signal); throw Object.assign(error, { infrastructure: true }); }
+    finally { if (run.activeModel !== null) { Object.assign(run, { state, activeModel: null }); this.changed(); } }
+    try { return await action(); } finally { release(); }
+  }
+  async references(lane, signal, directory, run) {
     const references = new Map(), rejected = [];
     for (const task of lane.tasks) {
       aborted(signal);
       try {
-        references.set(taskKey(task), await this.referenceRunner({ ...this.runnerOptions(lane, signal), task,
-          artifactDirectory: path.join(directory, 'references', ...(task.source === 'history' ? [] : [task.source]), task.id) }));
+        references.set(taskKey(task), await this.withRoom(run, signal, () => this.referenceRunner({ ...this.runnerOptions(lane, signal), task,
+          artifactDirectory: path.join(directory, 'references', ...(task.source === 'history' ? [] : [task.source]), task.id) })));
       } catch (error) {
         if (signal.aborted || error.ownerChanged || error.fatal || error.infrastructure) throw error;
         const key = lane.provider.id + ':' + lane.scopeKey, failed = this.referenceFailures.get(key) || new Set();
@@ -384,7 +399,8 @@ class LabEngine {
       })));
       this.preflightResults(preparation, lanes); await pruneCache(cache, { inUse });
       experiment.tasks = lanes.flatMap(lane => lane.tasks); await this.store.save(experiment); aborted(signal);
-      const references = await Promise.allSettled(lanes.map(checking(lane => this.references(lane, phaseSignal, this.store.folder(id)))));
+      const references = await Promise.allSettled(lanes.map(checking(lane =>
+        this.references(lane, phaseSignal, this.store.folder(id), experiment.runs.find(run => run.source === lane.provider.id)))));
       this.preflightResults(references, lanes); await pruneCache(cache, { inUse }); aborted(signal);
       const active = { id, controller: new AbortController(), done: null, fatal: false, cacheInUse: inUse };
       this.active = active;
@@ -437,10 +453,13 @@ class LabEngine {
       run.state = 'running'; run.startedAt = this.now(); await this.store.save(experiment); this.changed();
       let result;
       try {
-        result = await this.runner({ ...this.runnerOptions(lane, signal), run,
-          task: experiment.tasks.find(task => task.source === run.source && task.id === run.taskId),
-          directory: path.join(this.store.folder(experiment.id), 'runs', run.id), reference: references.get(run.source + ':' + run.taskId),
-          budgetCeiling: remaining, changed: model => { run.activeModel = model; this.changed(); } });
+        result = await this.withRoom(run, signal, () => {
+          run.startedAt = this.now();
+          return this.runner({ ...this.runnerOptions(lane, signal), run,
+            task: experiment.tasks.find(task => task.source === run.source && task.id === run.taskId),
+            directory: path.join(this.store.folder(experiment.id), 'runs', run.id), reference: references.get(run.source + ':' + run.taskId),
+            budgetCeiling: remaining, changed: model => { run.activeModel = model; this.changed(); } });
+        });
       } catch (error) {
         result = { state: signal.aborted ? 'stopped' : 'error', error: failureMessage(error, this.t),
           infrastructure: error.infrastructure, fatal: error.fatal || error.ownerChanged, modelStarted: false };

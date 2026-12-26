@@ -8,7 +8,8 @@ const inlineStart = /\\[([]|\\[\s\S]|(?<!\$)\$/g;
 const parenMath = /^\\\(((?:[^\\\n]|\\[^\n)])*?)\\\)/;
 // The negative shell check keeps joined variables such as $HOME/$USER literal. No formula holds a double quote or a backtick, and none
 // closes right before a shell expansion: a script's quoted variables ("$SRC" "$DST"), code (`$HOME` and `$USER`) and $A-$(date) stay text.
-const dollarSpan = /\$(?![\s$])(?!(?:[a-z_]\w*[:/@][^\s$]*)\$[a-z_])((?:\\[^\n]|[^\\$\n"`])+?)(?<!\s)\$(?![\d${(])/i;
+// Nor does one close between a Chinese character and a name ($HOME和$PATH).
+const dollarSpan = /\$(?![\s$])(?!(?:[a-z_]\w*[:/@,;][^\s$]*)\$[a-z_])((?:\\[^\n]|[^\\$\n"`])+?)(?<!\s)\$(?![\d${(]|(?<=[\u3001-\uffef]\$)[a-z_])/i;
 const dollarMath = new RegExp('^' + dollarSpan.source, dollarSpan.flags);
 export function mayContainMath(text: string) {
   if (text.includes('\\(') || text.includes('\\[') || text.includes('$$')) return true;

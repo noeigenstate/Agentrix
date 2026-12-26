@@ -954,7 +954,7 @@ test('Escape and a press outside close the menu, Escape alone (the composer Esca
 });
 
 test('a locked composer looks locked: no input fill, the quiet divider edge and a readable draft, in theme tokens only', () => {
-  const css = readCss('src/features/reading/reading.css'), selector = '.reading-composer:has(textarea:disabled)';
+  const css = readCss('src/features/reading/reading.css'), selector = '.reading-composer.is-locked';
   assertRule(css, selector, { background: 'transparent', 'border-color': 'var(--divider)' });
   assertRule(css, '.reading-composer textarea:disabled', { color: 'var(--text-2)' }, 'the draft kept in it stays readable');
   assert.deepEqual(css.declarations.filter(entry => entry.selector === selector && /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(entry.value)), [], 'tokens only');
@@ -979,7 +979,7 @@ test('a long reply reads at a comfortable measure, its headings by size and spac
   assertRule(css, '.reading-markdown :not(pre) > code', { color: 'inherit', padding: '0 .3em', background: 'var(--quiet-ground)' }, 'inline code is a quiet tint in the words\' ink');
   assertRule(css, '.reading-markdown a', { 'overflow-wrap': 'anywhere' });
   assertRule(css, '.reading-markdown', { 'overflow-wrap': 'anywhere', 'min-width': '0' });
-  assertRule(css, '.reading-markdown table', { display: 'block', 'container-type': 'inline-size', 'overflow-x': 'auto' });
+  assertRule(css, '.reading-markdown table', { display: 'block', 'container-type': 'inline-size scroll-state', 'overflow-x': 'auto' });
   assertRule(css, '.reading-code pre', { 'overflow-x': 'auto' });
   assertRule(css, '.reading-markdown .reading-math-display', { 'max-width': '100%', 'overflow-x': 'auto' });
   const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
@@ -1042,7 +1042,7 @@ test('a table is lines only, as wide as the reply; a code block is a soft ground
   const lum = color => color.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   const [, share] = /^color-mix\(in srgb, var\(--text-1\) (\d+)%, var\(--reading-surface, var\(--bg-card\)\)\)$/.exec(reading.rule('.reading-markdown')['--quiet-ground']);
-  const workbench = '.workspace-layout:not(:has(> .home-layer))';
+  const workbench = '.workspace-layout';
   const tokens = { ...themes.rule(':root'), ...themes.rule(workbench) }, colour = name => rgb(hex(`var(${name})`, tokens));
   for (const surface of ['--bg-card', '--soft', '--bg-hover']) {
     const under = colour(surface), ground = under.map((c, i) => c * (1 - share / 100) + colour('--text-1')[i] * share / 100);

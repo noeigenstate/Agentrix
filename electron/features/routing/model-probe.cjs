@@ -1,5 +1,13 @@
 // Catalog probes never start a thread or submit input. All process/SDK access is injected by main.
-async function probeCodex({ spawn, executable, rpcFactory, stop, workerEnvironment, cwd, env, timers = globalThis, timeoutMs = 10000 }) {
+// The wait for free memory and CPU comes before a probe's own deadline starts. Nobody sees a probe wait, so it waits no longer
+// than a conversation of the owner.
+const withRoom = probe => async ({ processBudget, ...options }) => {
+  if (!processBudget) return probe(options);
+  const release = await processBudget.acquire('probe', { owner: true });
+  try { return await probe(options); } finally { release(); }
+};
+
+async function runCodexProbe({ spawn, executable, rpcFactory, stop, workerEnvironment, cwd, env, timers = globalThis, timeoutMs = 10000 }) {
   let child, rpc, timer, stopped = false, failure;
   try {
     return await Promise.race([(async () => {
@@ -27,7 +35,7 @@ async function probeCodex({ spawn, executable, rpcFactory, stop, workerEnvironme
   }
 }
 
-async function probeClaude({ loadSdk, options = {}, timers = globalThis, timeoutMs = 10000 }) {
+async function runClaudeProbe({ loadSdk, options = {}, timers = globalThis, timeoutMs = 10000 }) {
   const abort = new AbortController(); let query, timer, wake, stopped = false;
   const prompt = { async *[Symbol.asyncIterator]() { if (!stopped) await new Promise(resolve => { wake = resolve; }); } };
   try {
@@ -44,4 +52,4 @@ async function probeClaude({ loadSdk, options = {}, timers = globalThis, timeout
   }
 }
 
-module.exports = { probeCodex, probeClaude };
+module.exports = { probeCodex: withRoom(runCodexProbe), probeClaude: withRoom(runClaudeProbe) };

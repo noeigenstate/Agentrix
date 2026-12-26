@@ -4,11 +4,12 @@ const { messageText, promptText, promptCommand } = require('./prompt-queue.cjs')
 const MAX_TEXT = 60000;
 const WRAPPER_TAG = 'system-reminder|environment_context|user_instructions|command-name|command-message|command-args'
   + '|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|user-prompt-submit-hook';
-const OPEN_WRAPPER = new RegExp(`<(${WRAPPER_TAG})(?:[ \\t][^>\\r\\n]*)?>`, 'y');
-const ANY_WRAPPER = new RegExp(`<(${WRAPPER_TAG})(?:[ \\t][^>\\r\\n]*)?>`);
+// An attribute never holds '<': reading on past it would make a long run of unclosed tags take seconds.
+const OPEN_WRAPPER = new RegExp(`<(${WRAPPER_TAG})(?:[ \\t][^<>\\r\\n]*)?>`, 'y');
+const ANY_WRAPPER = new RegExp(`<(${WRAPPER_TAG})(?:[ \\t][^<>\\r\\n]*)?>`);
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const PASTED = /<\/?pasted_content\b[^>]*>\n?/g;
+const PASTED = /<\/?pasted_content\b[^<>]*>\n?/g;
 
 function matchWrapperBlock(source, start, failed) {
   let cursor = start;

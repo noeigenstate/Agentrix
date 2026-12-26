@@ -50,6 +50,7 @@
     "tests/gui-lock.test.cjs",
     "tests/i18n-coverage.test.cjs",
     "tests/i18n.test.cjs",
+    "tests/idle-drawing.test.cjs",
     "tests/image-save.test.cjs",
     "tests/ipc-adapter.test.cjs",
     "tests/mac-menu-commands.test.cjs",
@@ -547,14 +548,14 @@
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "03b328975d0f82e90364b5ce683cda30a1a202fe3d5e347c8a801f0d1449cee0",
+      "digest": "01a989b2e93fedddcc0b5a993108f97151158b14ca05c8baa9d28774ece3af56",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "edf3a1dce6e979f422e30ac80b7a1c0aa45b2ad3fdde7ef7234b1be9ebfdd31f",
+      "digest": "bda7d827cd83ecfdf4c07b27b23c7bf218e76629c4963e3a63626017f925e1d0",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -605,7 +606,7 @@
         "electron/features/agy-acp/index.cjs"
       ],
       "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
-      "digest": "fc6b8ebbb2665735f48cd553f358ee380a4aeb34ab238af8795522b0d9531adb"
+      "digest": "a91579c6b8a6a3978b859f15b17a93a3ffdd1e20c3d328dfdb1ee839f31cbc29"
     },
     "electron/features/lab/sandbox.cjs": {
       "targets": [
@@ -656,7 +657,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "c53421700ac90f90935ee50cdf5b957eccf2318c478ad4eeffed408adfaa907d",
+      "digest": "39c7eb468b843e4f1e6d746562f286e1fd6f002863f0258cc0ba7ed2b9ee4b8e",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -783,10 +784,11 @@
       "targets": [
         "electron/features/codex-app-server/park-state.cjs",
         "electron/features/codex-app-server/history-pages.cjs",
-        "electron/features/codex-app-server/live-turns.cjs"
+        "electron/features/codex-app-server/live-turns.cjs",
+        "electron/features/agents/refused-commands.cjs"
       ],
-      "reason": "Loads desktop history paging and the record of this process's own turns only for non-dispatch sessions, keeping both out of the SSH dispatch runtime.",
-      "digest": "98d2d0324eac88abbfc8b6686821513f396508b76fdef48c2260c2b6bce92156"
+      "reason": "Loads desktop history paging, the record of this process's own turns and the refused commands only for non-dispatch sessions, keeping both out of the SSH dispatch runtime.",
+      "digest": "11fdcc5366f6f12e35bfc9f283e3b78d43852919626dcc38e8dade1679879fe3"
     }
   },
   "unresolvedImports": {

@@ -16,7 +16,7 @@ Every SSH lead of the Agentrix view (Codex, Claude Code, agy) receives that serv
 Readers also accept the legacy three-line and six-line forms. Hooks and the helper read accepted seats from the private sidecar at invocation.
 The helper puts one standing-rules section before every brief and tells roles to skip absent skills. Normal briefs inline the
 code standards when the base and extensions fit the 8 KiB source budget. Small or oversized briefs keep the path references.
-Normal briefs inline the matched modules' BOUNDARY.md text while it totals 32 KiB or less. Above that, and in small briefs,
+Normal briefs inline the matched modules' BOUNDARY.md text while it totals 12 KiB or less. Above that, and in small briefs,
 each keeps its heading and one line to read the file from the repository root, so a wide scope stays far below main's launch limit
 — test: `tests/dispatch-brief-budget.test.cjs` › "a role allowed the whole repository gets a brief well inside the launch limit".
 A command-line worker that exits before its session reports its exit code or signal and its redacted last stderr lines

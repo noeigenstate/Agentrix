@@ -5,7 +5,8 @@ const { createNormalizer } = require('./normalize.cjs');
 const { TokenRates } = require('../agents/token-rate.cjs');
 const { agentSettings } = require('../agents/agent-settings.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
-const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
+const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
+const { refusedCommand } = require('../agents/refused-commands.cjs');
 const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
@@ -15,16 +16,20 @@ const { inputQueue, queryOptions, ultracodeOn, ownAgentRefusal, turnState, bypas
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
-const { claudeCommands } = require('./commands.cjs');
+const { claudeCommands, repositoryCommands } = require('./commands.cjs');
 const { runShell, remoteShell } = require('./shell.cjs');
 const { sessionHistory } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
 const { checkedVersion } = require('./executable.cjs');
+const { startWorkerProcess } = require('./worker-process.cjs');
+const { startLocalProcess } = require('./owner-process.cjs');
 const { createProcessTracker, evaluateParkable } = require('./park-state.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
 const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750, STOP_RESULT_TIMEOUT_MS = 750, PARK_PROBE_TIMEOUT_MS = 2000;
+// The SDK kills a CLI that will not leave about 7 s after its query was closed.
+const CLI_EXIT_TIMEOUT_MS = 10000;
 const LIMIT_TERMINALS = new Set(['blocking_limit', 'rapid_refill_breaker', 'api_error']);
 const SECRET_MARKER = '<secret>', PENDING_PLAIN_LIMIT = 4, MAX_TOJSON_DEPTH = 8, SECRET_SYNC_MS = 1000;
 
@@ -34,6 +39,17 @@ const ULTRACODE_NOTICES = {
   unconfirmed: '未能切换 Ultracode，消息已照常发送；发送下一条消息时会再试一次。',
 };
 
+// Why Claude Code sends a request again, by its own error names; the HTTP status tells the rest (null: no answer came).
+const RETRY_CAUSES = { rate_limit: 'Claude 请求达到速率限制。', overloaded: 'Claude 服务繁忙。', authentication_failed: 'Claude 身份验证失败。' };
+function retryCause({ error, error_status: status, no_response: noResponse }) {
+  if (noResponse) return 'Claude 服务没有及时响应。';
+  if (Object.hasOwn(RETRY_CAUSES, error)) return RETRY_CAUSES[error];
+  if (status === null) return '无法连接 Claude 服务。';
+  return error === 'server_error' || status >= 500 ? 'Claude 服务暂时出错。' : 'Claude 请求失败。';
+}
+// The seat's depth, or null for none: 'default' leaves it to the model.
+const depthOf = effort => effort && effort !== 'default' ? effort : null;
+
 const modelBase = model => model.replace(/(?:\[(?:1m|fast)\]|-\d{8})+$/gi, '');
 // Whether the model Claude Code names is the chosen one: the same without its context or date suffix, or what a chosen alias stands for.
 function sameModel(actual, wanted) {
@@ -42,11 +58,14 @@ function sameModel(actual, wanted) {
   return workerOf('claude').routingVerdict({ model: ran, effort: null, fast: null }, { model: asked }) === 'ok';
 }
 // How the chosen seat differs from what was last seen to run: one report for each of speed, depth and model that differs.
-function routeGaps({ model, effort, fast }, runs) {
+// `fallback`: the model that took over after a refusal, and the sentence that says so.
+function routeGaps({ model, effort: chosen, fast }, runs, fallback) {
+  const effort = depthOf(chosen);
   const off = { model: !!model && !!runs.model && !sameModel(runs.model, model), effort: !!effort && !!runs.effort && runs.effort !== effort };
   const speed = typeof fast === 'boolean' && typeof runs.fast === 'boolean' && fast !== runs.fast;
   const label = (name, level) => [name, off.effort && level].filter(Boolean).join(' · ');
-  const notice = `设置的是 ${label(model, effort)}，实际运行的是 ${label(runs.model, runs.effort)}。`;
+  const notice = off.model && fallback && sameModel(runs.model, fallback.model) ? fallback.notice
+    : `设置的是 ${label(model, effort)}，实际运行的是 ${label(runs.model, runs.effort)}。`;
   return [speed && { reason: fast ? 'fast_unsupported' : 'fast_mismatch' }, off.effort && { reason: 'effort_mismatch', notice },
     off.model && { reason: 'model_mismatch', notice }].filter(Boolean);
 }
@@ -450,16 +469,24 @@ function createClaudeSession(spec, emit, dependencies) {
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null, initialRoutingSent = false;
   let routingGeneration = 0, routing = null, deferring = null;
   // What was last seen to run under the chosen seat: a difference stays told, across a parked query too, until the chosen value is seen.
-  let seenRoute = {}, lastRoute = null;
+  let seenRoute = {}, lastRoute = null, fallback = null;
+  // The cause of the retry the owner sees now, until output resumes, its turn ends or another error takes its place.
+  let retryTold = null;
   const toldUltracode = new Set();
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
   let parked = false, parking = null, waking = null, wakeOrder = null, wakeFailure = null;
   // The owner's stops so far, and the sends not answered yet: a stop takes back what was waiting when it came.
   let stops = 0, sending = 0, shellWaiting = false;
+  // The messages sent so far and not settled yet, which the next one waits for, and why the last start for a message failed.
+  let order = null, startFailure = null;
   let resumable = Boolean(spec.providerSessionId), lastConnection = null, cachedModels = null;
   const commandCache = { list: null, fromEvent: false, slash: null, terminal: null };
   // An SSH project's channel to the server (remote.cjs), whose Claude Code runs every query of this session.
   let remote = null;
+  // The CLI process on this computer that was started last (owner-process.cjs, worker-process.cjs). It can outlive its query.
+  let cli = null;
+  // The commands last listed, with the repository's own: one of those runs even under a name Agentrix refuses.
+  let knownCommands = [];
   // Whether the CLI runs as root, on the server or on this computer (query.cjs queryOptions).
   let root = false;
   // Settings → Claude Code 权限 now, for the owner's session (a role keeps its role policy).
@@ -509,6 +536,7 @@ function createClaudeSession(spec, emit, dependencies) {
   const clearUsageTimer = () => { if (usageTimer) { timers.clearTimeout(usageTimer); usageTimer = null; } usagePending = false; };
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
+    if (type === 'error') retryTold = payload.willRetry ? payload.message : null;
     // Only a session that holds a secret has one to mask: without one the payload goes on as it is, never changed here.
     let cleaned = clean.value(payload);
     if (type === 'item.upsert' && cleaned.kind === 'user-message' && cleaned.content && !cleaned.content.internal
@@ -518,9 +546,10 @@ function createClaudeSession(spec, emit, dependencies) {
     return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); tellUltracode(); };
-  const requests = createRequests({ publish, isActive: () => turnId !== null, state: next => { if (!closed && !stopping) setState(next); }, clean });
+  const requests = createRequests({ publish, isActive: () => turnId !== null || !!shellAbort, state: next => { if (!closed && !stopping) setState(next); }, clean,
+    translate: dependencies.translate });
   const captureReply = emit.captureReply && ((itemId, update) => emit.captureReply(turnId, itemId, update));
-  const normalize = createNormalizer(publish, clean, captureReply), policy = createPolicy(spec, audit);
+  const normalize = createNormalizer(publish, clean, captureReply, spec.kind !== 'ssh'), policy = createPolicy(spec, audit);
   function replayedModel(history) {
     for (let i = history.length - 1; i >= 0; i--) {
       const message = history[i];
@@ -532,6 +561,12 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   const declaredRoute = () => ({ model: spec.model || null, effort: spec.effort || null, fast: spec.fast ?? null });
   const publishRoute = route => { lastRoute = route; publish('routing.updated', route); };
+  function tellFallback(notice) {
+    initialRoutingSent = true;
+    const { declared, effective, observed } = lastRoute ?? { declared: declaredRoute(),
+      effective: { model: spec.model || null, effort: null, fast: null }, observed: { model: null, effort: null, fast: null } };
+    publish('routing.updated', { declared, effective, observed, reason: 'model_fallback', notice });
+  }
   function publishSeatRouting(historyModel = null) {
     if (closed || stopping || active?.initialized || routing) return;
     const declaredModel = spec.model || null, effectiveModel = declaredModel || historyModel;
@@ -562,7 +597,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (observed[key] != null) seenRoute[key] = observed[key];
     }
     const declared = declaredRoute();
-    const gaps = routeGaps(spec, { ...effective, ...seenRoute });
+    const gaps = routeGaps(spec, { ...effective, ...seenRoute }, fallback);
     for (const gap of gaps.length ? gaps : [{ reason: null }]) publishRoute({ declared, effective, observed, ...gap });
   }
   // Why the owner's Ultracode is not in use, each reason once, on the route report as its own sentence. The window ends such a
@@ -573,10 +608,39 @@ function createClaudeSession(spec, emit, dependencies) {
     if (lastRoute ? lastRoute.notice : providerId) return;
     const why = unsure ? 'unconfirmed' : ownAgentsOff(spec) ? 'conductor' : active?.ultracodeRefused ? 'unsupported' : null;
     if (!why || toldUltracode.has(why)) return;
-    toldUltracode.add(why); initialRoutingSent = true;
-    const { declared, effective, observed } = lastRoute ?? { declared: declaredRoute(),
-      effective: { model: spec.model || null, effort: null, fast: null }, observed: { model: null, effort: null, fast: null } };
-    publish('routing.updated', { declared, effective, observed, reason: 'model_fallback', notice: ULTRACODE_NOTICES[why] });
+    toldUltracode.add(why);
+    tellFallback(ULTRACODE_NOTICES[why]);
+  }
+  const clearRetry = () => { if (retryTold) publish('error', { code: 'provider_error', message: '', retryable: false, willRetry: false, stage: 'turn' }); };
+  // What Claude Code did by itself, told to the owner. A role's end reads every error as why it failed, so a role is told none.
+  function tellCli(run, message) {
+    // A new request of the turn: it went on from the refusal, which may have been a helper's.
+    if (message.event?.type === 'message_start' && !message.parent_tool_use_id) run.modelRefusal = null;
+    if (message.type === 'stream_event' || message.type === 'assistant' && !message.error && message.message?.model !== '<synthetic>') return clearRetry();
+    if (message.type !== 'system' || run.interruptedInputs) return;
+    if (message.subtype === 'model_refusal_fallback') return tellModelFallback(run, message);
+    if (spec.owner === 'dispatch') return;
+    const tell = (code, text) => publish('error', { code, message: text, retryable: false, willRetry: false, stage: 'turn' });
+    if (message.subtype === 'api_retry') {
+      const cause = retryCause(message);
+      if (cause !== retryTold) publish('error', { code: 'provider_error', message: cause, retryable: true, willRetry: true, stage: 'turn' });
+    } else if (message.subtype === 'model_refusal_no_fallback') {
+      run.modelRefusal = `${message.original_model} 拒绝了这次请求，没有其他模型接手。`;
+      tell('model_refusal', run.modelRefusal);
+    } else if (message.subtype === 'permission_denied' && !run.deniedCalls.has(message.tool_use_id)) {
+      run.deniedCalls.add(message.tool_use_id);
+      tell('permission_denied', `Claude Code 自动拒绝了 ${message.tool_name} 操作，没有执行。`);
+    }
+  }
+  // A refused request that another model answered. For the session it stands as the difference from the chosen model; for a
+  // sub-agent (scope 'local') it is one sentence, which must not take the place of a difference that stands.
+  function tellModelFallback(run, { scope, original_model: refused, fallback_model: model }) {
+    if (routing || run.routingGeneration !== routingGeneration) return;
+    if (scope !== 'local') {
+      fallback = { model, notice: `${refused} 拒绝了这次请求，已改用 ${model}。` };
+      publishRouting(run, { effort: null, fast: null, ...run.routingObserved, model });
+    }
+    if (!lastRoute?.notice) tellFallback(scope === 'local' ? `${refused} 拒绝了助手的请求，已由 ${model} 回答。` : fallback.notice);
   }
   // A model or version without Ultracode takes the setting and ignores it; only this answer of Claude Code says so. The SDK does
   // not document the method, and nothing is said where it is missing or does not know.
@@ -759,6 +823,7 @@ function createClaudeSession(spec, emit, dependencies) {
   function endTurn(outcome) {
     if (usagePending) publishRateUsage();
     else clearUsageTimer();
+    clearRetry();
     publish('turn.completed', outcome);
     rates.nativeEnd(); turnId = null; turnInputId = null; stream.turn(null);
   }
@@ -827,6 +892,7 @@ function createClaudeSession(spec, emit, dependencies) {
     await waitWithin(result.promise.then(() => { settled = true; }), remaining);
     if (!settled && run.stoppedResult === result) run.stopResultTimedOut = result;
   }
+  async function routingSettled() { while (routing) await routing.catch(() => {}); }
   async function interrupt({ keepQueue = true } = {}) {
     if (!observing) {
       waking = null;
@@ -836,7 +902,7 @@ function createClaudeSession(spec, emit, dependencies) {
         preparing = null;
       }
     }
-    const run = active, waiting = state === 'waiting';
+    const run = active, waiting = state === 'waiting' || requests.holding();
     const busy = run && !run.closing && (run.busy || turnId);
     const end = !keepQueue && busy ? run.stoppedResult ??= Promise.withResolvers() : null;
     if (busy) {
@@ -853,6 +919,9 @@ function createClaudeSession(spec, emit, dependencies) {
     await shellsStopped;
     if (end) await waitStopResult(run, end, hasPendingStopInput(run) ? (spec.rpcTimeoutMs > 0 ? spec.rpcTimeoutMs : 8000) : STOP_RESULT_TIMEOUT_MS);
   }
+  // No turn runs and only background work is left, with what it asks the owner: a new seat reaches the query without a stop.
+  const onlyBackground = () => !!active && !active.closing && !active.busy && !turnId && active.background.size > 0
+    && requests.every(agentId => active.background.has(agentId));
   // The SDK acknowledges interrupt before it emits the final result. Keep the accounting reader alive until then.
   async function stopForRouting(run) {
     const end = run && !run.closing && (run.busy || turnId) ? run.stoppedResult ??= Promise.withResolvers() : null;
@@ -1036,6 +1105,7 @@ function createClaudeSession(spec, emit, dependencies) {
           continue;
         }
         if (stopping && (message.type !== 'result' || message.parent_tool_use_id)) continue;
+        tellCli(run, message);
         if (!message.parent_tool_use_id && !message.isSidechain) {
           if (message.type === 'assistant' && message.message?.model !== '<synthetic>') observeReply(run, message);
           if (message.type === 'system' && message.subtype === 'status' && message.status === 'compacting') run.compactionStarted = true;
@@ -1101,9 +1171,11 @@ function createClaudeSession(spec, emit, dependencies) {
         clearUsageTimer(); lastUsageAt = now();
         publish('usage.updated', { ...entry.snapshot, ...(Number.isSafeInteger(modelWindow) && modelWindow > 0 ? { contextWindow: modelWindow } : {}), contextTokens, round: tokensOf(message.usage) });
         if (entry.deltaUsdMicros > 0) onCost({ ...entry, spec: { ...spec, model: run.model || spec.model }, providerSessionId: providerId });
-        requests.cancel();
+        // A background sub-agent outlives the turn, and so does what it asks the owner.
+        requests.cancel(agentId => run.background.has(agentId));
         const interrupted = run.interruptedInputs;
         const outcome = turnResult(message, { interrupted: !!interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded });
+        if (run.modelRefusal && outcome.status === 'failed') outcome.error = outcome.message = run.modelRefusal;
         if (run.compactionStarted && !run.limitMessage && !context?.compacted && outcome.status === 'failed' && message.local_command !== 'compact') {
           outcome.error = outcome.message = run.compactFailure || '上下文压缩失败。' + outcome.message;
           publish('error', { code: 'context_compaction_failed', message: outcome.message, retryable: false, willRetry: false, stage: 'turn' });
@@ -1122,7 +1194,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (providerId && (message.is_error !== true || run.executed || run.modelReplied)) resumable = true;
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
         run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = null; run.stream = null;
-        run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
+        run.turnEnded = false; run.turn.clear(); run.deniedCalls.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null; run.modelRefusal = null;
         run.compactionStarted = false; run.compactFailure = null;
         const dropQueue = run.dropQueue;
         run.dropQueue = false;
@@ -1143,7 +1215,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (blocked) {
           run.busy = false; rejectDeferred(afterDrop);
           settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true);
-          if (run.background.size) { setState('idle'); run.stoppedResult?.resolve(); run.stoppedResult = null; continue; }
+          if (run.background.size) { setState(requests.size() ? 'waiting' : 'idle'); run.stoppedResult?.resolve(); run.stoppedResult = null; continue; }
           idle = true; cancelQuery(run, limited ? 'provider_limit' : 'path_changed'); break;
         }
         if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue);
@@ -1158,11 +1230,12 @@ function createClaudeSession(spec, emit, dependencies) {
         const unread = (spec.owner === 'dispatch' || interrupted) && [...sent.keys()].some(pendingInput) || unreadAfter(message).length > 0;
         if (!(message.queued_turn_count > 0) && !unread) {
           run.busy = false;
-          if (spec.owner === 'dispatch') { idle = true; cancelQuery(run, 'idle'); break; }
+          // Background tasks live in the role's process: it stays for them, for a further turn, and for the close that stops them.
+          if (spec.owner === 'dispatch' && !run.background.size) { idle = true; cancelQuery(run, 'idle'); break; }
           // The billing choice or the key changed during this turn: the query ends with it, so no automatic turn bills the old
           // credential and the next message opens one on the new. A query with background tasks keeps them (and its credential).
           if (renewable(run)) { idle = true; cancelQuery(run, 'path_changed'); break; }
-          setState('idle');
+          setState(requests.size() ? 'waiting' : 'idle');
         }
         run.stoppedResult?.resolve(); run.stoppedResult = null;
       }
@@ -1188,17 +1261,19 @@ function createClaudeSession(spec, emit, dependencies) {
             requests.cancel();
             settleInterrupted(run.interruptedInputs, new Set(), !!run.dropQueue);
           } else {
-            const failure = startupFailure(error), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
+            // The SDK's error holds what the CLI wrote only for a process the SDK started itself.
+            const failure = startupFailure(error, spec.kind !== 'ssh' ? { stderr: run.stderr.text(), key: run.key } : undefined), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
             failed(code, failure, run);
             streamFailure(run, 'failed', code, code === 'billing_identity_mismatch' ? failure.message : 'Claude API 会话无法继续。');
           }
         }
       }
     } finally {
+      clearRetry();
       for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
       if (!closed && !stopping && run.closing !== 'parked' && state !== 'stopped') publish('context.compacting', { active: false });
       cancelQuery(run, 'ended');
-      if (active === run) active = null;
+      if (active === run) { requests.cancel(); active = null; }
       if (idle && !closed && !stopping) setState('idle');
       run.stoppedResult?.resolve(); run.stoppedResult = null;
       if (deferred.length && !closed && !stopping) {
@@ -1287,6 +1362,14 @@ function createClaudeSession(spec, emit, dependencies) {
       throw failure;
     } finally { starting = false; }
   }
+  // A conversation never runs in two processes: the next CLI waits for the last one's own exit. The SDK ends one that will not leave.
+  async function lastCliLeft(run) {
+    const cut = Promise.withResolvers();
+    run.abort.signal.addEventListener('abort', cut.resolve, { once: true });
+    await waitWithin(Promise.race([cli.ended, cut.promise]), CLI_EXIT_TIMEOUT_MS, timers);
+    if (closed || stopping || run.closing) throw new Error('会话已停止。');
+    if (!cli.exited()) throw Object.assign(new Error('process_stop_timeout'), { code: 'process_stop_timeout' });
+  }
   async function createQuery(prepareOnly = false, isWake = false) {
     if (closed || stopping) throw new Error('会话已停止。');
     // A saved key bills the API. Without one, or while the saved one is refused or cannot pay, the query runs on Claude
@@ -1296,11 +1379,13 @@ function createClaudeSession(spec, emit, dependencies) {
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(), routingGeneration,
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), activeSubagents: new Set(),
       stderr: stderrCollector(), turn: turnState(), process: createProcessTracker(spec), woken: isWake,
-      replyOwners: new Map(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null };
+      replyOwners: new Map(), deniedCalls: new Set(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
+    opening = run;
     try {
-      const options = queryOptions(spec, { key, executable, version, release, turn: run.turn, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
+      if (cli && !cli.exited()) await lastCliLeft(run);
+      const options = queryOptions(spec, { key, executable, version, release, turn: run.turn, abort: run.abort, spawn: spawnOf(run),
         root, providerSessionId: providerId, policy, permissions: spec.owner === 'dispatch' ? undefined : permissionsOf(),
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
@@ -1310,7 +1395,9 @@ function createClaudeSession(spec, emit, dependencies) {
         onTurnEnd: () => { run.turnEnded = true; },
         onHook: run.process.observeHook,
         canUseTool: async (name, input, context) => {
-          if (closed || stopping || run.closing || routing || run.interruptedInputs) return { behavior: 'deny', message: '会话已停止。' };
+          const over = () => closed || stopping || run.closing || run.interruptedInputs;
+          // A change that stops the turn cancels what waits here; one that leaves background work alone lets it ask afterwards.
+          if (over() || routing && !await requests.hold(routingSettled(), context) || over()) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
           const decision = policy(name, input), refusal = () => ownAgentRefusal(spec, name), refused = decision.behavior !== 'deny' && refusal();
           if (refused) return { behavior: 'deny', message: refused };
@@ -1321,13 +1408,13 @@ function createClaudeSession(spec, emit, dependencies) {
           return decision.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: decision.reason };
         },
       });
+      if (spec.effort === 'default') delete options.effort;
       run.mode = options.permissionMode;
       bindStopPrompt(run, options.hooks);
       watchProcess(run, options);
       // A start that fails before its initialize answer is told with the end of the CLI's stderr.
       options.stderr = run.stderr.push;
       run.query = openQuery(sdk, run.queue, options);
-      opening = run;
       // The pinned SDK initializes its control channel without consuming a user prompt.
       // Check this account snapshot before allowing input; stream init remains an independent guard.
       await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs, key, remote: !!remote });
@@ -1358,14 +1445,22 @@ function createClaudeSession(spec, emit, dependencies) {
     if (interrupted) throw Object.assign(new Error('本轮已中断。'), { code: 'interrupted' });
     const failure = startupFailure(error, { stderr: run.stderr.text(), key });
     if (observing) throw failure;
-    failed(failure.code, failure, run);
+    // Only the process before this start is in its way: the session and its route are as they were, and the next message tries again.
+    const held = failure.code === 'process_stop_timeout', again = isWake || held;
+    if (!held) failed(failure.code, failure, run);
     // The saved key's own refusal (its account cannot pay) closed its route: the start goes on with the sign-in.
     // No turn was refused: the message that asked for this start is delivered by it.
-    if (key && dependencies.takesKey?.() === false) { keyRefused = false; return createQuery(prepareOnly, isWake); }
+    if (!held && key && dependencies.takesKey?.() === false) { keyRefused = false; return createQuery(prepareOnly, isWake); }
     // A session whose wake failed is as parked as before: the reason is told, and the next message tries again.
-    publishStartFailure(failure, isWake);
-    if (!isWake) setState('failed', failure.code);
+    publishStartFailure(failure, again);
+    if (!again) setState('failed', failure.code);
+    if (!isWake) startFailure = failure;
     throw failure;
+  }
+  function spawnOf(run) {
+    if (remote) return options => remoteProcess(run, options);
+    const startCli = spec.owner === 'dispatch' ? startWorkerProcess : startLocalProcess;
+    return options => { cli = startCli(options, run.stderr.push); return cli.process; };
   }
   // One CLI process on the server. What it writes to stderr is kept for a failed start's reason, as a local process's is.
   function remoteProcess(run, options) {
@@ -1413,8 +1508,8 @@ function createClaudeSession(spec, emit, dependencies) {
       return context;
     } : null;
     // The question itself may be what creates the query, so what the query tells is read after it: a session with no query is lazy, not disconnected.
-    const local = await panelAnswer(command, { read, tally, summary: usage.summary?.() ?? {}, limits, clean,
-      session: () => ({ model: observedModel, effort: spec.effort || null, cwd: spec.cwd || null, sessionId: providerId, init: active?.init,
+    const local = await panelAnswer(command, { read, planUsage, tally, summary: usage.summary?.() ?? {}, limits, clean,
+      session: () => ({ model: observedModel, effort: active?.routingObserved?.effort ?? depthOf(spec.effort), cwd: spec.cwd || null, sessionId: providerId, init: active?.init,
         connection: active ? connection() : { kind: 'unknown' } }) });
     if (closed || stopping) throw new Error('会话已停止。');
     return { clientMessageId, status: 'consumed', local: clean.value(local) };
@@ -1502,15 +1597,28 @@ function createClaudeSession(spec, emit, dependencies) {
     else active.queue.push(payload);
     return { status: 'queued' };
   }
+  // A read-only question is no input of the model, so it neither waits for messages nor holds them up.
+  const questionOf = (text, shellContent) => !shellContent && spec.owner !== 'dispatch' && typeof text === 'string' ? panelCommand(text) : null;
+  // Messages reach Claude in the order they were sent, whatever each one waits for: a message is past only once all before it are.
   function send(message, shellContent) {
     sending++;
-    const task = sendMessage(message, shellContent, stops), settled = () => { sending--; };
+    const ahead = order, task = sendMessage(message, shellContent, stops, ahead), settled = () => { sending--; };
     task.then(settled, settled);
+    if (questionOf(message.text, shellContent)) return task;
+    const past = order = Promise.allSettled([ahead, task]).then(() => { if (order === past) order = null; });
     return task;
   }
-  async function sendMessage({ clientMessageId, text, images = [], roomNote, internal }, shellContent, stopsBefore) {
-    if (!shellContent && spec.owner !== 'dispatch' && routingText(text)) throw routingOwned();
-    const command = !shellContent && spec.owner !== 'dispatch' && typeof text === 'string' ? panelCommand(text) : null;
+  // A refused name may be the repository's own and not listed yet: it is looked up in the project's files, or for an SSH project
+  // by the server's CLI, before the refusal stands.
+  async function lookedUp(text) {
+    const files = spec.kind === 'ssh' ? [] : await repositoryCommands(spec.cwd);
+    return refusedCommand('claude', text, [...knownCommands, ...files, ...await listCommands(files)]);
+  }
+  async function sendMessage({ clientMessageId, text, images = [], roomNote, internal }, shellContent, stopsBefore, ahead) {
+    let refused = !shellContent && spec.owner !== 'dispatch' ? refusedCommand('claude', text, knownCommands) : null;
+    if (refused?.code === 'command-refused') refused = await lookedUp(text);
+    if (refused) throw refused;
+    const command = questionOf(text, shellContent);
     if (command) return panel(command, images, clientMessageId);
     if ((shellAbort || shellWaiting) && !shellContent) throw new Error('命令仍在运行，请等待结束。');
     if (typeof text !== 'string' || !text.trim() && !images.length) throw new Error('无效的消息。');
@@ -1528,16 +1636,24 @@ function createClaudeSession(spec, emit, dependencies) {
       return { type: 'image', source: { type: 'base64', media_type, data } };
     })] : prompt;
     const message = { clientMessageId, text, images, internal, content };
-    if (!parked && !waking && !wakeOrder) return deliverMessage(message, shellContent, stopsBefore);
-    const prev = wakeOrder, slot = Promise.withResolvers(), lost = lostWake(stopsBefore);
+    if (!parked && !waking && !wakeOrder) return ahead ? deliverBehind(ahead, message, shellContent, stopsBefore) : deliverMessage(message, shellContent, stopsBefore);
+    const slot = Promise.withResolvers(), lost = lostWake(stopsBefore);
     wakeOrder = slot.promise;
     try {
-      if (prev) await prev;
+      if (ahead) await ahead;
       return await deliverAwake(message, shellContent, stopsBefore, lost);
     } finally {
       slot.resolve();
       if (wakeOrder === slot.promise) wakeOrder = null;
     }
+  }
+  // A message behind others goes back with them after a stop or a start that failed: one start is tried for all that wait for it.
+  async function deliverBehind(ahead, message, shellContent, stopsBefore) {
+    const failedBefore = startFailure;
+    await ahead;
+    if (stops !== stopsBefore) return { status: 'rejected', reason: 'interrupted' };
+    if (startFailure !== failedBefore) throw startFailure;
+    return deliverMessage(message, shellContent, stopsBefore);
   }
   // Why what waits for the wake from now on goes back: a stop, a CLI that ended, or a start that failed. One start is tried for
   // all that wait for it, so what comes after a failed one tries its own.
@@ -1550,7 +1666,8 @@ function createClaudeSession(spec, emit, dependencies) {
   async function deliverAwake(message, shellContent, stopsBefore, lost) {
     const giveBack = reason => rejectUnsent(message.clientMessageId, message.text, message.images, message.internal, shellContent, reason);
     let failure = null;
-    if (!lost() && (parked || waking)) await wake().catch(error => { failure = error?.code || 'wake_failed'; });
+    // The host's own wake first makes room for the process; without a host the session starts it itself.
+    if (!lost() && (parked || waking)) await (async () => { await spec.requestWake?.(); if (!lost()) await wake(); })().catch(error => { failure = error?.code || 'wake_failed'; });
     if (stopping) throw new Error('会话已停止。');
     const reason = lost() || failure;
     if (reason) return giveBack(reason);
@@ -1567,12 +1684,21 @@ function createClaudeSession(spec, emit, dependencies) {
     try { run.mode = (await run.query.setPermissionMode?.(mode))?.mode; }
     catch { run.mode = null; }
   }
+  // What a close that failed left: the query it ended and why it failed. Asked again, the close waits for that process's end alone.
+  let unended = null;
+  async function closeAgain({ failure }) {
+    await waitWithin(whenExited(), 1500);
+    if (!exited()) throw failure;
+  }
+  function askAgain(error) { closing = null; throw error; }
   function close() {
     if (closing) return closing;
+    if (unended) return closing = closeAgain(unended).catch(askAgain);
     // Cleanup after a disconnect must not tell the host to clear the saved conversation.
     const disconnected = state === 'disconnected';
     if (usagePending) publishRateUsage();
     else clearUsageTimer();
+    clearRetry();
     stopping = true;
     parked = false;
     normalize.flushPending();
@@ -1605,10 +1731,12 @@ function createClaudeSession(spec, emit, dependencies) {
       tellConsumed();
       for (const [id, status] of sent) if (status === 'queued' || status === 'delivered') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
       if (!disconnected) setState('stopped');
-      if (run) await waitWithin(run.task.catch(() => {}), 1500);
+      let ended = !run;
+      const ending = Promise.resolve(run?.task).catch(() => {}).then(() => { ended = true; });
+      if (run) await waitWithin(ending, 1500);
       try { closeRemote(); } catch (error) { failure ??= error; }
-      if (failure) throw cleanError(failure);
-    })().finally(() => unlistenSecret?.());
+      if (failure) throw (unended = { ending, failure: cleanError(failure), ended: () => ended }).failure;
+    })().finally(() => unlistenSecret?.()).catch(askAgain);
     return closing;
   }
   async function stopBackground() {
@@ -1642,9 +1770,12 @@ function createClaudeSession(spec, emit, dependencies) {
     return active;
   }
   function formatModels(raw) {
+    // An empty `efforts` says nothing by itself: what the CLI said of the model's depths goes with it, and stays absent where it said none.
     const rows = raw.map(row => ({ value: clean(String(row.resolvedModel || row.value)),
       ...(row.resolvedModel && row.value !== row.resolvedModel ? { alias: clean(String(row.value)) } : {}), displayName: clean(String(row.displayName)),
-      description: clean(String(row.description || '')), efforts: (row.supportedEffortLevels || []).map(v => typeof v === 'string' ? clean(v) : v), fast: row.supportsFastMode === true }));
+      description: clean(String(row.description || '')), efforts: (row.supportedEffortLevels || []).map(v => typeof v === 'string' ? clean(v) : v), fast: row.supportsFastMode === true,
+      ...(row.supportsEffort !== undefined && { supportsEffort: row.supportsEffort }),
+      ...(row.supportedEffortLevels?.length === 0 && { supportedEffortLevels: [] }) }));
     const current = observedModel ? clean(String(observedModel)) : null;
     if (current && !rows.some(row => row.value === current)) rows.push({ value: current, displayName: current, description: '', efforts: [], fast: false });
     return [...new Map(rows.map(row => [row.value, row])).values()];
@@ -1668,6 +1799,27 @@ function createClaudeSession(spec, emit, dependencies) {
       }
       if (cachedModels) return formatModels(cachedModels);
       throw Object.assign(new Error('会话尚未启动，暂时无法读取模型列表。'), { code: 'no_active_query' });
+    } catch (error) { throw cleanError(error); }
+  }
+  async function listCommands(fallback) {
+    if (closed || stopping) return [];
+    syncSecret(true);
+    try {
+      // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them.
+      if (remote && !active && started && !stopping) await observationQuery().catch(() => {});
+      const run = active;
+      if (!run || run.closing) {
+        if (commandCache.list || commandCache.slash) return resolveCommands(commandCache.list, commandCache.fromEvent, commandCache.slash, commandCache.terminal, fallback);
+        return claudeCommands(null, fallback, null, clean);
+      }
+      let rows;
+      try { rows = await run.query.supportedCommands?.(); } catch { }
+      if (active !== run || run.closing) {
+        if (commandCache.list || commandCache.slash) return resolveCommands(commandCache.list, commandCache.fromEvent, commandCache.slash, commandCache.terminal, fallback);
+        return claudeCommands(null, fallback, null, clean);
+      }
+      if (!run.commands && Array.isArray(rows)) { commandCache.list = rows; commandCache.fromEvent = false; }
+      return resolveCommands(run.commands ?? rows, !!run.commands, run.slashCommands, run.terminalCommands, fallback);
     } catch (error) { throw cleanError(error); }
   }
   const hasQueuedInput = run => sending > 0 || deferring !== null || untold.length > 0 || (run?.afterDrop?.length || 0) > 0
@@ -1760,7 +1912,7 @@ function createClaudeSession(spec, emit, dependencies) {
     const observed = active?.routingObserved, sameFlags = effort === spec.effort && (fast === true) === (spec.fast === true)
       && (ultracode === true) === (spec.ultracode === true);
     if (!routing && sameFlags && model === spec.model && model === (observedModel ?? spec.model)
-      && effort === (observed?.effort ?? spec.effort) && (fast === true) === (observed?.fast ?? (spec.fast === true)))
+      && (!depthOf(effort) || effort === (observed?.effort ?? spec.effort)) && (fast === true) === (observed?.fast ?? (spec.fast === true)))
       return Promise.resolve(optionsSnapshot());
     const generation = ++routingGeneration;
     const task = changeRouting({ model, effort, fast, ultracode }, generation, routing).finally(() => {
@@ -1774,7 +1926,7 @@ function createClaudeSession(spec, emit, dependencies) {
   async function applySeat(run, { effort, fast }, ultracode) {
     const named = run.ultracode !== false || ultracode;
     if (named) Object.assign(run, { ultracode, ultracodeChange: null });
-    try { await run.query.applyFlagSettings({ effortLevel: effort || null, fastMode: fast === true, ...(named && { ultracode }) }); }
+    try { await run.query.applyFlagSettings({ effortLevel: depthOf(effort), fastMode: fast === true, ...(named && { ultracode }) }); }
     catch (error) { if (named) run.ultracode = null; throw error; }
     if (named) ultracodeTaken(run);
   }
@@ -1785,7 +1937,8 @@ function createClaudeSession(spec, emit, dependencies) {
     // requests before its first reply (as followPermissions sets its mode), so the seat reaches it whether or not it has replied.
     if (preparing) await preparing.catch(() => {});
     if (closed || stopping) throw new Error('会话已停止。');
-    if (active?.busy || turnId || state === 'waiting' || shellAbort) await stopForRouting(active);
+    if (onlyBackground()) { if (shellAbort) await stopShells(true); }
+    else if (active?.busy || turnId || state === 'waiting' || shellAbort) await stopForRouting(active);
     if (closed || stopping || state === 'stopped' || state === 'failed') throw new Error('会话已停止。');
     if (generation !== routingGeneration) return optionsSnapshot();
     const run = active, live = !!run && !run.closing;
@@ -1805,7 +1958,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping) throw new Error('会话已停止。');
     if (generation !== routingGeneration) return optionsSnapshot();
     // What was seen under the old seat says nothing about a model, depth or speed chosen since.
-    if (model !== spec.model) seenRoute = {};
+    if (model !== spec.model) { seenRoute = {}; fallback = null; }
     if (effort !== spec.effort) delete seenRoute.effort;
     if ((fast === true) !== (spec.fast === true)) delete seenRoute.fast;
     Object.assign(spec, { model, effort, fast, ...(ultracode !== undefined && { ultracode }) });
@@ -1813,7 +1966,7 @@ function createClaudeSession(spec, emit, dependencies) {
     // The window is told at once, before a reply shows the seat: as confirmed only where a running query took it over.
     if (run) {
       run.model = observedModel; run.routingObserved = null; run.rerouted = true;
-      run.confirmed = live && !run.closing ? { model: model || null, effort: effort || null, fast: fast === true } : null;
+      run.confirmed = live && !run.closing ? { model: model || null, effort: depthOf(effort), fast: fast === true } : null;
     }
     tellRouting(run, { model: null, effort: null, fast: null });
     if (live) void checkUltracode(run);
@@ -1832,7 +1985,8 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     if (closed || stopping) throw new Error('会话已停止。');
     const resuming = !!(parking || waking);
-    if (state !== 'idle' || shellAbort || shellWaiting || preparing && !resuming || routing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
+    // Beside background work a command runs as a message does, whether or not that work waits for the owner.
+    if (state !== 'idle' && !(state === 'waiting' && onlyBackground()) || shellAbort || shellWaiting || preparing && !resuming || routing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
     if (shells.size >= 2000) {
       const oldest = [...shells].find(([, entry]) => entry.settled && !entry.reject);
       if (!oldest) throw new Error('会话消息过多，请启动新会话。');
@@ -1891,7 +2045,7 @@ function createClaudeSession(spec, emit, dependencies) {
       const detail = typeof error?.message === 'string' ? clean(error.message) : '';
       return new Error(notSent + (detail && detail !== notSent ? '\n' + detail : ''));
     };
-    card('running'); setState('running');
+    card('running'); if (!requests.size()) setState('running');
     const run = remote ? remoteShell(remote.connection) : runCommand;
     const runOpts = { cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal, clean,
       output: chunk => deltas.push(chunk, (full, piece) => { savedOutput = full ?? savedOutput + piece; }) };
@@ -1930,37 +2084,25 @@ function createClaudeSession(spec, emit, dependencies) {
       if (!job.returned) shellControllers.delete(job);
       if (!sent.has(clientMessageId)) delete shells.get(clientMessageId)?.reject;
       if (shellAbort === abort) shellAbort = null;
-      if (!closed && !stopping && !active?.busy && !['failed', 'disconnected', 'stopped'].includes(state)) setState('idle');
+      if (!closed && !stopping && !active?.busy && !['failed', 'disconnected', 'stopped'].includes(state)) setState(requests.size() ? 'waiting' : 'idle');
     });
     job.task = task;
     shells.set(clientMessageId, { command, task, reject: rejected }); return task;
   }
-  return { start, resume: start, send, close, stopBackground, answer: requests.answer, snapshot: stream.snapshot,
+  // Whether the owner's CLI on this computer has exited, whatever its query says. For any other process the end of the query a failed close
+  // left is all there is to know. A close is done before a slow exit: whoever starts the conversation again waits for `whenExited`.
+  const exited = () => cli ? cli.exited() : unended ? unended.ended() : null;
+  const whenExited = () => cli ? cli.ended : unended ? unended.ending : Promise.resolve();
+  return { start, resume: start, send, close, exited, whenExited, stopBackground, answer: requests.answer, snapshot: stream.snapshot,
     get parked() { return parked; }, parkable, park, wake: () => wake(),
     // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs launchRemote).
     bindHost: () => remote?.bindHost?.(),
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
     runOptions, applyRouting, applyMode, models, planUsage, shell,
     async commands(fallback = []) {
-      if (closed || stopping) return [];
-      syncSecret(true);
-      try {
-        // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them.
-        if (remote && !active && started && !stopping) await observationQuery().catch(() => {});
-        const run = active;
-        if (!run || run.closing) {
-          if (commandCache.list || commandCache.slash) return resolveCommands(commandCache.list, commandCache.fromEvent, commandCache.slash, commandCache.terminal, fallback);
-          return claudeCommands(null, fallback, null, clean);
-        }
-        let rows;
-        try { rows = await run.query.supportedCommands?.(); } catch { }
-        if (active !== run || run.closing) {
-          if (commandCache.list || commandCache.slash) return resolveCommands(commandCache.list, commandCache.fromEvent, commandCache.slash, commandCache.terminal, fallback);
-          return claudeCommands(null, fallback, null, clean);
-        }
-        if (!run.commands && Array.isArray(rows)) { commandCache.list = rows; commandCache.fromEvent = false; }
-        return resolveCommands(run.commands ?? rows, !!run.commands, run.slashCommands, run.terminalCommands, fallback);
-      } catch (error) { throw cleanError(error); }
+      const listed = await listCommands(fallback);
+      knownCommands = [...fallback, ...listed];
+      return listed;
     },
     // An idle query whose key was cleared or replaced, or whose route changed, ends here, so no automatic turn bills the
     // old credential; the next message opens one with the current credentials (or Claude Code's own sign-in).
@@ -1969,7 +2111,7 @@ function createClaudeSession(spec, emit, dependencies) {
         cancelQuery(active, 'path_changed');
       }
     },
-    activity: () => ({ known: true, count: active?.background.size || 0 }),
+    activity: () => ({ known: true, count: active?.background.size || 0 }), onlyBackground,
     // Whether the turn that just ended was refused for the saved key, asked once: the session then carries it on.
     leftKey() {
       const left = keyRefused;

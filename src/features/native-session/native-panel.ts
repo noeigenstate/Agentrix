@@ -33,6 +33,7 @@ export type PanelState = { agent: PanelAgent; command: PanelCommand } & ({ state
 const titles: Partial<Record<PanelAgent, Partial<Record<PanelCommand, string>>>> = {
   codex: { usage: 'Codex 额度', status: 'Codex 状态' },
   claude: { usage: 'Claude 用量', context: '上下文用量', cost: '本会话花费', status: 'Claude 状态' },
+  agy: { usage: 'Antigravity 额度', context: '上下文用量', status: 'Antigravity 状态' },
 };
 export const panelTitle = (agent: PanelAgent, command: PanelCommand) => t(titles[agent]?.[command] ?? adapterOf(agent)!.manifest.label);
 export const unknown = () => t('未知');

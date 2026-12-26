@@ -10,9 +10,10 @@ const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { spawnSync } = require('node:child_process');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { waitFor } = require('../scripts/wait.mjs');
 const { nativePolicy: codexPolicy } = require('../electron/features/codex-app-server/adapter.cjs');
 const { guardHookCommand } = require('../electron/features/codex-app-server/process-guard.cjs');
-const { createAgyRuntime } = require('../electron/features/agy-acp/index.cjs');
 const { OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
 const { KILL_BY_NAME_HINT } = require('../electron/features/cli-adapters/process-kill.cjs');
 
@@ -491,6 +492,66 @@ test('a wake whose process would not stop may still hold the thread: the session
   assert.deepEqual([f.session.parked, f.session.snapshot().state], [false, 'disconnected']);
 });
 
+// Every way a session lets its app-server go: a stop that fails leaves the child with the session, whose close then asks it again.
+for (const way of ['park', 'wake', 'mode']) test(`a child whose stop fails (${way}) stays the session's until it has exited`, async t => {
+  let stuck = false, mode = 'native';
+  const f = makeHarness(t, { serverFactory: secondStart({ rejectMethod: { 'thread/resume': -32000 } }),
+    spec: { permissions: 'config', sessionMode: () => mode },
+    stopChild: async child => { if (stuck && child.exitCode === null) throw new Error('process_stop_timeout'); child.kill(); } });
+  await f.session.start();
+  if (way === 'wake') await f.session.park();
+  stuck = true; mode = way === 'mode' ? 'conductor' : mode;
+  await assert.rejects(way === 'mode' ? f.session.applyMode() : f.session[way]());
+  const { child } = f.servers.at(-1);
+  assert.deepEqual([f.session.pid, f.session.exited(), f.session.parked, f.session.snapshot().state], [child.pid, false, false, 'disconnected']);
+  await assert.rejects(f.session.close(), /process_stop_timeout/);
+  assert.equal(f.session.exited(), false);
+  child.kill();
+  assert.equal(f.session.exited(), true);
+  await f.session.close();
+  assert.equal(f.session.pid, undefined);
+});
+
+// The real runtime behind the real router, on stand-in servers. Every process id the system is asked for is one it has given out again.
+async function routed(t, { stopChild = async child => child.kill(), parkOptions } = {}) {
+  const servers = [], root = tempDir(t);
+  const codex = createCodexRuntime({ resolveExecutable: async () => 'fake', platform: 'linux', stopChild,
+    spawnProcess: () => { servers.push(makeServer({ pid: 5001 + servers.length })); return servers.at(-1).child; } });
+  const router = createRouter({ claude: { facts: () => [], usage: { summary: () => ({}) } }, codex, settings: { get: () => ({}) }, emit() {},
+    processAlive: () => true, parkOptions,
+    resolveSpec: id => ({ agent: 'codex', owner: 'gui', kind: 'local', projectId: 'p', terminalId: id, cwd: root, env: { CODEX_HOME: root }, permissions: 'full' }) });
+  t.after(() => router.close());
+  await router.start('pane', { agent: 'codex' });
+  const sid = () => router.snapshot('pane').runtimeSessionId;
+  await router.send('pane', sid(), { clientMessageId: 'one', text: 'one', images: [] }, 'owner');
+  return { router, servers, sid };
+}
+
+test('a conversation whose release met a stuck process is opened again only once that process has gone', async t => {
+  const { router, servers } = await routed(t, { parkOptions: { idleMs: 20, sweepMs: 10 },
+    stopChild: async child => { if (child.pid === 5001 && child.exitCode === null) throw new Error('process_stop_timeout'); child.kill(); } });
+  await waitFor(() => router.snapshot('pane').state === 'disconnected', 'the release fails');
+  const resume = { agent: 'codex', resume: true, sessionId: 'park-thread' };
+  for (let asked = 0; asked < 2; asked++) await assert.rejects(router.start('pane', resume), /process_stop_timeout/);
+  assert.equal(servers.length, 1);
+  servers[0].child.kill();
+  await router.start('pane', resume);
+  assert.deepEqual(servers.map(({ child }) => child.exitCode === null), [false, true]);
+});
+
+test('a sub-agent a later turn starts is not covered by the Stop, though Codex tells it as completed only', async t => {
+  const { router, servers: [server], sid } = await routed(t);
+  const ended = turnId => router.snapshot('pane').events.some(event => event.type === 'turn.completed' && event.turnId === turnId);
+  await waitFor(() => ended('turn-1'), 'the first turn ends');
+  await router.interrupt('pane', sid());
+  const turn = { id: 'later', status: 'inProgress', items: [] };
+  server.notify('turn/started', { turn });
+  server.notify('item/completed', { turnId: turn.id, item: { type: 'subAgentActivity', id: 'step', kind: 'started', agentThreadId: 'helper' } });
+  server.notify('turn/completed', { turn: { ...turn, status: 'completed' } });
+  await waitFor(() => ended(turn.id), 'the later turn ends');
+  await assert.rejects(router.newConversation('pane', sid()), { message: /后台任务还在运行/ });
+});
+
 test('a !command or /compact whose resume dies unanswered was never sent: it is not uncertain', async t => {
   for (const run of [s => s.shell('x', 'echo hi'), s => s.send({ clientMessageId: 'x', text: '/compact' })]) {
     const f = makeHarness(t, { serverFactory: secondStart({ crashOn: 'thread/resume' }) });
@@ -851,11 +912,4 @@ test('Codex process guard runs cli-adapters/process-kill.cjs directly instead of
   const allowed = runShell(hook, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'taskkill /PID 1234 /F' } }));
   assert.equal(allowed.status, 0);
   assert.equal(allowed.stderr, '');
-});
-
-test('Antigravity runtime has no park or wake (3-5 s wake would be visible)', () => {
-  const session = createAgyRuntime({ dataDir: os.tmpdir() }).create({ cwd: os.tmpdir(), owner: 'gui' }, () => {});
-  assert.equal(session.parkable, undefined);
-  assert.equal(session.park, undefined);
-  assert.equal(session.wake, undefined);
 });

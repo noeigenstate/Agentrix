@@ -1,18 +1,23 @@
 /* The latest finished round: a status row above its result and a row of quiet buttons under it. No card, no border: they start on the reply text's edge (--turn-pad)
    and end on the column's right edge, the composer's, so the round's result reads as the focus by its size and its place, not by a frame. */
 .result-sub, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); }
-.reading-turn-item-body:has(> .reply-quote), .result-block { display: flex; flex-direction: column; gap: 12px; }
+.result-block { display: flex; flex-direction: column; gap: 12px; }
 
-/* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps. A finished round is only its end time,
+/* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps and
+   before the name is. A finished round is only its end time,
    drawn as every other message's time in a name line (11px, the quietest text, even digits). */
-.result-status { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.4 var(--font-ui);
+.result-status { display: inline-flex; flex: 0 10 auto; align-items: center; gap: 4px; min-width: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.4 var(--font-ui);
   color: var(--text-2); white-space: nowrap; }
 .result-status.is-done { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .result-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A small card has no room for these words, and the dot says them: they are still read out. */
+@container reading-scroll (max-width: 320px) { .result-since { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
 .result-state { flex: none; color: var(--danger); }
 .result-status.is-stopped .result-state { color: var(--text-3); }
 .result-status.is-running > .reading-step-state { width: 16px; height: 16px; }
-.result-sub { margin: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
+/* Why the round did not finish: in the words' own size and ink, a failure after its mark. */
+.result-sub { margin: 0; font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(var(--lh-body) * var(--reading-text)) var(--font-ui); color: var(--text-1); overflow-wrap: anywhere; }
+.result-sub > svg { margin-right: var(--space-2); vertical-align: -3px; color: var(--danger); }
 /* The step a failed round ended on and why, in a soft well where the answer would be. */
 .result-failure { margin: 0 0 0 var(--turn-pad); padding: 8px 12px; border-radius: var(--radius-control); background: var(--soft);
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }

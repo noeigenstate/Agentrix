@@ -1,5 +1,5 @@
 const { adapterOf } = require('../cli-adapters/registry.cjs');
-const { agentOfModel, baseSeatId } = require('../routing/seat-rules.mjs');
+const { agentOfModel, baseSeatId, EFFORT, effortRuledOut, validModel } = require('../routing/seat-rules.mjs');
 const { nameOf } = require('../claude-runtime/decide.cjs');
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -42,7 +42,7 @@ function createStateReaders(deps) {
   const resolveAdapter = deps.adapterOf || adapterOf;
   const getInstallState = agent => {
     try {
-      const state = deps.getAgents?.()?.getState?.()?.[agent];
+      const state = deps.getAgents?.()?.cliStates?.()?.[agent];
       return isPlainObject(state) ? state : null;
     } catch { return null; }
   };
@@ -122,18 +122,48 @@ function watchClaudeApiRuntime(claudeRuntime, changed) {
   return claudeRuntime.onAvailabilityChange?.(check) || null;
 }
 
+// What a view shows of the members: the team as it runs, who is in it and whether each can work.
+const presenceLine = info => JSON.stringify([info?.conductor, info?.current,
+  ...[info?.roles, info?.currentRoles].map(roles => roles?.map(role => [role.id, role.enabled, role.presence]))]);
+
+// The presence the window was told for each project and terminal it asked about since the last routing:changed, after which every view asks again.
+function createToldPresence() {
+  const told = new Map();
+  return {
+    tell(info, projectId = null, terminalId = null) {
+      const question = JSON.stringify([projectId, terminalId]), line = presenceLine(info);
+      // Another view of the same question may still show the earlier answer: null differs from every answer.
+      told.set(question, told.has(question) && told.get(question) !== line ? null : line);
+      return info;
+    },
+    // read(projectId, terminalId): the present answer. One that cannot be read counts as different, so the views ask themselves.
+    toldDiffers(read) {
+      try { return [...told].some(([question, line]) => line === null || presenceLine(read(...JSON.parse(question))) !== line); }
+      catch { return true; }
+    },
+    forget: () => told.clear(),
+  };
+}
+
 function watchAvailability(changed) {
   let claudeUnsub = null;
+  const { tell, toldDiffers, forget } = createToldPresence();
   return {
     observeClaudeRuntime(claudeRuntime) {
       claudeUnsub?.();
       claudeUnsub = claudeRuntime ? watchClaudeApiRuntime(claudeRuntime, changed) : null;
     },
+    tell, toldDiffers,
     observeWindowMessage(channel) {
+      if (channel === 'routing:changed') forget();
       if (channel === 'agents:changed' || channel === 'agents:usage-changed') changed();
     },
   };
 }
+
+// A choice every start refuses: a value that means nothing, or a role's depth its model does not have. The lead opens without its depth.
+const refusedSeat = ({ model, effort, fast }, row, lead) => !validModel(model) || effort !== undefined && !EFFORT.test(effort)
+  || ![undefined, true, false, 'ultrafast'].includes(fast) || !lead && effort !== undefined && effortRuledOut(effort, row);
 
 // Claude bills the route its runtime takes now (Settings → Claude 计费方式): the saved key through the API, or else the
 // plan Claude Code is signed in to.
@@ -155,11 +185,15 @@ function withMemberPresence(info, project, terminalId, sessions, presence, takes
     .map(call => call.baseSeat ?? baseSeatId(call.seat ?? call.declaredSpelling))));
   const decorate = (roles, seats) => roles?.map(role => {
     const lead = role.id === info.lead;
-    const model = seats?.[role.id]?.model, agent = model && agentOfModel(model);
-    const activity = presence({ projectId: project?.id, model, agent, running: running.has(role.id) || lead && leadOnline,
+    const seat = seats?.[role.id], model = seat?.model, agent = model && agentOfModel(model);
+    const active = running.has(role.id) || lead && leadOnline;
+    const activity = presence({ projectId: project?.id, model, agent, running: active,
       remote, ssh: remote && (!connected || lead && !leadConnected), noLead: !!project && !lead && !hasLead,
       billingPath: usesClaudeApi(adapterOf, agent) ? (takesKey() ? 'api' : 'subscription') : 'unknown' });
-    return { ...role, presence: activity };
+    // Told once the CLI itself could run it, before a lead that is not running: starting the lead does not help here.
+    const refused = !active && model && (activity.state === 'online' || activity.reason === 'no_lead')
+      && refusedSeat(seat, info.catalog?.find(row => row.model === model), lead);
+    return { ...role, presence: refused ? { state: 'offline', reason: 'model_unavailable' } : activity };
   }) ?? null;
   return { ...info, roles: decorate(info.roles, info.effective), currentRoles: decorate(info.currentRoles, info.current) };
 }

@@ -14,6 +14,7 @@ const { createNormalizer } = require('../electron/features/claude-sdk/normalize.
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('native command IPC is sender guarded, identity bound, and lazy file fallback starts no SDK query', async t => {
@@ -38,7 +39,7 @@ test('native command IPC is sender guarded, identity bound, and lazy file fallba
   const commands = handlers.get('native:commands'); assert.equal(typeof commands, 'function');
   const result = await commands(event, 'terminal', started.runtimeSessionId);
   assert.equal(result.ok, true);
-  assert.ok(result.value.some(row => row.name === '/offline' && row.source === 'user'));
+  assert.equal(result.value.some(row => row.name === '/offline'), false, 'a personal command is not loaded, so it is not offered');
   assert.ok(result.value.some(row => row.name === '/compact'));
   assert.ok(result.value.every(row => row.view === 'reading'));
   assert.ok(result.value.some(row => row.name === '/clear'));
@@ -130,4 +131,23 @@ test('the "/" list keeps only the newest answer of the session the terminal is i
   await answer(2, '/late'); assert.deepEqual([list('s2', false), list('s1', false)], [[], ['/new']]);
   list('s2', true); idle.at(-1)(); await flush(); await answer(3, '/early'); await answer(4, '/ahead');
   assert.deepEqual(list('s2', true), ['/ahead'], 'a read overtaken by the one ahead draws that one’s answer');
+});
+
+test('a freed Claude or Codex conversation is woken for /status, which reads live values', async t => {
+  for (const agent of ['claude', 'codex']) {
+    let parked = false, wakes = 0, clock = Date.now(), free;
+    const provider = { facts: () => [], create: (spec, emit) => ({ get parked() { return parked; }, snapshot: () => ({ state: 'idle', events: [], requests: [] }), close() {},
+      async start() { createEventStream(spec, emit).publish('session.state', { state: 'idle', reason: null }); return { providerSessionId: 'thread' }; },
+      parkable: () => ({ ok: true }), async park() { return parked = true; }, async wake() { wakes++; parked = false; },
+      send: async ({ clientMessageId }) => ({ clientMessageId, status: 'consumed', local: { command: 'status', parked } }) }) };
+    const router = createRouter({ claude: provider, codex: provider, emit() {}, settings: { get: () => ({}) }, now: () => clock,
+      processBudget: { setFreeIdle(run) { free = run; }, acquire: async () => () => {} },
+      resolveSpec: id => ({ owner: 'gui', agent, terminalId: id, projectId: 'p', cwd: '/repo' }) });
+    t.after(() => router.close());
+    const { runtimeSessionId } = await router.start('terminal', { agent });
+    clock += 60_000;
+    assert.equal(await free(), 1, agent);
+    const { local } = await router.send('terminal', runtimeSessionId, { clientMessageId: 'ask', text: '/status' }, 'owner');
+    assert.deepEqual([local, wakes], [{ command: 'status', parked: false }, 1], agent);
+  }
 });

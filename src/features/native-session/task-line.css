@@ -1,0 +1,35 @@
+/* The agent's to-do list (TaskLine.tsx) in the working line's row. The row is as high as the working line alone and stands where that stood (reading-flow.css),
+   and the open list lies over the conversation, so neither the text above nor the message box moves. */
+.task-row { position: relative; display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.reading-step-body > .task-row { margin-left: calc(var(--reading-inset) - var(--step-lead)); }
+.reading-turn > .task-row { margin-left: var(--turn-pad); }
+/* A long step in hand is cut to the room left, so the time beside it never wraps to a line of its own as the list comes. */
+.task-row > .reading-status > span { flex: 1 1 0; min-width: 0; max-width: max-content; }
+
+/* The words are the row's own size; the press area around them is 32px high. */
+.task-line { position: relative; display: flex; flex: 1 1 0; align-items: baseline; gap: 4px; min-width: 72px; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--text-2); font: inherit; font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: inherit; text-align: left; cursor: pointer; }
+.task-line::after { content: ''; position: absolute; inset: -8px 0; }
+.task-line:hover, .task-line[aria-expanded="true"] { color: var(--text-1); }
+.task-line:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.task-line-count { flex: none; font-variant-numeric: tabular-nums; }
+.task-line-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-line > svg { flex: none; align-self: center; color: var(--text-3); }
+.task-line[aria-expanded="true"] > svg { transform: rotate(180deg); }
+/* A small card keeps the count; the step is in the list. */
+@container reading-scroll (max-width: 360px) {
+  .task-line { flex: none; min-width: 0; }
+  .task-line-step { display: none; }
+}
+
+.task-list { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 0; box-sizing: border-box; width: min(100%, 480px); max-height: 280px; margin: 0; padding: 8px 12px;
+  overflow-y: auto; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); color: var(--text-1);
+  font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: calc(var(--lh-ui) * var(--reading-text)); }
+.task-list.is-below { top: calc(100% + 8px); bottom: auto; }
+.task-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.task-list > li { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
+.task-list > li > svg { flex: none; margin-top: 2px; color: var(--text-3); }
+.task-list > li > span { min-width: 0; overflow-wrap: anywhere; }
+.task-list > li:not([data-status="in-progress"]) { color: var(--text-2); }
+.task-list > li[data-status="completed"] > svg { color: var(--success); }
+.task-list > li[data-status="in-progress"] > svg { color: var(--running); }

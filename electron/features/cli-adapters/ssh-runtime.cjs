@@ -15,7 +15,7 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   ...dir('features/codex-app-server', ['index.cjs', 'codex-rpc.cjs', 'events.cjs', 'requests.cjs', 'account.cjs', 'compatibility.cjs', 'environment.cjs', 'status.cjs', 'process-guard.cjs']),
   ...dir('features/claude-runtime', ['locator.cjs', 'path-env.cjs']),
   ...dir('features/cli-adapters', ['workers.cjs', 'worker-git.cjs', 'manifests/worker.cjs', 'process-kill.cjs']),
-  ...dir('shared', ['reason.cjs', 'reasons/claude.cjs', 'reasons/dispatch.cjs', 'reasons/codex.cjs', 'agentrix-shims.cjs', 'stdio-rpc.cjs', 'native-events.cjs', 'privacy-scrub.cjs']),
+  ...dir('shared', ['reason.cjs', 'reasons/claude.cjs', 'reasons/dispatch.cjs', 'reasons/codex.cjs', 'agentrix-shims.cjs', 'stdio-rpc.cjs', 'native-events.cjs', 'privacy-scrub.cjs', 'readable-text.cjs']),
   ...dir('features/agy-acp', ['index.cjs', 'session.cjs', 'events.cjs', 'requests.cjs', 'locator.cjs', 'models.cjs', 'history.cjs', 'turns.cjs', 'usage-reader.cjs', 'profile.cjs', 'messages.cjs'])];
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs', RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/cli-adapters/ssh-runtime.cjs',
@@ -32,7 +32,7 @@ function carriedEsm(runtime, cjsPath, mjsPath) {
 }
 
 // A server runs the code, not the notes on it: whole-line comments go out as blank lines, so an error there still names the line it has
-// here. The shims keep theirs, as their launchers hold scripts of other languages.
+// here. A Windows checkout's line endings go too. The shims keep both, as their launchers hold scripts of other languages.
 const COMMENT_LINE = /^[ \t]*\/\/[^\r\n]*/gm;
 // '${}' is harmless in a comment and a syntax error in a template string: a module that no longer compiles with it has text there.
 function commentsOnly(text) {
@@ -40,7 +40,7 @@ function commentsOnly(text) {
   catch { return false; }
 }
 const codeOnly = files => Object.fromEntries(Object.entries(files).map(([file, text]) =>
-  [file, file.startsWith('shims/') || !commentsOnly(text) ? text : text.replace(COMMENT_LINE, '')]));
+  [file, file.startsWith('shims/') ? text : (commentsOnly(text) ? text.replace(COMMENT_LINE, '') : text).replaceAll('\r\n', '\n')]));
 
 function runtimeFiles({ runtime, outboxFile, shims }) {
   const read = file => fs.readFileSync(path.join(runtime, file), 'utf8');

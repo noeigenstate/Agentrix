@@ -632,16 +632,18 @@ test('the @ list shows the member list’s one mark at each member’s logo: wai
   const running = [{ runId: 'r', title: 'API' }], offline = { state: 'offline', reason: 'ssh' };
   const team = [member('a', '甲', { awaiting: true, running, stuck: { since: 1, reason: 'silent', runId: 'r' } }),
     member('b', '乙', { running, stuck: { since: 1, reason: 'start_failed', runId: 'r' }, presence: offline }), member('c', '丙', { running, presence: offline }),
-    member('d', '丁', { presence: offline }), member('e', '戊', { presence: { state: 'online' } })];
+    member('d', '丁', { presence: offline }), member('e', '戊', { presence: { state: 'online' } }),
+    member('f', '己', { running, waitingFor: { kind: 'resources', reason: 'memory', freePercent: 8 }, presence: { state: 'online' } })];
   const items = team.map(entry => ({ kind: 'member', member: entry, lead: false }));
   const html = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { open: true, items, files: [], selection: 0, listId: 'l', optionId: index => `l-${index}`, complete() {} } }));
   const rows = [...html.matchAll(/class="reading-command reading-member is-(\w+)"><div class="reading-member-mark" role="img" aria-label="([^"]+)"[^>]*><i class="mark-claude"><\/i>(<[^>]+>)/g)]
     .map(([, mark, word, corner]) => [mark, word, corner]);
   assert.deepEqual(rows, [['awaiting', '等你确认', '<i class="reading-member-dot">'], ['stuck', '卡住了', '<i class="reading-member-dot">'],
-    ['working', '干活中', '<i class="reading-member-dot">'], ['offline', '离线 · 远程电脑连不上', '<svg data-icon="Clock">'], ['online', '在线', '<i class="reading-member-dot">']]);
+    ['working', '干活中', '<i class="reading-member-dot">'], ['offline', '离线 · 远程电脑连不上', '<svg data-icon="Clock">'], ['online', '在线', '<i class="reading-member-dot">'],
+    ['resources', '等待系统资源（内存剩余 8%）', '<i class="reading-member-dot">']]);
   const css = readCss('src/features/reading/room-mentions.css');
   const dot = mark => css.rule(`.reading-member.is-${mark} .reading-member-dot`)?.background;
-  assert.deepEqual(['working', 'awaiting', 'stuck'].map(dot), ['var(--running)', 'var(--warning)', 'var(--danger)']);
+  assert.deepEqual(['working', 'awaiting', 'stuck', 'resources'].map(dot), ['var(--running)', 'var(--warning)', 'var(--danger)', 'var(--text-3)']);
   assertRule(css, '.reading-member-dot', { background: 'var(--success)' });
   assertRule(css, '.reading-member.is-offline .reading-member-mark > :first-child', { opacity: '.45' });
 });

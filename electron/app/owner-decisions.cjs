@@ -25,7 +25,10 @@ function recordSeen(seen, terminalId, key) {
 }
 
 function createOwnerDecisions(initialHost = null) {
-  const pending = new Map(), members = new Map(), seen = new Map();
+  // One open question of the lead and one of its roles per pane, the newest last: that one is shown.
+  const pending = new Map(), seen = new Map();
+  const ofRole = item => item.speaker?.role === 'role';
+  const shown = id => pending.get(id)?.at(-1) ?? null;
   let notifyHost = null, broadcastHost = null;
   function bindHost(host) {
     if (!host) return;
@@ -50,23 +53,21 @@ function createOwnerDecisions(initialHost = null) {
     } else return false;
     if (!recordSeen(seen, terminalId, key)) return false;
     const decision = { id: key, at: Number.isFinite(at) ? at : Date.now(), excerpt: body, ...(speaker && { speaker }) };
-    pending.set(terminalId, decision);
-    if (speaker?.role === 'role') members.set(terminalId, decision);
+    pending.set(terminalId, [...(pending.get(terminalId) ?? []).filter(item => ofRole(item) !== ofRole(decision)), decision]);
     publish();
     if (project && notifyHost) notifyOwnerWaiting(notifyHost);
     return true;
   }
 
-  function clear(terminalId, { at, forget = false, leadOnly = false } = {}) {
+  // leadOnly, rolesOnly: only that side's question is settled; the other side's stays, or shows again.
+  function clear(terminalId, { at, forget = false, leadOnly = false, rolesOnly = false } = {}) {
     if (typeof terminalId !== 'string' || !terminalId) return false;
-    const current = pending.get(terminalId);
-    const member = members.get(terminalId);
-    if (!leadOnly && member && (at == null || at >= member.at)) members.delete(terminalId);
-    let cleared = false;
-    if (current && (at == null || at >= current.at) && (!leadOnly || current !== member)) {
-      if (leadOnly && member) pending.set(terminalId, member);
+    const open = pending.get(terminalId) ?? [];
+    const kept = open.filter(item => at != null && at < item.at || (ofRole(item) ? leadOnly : rolesOnly));
+    const cleared = kept.length < open.length;
+    if (cleared) {
+      if (kept.length) pending.set(terminalId, kept);
       else pending.delete(terminalId);
-      cleared = true;
       publish();
     }
     if (forget) seen.delete(terminalId);
@@ -81,7 +82,7 @@ function createOwnerDecisions(initialHost = null) {
   function forProject(ids) {
     let newest = null;
     for (const id of ids || []) {
-      const item = pending.get(id);
+      const item = shown(id);
       if (item && (!newest || item.at > newest.at)) newest = item;
     }
     return newest;
@@ -92,7 +93,7 @@ function createOwnerDecisions(initialHost = null) {
     return [project.id, ...(project.terminals || []).map(item => item.id)].some(id => pending.has(id));
   }
 
-  return { bindHost, observe, clear, clearProject, get: id => pending.get(id) || null, forProject, hasForProject };
+  return { bindHost, observe, clear, clearProject, get: shown, forProject, hasForProject };
 }
 
 function ownerDecisionsOf(sessions) {

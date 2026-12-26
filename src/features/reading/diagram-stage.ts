@@ -1,4 +1,5 @@
 import { observeMotion } from '../../shared/motion.ts';
+import { isSeen } from '../../shared/seen.ts';
 import type { Painter } from './diagram-stage-gl.ts';
 
 // The moving layer over a drawn flowchart (markdown-diagram.ts): a soft shadow under each box, light flowing along each
@@ -44,7 +45,7 @@ let observer: IntersectionObserver | undefined, gl: WebGL2RenderingContext | nul
 let loading: Promise<void> | undefined, broken = false, focused = false, raf = 0, turn = 0, reading: Reading | undefined, last = 0, spent = 0, frames = 0, measured = 0;
 
 // The system's "reduce motion" stops diagrams whatever the app's animation setting, as does that setting's "off".
-const stopped = () => broken || !focused || document.visibilityState !== 'visible' || document.documentElement.dataset.renderer === 'dom'
+const stopped = () => broken || !focused || !isSeen() || document.documentElement.dataset.renderer === 'dom'
   || document.documentElement.dataset.motion === 'off' || matchMedia(REDUCED).matches;
 
 function keep<T>(map: Map<string, T>, key: string, value: T) {

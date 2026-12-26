@@ -5,7 +5,7 @@ import { firstLine, leadCut, LEAD_WIDTH, widthOf } from '../reading/lead-cut.ts'
 
 export type ReportUnitKind = 'text' | 'heading' | 'item' | 'code' | 'rule';
 export type ReportUnit = { kind: ReportUnitKind; text: string };
-// lead: the report's opening (its first sentence or that sentence's short conclusion, or its heading; never a quote or a table), drawn larger; the
+// lead: the report's opening (its first sentence or its heading; never a quote or a table), drawn larger; the
 // pieces after it are drawn whole under it. One too long for a line is no lead: it is drawn in the normal size.
 export type ShownUnit = ReportUnit & { lead: boolean };
 
@@ -62,6 +62,6 @@ export function leadReport(units: readonly ReportUnit[]): ShownUnit[] {
 
 // The report as its opening and the rest of its words, as written: the rest is one text, so its lists, gaps and blocks are Markdown's own.
 export function reportParts(text: string): { lead: string; rest: string } {
-  const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, ''), [first] = leadReport(reportUnits(source)), lead = first?.lead ? first.text : '';
+  const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[^\S\n]*\n)+/, ''), [first] = leadReport(reportUnits(source)), lead = first?.lead ? first.text : '';
   return { lead, rest: source.slice(lead.length).replace(/^[ \t]*(?=\S)|^(?:[ \t]*\n)+/, lead ? '' : '$&').trimEnd() };
 }

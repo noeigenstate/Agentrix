@@ -122,7 +122,7 @@
 .activity-metric { display: grid; grid-template-columns: 88px minmax(0, 1fr) 48px; grid-template-rows: 32px; column-gap: 8px; align-items: center; }
 .activity-metric > .activity-metric-label { grid-area: 1 / 1; overflow: hidden; font-size: 13px; line-height: 20px; color: var(--flow-muted); text-overflow: ellipsis; white-space: nowrap; }
 .activity-metric-label b { font-weight: var(--fw-regular); color: var(--flow-ink); font-variant-numeric: tabular-nums; }
-/* English labels are longer ("This conversation"): the label column is 112px there, the same for the 通道 rows below, so both stay aligned. Chinese keeps 88px. */
+/* English labels are longer ("This conversation"): the label column is 112px there, the same for the 通道 rows and the routing rows below, so all stay aligned. Chinese keeps 88px. */
 .activity-metric:lang(en) { grid-template-columns: 112px minmax(0, 1fr) 48px; }
 .activity-metric > .activity-meter { grid-area: 1 / 2; }
 .activity-metric > b { grid-area: 1 / 3; font-size: 13px; line-height: 20px; font-weight: var(--fw-regular); color: var(--flow-ink); text-align: right;
@@ -173,13 +173,14 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* The two choices follow the text on a line of their own, under its left edge, as small buttons (14px/28px). */
 .activity-call-notice > .activity-call-notice-actions { display: flex; flex: 1 1 100%; gap: 8px; padding: 4px 0 0 22px; }
 .activity-call-notice > span[role="alert"] { flex-basis: 100%; }
+.activity-call-notice.is-held > .activity-call-notice-actions { padding-left: 0; }
 /* Spacing alone sets the folded list apart: 16px from the groups above, as between two groups. */
 .activity-finished { margin-top: 8px; }
 .activity-finished-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0; border: 0; background: none; color: var(--flow-muted); font: inherit;
   font-size: 12px; text-align: left; cursor: pointer; }
 .activity-finished-head:hover { color: var(--flow-ink); }
 .activity-finished-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
-.activity-finished-head svg { transition: transform .12s ease; }
+.activity-finished-head svg { transition: transform var(--motion-fast) var(--ease-out); }
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }
 
@@ -193,7 +194,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
   --routing-label-width: 88px; --routing-row-height: 24px;
   display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
 }
-.activity-routing-rows:lang(en) { --routing-label-width: 128px; }
+.activity-routing-rows:lang(en) { --routing-label-width: 112px; }
 .activity-routing-rows[data-dense] { --routing-row-height: 24px; }
 /* Not in effect (the conversation runs without the team): the whole row, the model's name too, in the secondary ink,
    so it reads as off without fading below the contrast text needs. */
@@ -239,7 +240,9 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
    the word for fast becomes its icon, as in a compact row. */
 @container activity (max-width: 280px) {
   .activity-metric { grid-template-columns: 68px minmax(0, 1fr) 48px; }
+  .activity-metric:lang(en) { grid-template-columns: 80px minmax(0, 1fr) 48px; }
   .api-row { grid-template-columns: 68px minmax(0, 1fr); }
+  .api-row:lang(en) { grid-template-columns: 80px minmax(0, 1fr); }
   .activity-routing-rows { --routing-label-width: 68px; }
   .activity-routing-rows:lang(en) { --routing-label-width: 80px; }
   /* A column as wide as “Orchestrator Agent” (110px) would take the setting's fast icon: the longer English label takes a second line instead. */

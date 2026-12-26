@@ -10,15 +10,18 @@ class AgentsManager {
     this.installers = new Map(adapters().map(({ manifest, settingsInstall }) => [manifest.id, settingsInstall(options)]));
     this.installing = null; this.message = ''; this.error = '';
   }
-  getState() {
+  // Each CLI's install state alone, for callers that ask often: getState also looks for npm.
+  cliStates() {
     // Existing isolated desktop checks should not depend on tools installed on the test host.
     const isolated = !!this.env.AGENTRIX_DATA_DIR && this.env.AGENTRIX_TEST_AGENTS !== '1';
-    const states = adapters().map(({ manifest: { id, command } }) => {
+    return Object.fromEntries(adapters().map(({ manifest: { id, command } }) => {
       const installer = this.installers.get(id);
       return [id, isolated ? { installed: true } : installer.peek()
         ?? { installed: installer.detect?.(this.env) ?? this.detect(command, this.env) }];
-    });
-    return { ...Object.fromEntries(states), npm: this.detect('npm', this.env), installing: this.installing, message: this.message, error: this.error };
+    }));
+  }
+  getState() {
+    return { ...this.cliStates(), npm: this.detect('npm', this.env), installing: this.installing, message: this.message, error: this.error };
   }
   changed() { const state = this.getState(); this.onChange(state); return state; }
   install(agent) {

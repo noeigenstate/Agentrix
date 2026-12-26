@@ -22,15 +22,15 @@ test('in English the @ list and the marks name a shipped role as the member list
   const { MentionPalette, MentionTargets } = harness.load('src/features/reading/MentionPalette.tsx');
   const names = html => [...html.matchAll(/<span>([^<]+)<\/span>/g)].map(([, name]) => name);
   const mentions = { open: true, items: TEAM.map(entry => ({ kind: 'member', member: entry, lead: false })), files: [], selection: 0, listId: 'l', optionId: index => `l-${index}`, complete() {} };
-  assert.deepEqual(names(renderToStaticMarkup(React.createElement(MentionPalette, { mentions }))), ['Orchestrator Agent', 'QA / Tester', '测试']);
+  assert.deepEqual(names(renderToStaticMarkup(React.createElement(MentionPalette, { mentions }))), ['Orchestrator', 'QA / Tester', '测试']);
   const marks = renderToStaticMarkup(React.createElement(MentionTargets, { targets: TEAM, onRemove() {} }));
-  assert.deepEqual(names(marks), ['Orchestrator Agent', 'QA / Tester', '测试']);
+  assert.deepEqual(names(marks), ['Orchestrator', 'QA / Tester', '测试']);
   assert.match(marks, /aria-label="Don(?:'|&#x27;)t send to QA \/ Tester"/, 'its remove button says the same name');
 });
 
 test('a member is found by the name shown and by main’s own, and the mark a pick leaves keeps main’s name for the message', () => {
   const found = query => memberMatches(TEAM, query, [], t).map(({ member: { seat } }) => seat);
-  assert.deepEqual(found('orchestrator a'), ['orchestrator']);
+  assert.deepEqual(found('orchestr'), ['orchestrator']);
   assert.deepEqual(found('qa'), ['tester']);
   assert.deepEqual(found('测试'), ['tester', 'x-tester-1']);
   assert.equal(mentionTarget(memberMatches(TEAM, 'qa', [], t)[0]).name, '测试');
@@ -56,13 +56,13 @@ test('a message sent with main’s names, or with the names shown, opens with it
     const html = renderToStaticMarkup(React.createElement(UserMessage, { text, lead: leadName(team, words), members: memberNames(team, words) }));
     return [marksIn(html), html.replace(/<[^>]+>/g, '').split(' ').at(-1)];
   };
-  const shown = ['Orchestrator Agent', 'QA / Tester', '测试组'];
+  const shown = ['Orchestrator', 'QA / Tester', '测试组'];
   assert.deepEqual(drawn(t, sent), [shown, 'look']);
-  assert.deepEqual(drawn(t, '@Orchestrator Agent @QA / Tester @测试组 look'), [shown, 'look']);
+  assert.deepEqual(drawn(t, '@Orchestrator @QA / Tester @测试组 look'), [shown, 'look']);
   assert.deepEqual(drawn(text => text, sent), [['总指挥', '测试', '测试组'], 'look'], 'in Chinese as before');
-  assert.deepEqual(drawn(t, '@总指挥 look', []), [['Orchestrator Agent'], 'look'], 'a lead the routing does not name goes by main’s own word for it');
+  assert.deepEqual(drawn(t, '@总指挥 look', []), [['Orchestrator'], 'look'], 'a lead the routing does not name goes by main’s own word for it');
   // A role of the project that has a shipped role's name keeps it.
-  assert.deepEqual(drawn(t, '@总指挥 @测试 look', [roles[0], roles[1], { id: 'x-t-1', name: '测试', source: 'custom' }])[0], ['Orchestrator Agent', '测试']);
+  assert.deepEqual(drawn(t, '@总指挥 @测试 look', [roles[0], roles[1], { id: 'x-t-1', name: '测试', source: 'custom' }])[0], ['Orchestrator', '测试']);
 });
 
 test('the bubble of a message to members and its receipts say the names shown, and hand main’s record back as it was', t2 => {
@@ -106,11 +106,11 @@ test('quoted words open with their marks in the owner’s language, and follow a
   t2.after(() => harness.dispose());
   const { ReplyQuote } = harness.load('src/features/reading/ReplyQuote.tsx');
   const reply = (more = {}) => renderToStaticMarkup(React.createElement(ReplyQuote, { asks: [{ ...ask, ...more }], projectId: 'p' })).replace(/<[^>]+>/g, '');
-  assert.match(reply(), /@Orchestrator Agent @QA \/ Tester @测试组 look$/);
+  assert.match(reply(), /@Orchestrator @QA \/ Tester @测试组 look$/);
   assert.match(reply({ sender: { kind: 'system' } }), /@总指挥 @测试 @测试组 look$/, 'words that are not the owner’s stay as they are');
   const block = () => renderToStaticMarkup(React.createElement(bubbles(now, t2).UserMessage, { text: withQuote('@总指挥\n- @测试 look', 'ok'),
     lead: leadName(team, now), members: memberNames(team, now) }));
-  assert.match(block(), /@Orchestrator Agent\n- @测试 look<\/blockquote>/, 'only the opening marks change, and the lines stay');
+  assert.match(block(), /@Orchestrator\n- @测试 look<\/blockquote>/, 'only the opening marks change, and the lines stay');
   words = chinese;
   assert.match(reply(), /@总指挥 @测试 @测试组 look$/);
   assert.match(block(), /@总指挥\n- @测试 look<\/blockquote>/);
@@ -130,7 +130,7 @@ test('a quote names its speaker in the owner’s language, whichever it was quot
     assert.equal(shown[0], shown[1]);
     return shown[0];
   };
-  for (const [zh, en] of [['你', 'You'], ['总指挥', 'Orchestrator Agent'], ['主模型', 'Main model'], ['测试', 'QA / Tester'], ['测试 #2', 'QA / Tester #2'], ['前端', 'Frontend']]) {
+  for (const [zh, en] of [['你', 'You'], ['总指挥', 'Orchestrator'], ['主模型', 'Main model'], ['测试', 'QA / Tester'], ['测试 #2', 'QA / Tester #2'], ['前端', 'Frontend']]) {
     assert.deepEqual([drawn(t, zh), drawn(t, en), drawn(chinese, zh), drawn(chinese, en)], [en, en, zh, zh]);
   }
   for (const own of ['测试组', 'Developer', 'Developer #2', 'Opus 5.5']) assert.deepEqual([drawn(t, own), drawn(chinese, own)], [own, own]);
@@ -144,9 +144,9 @@ test('the names the feed reads marks by change with the language, though the tea
       'ReplyQuote', 'FileCards', 'MemoryLine', 'reply-files', 'reply-links.ts', 'useVisibleTail'].map(name => [`./${name}`, {}])) });
   t2.after(() => harness.dispose());
   const read = () => { const { lead, members } = harness.render('useLeadSpeaker', 'p', 'claude', null).result; return leadingMark('@总指挥 @测试 look', lead, members).names; };
-  assert.deepEqual(read(), ['Orchestrator Agent', 'QA / Tester']);
+  assert.deepEqual(read(), ['Orchestrator', 'QA / Tester']);
   words = chinese;
   assert.deepEqual(read(), ['总指挥', '测试']);
   words = t;
-  assert.deepEqual(read(), ['Orchestrator Agent', 'QA / Tester']);
+  assert.deepEqual(read(), ['Orchestrator', 'QA / Tester']);
 });

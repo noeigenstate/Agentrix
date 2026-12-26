@@ -59,7 +59,9 @@ export function projectCalls(sources: readonly CallSource[], open: readonly Suba
 }
 // When the oldest entry of 最近完成 ages out of it (30 minutes after it finished); null when the list is empty. Nothing else redraws the list then.
 export const recentChange = (recent: readonly RecentEntry[]) => recent.length ? Math.min(...recent.map(entry => entry.at)) + RECENT_MAX_AGE_MS + 1 : null;
-export const countRunning = (sources: readonly CallSource[]) => sources.reduce((sum, source) => sum + source.calls.reduce((inner, call) => inner + call.items.filter(item => item.state === 'running' || (item.state as RowState) === 'starting').length, 0), 0);
+// Running or starting; one held until the computer has room for it is neither.
+export const isRunning = ({ state, waitingFor }: Pick<RowItem, 'state' | 'waitingFor'>) => !waitingFor && (state === 'running' || state === 'starting');
+export const countRunning = (sources: readonly CallSource[]) => sources.reduce((sum, source) => sum + source.calls.reduce((inner, call) => inner + call.items.filter(isRunning).length, 0), 0);
 
 // One clock for every card, read by the second and ticking while a card is on screen (the elapsed times move with it).
 let clock = 0, stopClock: (() => void) | undefined;

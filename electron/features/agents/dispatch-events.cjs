@@ -359,7 +359,7 @@ const fileFields = (required = '', optional, version = 1) => Object.freeze({ ...
 const WIRE_FIELDS = Object.freeze({
   dispatch: Object.freeze({
     'dispatch.started': dispatchFields('agent model effort fast routing pid session', 'fallback autoAllowedTests autoTestsSkipped effective modelSource taskId'),
-    'dispatch.waiting': dispatchFields('kind message'),
+    'dispatch.waiting': dispatchFields('kind message', 'reason freePercent'),
     'dispatch.start-failed': dispatchFields('code message', 'exitCode exitSignal helperLogTail'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
       'interventions stops treeStopFailure warnings fallback stoppedBy detail audit'),

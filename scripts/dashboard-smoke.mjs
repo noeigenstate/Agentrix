@@ -332,7 +332,10 @@ async function checkDashboard(output, results) {
     await waitFor(() => dashboardWindows(app).length === 0, 'the dashboard window closes');
     assert.equal(app.windows().length, 1, 'the main window stays');
     assert.deepEqual(errors, []);
-  } finally { if (app) await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); }
+  } finally {
+    // A quit like the owner's: app.exit with the window still open crashes inside Electron.
+    if (app) { const child = app.process(); await app.close(); assert.equal(child.exitCode, 0, 'the app quits cleanly'); }
+  }
 }
 
 const output = await testRun('dashboard'), results = [];

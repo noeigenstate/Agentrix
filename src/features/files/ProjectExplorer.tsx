@@ -266,13 +266,13 @@ export function TreeNode(props: NodeProps) {
       {loading && !listing && <SpinnerGap size={12} className="loading-spinner" />}
     </button>}
     {open && <div role="group" className="tree-children" style={guide(depth)}>
-      {error && <div className="tree-error" role="status" style={{ marginLeft: iconAt(depth + 1) }}>{error}</div>}
+      {error && <div className="tree-error" role="status" style={root ? undefined : { marginLeft: iconAt(depth + 1) }}>{error}</div>}
       {(!error || listing) && <>
         {rows}
-        {empty && <div className="tree-placeholder" style={{ paddingLeft: nameAt(depth + 1) }}>{empty}</div>}
+        {empty && <div className="tree-placeholder" style={root ? undefined : { paddingLeft: nameAt(depth + 1) }}>{empty}</div>}
         {/* The project's first read is one quiet 28px row (a folder's own row turns instead); a read again keeps the tree as it is. */}
         {!listing && (root
-          ? <div className="tree-placeholder tree-loading" role="status" style={{ paddingLeft: iconAt(0) }}><SpinnerGap size={12} className="loading-spinner" />{t('正在读取目录…')}</div>
+          ? <div className="tree-placeholder tree-loading" role="status"><SpinnerGap size={12} className="loading-spinner" />{t('正在读取目录…')}</div>
           : !loading && <div className="tree-placeholder" style={{ paddingLeft: nameAt(depth + 1) }}>{t('正在读取目录…')}</div>)}
         {unseen && <div className="tree-placeholder" role="status" style={{ paddingLeft: nameAt(depth + 1) }}>{unseen}</div>}
         {listing?.nextOffset != null && <button className="tree-load-more" disabled={loading} onClick={() => setPages(p => p + 1)}
@@ -328,7 +328,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     return () => { running.dispose(); poll.current = null; };
   }, [project.id]);
   useEffect(() => { active(); }, [seen]);
-  // The owner's own change is read at once: a poll waits its turn where reading the Git status is slow.
+  // The owner's own change, or the refresh button, is read at once: a poll waits its turn where reading the Git status is slow.
   const reread = () => { active(); setRevision(value => value + 1); git.refresh(); };
   const files = useExplorerFileActions(project, directory => {
     reread();
@@ -396,7 +396,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
         </div>
         {filesOpen && <div ref={tools} className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>
           <button className="icon-button" aria-label={t('新建文件')} title={t('新建文件')} onClick={() => files.openCreate('file')}><FilePlus size={16} /></button>
-          <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={() => setRevision(r => r + 1)}><ArrowClockwise size={16} /></button>
+          <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={reread}><ArrowClockwise size={16} /></button>
           <div className="explorer-more" ref={more}>
             <button className="icon-button" aria-label={t('更多文件操作')} title={t('更多文件操作')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}><DotsThree size={20} weight="bold" /></button>
             {moreOpen && <div className="dropdown explorer-more-menu" role="menu" aria-label={t('更多文件操作')} onKeyDown={moveInMenu}
@@ -426,6 +426,6 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     </div>
     {files.overlays}
     {remoteOpen && <RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)}
-      onChanged={() => setRevision(value => value + 1)} />}
+      onChanged={reread} />}
   </aside>;
 }

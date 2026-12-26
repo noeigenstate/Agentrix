@@ -20,12 +20,15 @@
 .room-report-points .reading-markdown :not(pre) > code:not(:where(h1) *) { font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .room-report-points .reading-markdown > :is(h1, h2):not(:first-child) { margin: var(--space-8) 0 var(--space-2); }
 
-/* The tags close to the opening, the words 12px under it and 24px under the tags; a heading or a rule that opens the words keeps its own larger space. */
+/* The tags close to the opening, the words 12px under it and 24px under the tags; a heading or a rule that opens the words
+   adds what makes the space its own: 16px, and 32px above a section. */
 .room-report-lead + .reading-proof { margin-top: var(--space-2); }
 .room-report-points:not(:first-child) { margin-top: var(--space-3); }
-.room-report-points:not(:first-child):has(> :where(.reading-markdown) > :where(h3, h4, h5, h6, hr):first-child) { margin-top: var(--space-4); }
+.room-report-points:not(:first-child) > .reading-markdown > :is(h3, h4, h5, h6, hr):first-child { margin-top: var(--space-1); }
+.room-report-points:not(:first-child) > .reading-markdown > :is(h1, h2):first-child { margin-top: 20px; }
 .room-report-lead + .reading-proof ~ .room-report-points { margin-top: var(--space-6); }
-.room-report-points:not(:first-child):has(> .reading-markdown > :is(h1, h2):first-child) { margin-top: var(--space-8); }
+.room-report-lead + .reading-proof ~ .room-report-points > .reading-markdown > :is(h3, h4, h5, h6, hr):first-child { margin-top: 0; }
+.room-report-lead + .reading-proof ~ .room-report-points > .reading-markdown > :is(h1, h2):first-child { margin-top: var(--space-2); }
 /* A path in the words reads as its file's short name, its full path on hover; the modifier click shows it, as everywhere in the conversation. */
 .room-report-body .reading-path-short { font-weight: var(--fw-strong); }
 

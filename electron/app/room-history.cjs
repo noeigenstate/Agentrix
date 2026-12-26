@@ -10,6 +10,8 @@ const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(valu
 const owner = { kind: 'owner' }, unconfirmed = { kind: 'unconfirmed_input' };
 const systemNotice = { kind: 'system', source: 'notice' };
 const provenanceOf = { ipc_send: 'owner_ipc', hook_user_prompt: 'owner_hook', native_event: 'runtime_event', transcript_backfill: 'transcript' };
+// The rows of the current conversation a page holds; one more is read to know whether older ones are left.
+const PAGE_ROWS = 100;
 const order = (a, b) => (a.at ?? -1) - (b.at ?? -1) || a.seq - b.seq;
 
 function agentSpeaker(agent, seatId, seatName, model, role = 'lead', runId = null) {
@@ -119,7 +121,7 @@ function isWorkspaceLoaded(store) {
 
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
   publish = () => {}, loaded = () => true }) {
-  const journal = createRoomSegments(userData, report), cursors = new Map();
+  const journal = createRoomSegments(userData, report), cursors = new Map(), openPages = new Map();
   const forgetting = new Set(), closedAtStartup = new Set();
   function release(terminalId) {
     if (forgetting.delete(terminalId)) journal.forgetTerminal(terminalId, findTerminal(terminalId));
@@ -145,6 +147,12 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
   const roomRecords = (project, terminalId, segment, before, limit) => readRoomRecords(project, {
     terminalId, segmentId: segment.id, before, limit,
   }, segment.cwd);
+  // The live entries may be reading the same newest page at this moment (sharePage).
+  function newestPage(project, terminalId, segment) {
+    const page = openPages.get(terminalId);
+    const same = page?.project === project && page.segmentId === segment.id && page.cwd === segment.cwd;
+    return same ? page.read : roomRecords(project, terminalId, segment, undefined, PAGE_ROWS + 1);
+  }
   async function history(projectId, terminalId, cursor = null, limit = 40) {
     if (!token(projectId) || !token(terminalId) || cursor !== null && !token(cursor) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new Error('无效的房间历史请求。');
@@ -158,10 +166,11 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     const groups = [];
     let index = start?.index ?? prior.length - 1, before = start?.before ?? null;
     let remaining = limit, timelineAvailable = true;
-    const activeRecords = active && (!cursor || start.activeBefore) ? await roomRecords(project, terminalId, active, start?.activeBefore, 101) : null;
-    const activeRows = activeRecords?.rows ?? [];
-    const activeEntries = activeRows.slice(0, 100).map(row => recorded(row, active)).reverse();
-    const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at ?? -1, seq: activeRows[99].seq } : null;
+    const activeRecords = !active || cursor && !start.activeBefore ? null
+      : await (cursor ? roomRecords(project, terminalId, active, start.activeBefore, PAGE_ROWS + 1) : newestPage(project, terminalId, active));
+    const activeRows = activeRecords?.rows ?? [], last = activeRows[PAGE_ROWS - 1];
+    const activeEntries = activeRows.slice(0, PAGE_ROWS).map(row => recorded(row, active)).reverse();
+    const activeBefore = activeRows.length > PAGE_ROWS ? { at: last.at ?? -1, seq: last.seq } : null;
     if (activeRecords) timelineAvailable &&= activeRecords.available === true;
     for (; !activeBefore && index >= 0 && remaining > 0; index--, before = null) {
       const segment = prior[index];
@@ -195,6 +204,14 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
   }
   return {
+    // Only a read still under way is shared, and only until this app writes to the pane's records (pageChanged).
+    sharePage({ project, terminalId, segmentId, cwd }, read) {
+      const page = { project, segmentId, cwd, read }, done = () => { if (openPages.get(terminalId) === page) openPages.delete(terminalId); };
+      openPages.set(terminalId, page);
+      read.then(done, done);
+      return read;
+    },
+    pageChanged(terminalId) { openPages.delete(terminalId); },
     history, pendingDirectory: require('node:path').join(userData, 'room-pending'),
     recoverClosed(projects) {
       if (!loaded()) return Promise.resolve();
@@ -242,4 +259,4 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
   };
 }
 
-module.exports = { createRoomHistory, isWorkspaceLoaded };
+module.exports = { createRoomHistory, isWorkspaceLoaded, PAGE_ROWS };

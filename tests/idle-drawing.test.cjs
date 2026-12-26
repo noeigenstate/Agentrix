@@ -1,0 +1,59 @@
+// The marks that turn as long as an agent works (the spinner, the lead's hammer) are moved by one timer, not drawn anew with every refresh of the screen.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readCss } = require('./helpers/css-rules.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { markSeen, paceMarks, PACED, PACE_MS } = require('../src/shared/seen.ts');
+
+function pageOf(t) {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const clock = { now: 1000 }, marks = new Set(), timeline = {}, shown = [], timers = new Set();
+  const { setInterval: set, clearInterval: clear } = globalThis;
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible', timeline, getAnimations: () => shown,
+    documentElement: { hasAttribute: name => marks.has(name), toggleAttribute: (name, on) => { if (on) marks.add(name); else marks.delete(name); } } });
+  stubGlobals(t, { document, performance: { now: () => clock.now }, setInterval: (run, ms) => { const id = set(run, ms); timers.add(id); return id; },
+    clearInterval: id => { timers.delete(id); clear(id); } }, () => markSeen(true));
+  const start = (animationName, more = {}) => {
+    const animation = { animationName, playState: 'running', currentTime: 10, timeline, pause() { this.playState = 'paused'; }, ...more };
+    shown.push(animation);
+    const event = Object.assign(new Event('animationstart'), { animationName });
+    Object.defineProperty(event, 'target', { value: { getAnimations: () => [animation] } });
+    document.dispatchEvent(event);
+    return animation;
+  };
+  const wait = ms => { clock.now += ms; t.mock.timers.tick(ms); };
+  return { start, wait, timers };
+}
+
+test('a turning mark is taken off the screen’s refresh and moved by the time that passed; all share one timer, gone with the last', t => {
+  const { start, wait, timers } = pageOf(t), stop = paceMarks();
+  assert.equal(timers.size, 0, 'nothing turns: no timer');
+  const spinner = start('spinner-turn'), hammer = start('activity-routing-strike'), entrance = start('dropdown-in');
+  assert.deepEqual([spinner.playState, hammer.playState, entrance.playState, timers.size], ['paused', 'paused', 'running', 1]);
+  wait(PACE_MS);
+  assert.deepEqual([spinner.currentTime, hammer.currentTime, entrance.currentTime], [10 + PACE_MS, 10 + PACE_MS, 10]);
+  spinner.playState = 'idle'; wait(PACE_MS);
+  assert.deepEqual([spinner.currentTime, hammer.currentTime, timers.size], [10 + PACE_MS, 10 + 2 * PACE_MS, 1], 'one taken off the page is let go');
+  hammer.playState = 'idle'; wait(PACE_MS);
+  assert.equal(timers.size, 0);
+  start('spinner-turn'); assert.equal(timers.size, 1); stop();
+  assert.equal(timers.size, 0);
+  assert.equal(start('spinner-turn').playState, 'running', 'stopped, it takes no more');
+});
+
+test('a window nobody sees holds no timer; seen again, the time away counts once', t => {
+  const { start, wait, timers } = pageOf(t), stop = paceMarks();
+  const spinner = start('spinner-turn');
+  markSeen(false); assert.equal(timers.size, 0);
+  start('activity-routing-strike'); assert.equal(timers.size, 0, 'one that starts meanwhile waits too');
+  wait(5000); markSeen(true);
+  assert.deepEqual([spinner.currentTime, timers.size], [5010, 1]);
+  wait(PACE_MS); assert.equal(spinner.currentTime, 5010 + PACE_MS);
+  stop();
+});
+
+test('the paced marks are the endless animations of these names', () => {
+  const rules = ['src/shared/styles/styles.css', 'src/features/agents/activity-pane.css', 'src/features/reading/reading.css'].flatMap(file => readCss(file).blocks);
+  const endless = rules.map(({ properties }) => properties.animation ?? '').filter(value => value.includes('infinite'));
+  for (const name of PACED) assert.ok(endless.some(value => value.startsWith(`${name} `)), name);
+});

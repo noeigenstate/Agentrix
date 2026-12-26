@@ -47,7 +47,28 @@ test('the mark leaves with the first message, and shows neither beside a notice 
   assert.equal(mark((await card(t, { terminalId: 'other', agents: { claude: { installed: false } } }))()), undefined, 'a notice');
   assert.equal(mark((await card(t, { terminalId: 'open', split: false }))()), undefined, 'expanded');
   assertRule(start, '.lead-start-mark', { position: 'absolute', 'pointer-events': 'none' });
-  assertRule(start, '.reading-scroll:has(> .room-history.has-history) + .lead-start-mark', { display: 'none' });
+  assertRule(start, '.reading-scroll.has-history + .lead-start-mark', { display: 'none' });
+});
+
+test('the room’s history marks the scroller it stands in while it has something to show, and takes the mark away with it', t => {
+  const marks = new Set(), classList = { toggle: (name, on) => { if (on) marks.add(name); else marks.delete(name); }, remove: name => marks.delete(name) };
+  const { jsx, jsxs } = require('react/jsx-runtime'), at = make => (...args) => {
+    const tree = make(...args);
+    if (/^room-history/.test(tree.props.className)) tree.props.ref.current = { parentElement: { classList } };
+    return tree;
+  };
+  let groups = [];
+  const view = hookHarness('src/features/room/RoomHistory.tsx', { 'react/jsx-runtime': { jsx: at(jsx), jsxs: at(jsxs) }, '@phosphor-icons/react': { Question: () => null }, './room.css': {},
+    './useRoomHistory': { useRoomHistory: () => ({ groups, more() {}, loading: false, done: true, pages: 1 }), ROOM_PAGE: 20 }, './i18n': { t: text => text },
+    './ConversationFeed': { ConversationDecorations: React.createContext(null) }, './feed-parts': {}, './room-entries': { withLive: found => found, historyIds: () => [] },
+    './room-shown': { showInHistory() {} }, './RoomLive': {}, './useRoomLive': { usePaneEntries: () => new Map() }, './useSeatNames.ts': {}, './role-steps.ts': {} });
+  t.after(() => view.dispose());
+  const draw = () => { view.render('RoomHistory', { projectId: 'p', terminalId: 't', session: null, scroller: { current: null }, onError() {} }); return [...marks]; };
+  assert.deepEqual(draw(), []);
+  groups = [{ segment: { id: 's' }, entries: [{ id: 'e' }] }];
+  assert.deepEqual(draw(), ['has-history']);
+  groups = [];
+  assert.deepEqual(draw(), []);
 });
 
 const value = (set, name) => { const found = set[name]; return found.startsWith('var(') ? value(set, found.slice(4, -1)) : found; };

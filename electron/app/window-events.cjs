@@ -113,15 +113,24 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
 
 function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
   showRendererFailure, onRendererReset, onPreventUnload, platform = process.platform }) {
-  // Native fullscreen can temporarily mark a visible window as occluded.
-  // Keep its live terminals and zoom painting; throttle only after hiding it.
-  // The page is told as well (src/shared/seen.ts): created without throttling, it still counts itself as visible while the window is minimized.
-  let seen = true;
-  const see = next => { seen = next; window.webContents.setBackgroundThrottling(!seen); send('window:seen', seen); };
+  // Throttled, a page that nobody sees draws nothing. On macOS and Linux that is only one hidden or minimized: native fullscreen can temporarily mark a
+  // visible window as occluded, and its live terminals and zoom must keep painting. On Windows Chromium also finds a window that others cover completely, so
+  // there every window without the focus is throttled. One with the focus never is: whatever Chromium takes for a cover by mistake (a second screen, a remote
+  // desktop, waking from sleep, an overlay), the window the owner works in is drawn, and a click brings the picture back.
+  const windows = platform === 'win32';
+  let seen = true, throttled;
+  const throttle = next => {
+    // Asked again while the page is hidden, Electron would draw it.
+    if (windows && next === throttled) return;
+    throttled = next; window.webContents.setBackgroundThrottling(next);
+  };
+  // The page is told as well (src/shared/seen.ts): one minimized with the focus still counts itself as visible.
+  const see = next => { seen = next; throttle(!seen); send('window:seen', seen); };
   for (const event of ['hide', 'minimize']) window.on(event, () => see(false));
   // On Windows a full-screen window minimized comes back with enter-full-screen in place of restore.
   window.on('enter-full-screen', () => { if (!seen) see(true); });
   for (const event of ['show', 'restore']) window.on(event, () => see(true));
+  if (windows) for (const [event, paused] of [['focus', false], ['blur', true]]) window.on(event, () => throttle(paused));
   // A page loaded again while nobody sees the window starts without what the old one was told.
   window.webContents.on('dom-ready', () => { if (!seen) send('window:seen', false); });
   window.once('ready-to-show', () => window.show());

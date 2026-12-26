@@ -179,11 +179,11 @@ test('expanding another project rests a hidden card’s conversation and clock; 
   t.after(() => line.dispose());
   const seconds = paused => elements(line.render('WorkingLine', { agent: 'claude', sessionId: 's', label: 'go', waiting: false, startedAt: 100_000, paused }).result)
     .find(node => node.type === 'small').props.children;
-  assert.equal(seconds(false), '（0 秒 · Esc 中断）');
+  assert.equal(seconds(false), '0 秒 · Esc 中断');
   t.mock.timers.tick(2_000);
   seconds(true);
   const before = redraws;
   t.mock.timers.tick(60_000);
   assert.equal(redraws, before, 'paused: a minute passes with no tick');
-  assert.equal(seconds(false), '（1:02 · Esc 中断）', 'shown again: the seconds are current in the same render');
+  assert.equal(seconds(false), '1:02 · Esc 中断', 'shown again: the seconds are current in the same render');
 });

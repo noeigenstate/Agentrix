@@ -2,7 +2,7 @@
 // first paragraph large, the row of tags under it). The tags come from the round's own steps (roundFacts), never from the words.
 import { Lexer, type Token } from 'marked';
 import type { ConversationEntry } from '../../shared/types';
-import { sentenceLead, sentencesIn } from './lead-cut.ts';
+import { leadCut, sentencesIn } from './lead-cut.ts';
 import { isAnswer, lastWhere, opensRound, roundFacts, type RoundFacts } from './result-round.ts';
 
 const NO_STEPS: RoundFacts = { passed: 0, failed: 0, files: 0, checks: [] };
@@ -52,7 +52,7 @@ const FORMULA = /^\s*(?:\$\$|\\\[)/;
 export function leadText(text: string): string | null {
   const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, ''), first = blocksOf(source)[0];
   if (first?.type !== 'paragraph' || FORMULA.test(source)) return null;
-  const cut = sentenceLead(source);
+  const cut = leadCut(source);
   if (!cut) return null;
   const inside = first.raw.slice(cut).trim(), after = blocksOf(source.slice(cut).trimStart()).filter(block => block.type !== 'space');
   if (inside && after[0]?.type !== 'paragraph') return null;

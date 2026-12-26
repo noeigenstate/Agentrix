@@ -95,7 +95,8 @@ const EXPECTED_ISSUE = {
   ready: null, missing: 'cli-missing', unknown: 'cli-unknown', 'signed-out': 'auth-required',
   'empty-list': 'catalog-empty', 'no-depth': 'effort-unsupported', unlisted: 'model-unlisted',
 };
-// The start itself finds a program that is missing or signed out: the seat file refuses only a depth the model's list lacks.
+// The start itself finds a program that is missing or signed out: the seat file refuses only a role's depth the model's list lacks,
+// and a lead opens at the model's default depth instead.
 const BLOCKED_STATES = new Set(['no-depth']);
 
 test('table: chosen model and depth survive save, restart and dialog across conductor/role, providers, depths and CLI states', async t => {
@@ -112,6 +113,7 @@ test('table: chosen model and depth survive save, restart and dialog across cond
             orchestrator: slot === 'orchestrator' ? { model: provider.model, effort: depth } : { model: 'opus', effort: 'high' },
             developer: { enabled: true, ...(slot === 'developer' ? { model: provider.model, effort: depth } : {}) },
           };
+          const lowers = slot === 'orchestrator' && BLOCKED_STATES.has(state), started = lowers ? depth === 'low' ? 'high' : 'low' : depth;
           const saved = first.setRouting('project', 'p1', { conductor: true, roles }, null);
           assert.equal(saved.ok, true, `${tag}: save must succeed`);
           first.close();
@@ -126,7 +128,7 @@ test('table: chosen model and depth survive save, restart and dialog across cond
             const lead = ['missing', 'unknown'].includes(state) ? null : provider.id;
             assert.equal(info.leadAgent, lead, `${tag}: only a CLI not found here takes no lead, and none swaps to another CLI`);
             const { model, effort } = restarted.leadOptions('p1', provider.id);
-            assert.deepEqual([model, effort], [provider.model, depth], `${tag}: the start gets the choice`);
+            assert.deepEqual([model, effort], [provider.model, started], `${tag}: the start gets the choice`);
           }
           const slotIssues = info.issues.filter(item => item.slot === slot);
           const expectedCode = EXPECTED_ISSUE[state];
@@ -135,17 +137,19 @@ test('table: chosen model and depth survive save, restart and dialog across cond
 
           const dispatch = restarted.dispatchSeats('p1');
           assert.equal(dispatch[slot].model, provider.model, `${tag}: seat map keeps model`);
-          assert.equal(dispatch[slot].effort, depth, `${tag}: seat map keeps depth`);
-          if (BLOCKED_STATES.has(state)) assert.ok(dispatch[slot].unavailable, `${tag}: blocked seat carries reason`);
+          assert.equal(dispatch[slot].effort, started, `${tag}: seat map keeps depth`);
+          assert.deepEqual(dispatch[slot].lowered, lowers ? { effort: { from: depth, to: started } } : undefined, `${tag}: only a lost depth of the lead is lowered`);
+          if (BLOCKED_STATES.has(state) && !lowers) assert.ok(dispatch[slot].unavailable, `${tag}: blocked seat carries reason`);
           else assert.equal(dispatch[slot].unavailable, undefined, `${tag}: non-blocked seat stays launchable`);
 
           const launched = restarted.launch(env.projects[0]);
           const guideRow = launched.guide.text.split('\n').find(line => line.startsWith(`| ${slot} |`));
-          assert.ok(guideRow.includes(`${provider.model} · ${depth}`), `${tag}: guide keeps chosen model and depth`);
+          assert.ok(guideRow.includes(`${provider.model} · ${started}`), `${tag}: guide names the model and depth that run`);
 
           const card = cardHtml(renderDialog(info), slot);
           assert.ok(card.includes(provider.label) || card.includes(provider.model), `${tag}: dialog shows chosen model`);
-          assert.doesNotMatch(card, /回退|实际使用|Falls back/, `${tag}: dialog never shows fallback`);
+          assert.doesNotMatch(card, lowers ? /无法运行/ : /回退|实际使用|Falls back/, `${tag}: dialog tells an adjusted depth only where the start lowers one`);
+          if (lowers) assert.match(cardHtml(renderDialog({ ...info, issues: [] }), slot), /已调整 · /, `${tag}: the dialog’s own check says the same`);
           const hasWarn = card.includes('seats-state is-warn');
           assert.equal(hasWarn, Boolean(expectedCode), `${tag}: dialog warning matches state`);
           if (state === 'ready' && provider.id === 'agy' && depth === 'xhigh') {

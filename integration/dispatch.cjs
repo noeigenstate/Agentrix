@@ -5,7 +5,7 @@ const net = require('node:net');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID, createHmac, createHash, randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
-const { homedir, tmpdir, constants: { signals } } = require('node:os');
+const { homedir, tmpdir, setPriority, constants: { signals, priority } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
 // Packaged and SSH helpers carry their runtime modules beside them.
@@ -72,7 +72,7 @@ const readCodeFingerprint = (cwd, env = process.env, gitRoot, opts) => isSshDisp
 const startMemoryRun = ({ openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, ...input }) => mem.startMemoryRun({ ...input, openMemory, fingerprint });
 const createStepTracker = options => mem.createStepTracker(options);
 
-const START_TIMEOUT = 30000, RATE_INTERVAL = 5000, STEP_INTERVAL = 500;
+const START_TIMEOUT = 30000, ROOM_TIMEOUT = 600_000, RATE_INTERVAL = 5000, STEP_INTERVAL = 500;
 const PINNED_SEATS = Symbol('pinned dispatch seats');
 // While a file is watched, one stat a second finds a change whose event was lost; only a changed file is read.
 const POLL_INTERVAL = 250, WATCH_FALLBACK_MS = 1000, EXIT_SETTLE = 500;
@@ -198,7 +198,9 @@ function shortenRoleCard(card, maxChars, cardPath) {
   return room > 0 ? title + trimChars(body, room) + '…\n\n' + note + perms : title + note + perms;
 }
 
-const seatUnavailable = (seat, { model, effort, unavailable }) => `Seat ${seat} cannot start with ${model} at ${effort}: ${oneLine(unavailable)}`;
+// `written`: what the settings hold in place of a value that means nothing.
+const seatUnavailable = (seat, { model, effort, unavailable, written }) =>
+  `Seat ${seat} cannot start with ${written?.model ?? model} at ${written?.effort ?? effort}: ${oneLine(unavailable)}`;
 
 // A named seat runs exactly as the owner set it, whatever model, depth or speed the caller names beside it.
 function applySeatDefaults(options, env, pinnedLive) {
@@ -224,6 +226,12 @@ function applySeatDefaults(options, env, pinnedLive) {
   options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast ?? false };
   Object.assign(options, options.expectedSeat);
   if (choice.fast !== undefined) options.fastFromSeat = true;
+  if (choice.lowered?.fast) options.lowered = choice.lowered.fast;
+}
+
+function flagValue(flag, value) {
+  if (!value || value.startsWith('--') || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
+  return value;
 }
 
 function waitOptions(flags) {
@@ -233,8 +241,7 @@ function waitOptions(flags) {
     if (runId(flag)) { if (options.ids.includes(flag)) throw new Error('Repeated run id'); options.ids.push(flag); continue; }
     if (!['--timeout', '--cwd'].includes(flag) || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
     seen.add(flag);
-    const value = flags[++i];
-    if (!value || value.startsWith('--') || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
+    const value = flagValue(flag, flags[++i]);
     if (flag === '--cwd') options.cwd = value;
     else {
       if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 570) throw new Error('--timeout must be between 0 and 570 seconds');
@@ -255,8 +262,7 @@ function stopOptions([id, ...flags]) {
     if (!['--reason', '--no-resume', '--cwd'].includes(flag) || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
     seen.add(flag);
     if (flag === '--no-resume') { options.noResume = true; continue; }
-    const value = flags[++i];
-    if (!value || value.startsWith('--') || !inboxes.validText(value)) throw new Error(`Expected a value for ${flag}`);
+    const value = flagValue(flag, flags[++i]);
     options[flag === '--reason' ? 'reason' : 'cwd'] = value;
   }
   options.cwd = path.resolve(options.cwd);
@@ -517,7 +523,7 @@ function codeStandardFiles(cwd) {
   return [...standards, ...roots.flatMap(extensions)];
 }
 
-const STANDARD_LIMIT = 8 * 1024, BOUNDARY_LIMIT = 32 * 1024;
+const STANDARD_LIMIT = 8 * 1024, BOUNDARY_LIMIT = 12 * 1024;
 function inlineStandards(options, files) {
   if (options.small || !files[0]?.endsWith('/code-standard/SKILL.md')) return '';
   let remaining = STANDARD_LIMIT;
@@ -674,6 +680,7 @@ const oneLine = message => String(message).replace(/[\r\n]+/g, ' ');
 const quoted = text => JSON.stringify(text).slice(1, -1);
 const dispatchEvent = (type, id, fields = {}) => ({ v: 1, type: 'dispatch.' + type, id, at: Date.now(), ...fields });
 const fastLabel = fast => fast === 'ultrafast' ? fast : fast === null ? 'unreported' : fast ? 'on' : 'off';
+const loweredText = ({ from, to }) => `fast lowered from ${fastLabel(from)} to ${fastLabel(to)}`;
 const routeText = ({ agent, model, effort, fast }) =>
   `${agent} model ${model} effort ${effort || 'unreported'} fast ${fastLabel(fast)}`;
 
@@ -705,12 +712,13 @@ function startRouteText(event) {
 }
 
 function renderDispatchStart(event) {
-  const { routing: { verdict: rawVerdict, declared, fallback, unverified }, pid, session } = event;
+  const { routing: { verdict: rawVerdict, declared, fallback, unverified, lowered }, pid, session } = event;
   const verdict = rawVerdict === 'unverified' && event.modelSource === 'configured' && declared?.model
     ? routeVerdict({ model: null, effort: null, fast: null }, event.effective, declared) : rawVerdict;
   const route = verdict === 'mismatch' ? `MISMATCH (declared ${declared.model} ${declared.effort} fast ${fastLabel(declared.fast)})` : verdict;
   const notes = unverified.length ? ` (${unverified.join(', ')}${verdict === 'unverified' ? '' : ' unverified'})` : '';
-  const routedFallback = fallback && verdict === 'ok' ? ' · fallback' : '';
+  const routedFallback = (fallback && verdict === 'ok' ? ' · fallback' : '')
+    + (lowered ? ' · ' + loweredText(lowered) : '');
   return `${startRouteText(event)} · routing ${route}${routedFallback}${notes} · pid ${pid} session ${session}${fallbackText(event.fallback)}`;
 }
 
@@ -1064,12 +1072,10 @@ class WorkerOutput {
     } else if (effective === null) {
       this.effective = null;
     }
-    if (this.worker.observedRouting) {
-      this.model = this.effort = this.fast = null;
-      this.settings(observed ?? {});
-      return;
-    }
-    this.settings({ model: observed?.model ?? effective?.model,
+    const { observedRouting, pinEffort } = this.worker;
+    if (observedRouting) this.model = this.effort = this.fast = null;
+    // Until a Claude reply names its model, `effective` is only what was asked for.
+    this.settings(observedRouting || pinEffort ? observed ?? {} : { model: observed?.model ?? effective?.model,
       effort: observed?.effort ?? effective?.effort, fast: observed?.fast ?? effective?.fast });
   }
   modelSource() { return this.model ? 'observed' : this.effective?.model ? 'configured' : 'pending'; }
@@ -1239,6 +1245,7 @@ const locateCodex = (env, locator) => {
 const locateClaude = async env => (await (helperClaudeLocator ??= require(path.join(runtime, 'features/claude-runtime/locator.cjs')).createLocator()).locate({ env })).terminal?.file || null;
 // Never resolve a bare Claude against the worker's shim-prefixed PATH.
 function executable(agent, args, _env, file) { return { file: file || agent, args }; }
+const notFound = name => Object.assign(new Error(`${name} was not found outside the Agentrix shim folder`), { code: 'ENOENT' });
 
 function readWorkerOutput(child, log, output, onStderr = () => {}) {
   const tails = [];
@@ -1349,6 +1356,8 @@ function detachedLaunchState(current, emit, onTiming, store, continued) {
     if (store.claimStart(current.id) || continued && onTiming) reportReceiptStart(current, emit);
     return 0;
   }
+  // Stopped while it waited for system resources: it never started, and nothing failed.
+  if (current.ended?.reason === 'killed' && !current.startFailed) { reportReceiptEnd(current, emit); return 1; }
   const failure = current?.startFailed ?? startFailed(current.id, 'helper-exit', 'helper ended before confirmation');
   emit(failure, !current.startFailed ? legacyLine(current, 'startFailed') : null);
   if (current.ended || legacyLine(current, 'ended')) reportReceiptEnd(current, emit);
@@ -1426,7 +1435,7 @@ function hasHeading(answer, title) {
 const hasDecisionHeading = answer => hasHeading(answer, 'Needs decision');
 const hasApprovalHeading = answer => hasHeading(answer, 'Needs approval');
 
-// handedBack is false when the role had finish_role and did not call it: a clean exit without a handback is a failure.
+// handedBack is false when the role had finish_role and did not call it, which is a failure.
 function endReason({ unconfirmed, stopped, spawnError, capacity, failed, code, outOfScope, refused, hasResult, approvalBlocked, handedBack }) {
   if (unconfirmed) return 'unconfirmed';
   if (stopped) return 'killed';
@@ -1438,7 +1447,7 @@ function endReason({ unconfirmed, stopped, spawnError, capacity, failed, code, o
   return handedBack === false ? 'no-result' : 'exit';
 }
 
-// What a role said last, as one scrubbed line within the receipt's detail limit: the reason a run without a handback shows.
+// A role's last words as one scrubbed line within the receipt's detail limit: why a run without a handback failed.
 function lastWords(answer) {
   const text = answer.replace(/^(?:[ \t]*>)+/gm, '').replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/gm, '');
   return fails.stderrTail(text, { limit: 300 }) || 'no final text';
@@ -1492,6 +1501,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   const cacheDir = !env.NODE_COMPILE_CACHE && ensureCompileCacheDir(compileCacheDir(env));
   env = { ...env, ...(cacheDir && { NODE_COMPILE_CACHE: cacheDir }),
     AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
+  const stampEnded = () => roleArtifacts && require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
+  const dropReceipt = () => { fs.rmSync(file, { force: true }); store.cache?.delete(id); };
   let id, options, file, helperLog, descriptor, team = null, reserved = false, created = false;
   try {
     options = argumentsOf(argv, env, seatSnapshot);
@@ -1504,7 +1515,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
     const launchRuntime = !isSshDispatch(env) && env.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
-    // The helper's own output goes beside the role's files, where its result is read; a run without them keeps it beside the receipt.
+    // The helper's own output goes beside the role's files, or beside the receipt without them.
     helperLog = roleArtifacts?.folder ? path.join(roleArtifacts.folder, 'helper.log') : file + '.log';
     try {
       // `fenced`: the helper this launches (this same file) keeps the run's fate (DetachedRuns.decide).
@@ -1515,8 +1526,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     if (team) {
       const blockedBy = await reserveWriter(team, options, id);
       if (blockedBy) {
-        fs.rmSync(file, { force: true }); store.cache?.delete(id);
-        if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
+        dropReceipt();
+        await stampEnded();
         emit(dispatchEvent('blocked', id, { blockedBy })); return 1;
       }
       reserved = true;
@@ -1531,8 +1542,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   } catch (error) {
     if (reserved) await releaseWriter(team, id);
     // No helper will ever settle a receipt for a run that never launched.
-    if (created) { fs.rmSync(file, { force: true }); store.cache?.delete(id); }
-    if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
+    if (created) dropReceipt();
+    await stampEnded();
     throw error;
   }
   const done = async code => { if (code !== 0 && reserved) await releaseWriter(team, id); return code; };
@@ -1540,7 +1551,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   const exited = new Promise(resolve => { exit = resolve; }), controller = new AbortController();
   try {
     // The child registers the run before launching the model.
-    // Whatever stops it before its run reports, it says in its log: the stack and the code, never only a message.
+    // What stops it before its run reports goes to its log with the stack and the code.
     const script = 'const report = error => console.error((error?.stack || error?.message || String(error)) + (error?.code ? ` (code ${error.code})` : \'\'));'
       + 'process.on(\'uncaughtException\', error => { report(error); process.exit(1); });'
       + 'process.on(\'unhandledRejection\', error => { report(error); process.exit(1); });'
@@ -1553,7 +1564,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     child.unref();
   } catch (error) {
-    if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
+    await stampEnded();
     const failure = startFailed(id, 'spawn', error.message);
     await store.update(id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) }).catch(() => {});
     emit(failure);
@@ -1579,16 +1590,19 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     entry = await Promise.race([observed, exited.then(result => { failure = result; return null; })]);
   } finally { controller.abort(); }
   let current = entry || read(id);
+  const settleFailed = async (failed, exit, exitCode, reason) => {
+    const settled = await settleUnbegun(store, read, id, { settled: true, exitCode, endedAt: Date.now(), ...exit.receipt, ...receiptEvent('startFailed', failed) });
+    current = settled.current || current;
+    settleDetachedMemory(current ?? { id, cwd: options.cwd }, reason, env, emit);
+    return settled.tell;
+  };
   if (failure && !current?.settled) {
     // Use a fresh receipt before settling an exited helper.
     const exit = helperExit('helper ended before confirmation', failure, { id, helperLog }, store, env);
     const crash = { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }, mine = !!onLaunched && store.decide(id, 'settled');
-    const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: failure.code || 1, endedAt: Date.now(), ...exit.receipt,
-      ...receiptEvent('startFailed', crash) });
-    current = settled.current || current;
-    settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
-    // A helper that began its run ('begun') but died before admitting it told the app nothing either: its exit is the evidence.
-    if ((mine || onLaunched && !current?.admitted) && settled.tell) reportSilentStart(env, id, options, crash.message, failure.code ?? null);
+    const tell = await settleFailed(crash, exit, failure.code || 1, 'lost');
+    // A helper that began but died before admission told the app nothing either: its exit is the evidence.
+    if ((mine || onLaunched && !current?.admitted) && tell) reportSilentStart(env, id, options, crash.message, failure.code ?? null);
   }
   if (current?.started || legacyLine(current, 'started') || current?.settled || failure) {
     return done(detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait));
@@ -1601,15 +1615,12 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     clearTimeout(settleTimer);
     const exit = helperExit(`admission not confirmed within ${timeout / 1000} s`, stopped, { id, helperLog }, store, env);
     const failure = { ...startFailed(id, 'timeout', exit.message), ...exit.fields };
-    // A caller gone at launch has the run ended if its helper has not begun it, stopped or not: that helper can no longer begin it.
+    // A caller gone at launch ends a run its helper has not begun, stopped or not: that helper can no longer begin it.
     const mine = !!onLaunched && store.decide(id, 'settled');
     if (stopped || mine) {
-      const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: 1, endedAt: Date.now(), ...exit.receipt,
-        ...receiptEvent('startFailed', failure) });
-      current = settled.current || current;
-      settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'unconfirmed', env, emit);
-      // A stopped helper that had begun its run ('begun') told the app nothing: the end is sent once, by the write that settled it.
-      if (onLaunched && settled.tell) reportSilentStart(env, id, options, failure.message, null);
+      const tell = await settleFailed(failure, exit, 1, 'unconfirmed');
+      // A stopped helper that had begun told the app nothing: the write that settled the run sends its end, once.
+      if (onLaunched && tell) reportSilentStart(env, id, options, failure.message, null);
       if (current?.started || current?.ended || legacyLine(current, 'started')) return done(detachedLaunchState(current, emit, onTiming, store, announcedWait));
     } else {
       // Without evidence of exit the caller must retain the worker's worktree.
@@ -1623,7 +1634,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   return 0;
 }
 
-// One startup stage of a detached helper as a helper.log line: the time, ms since the process began, and scrubbed key=value fields.
+// One startup stage as a helper.log line: the time, ms since the process began, scrubbed key=value fields.
 function stageLine(name, fields = {}) {
   const pairs = Object.entries(fields).filter(([, value]) => value != null && value !== '').map(([key, value]) => {
     const text = typeof value === 'boolean' ? (value ? 'yes' : 'no') : typeof value === 'number' ? String(Math.round(value)) : diagnosticLine(String(value));
@@ -1633,6 +1644,7 @@ function stageLine(name, fields = {}) {
 }
 
 async function runDetached(file, deps = {}) {
+  startFewFileThreads();
   // The helper's stderr is its helper.log: a start that hangs or fails shows the last stage it reached.
   const stage = (name, fields) => { try { (deps.helperLog ?? process.stderr).write(stageLine(name, fields)); } catch {} };
   const store = new outbox.DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = await store.readNow(id);
@@ -1665,11 +1677,11 @@ async function runDetached(file, deps = {}) {
   };
   await receipt({ activity: {}, helperPid: process.pid, helperStartedAt: Date.now() - Math.floor(process.uptime() * 1000),
     lease: { port: server.address().port, token } });
-  let startTiming;
+  let startTiming, waited = false;
   const output = dispatchOutput(deps);
   const onEvent = event => {
     const changes = { activityAt: event.at };
-    if (event.type === 'dispatch.waiting') Object.assign(changes, receiptEvent('waiting', event));
+    if (event.type === 'dispatch.waiting') { waited = true; Object.assign(changes, receiptEvent('waiting', event)); }
     if (event.type === 'dispatch.started') Object.assign(changes, startTiming, receiptEvent('started', event), receiptEvent('waiting', null));
     if (event.type === 'dispatch.start-failed') Object.assign(changes, receiptEvent('startFailed', event), receiptEvent('waiting', null));
     if (event.type === 'dispatch.ended') Object.assign(changes, receiptEvent('ended', event), { endedAt: event.at });
@@ -1682,8 +1694,8 @@ async function runDetached(file, deps = {}) {
     clearTimeout(activityTimer); activityTimer = null;
     return receipt({ activity });
   };
-  // The run is the helper's only once its 'begun' fate is on disk: a settler that decided first (reconcileDetachedRun) writes the
-  // receipt alone, and a fate that stays unreadable is no claim either (the helper stops and the run ends as a failed start).
+  // The run is the helper's only once its 'begun' fate is on disk. A settler that decided first (reconcileDetachedRun) writes the
+  // receipt alone; a fate that stays unreadable is no claim either.
   const claim = () => {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const fate = store.decide(id, 'begun');
@@ -1702,6 +1714,7 @@ async function runDetached(file, deps = {}) {
       // A message alone only moves lastMessageAt: it is written with the next change or within 2.5 s.
       else activityTimer ??= setTimeout(flushActivity, 2500);
     },
+    waited: () => { if (waited) void receipt(receiptEvent('waiting', null)); waited = false; },
     executionExited: () => { executionExited = true; },
     refusals: refused => receipt({ refused: [...refused] }),
     routing: routing => receipt({ routing }),
@@ -1792,7 +1805,7 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
   return done() ? (unknown ? 1 : 0) : 75;
 }
 
-// Windows sets 8 MB aside for each of the four file threads at their first use. A server that waits for calls starts two; its children keep their own number.
+// Windows sets 8 MB aside for each file thread at first use: a tool server or a role's helper starts two of the four, its children all.
 function startFewFileThreads(env = process.env) {
   if (process.platform !== 'win32' || env.UV_THREADPOOL_SIZE) return;
   env.UV_THREADPOOL_SIZE = '2';
@@ -1889,7 +1902,7 @@ function expandAutoTests(options, team, id, repo, readOnly) {
 }
 
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
-  locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, rateInterval = RATE_INTERVAL,
+  locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, roomTimeout = ROOM_TIMEOUT, rateInterval = RATE_INTERVAL,
   stepInterval = STEP_INTERVAL, pipeWakeTimeout = outbox.PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
   openMemory = openDispatchMemory, onMemoryTiming, accountReportTimers = globalThis }, emit) {
   const id = detached?.id || randomUUID(), ssh = isSshDispatch(env);
@@ -1912,12 +1925,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let memory, taskId, memoryRun, memorySeat, startCodeState, codeDigests, writeMemory = () => null, memorySettled = false, beforeGit;
   let recordRunFact = () => {}, stepTracker = null, checkObserver = null, controlRetry = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
-  // On a server the worker hangs up a lead's tree when its channel went away (remote-worker.py hang_up): the run says so.
-  let hungUp = null;
+  // Why a run ended that nobody stopped: its SSH channel (remote-worker.py hang_up) or Agentrix went away.
+  let hungUp = null, askRoom = null;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
   function trackWorker(process) {
     workerProcess = process;
+    // Role CLIs give way to the owner's programs; a test's stand-in has no process of its own.
+    if (launch === spawn && !ssh) try { setPriority(process.pid, priority.PRIORITY_BELOW_NORMAL); } catch {}
     detached?.activity?.({ workerPid: process.pid });
     process.once('exit', () => {
       if (workerProcess === process) detached?.activity?.({ processExitedAt: Date.now() });
@@ -2088,7 +2103,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     notice('fast_downgraded', options.fast === 'ultrafast' ? { model, fast: output.fast } : model);
     return true;
   };
-  const roleRouting = () => worker.observedRouting || worker.pinEffort && output.model !== null
+  const roleRouting = () => worker.observedRouting || output.model !== null
     ? { ...output.routing(), verdict: routeCheck() } : null;
   // Start is confirmed only by the worker's own records (session + Codex turn context); final checks after exit.
   const confirm = (final = false) => {
@@ -2112,7 +2127,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       detached?.confirmed?.(workerStartedAt, confirmedAt, roleRouting());
       sentRoute = actual; send({ ...assignment(), ...actual, ...asked });
       if (roomRole && !final) roomRole.ready = inbox?.readyRoom(roomRole.group, roomRole.seat).catch(() => notice('room_unavailable'));
-      signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId,
+      signal('started', { ...reported(), routing: { ...routing, ...(options.lowered && { lowered: options.lowered }) }, pid: child.pid, session: output.sessionId,
         ...(effective && { effective }), modelSource,
         ...(currentTaskId && { taskId: currentTaskId }),
         ...(autoAllowedTests.length && { autoAllowedTests }),
@@ -2470,7 +2485,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState, codeDigests } = admitted);
       stage('createRun_done', { ms: performance.now() - at, spooled, codeState: Boolean(startCodeState) });
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
-      // The helper watches the checks the role runs; what it saw is recorded at handback apart from what the role reports.
+      // What the helper sees of the role's checks is recorded apart from what the role reports.
       if (memoryRun && memory?.reader) checkObserver = mem.createCheckObserver({
         fingerprint: () => readCodeFingerprint(options.cwd, env, memory.gitRoot), watched: command => memory.reader.isConstraintCheck(command) });
     }
@@ -2478,7 +2493,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stepRepo = repo ?? (teamIsGit ? () => bounds.repoFiles(options.cwd) : undefined);
       stepTracker = createStepTracker({ id, cwd: options.cwd, repo: stepRepo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
     }
-    // What the working tree held before the worker, so its own changes can be checked against --allow afterwards.
+    // The working tree before the worker, to check its own changes against --allow afterwards.
     const snapshotAt = performance.now();
     const headOf = g => g?.refs ? g.head?.commit ?? null : undefined;
     if (teamIsGit && (scoped || options.readOnly)) {
@@ -2555,10 +2570,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     let brief = joinBrief(sections);
     stage('prompt_built', { snapshotMs, dirty: before?.status?.length ?? 0, briefBytes: Buffer.byteLength(brief) });
-    // The answer and its log are the owner's only, as every other file of the role's folder is.
+    // The answer and its log are the owner's only.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
-    // A failed log write (full disk, removed folder) is noted, not thrown as an unhandled stream error that ends the helper.
+    // A failed log write is noted, not thrown as a stream error that ends the helper.
     log.on('error', error => { if (!logFailed) notice('runtime_failed', 'log: ' + oneLine((logFailed = error).message)); });
     await detached?.admitted(Boolean(taskId));
     stage('admitted', { ok: true, memory: Boolean(taskId) });
@@ -2588,9 +2603,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
         onEvent: event => acceptNative(event),
         onDisconnect: retryControl });
-        if (ending) client.close(); else { controlClient = client; controlFailure = null; }
+        if (ending) client.close(); else { controlClient = client; controlFailure = null; void askRoom?.(); }
       } catch (error) {
-        // Never print exception messages: filesystem/socket errors contain the bootstrap path.
+        // Never print exception messages: they contain the bootstrap path.
         controlFailure = error.message === 'control_unavailable' ? `${error.stage}/${error.category}`
           : `bootstrap/${error instanceof SyntaxError ? 'invalid_json' : ['ENOENT', 'EACCES', 'EPERM'].includes(error.code) ? error.code : 'read_failed'}`;
       }
@@ -2694,6 +2709,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     function acceptNative(event) {
       if (endSent || memorySettled) return;
+      if (event.type === 'resources.waiting') { clearTimeout(startTimer); startTimer = null; signal('waiting', { kind: 'resources', ...event.payload }); return; }
       if (event.type === 'worker.activity') {
         if (event.payload.executionExited === true) brokerExited = true;
         else detached?.activity?.(event.payload);
@@ -2912,6 +2928,37 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const claude = worker.brokerMethod === 'claude-sdk.run';
       if (controlClient || usesAppServer || sshRuntime) {
+        // Only main's answer starts the role (features/resources/role-starts.cjs); an older main refuses the request, which is one too.
+        // A Codex role whose main went away asks again once it is back; startTimer runs until main says that the role waits.
+        if (controlClient && !ssh && !stoppedOnRequest()) {
+          const since = Date.now();
+          await new Promise(resolve => {
+            wakeNative = resolve;
+            const limit = () => {
+              clearTimeout(startTimer);
+              startTimer = setTimeout(() => {
+                hungUp = `Agentrix ${controlClient.connected ? 'did not answer' : 'was closed'} before there was room, so this role was not started.`;
+                segmentStopped = true; resolve();
+              }, roomTimeout);
+            };
+            askRoom = async () => {
+              limit();
+              try { await controlClient.request('resources.hold', { since }); }
+              catch (error) {
+                if (!askRoom) return;
+                if (usesAppServer && error.message === 'control_disconnected') {
+                  if (startTimer) signal('waiting', { kind: 'resources', reason: 'memory',
+                    message: 'waiting for Agentrix. The role starts by itself when there is room; do not start it again.' });
+                  return limit();
+                }
+              }
+              resolve();
+            };
+            void askRoom();
+          });
+          clearTimeout(startTimer); askRoom = wakeNative = null; detached?.waited?.();
+          if (stoppedOnRequest()) { result = { code: 1, killedBy: 'SIGTERM' }; break; }
+        }
         // Stagger later Claude roles in a batch so the first writes the shared prompt cache.
         if (claude && !resumeSession && options.staggerMs > 0 && !stoppedOnRequest()) await new Promise(resolve => {
           const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
@@ -2930,7 +2977,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           // Runtime launches synchronously; tests injecting only `launch` pass `locate`.
           const codex = resolveExecutable === executable ? await locate(env) : null;
           // A bare `codex` would find the shim folder again: no Codex outside it is a start failure.
-          const found = async () => { if (resolveExecutable === executable && !codex) throw Object.assign(new Error('Codex was not found outside the Agentrix shim folder'), { code: 'ENOENT' }); return 'codex'; };
+          const missing = resolveExecutable === executable && !codex && notFound('Codex');
+          const found = async () => { if (missing) throw missing; return 'codex'; };
           activeRuntime = require(path.join(runtime, 'features/codex-app-server/index.cjs')).createCodexRuntime({
             accountKey: codexAccountKey || undefined, resolveExecutable: found, appServerArgs: commandOf(effective, Boolean(labMeter)),
             onTreeStopFailure: error => { if (stoppedOnRequest()) recordTreeStopFailure(error); },
@@ -2955,7 +3003,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
                 'frame_limit', 'write_failed', 'invalid_response', 'invalid_json', 'invalid_frame', 'invalid_payload', 'truncated_frame', 'sandbox_mismatch',
                 'approval_policy_mismatch', 'invalid_thread', 'thread_in_use', 'unsupported_codex_capabilities',
                 'unsupported_codex_version'].includes(error.code || error.message) ? error.code || error.message : 'runtime_failed';
-            const detail = ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? `：${error.message}` : '';
+            const detail = missing || ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? `：${(missing || error).message}` : '';
             throw new Error(`Codex app-server startup failed (${stage}/${category})${detail}`);
           }
           child = { pid: activeRuntime.pid, exitCode: null };
@@ -2981,12 +3029,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               workerStartedAt ??= Date.now();
               return trackWorker(launch(command.file, command.args, spawnOptions));
             },
-          // A role on the server runs on the server's agy sign-in, in agy's own data folder, as the server's lead does.
+          // As the server's lead does, on the server's agy sign-in in agy's own data folder.
           }).create({ ...spec, decidePermission: () => null, serverDataFolder: true,
             ...notes.startup('Follow the role brief and use the Agentrix role tools to report your result.').config,
             ...(roleServer && roleTools.config(roleServer)) }, acceptNative);
           nativeBilling = 'subscription';
-          // A start that fails says the sentence the server's lead would, for the owner and the lead to act on.
+          // A failed start says the sentence the server's lead would.
           try { await activeRuntime[effective.resume ? 'resume' : 'start'](); }
           catch (error) {
             await activeRuntime.close(); activeRuntime = null;
@@ -3014,10 +3062,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             return typeof receipt === 'string' ? { status: receipt } : receipt;
           },
             interrupt: () => controlClient.request('control.deliver', { messageId: randomUUID(), type: 'stop' }), close() {} };
-          // Main's broker owns this process. It supplies execution evidence in the streamed events.
           child = { pid: 'broker', exitCode: null };
           if (!started) workerStartedAt = Date.now();
-          // End unconfirmed broker runs the same way as CLI timeouts.
           if (!started) startTimer = setTimeout(() => {
             failed(`session not reported within ${startTimeout / 1000} s`, null, 'timeout');
             stop('SIGTERM', false);
@@ -3026,7 +3072,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           }, startTimeout);
           const segmentImages = resumeSession ? resumeImages : initialRoomImages;
           const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
-          // Claude takes the shared batch prefix as system prompt addition for prompt caching.
           const prompt = claude ? sections.body : brief;
           const remote = controlClient.request(worker.brokerMethod, { prompt: prompt.toString('utf8'), model: options.model, effort: options.effort,
             ...(claude && { systemPrefix: sections.prefix }),
@@ -3155,7 +3200,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (segmentImages?.length) effective.inputFormat = 'stream-json';
       if (!resumeSession) signal('transport', { path: 'claude-cli', reason: `Agentrix control unavailable (${controlFailure || 'control/disconnected'})` });
       const claudeFile = resolveExecutable === executable ? await findClaude(env) : null;
-      if (resolveExecutable === executable && !claudeFile) throw Object.assign(new Error('Claude Code was not found outside the Agentrix shim folder'), { code: 'ENOENT' });
+      if (resolveExecutable === executable && !claudeFile) throw notFound('Claude Code');
       if (roleServer && !roleConfig) {
         roleConfig = path.join(roleFolder, 'role-mcp.json');
         await fs.promises.writeFile(roleConfig, JSON.stringify(worker.resultServer(roleServer)), { flag: 'wx', mode: 0o600 });
@@ -3175,7 +3220,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         stop('SIGTERM', false);
       }, startTimeout);
       const segmentOutput = output, segmentDrain = drained, stderr = fails.stderrCollector();
-      // The exit status and the last stderr lines are the only account of a CLI that ends before its session.
+      // A CLI that ends before its session leaves only its exit status and last stderr lines.
       const unconfirmedExit = (exitCode, signal) => output.capacity ? 'at capacity'
         : fails.startupDetail({ message: 'worker exited without a confirmed session' }, { stderr: stderr.text(), exitCode, signal });
       child.once('exit', (code, signal) => {
@@ -3184,7 +3229,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         // Drain remaining pipe output briefly before deciding unconfirmed exit.
         void Promise.race([segmentDrain, new Promise(resolve => setTimeout(resolve, EXIT_SETTLE))]).then(async () => {
           if (output !== segmentOutput || segmentConfirmed || unconfirmed) return;
-          if (output !== segmentOutput) return;
           confirm(true);
           if (!started) failed(unconfirmedExit(code, signal), code === 0 ? 1 : code);
         });
@@ -3206,8 +3250,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (resumeSession && !segmentConfirmed) { spawnError ||= new Error('Resumed worker exited without a confirmed session'); result.code = result.code || 1; }
       if (resumeSession && spawnError) signal('resume', { state: 'failed', message: oneLine(spawnError.message) });
       if (output.result !== null && output.result !== undefined) fs.writeFileSync(options.out, output.result, { mode: 0o600 });
-      // A confirmed successful CLI continuation has processed its stdin brief;
-      // launch confirmation alone is only delivery, never consumption.
+      // Only a successful continuation has consumed its brief; a confirmed launch is delivery alone.
       if (result.code === 0 && segmentConfirmed && (output.completed || typeof output.result === 'string' && output.result.trim())) {
         for (const id of resumeControlIds) recordReceipt(id, 'consumed');
       }
@@ -3298,7 +3341,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 module.exports = { get PLAIN_REPLIES() { return roleDef.reportRules('en'); }, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, briefSections,
   recordFindings: (...args) => teams.recordFindings(...args), WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
-  dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
+  dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart, loweredText,
   run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, seatUnavailable, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker, compileCacheDir };
 if (require.main === module) {

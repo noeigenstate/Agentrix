@@ -59,7 +59,10 @@ const readDocument = (source: string) => parsedDocument(source) ?? parseDocument
 function finish(parsed: string, paths: PathNames, documents: ((source: string) => string) | null, before?: Laid, names?: PlainNames, open = false): Laid {
   const clean = sanitizeReadingHtml(parsed), html = names ? names.marked(clean) : clean;
   const root = document.createElement('div'); root.innerHTML = html;
-  for (const box of root.querySelectorAll('input')) { box.type = 'checkbox'; box.disabled = true; }
+  for (const box of root.querySelectorAll('input')) {
+    box.type = 'checkbox'; box.disabled = true;
+    if (box.matches('li > input, li > p > input')) box.closest('li')!.classList.add('is-task');
+  }
   // Each code block gets a bar: what it is (code-frame.ts) and a copy button, named by the block's place in the reply, which says aloud that it copied.
   for (const pre of root.querySelectorAll('pre')) {
     const frame = document.createElement('div'); frame.className = 'reading-code';
@@ -83,6 +86,7 @@ function finish(parsed: string, paths: PathNames, documents: ((source: string) =
   markAlerts(root);
   markTables(root, open);
   markLists(root);
+  markUnheld(root);
   const marked = markPaths(root, paths === 'short', before?.paths ?? 0);
   return { html: root.innerHTML, copies: above + buttons.length, paths: marked };
 }
@@ -104,10 +108,20 @@ function markPaths(root: HTMLElement, short: boolean, above: number) {
 // A table's short columns, none of whose cells is longer than SHORT em (a CJK character an em, any other about half), never wrap
 // (reading.css), so the long ones take the width left.
 const SHORT = 12;
-function isShort(text: string) {
+// How many em the words are wide; past SHORT it does not matter how many.
+function emsOf(text: string) {
   let ems = 0;
-  for (const char of text) if ((ems += char.codePointAt(0)! > 0x2e7f ? 1 : .55) > SHORT) return false;
-  return true;
+  for (const char of text) if ((ems += char.codePointAt(0)! > 0x2e7f ? 1 : .55) > SHORT) return Infinity;
+  return ems;
+}
+const isShort = (text: string) => emsOf(text) <= SHORT;
+// Of a table with short columns alone, the one whose words may wrap all the same: the longest past WRAPS em (a wrapping column's least width, reading.css)
+// that says something in letters. A table a little too wide then breaks that phrase instead of scrolling. -1 for none.
+const WRAPS = 8;
+function wrappingColumn(rows: HTMLTableCellElement[][], ems: number[]) {
+  if (ems.some(length => length > SHORT)) return -1;
+  const worded = (column: number) => rows.some(row => row[column]?.tagName === 'TD' && /\p{L}/u.test(row[column].textContent ?? ''));
+  return ems.reduce((found, length, column) => length > WRAPS && length > (ems[found] ?? 0) && worded(column) ? column : found, -1);
 }
 // Whether a column's cells are all numbers, each with at most a sign, a currency and a short unit; empty cells and dashes say nothing. The first column
 // names its rows and is never asked.
@@ -127,9 +141,10 @@ export function markTables(root: ParentNode, open = false) {
     }
     const rows = [...table.rows].map(row => [...row.cells]), columns = rows.reduce((most, row) => Math.max(most, row.length), 0);
     const written = [...table.rows].filter(row => row !== writing);
+    const ems = Array.from({ length: columns }, (_, column) => Math.max(0, ...rows.map(row => emsOf(row[column]?.textContent ?? '')))), wraps = wrappingColumn(rows, ems);
     for (let column = 0; column < columns; column++) {
       const cells = rows.flatMap(row => row[column] ?? []);
-      if (cells.every(cell => isShort(cell.textContent ?? ''))) for (const cell of cells) cell.classList.add('is-short');
+      if (ems[column] <= SHORT && column !== wraps) for (const cell of cells) cell.classList.add('is-short');
       const said = written.flatMap(row => row.cells[column] ?? []).filter(cell => cell.tagName === 'TD');
       if (column && isNumbers(said.map(cell => cell.textContent ?? ''))) for (const cell of cells) cell.classList.add('is-number');
     }
@@ -148,6 +163,12 @@ export function markLists(root: ParentNode) {
     const digits = String(Number(list.getAttribute('start') ?? 1) + list.childElementCount - 1).length;
     if (digits > 2) { list.classList.add('is-wide'); list.style.setProperty('--digits', String(digits)); }
   }
+}
+
+// The reply's own blocks that held-blocks.css never holds. Marked here, as the reply is laid out: a :has() for them was asked again at each new block.
+const UNHELD = ':scope > :is(p:has(> .reading-math-display), :is(ul, ol):has(table, blockquote, hr, h1, h2, .reading-code, .reading-math-display))';
+export function markUnheld(root: ParentNode) {
+  for (const block of root.querySelectorAll(UNHELD)) block.classList.add('is-unheld');
 }
 
 // A callout's title (markdown-marks.ts marks the quote), in the window's language.
@@ -393,6 +414,7 @@ export function fadeIn(reply: Element, shown: number) {
 }
 // Several blocks that come together appear from under one sheet of the conversation's own ground (reading-motion.css), which reads the same as each of them
 // fading in. The page works out the style of every element that fades again in each frame: with six replies being written that was most of its style work.
+// The mark that makes the sheet stays while the reply is written: put on and taken off for each fade, it had the page styled and painted twice more every time.
 const veils = new WeakMap<Element, Animation>();
 function unveil(reply: HTMLElement, top: number) {
   // The sheet before it is all but gone: the next words come PACE later at the earliest.
@@ -402,7 +424,11 @@ function unveil(reply: HTMLElement, top: number) {
   if (!('fresh' in reply.dataset)) reply.dataset.fresh = '';
   const veil = reply.animate([{ opacity: 1, transform }, { opacity: 0, transform }], { ...FADE, pseudoElement: '::after' });
   veils.set(reply, veil);
-  veil.onfinish = () => { delete reply.dataset.fresh; };
+}
+// The reply is written: the sheet goes, once the last fade has ended.
+export function dropVeil(reply: HTMLElement) {
+  const veil = veils.get(reply), drop = () => { delete reply.dataset.fresh; };
+  if (veil?.playState === 'running') veil.onfinish = drop; else if (veil) drop();
 }
 // How far the reader has scrolled the boxes in a reply sideways, noted as they scroll: read while the reply is laid out, it would lay the page
 // out. A box made anew goes back to where the one it replaces was; nothing is touched for a reader who scrolled none.
@@ -569,6 +595,7 @@ function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead, 
     restoreChoices(reply.current!, choices.current);
     if (diagrams) draw();
     if (changed) { keepScroll(changed, scrolls.current); if (writing) fadeIn(reply.current!, before); }
+    if (!writing) dropVeil(reply.current!);
     painter.paint(reply.current!, writing);
   }, [html, mode, writing]);
   // Once the words shown are the latest: until the worker has them, an answer keeps the look it had.

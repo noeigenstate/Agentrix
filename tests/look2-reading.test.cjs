@@ -42,7 +42,7 @@ test('earlier conversations keep the space the current one has between its messa
 
 test('the fade above the message box is as high as the space under the last words, so it covers none of them at the end', () => {
   assert.match(reading.rule('.reading-scroll-area::before').background, /calc\(var\(--reading-foot\) - var\(--space-1\)\) no-repeat,\s+linear-gradient\(var\(--reading-surface\) 0 0\) bottom \/ 100% var\(--space-1\)/);
-  assert.match(reading.rule('.reading-scroll').padding, /^14px var\(--reading-pad-right\) var\(--reading-foot\) /);
+  assert.match(reading.rule('.reading-scroll').padding, /^14px calc\(var\(--reading-pad-right\) - var\(--reading-rim\)\) var\(--reading-foot\) /);
   assert.deepEqual(['.reading-view', '.focus-mode .reading-view'].map(view => reading.rule(view)['--reading-foot']), ['var(--space-3)', 'var(--space-6)']);
   const onScroll = pattern => reading.declarations.filter(({ selector, property }) => /\.reading-scroll(?:-area::before)?$/.test(selector) && pattern.test(property));
   assert.deepEqual(onScroll(/^padding-bottom$/), [], 'no layout sets another space under the words');
@@ -79,5 +79,5 @@ test('only a paragraph that joins a reply on the page fades in, by opacity alone
 test('a question keeps its words off its edges, and a focus ring at the edge of the conversation is whole', () => {
   assertRule(reading, '.reading-choice', { padding: '12px 16px' });
   assertRule(reading, '.reading-scroll', { 'scroll-padding': 'var(--space-1)' });
-  assertRule(readCss('src/features/native-session/native-session.css'), '.native-ask .reading-question-input', { 'margin-top': '4px', 'padding-inline': '12px' });
+  assertRule(readCss('src/features/native-session/native-session.css'), '.native-ask .reading-question-input', { 'margin-top': '4px', 'padding-inline': '0' });
 });

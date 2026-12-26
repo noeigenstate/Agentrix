@@ -1,7 +1,8 @@
 import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
 import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
-import { nativeTells, useNativeValue } from '../native-session/native-store.ts';
+import { nativeShown, nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
 import { setActiveTerminal, useActiveTerminal } from '../terminal/active-terminal';
@@ -16,7 +17,7 @@ import { ProjectImageDialog } from './ProjectImageDialog';
 import { skipUnseenInCard } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
-import { projectState, type ProjectState } from '../../shared/project-state.ts';
+import { projectState, resourceWords, type ProjectState } from '../../shared/project-state.ts';
 
 const api = window.agentrix;
 
@@ -30,14 +31,15 @@ function membersText(items: ProjectState['items'], one: string, many: string) {
   return seat ? t(one, { seat: routingRoleName(seat, t), name: routingRoleName(seat, t) }) : t(many, { count: items.length });
 }
 
-const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide soft-tag', awaiting: 'is-decide soft-tag', stuck: 'is-error', working: 'is-working', review: 'is-review',
-  error: 'is-error', complete: 'is-complete', idle: '' };
+const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide soft-tag', awaiting: 'is-decide soft-tag', stuck: 'is-error', resources: '',
+  working: 'is-working', review: 'is-review', error: 'is-error', complete: 'is-complete', idle: '' };
 
 function statusText(project: Project, { kind, items }: ProjectState) {
   // What waits on the owner's answer comes first: an agent's message that calls the owner (@主人), an open question or a permission request.
   if (kind === 'decide') return t('需要你决定');
   if (kind === 'awaiting') return t('等你确认');
   if (kind === 'stuck') return membersText(items, '{name} 卡住了', '{count} 个角色卡住了');
+  if (kind === 'resources') return t('等待系统资源');
   if (kind === 'working') return items.length ? membersText(items, '{seat}处理中', '{count} 个角色处理中') : t('正在处理');
   if (kind === 'review') return t('等待你查看');
   if (kind === 'error') return t('需要检查');
@@ -52,7 +54,7 @@ function statusText(project: Project, { kind, items }: ProjectState) {
 
 
 // How long ago the last round finished. It redraws itself, and only when its words change, while its card shows: the
-// window has no clock that redraws every card for it.
+// window has no clock that redraws every card for it. Inside the sentence its words are small: finished yesterday.
 export function CompletedAgo({ at, live, title }: { at: number; live: boolean; title?: string }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -64,7 +66,7 @@ export function CompletedAgo({ at, live, title }: { at: number; live: boolean; t
     const timer = setTimeout(() => setNow(Date.now()), wait);
     return () => clearTimeout(timer);
   }, [at, live, now]);
-  return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now) })}</span>;
+  return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now).toLowerCase() })}</span>;
 }
 
 type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
@@ -91,11 +93,12 @@ export function placeMenu(node: HTMLDivElement | null) {
     overflowY: height > place.maxHeight ? 'auto' : '', transformOrigin: `${place.fromLeft ? 'left' : 'right'} ${place.up ? 'bottom' : 'top'}` });
 }
 
-// The 更多 menu by keyboard, from its button or an item: up and down move between the items, and Escape closes it, back to the button and nothing else.
+// The 更多 menu by keyboard, from its button or an item: up and down move between the items, Escape closes it, back to the button and nothing else,
+// and Tab closes it and goes on from the button.
 export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
   const anchor = event.currentTarget;
-  if (event.key === 'Escape') {
-    event.preventDefault(); event.stopPropagation();
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
     close(); anchor.querySelector('button')?.focus();
     return;
   }
@@ -179,9 +182,11 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
   const decision = project.awaitingDecision ?? null;
   const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = statusText(project, state);
+  // The tag keeps to its few words; how much is free is in its tooltip.
+  const statusTitle = state.wait ? resourceWords(state.wait, t) : status;
   // A state of the members is not the Orchestrator's: a neutral mark stands in for its brand there.
   const Brand = byMembers ? UsersThree : project.cliActive && project.agent ? brandIconOf(project.agent) : null;
-  const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} aria-hidden="true" />}<span>{status}</span></>;
+  const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={12} aria-hidden="true" />}<span>{status}</span></>;
   // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
   const showDecision = () => {
     if (!decision) return;
@@ -197,19 +202,26 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [menuOpen, showHeaderActions]);
-  const action = (callback: () => void) => { setMenuOpen(false); callback(); };
-  // The menu row is gone by the time the dialog closes, so the menu's button takes the focus and gets it back then.
-  const openImage = () => { menu.current?.querySelector('button')?.focus({ preventScroll: true }); setImageOpen(true); };
+  // A shortcut can open or leave the project under its menu, which would wait there, placed for the card's old size.
+  useEffect(() => setMenuOpen(false), [focused, hidden]);
+  // The chosen row goes with the menu, so the menu's button takes the focus first; a dialog the row opens gives it back there.
+  const action = (callback: () => void) => { menu.current?.querySelector('button')?.focus({ preventScroll: true }); setMenuOpen(false); callback(); };
+  // Drawn in the shell, not in the card: a notification can open another project meanwhile, and a modal dialog in a hidden card is unseen but blocks the window.
+  const imageHost = imageOpen && card.current?.closest('.app-shell');
   // A sentence a pane already tells is not said again under the card: its native view's, or why main holds no session on it, which its conversation says.
   // Only that yes or no is read from the native sessions, so their news renders the card only when it changes the answer.
   const error = project.error;
   const nativeTold = useNativeValue(all => !!error && project.terminals.some(terminal => nativeTells(all.get(terminal.id), error)));
   const told = nativeTold || project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === error);
   const showActivity = focused && activityOpen;
+  // Whether a pane shows a conversation, as ProjectTerminals draws them for the expanded project: all but a terminal and the owner's own not yet opened.
+  // Not only while `focused`: an open file covers the conversation, which keeps its place under it.
+  const reading = useNativeValue(all => project.terminals.some(({ id, sessionId, ownerShell }) =>
+    !sessionId && (!ownerShell || all.has(id) && nativeShown(all.get(id)))));
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
-    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''}`}
+    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''} ${reading ? 'has-reading' : ''} ${menuOpen && showHeaderActions ? 'has-menu' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
     tabIndex={-1}
     style={{ display: hidden ? 'none' : undefined }}
@@ -223,15 +235,15 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
       {project.image ? <><img className="project-image panel-project-image" src={project.image} alt="" draggable={false} data-audit-ignore /><span className="panel-index panel-project-image-fallback">{String(index + 1).padStart(2, '0')}</span></> : <span className="panel-index">{String(index + 1).padStart(2, '0')}</span>}
       <button className="panel-name" onClick={() => !focused && onFocus(project.id)} aria-label={focused ? undefined : t('进入 {name}', { name: project.name })} title={focused ? (project.kind === 'ssh' ? `${project.ssh?.host}:${project.path}` : project.path) : undefined}>
         <span>{project.name}</span>
-        {project.branch && <small><GitBranch size={11} />{project.branch}</small>}
-        {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={11} />{project.ssh?.host}</small>}
+        {project.branch && <small><GitBranch size={12} />{project.branch}</small>}
+        {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={12} />{project.ssh?.host}</small>}
       </button>
-      {!working && !byMembers && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
+      {!working && !byMembers && !state.wait && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {showHeaderActions && (decision
         ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
         : state.kind === 'review' && !focused
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
-        : <span className={badgeClass} title={status}>{badge}</span>)}
+        : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
       {focused && currentTerminal && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={t('重新启动')} onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{t('重启')}</span></button>}
@@ -243,7 +255,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           {currentTerminal && <button role="menuitem" onClick={() => action(() => void toggleDictation(currentTerminal.id, currentTerminal.sessionId, onError, project.name))}><Microphone size={16} />{recording ? t('结束录音并插入') : t('语音输入')}<span className="menu-shortcut" aria-hidden="true">{shortcut('voice')}</span></button>}
           <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
-          <button role="menuitem" onClick={() => action(openImage)}><ImageSquare size={16} />{t('项目图片…')}</button>
+          <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>
           {restartable && <button role="menuitem" onClick={() => action(() => { onAction(api.restartProject(project.id)); })}>
             <ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前项目')}</button>}
           <div className="menu-divider" />
@@ -251,13 +263,13 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         </div>}
       </div>}
     </header>
-    {imageOpen && <ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />}
+    {imageHost && createPortal(<ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />, imageHost)}
     <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} />
     {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}
-    {error && !told && <div className="panel-error"><Info size={13} /><span>{t(error)}</span></div>}
+    {error && !told && <div className="panel-error"><Info size={12} /><span>{t(error)}</span></div>}
   </article>;
 }
 

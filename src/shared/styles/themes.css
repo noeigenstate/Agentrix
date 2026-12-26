@@ -56,13 +56,12 @@
   --diagram-line: #8a9099; --diagram-tint: 16%; --diagram-solid: 38%;
 }
 
-/* Inside the workbench (the project grid and a project in focus) the activity pane stands on the sidebar's layer with its own well (the model chip, the usage bars). The decision page
-   is a layer inside the same layout, so the layout is left out while that layer is shown. */
-.workspace-layout:not(:has(> .home-layer)) { --bg-aside: var(--bg-sidebar); --bg-aside-well: #242424; }
+/* Inside the workbench (the project grid and a project in focus) the activity pane stands on the sidebar's layer with its own well (the model chip, the usage bars). */
+.workspace-layout { --bg-aside: var(--bg-sidebar); --bg-aside-well: #242424; }
 /* Inside the workbench a menu's items hover to the selected step, one clear of the menu's own.
    A menu drawn on the page body (the app's, the explorer's, the terminal's) hovers to the same step. */
-.workspace-layout:not(:has(> .home-layer)) .dropdown, .workspace-layout:not(:has(> .home-layer)) .editor-find,
-.workspace-layout:not(:has(> .home-layer)) .reading-commands, body > .dropdown { --bg-hover: var(--bg-selected); }
+.workspace-layout .dropdown, .workspace-layout .editor-find,
+.workspace-layout .reading-commands, body > .dropdown { --bg-hover: var(--bg-selected); }
 
 /* On a selected row text-3 is the secondary text colour (#999999 is 4.1:1 on the selected fill). */
 :root .tree-row.file-selected, :root .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), :root .settings-nav button[aria-current="page"] { --text-3: var(--text-2); }

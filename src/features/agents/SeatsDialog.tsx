@@ -11,27 +11,26 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type {
   FastMode, ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace,
 } from '../../shared/types';
-import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
+import { effortWord, fastTiers, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   paletteGroups, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
-  allowedEffortsFor, changedSeats, firstRefusal, getSlot, isAvailable, issuesOf, modelRow, rowFor, seatOf,
+  allowedEffortsFor, changedSeats, defaultEffortFor, firstRefusal, getSlot, isAvailable, issuesOf, modelRow, rowFor, seatOf,
   sameSeat, saveSeats, setEffort, setFast, startScope, swapSlots, agentOfModel, allowsUltracode, withSlot, moveRole,
-  displayedSeat, seatSettingText, keepSeat, listReadFailed, refusedEffort, savedDigest, withSavedDigest, type Edit, type Scope, type SlotId,
+  displayedSeat, seatSettingText, keepSeat, listReadFailed, refusedEffort, runningFast, savedDigest, unreadSpeed, withSavedDigest, type Edit, type Scope, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOf, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
-import { baseSeatId, formatReplicaName, modelSeatFast, replicaOfSeat } from '../../../electron/features/routing/seat-rules.mjs';
+import { baseSeatId, EFFORT, formatReplicaName, replicaOfSeat } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
-import { accessSummary, blankDefinition, roleDefinition, roleName, RoleEditor, sameRoleConfig, spawnRole } from './RoleEditor';
+import { accessSummary, blankDefinition, FAST_REASONS, fitNotes, roleColon, roleDefinition, roleName, RoleEditor, sameRoleConfig, spawnRole } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
 import './seats-dialog.css';
 
 const roleSeparator = () => currentLanguage() === 'en' ? ', ' : '、';
-const roleColon = () => currentLanguage() === 'en' ? ': ' : '：';
 
 function RoleIcon({ id }: { id: string }) {
   const Icon = roleIconOf(id);
@@ -48,8 +47,6 @@ const REFUSALS = {
   'invalid-id': '模型名只能含字母、数字和 . : @ + / [ ] - _，以字母或数字开头，最多 160 个字符',
   'not-a-model': '这不是模型名，请填写具体的模型，例如 gpt-6.3-sol',
 };
-// Why a model has no fast switch, and what a model that has one costs.
-const FAST_REASONS = { unsupported: '这个模型不支持快速', unknown: '还不确定这个模型是否支持快速', 'agent-tool': '通过 Agent 工具运行，没有快速模式' };
 function catalogError(code: NonNullable<SeatsInfo['catalogErrors']>[AgentProvider], agent: string) {
   if (code === 'auth_required') return t('请登录 {agent} 以获取模型。', { agent });
   if (code === 'cli_outdated') return t('请升级 {agent} 以获取模型。', { agent });
@@ -63,7 +60,7 @@ const agentOfIssue = (issue: SeatIssue) => 'family' in issue && issue.family
 // Several notes on one line: only the last keeps its full stop.
 const joinSentences = (notes: string[]) => notes.map((note, i) => i < notes.length - 1 ? note.replace(/[。.]$/, '') : note).join(t('；'));
 
-// Why a chosen seat cannot run right now and what to do, or how fast mode was adjusted. Never replaces the chosen model or effort.
+// Why a chosen seat cannot run right now and what to do, or how its speed or depth was adjusted. Never replaces the chosen model or effort.
 function issueText(issue: SeatIssue) {
   const agent = agentOfIssue(issue);
   switch (issue.code) {
@@ -78,11 +75,13 @@ function issueText(issue: SeatIssue) {
     case 'catalog-empty': return t('{agent} 未返回模型列表，已保留你的选择；请点击刷新模型列表或检查登录状态。', { agent });
     case 'catalog-error': return t('无法读取 {agent} 的模型列表，已保留你的选择；请点击刷新重试。', { agent });
     case 'model-unlisted': return t('此模型不在当前列表里，仍会保留你的选择；如启动失败，请刷新列表或更换模型。');
-    case 'effort-unsupported': return issue.efforts?.length
-      ? t('无法运行：这个模型不支持当前强度（支持：{efforts}），请改选强度或更换模型。', {
-        efforts: issue.efforts.map(item => effortWord(item, t)).join(roleSeparator()),
-      })
-      : t('无法运行：这个模型不支持当前强度，请改选强度或更换模型。');
+    case 'effort-unsupported':
+      if (issue.substitute) return t('已调整：这个模型不支持所存的强度，实际使用 {substitute}', { substitute: effortWord(issue.substitute, t) });
+      return issue.efforts?.length
+        ? t('无法运行：这个模型不支持当前强度（支持：{efforts}），请改选强度或更换模型。', {
+          efforts: issue.efforts.map(item => effortWord(item, t)).join(roleSeparator()),
+        })
+        : t('无法运行：这个模型不支持当前强度，请改选强度或更换模型。');
     case 'fast-unsupported': return issue.substitute === true
       ? t('已调整：这个模型不支持极速，实际使用快速') : t('已调整：这个模型不支持快速，已自动关闭');
   }
@@ -101,7 +100,7 @@ function issueShort(issue: SeatIssue) {
     case 'catalog-empty': return t('列表为空');
     case 'catalog-error': return t('读取列表失败');
     case 'model-unlisted': return t('不在最新列表');
-    case 'effort-unsupported': return t('强度不支持');
+    case 'effort-unsupported': return issue.substitute ? t('已调整 · {substitute}', { substitute: effortWord(issue.substitute, t) }) : t('强度不支持');
     case 'fast-unsupported': return issue.substitute === true ? t('已调整 · 已降为快速') : t('已调整 · 已关闭快速');
   }
 }
@@ -162,7 +161,7 @@ function RoutingTabs({ tab, tabs, choose, counts }: { tab: Tab; tabs: Tab[]; cho
 
 function MenuHeader({ title, close }: { title: string; close: () => void }) {
   return <div className="seats-menu-head"><h3>{title}</h3>
-    <button type="button" className="seats-btn is-icon is-small" data-menu-close aria-label={t('关闭')} onClick={close}><X size={14} aria-hidden="true" /></button>
+    <button type="button" className="seats-btn is-icon" data-menu-close aria-label={t('关闭')} onClick={close}><X size={16} aria-hidden="true" /></button>
   </div>;
 }
 
@@ -197,13 +196,6 @@ function afterWrite(now: SeatsInfo, next: SeatsInfo | null, { scope, config, bas
   if (next && (next.routing.digest || next.routing.state === 'absent' || next.routing.notice === 'file-deleted')) return next;
   if (now.routing.digest !== base && (now.routing.digest || now.routing.notice === 'file-deleted')) return now;
   return { ...(next ?? now), config, routing: { layer: 'file', state: 'trusted', remote: false, path: now.routing.path, digest, actions: [] } };
-}
-
-// The speed a seat runs at, by the rule main reports an adjusted one with (model-seats.cjs seatIssues): a saved speed the model's list rules out stays saved and is off.
-function runningFast({ catalog, routing }: SeatsInfo, seat: Seat): FastMode {
-  const { manifest } = adapterOfModel(seat.model), row = modelRow(catalog, seat.model);
-  const unread = routing.remote && manifest.models.sshRoutingCatalog && (!row?.available || !row.listed);
-  return fastValue(unread ? seat.fast : modelSeatFast(seat.fast, manifest, row));
 }
 
 // The model list with the reason beside each model that cannot run. In an SSH project main sends the server's own lists,
@@ -446,6 +438,8 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const stale = !!conflicts[scope] || sending?.scope !== scope && current.base.digest !== savedDigest(info, scope);
   const held = useRef<Partial<Record<Scope, Record<SlotId, Seat[]>>>>({});
   const roles = draftRoles(info, config), working = resolveDraftSeats(info.defaults, roles, config, catalog), baseline = baselineFor(info, scope);
+  // The seats main judged: its issues are the project's, never the template's beside it.
+  const accepted = scope === 'project' ? baseline : baselineFor(info, 'project');
   const enabled = roles.filter(role => role.enabled), live = Object.fromEntries(enabled.flatMap(role => working[role.id] ? [[role.id, working[role.id]]] : []));
   const team = enabled.filter(role => role.kind !== 'lead').map(role => role.id);
   const clean = cleanDraft(info, config);
@@ -489,7 +483,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     if ((dirty || createFile) && !stale && !refusal && !teamError && !sending && mayOverwrite) await send(scope, clean, current);
   };
   return {
-    baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving: !!sending, createFile, mayOverwrite, stale, reload,
+    baseline, accepted, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving: !!sending, createFile, mayOverwrite, stale, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
     discardShown: discarding, setDiscarding, setDraft, heldSeats, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
@@ -629,11 +623,14 @@ function choiceActions(
     const text = refusalText(result, model);
     if (text) setNotice({ kind: 'error', text });
   };
+  const assigned = (result: Edit, slot: SlotId, model: string) => {
+    const seat = getSlot(working, slot), notes = result.ok && seat ? fitNotes(catalog, { ...seat, fast: runningFast(info, seat) }, result.map[slot]) : [];
+    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: label(model) }), ...notes].join(t('；')), model, slot);
+  };
   const assign = (slot: SlotId, model: string) => {
     const reason = modelReason(slot, model);
     if (reason) { setNotice({ kind: 'error', text: reason }); return; }
-    const result = chosen(assignModel(working, slot, model, catalog, heldSeats(slot)), slot);
-    apply(result, t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: label(model) }), model, slot);
+    assigned(chosen(assignModel(working, slot, model, catalog, heldSeats(slot)), slot), slot, model);
   };
   const swap = (from: SlotId, slot: SlotId) => {
     const reason = modelReason(from, getSlot(working, slot)?.model) ?? modelReason(slot, getSlot(working, from)?.model);
@@ -642,7 +639,9 @@ function choiceActions(
     // Each model takes along the speed it runs at: one saved but shown as off could not be turned off in its new role.
     const moved = (id: SlotId): SeatMap => swapped.ok ? { [id]: { ...swapped.map[id], fast: runningFast(info, swapped.map[id]) } } : {};
     const result: Edit = swapped.ok ? { ok: true, map: { ...swapped.map, ...moved(from), ...moved(slot) } } : swapped;
-    apply(result, t('草稿 · {first} 与 {second} 互换了模型', { first: seatName(from), second: seatName(slot) }));
+    // A place that cannot keep its Ultracode with the other model says so.
+    const lost = result.ok ? [from, slot].flatMap(id => fitNotes(catalog, { ...result.map[id], ultracode: working[id]?.ultracode }, result.map[id])) : [];
+    apply(result, [t('草稿 · {first} 与 {second} 互换了模型', { first: seatName(from), second: seatName(slot) }), ...lost].join(t('；')));
   };
   const drop = (slot: SlotId, model: string, from: SlotId | null) => { if (from) swap(from, slot); else assign(slot, model); };
   // 其他模型…: a refused id stays in the box with its reason; an accepted one is assigned like a listed model.
@@ -652,7 +651,7 @@ function choiceActions(
     if (reason) { setCustom({ text: model, error: reason }); return; }
     const result = chosen(assignCustom(working, slot, model, catalog, heldSeats(slot)), slot);
     if (!result.ok && result.reason !== 'same') { setCustom({ text: model, error: refusalText(result, model) ?? '' }); return; }
-    apply(result, t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: label(model) }), model, slot);
+    assigned(result, slot, model);
     closeMenu();
   };
   const edit = (result: Edit, slot: SlotId) => { if (result.ok) { setDraft(result.map, slot); setDiscarding(false); } };
@@ -824,7 +823,8 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
 }
 
 function useDialogState(props: SeatsDialogProps) {
-  const catalog = useCatalog(props), draft = useDraft(catalog, props), switches = usePaneSwitches(props.projectId, catalog.setNotice);
+  const [memoryUnsaved, setMemoryUnsaved] = useState(false);
+  const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved }, switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
   const panels = usePanels(draft), popup = useMenu(source, panels);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
@@ -863,18 +863,18 @@ function useDialogState(props: SeatsDialogProps) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
-  return { props, source, draft, switches, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, memoryCount, setMemoryCount };
+  return { props, source, draft, switches, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, memoryCount, setMemoryCount, setMemoryUnsaved };
 }
 type DialogState = ReturnType<typeof useDialogState>;
 type DialogPart = { state: DialogState };
 
 function seatControls(state: DialogState) {
-  const { info, catalog, label } = state.source, { working, baseline } = state.draft;
+  const { info, catalog, label } = state.source, { working, accepted, scope } = state.draft;
   // What the seat says under its model: why it cannot run right now or what was adjusted.
   const slotState = (slot: SlotId) => {
     const seat = getSlot(working, slot);
     if (!seat) return null;
-    const issues = sameSeat(seat, getSlot(baseline, slot)) ? issuesOf(info, slot) : [];
+    const judged = sameSeat(seat, getSlot(accepted, slot)) && !!getSlot(info.effective, slot), issues = judged ? issuesOf(info, slot) : [];
     if (issues.length) return { kind: 'warn', short: issueShort(issues[0]), title: joinSentences(issues.map(issueText)) };
     const row = modelRow(catalog, seat.model);
     if (row && row.available === false) {
@@ -900,7 +900,14 @@ function seatControls(state: DialogState) {
       return { kind: 'warn', short: issueShort(issue), title: issueText(issue) };
     }
     if (row && refusedEffort(seat, catalog)) {
-      const issue: SeatIssue = { slot, code: 'effort-unsupported', family, model: seat.model, effort: seat.effort, efforts: row.efforts };
+      const issue: SeatIssue = { slot, code: 'effort-unsupported', family, model: seat.model, effort: seat.effort, efforts: row.efforts,
+        ...(slot === info.lead && EFFORT.test(seat.effort) && { substitute: defaultEffortFor(seat.model, catalog) }) };
+      return { kind: 'warn', short: issueShort(issue), title: issueText(issue) };
+    }
+    // Main tells this of what is saved: a model just picked, or one of the template beside a project, is told here.
+    const untold = !judged && (scope === 'template' || getSlot(accepted, slot)?.model !== seat.model);
+    if (untold && (!row || row.listed === false)) {
+      const issue: SeatIssue = info.catalogPending?.[family] ? { slot, code: 'catalog-loading', family } : { slot, code: 'model-unlisted', family, model: seat.model };
       return { kind: 'warn', short: issueShort(issue), title: issueText(issue) };
     }
     return null;
@@ -1192,9 +1199,9 @@ function RoutingStatus({ state }: DialogPart) {
 function PaneSwitches({ state }: DialogPart) {
   const { moving, failed, retryable, retrying, retry } = state.switches;
   return <>
-    {moving > 0 && <div className="seats-banner" role="status" data-switching><ArrowsClockwise size={14} aria-hidden="true" />
+    {moving > 0 && <div className="seats-banner" role="status" data-switching><ArrowsClockwise size={16} aria-hidden="true" />
       <span>{t('{count} 个会话正在停止并切换到新配置', { count: moving })}</span></div>}
-    {failed > 0 && <div className="seats-banner is-bad" role="alert" data-switch-failed><Warning size={14} aria-hidden="true" />
+    {failed > 0 && <div className="seats-banner is-bad" role="alert" data-switch-failed><Warning size={16} aria-hidden="true" />
       <span>{t('{count} 个会话没切换成功，仍在用原配置', { count: failed })}</span>
       {retryable && <button type="button" className="seats-btn" data-retry-switch disabled={retrying} aria-busy={retrying}
         onClick={() => { void retry(); }}>{t('重试切换')}</button>}</div>}
@@ -1314,16 +1321,16 @@ function DialogStrip({ state }: DialogPart) {
         onClick={() => { void reload(); }}>{t('重新载入配置')}</button>}
       {teamError && <div className="seats-banner is-bad" role="alert">{routingError(teamError)}</div>}
       <PaneSwitches state={state} />
-      {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={14} aria-hidden="true" />
+      {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={16} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
-      {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={14} aria-hidden="true" /><span>{refused}</span></div>}
-      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '放弃未保存的修改？')}><Warning size={14} aria-hidden="true" />
+      {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={16} aria-hidden="true" /><span>{refused}</span></div>}
+      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '放弃未保存的修改？')}><Warning size={16} aria-hidden="true" />
         <span>{(!slow || hasDrafts) && (count ? t('有 {count} 个座位的修改还没保存，关闭会丢掉它们。', { count }) : t('关闭会丢掉未保存的修改。'))}
           {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
         <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button>
         <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button></div>}
       <p className="seats-notice" role="status" aria-live="polite" data-kind={notice?.kind}>
-        {notice?.kind === 'ok' && <CheckCircle size={14} aria-hidden="true" />}{notice?.text}</p>
+        {notice?.kind === 'ok' && <CheckCircle size={16} aria-hidden="true" />}{notice?.text}</p>
     </section>
   );
 }
@@ -1332,6 +1339,7 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const { info, catalog, seatName } = state.source, { working } = state.draft;
   const { edit } = state.edits;
   const slot = role.id, seat = getSlot(working, slot);
+  const unread = unreadSpeed(seat?.fast), [openedUnread] = useState(unread);
   if (!seat) return null;
   const model = rowFor(catalog, seat.model);
   const { manifest } = adapterOfModel(seat.model), running = runningFast(info, seat);
@@ -1344,6 +1352,8 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const fastNote = showFast ? !model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported']) : notes && t(notes.billing) : undefined;
   const chooseFast = (next: FastMode) => edit(setFast(working, slot, next, catalog), slot);
   const tiers = fastTiers(model), fastLabel = t('{seat}快速模式', { seat: seatName(slot) });
+  // A saved speed that is none is neither on nor off: the model's speeds are listed, none pressed. They stay until the menu closes, so the pressed one keeps the focus.
+  const listSpeeds = unread || openedUnread || showFast && tiers.length > 2;
   return <div className="seats-menu-list seats-menu-settings">
     <div className="seats-picker-efforts" data-effort={slot} data-tile-effort={slot} role="group" aria-label={t('{seat}的推理强度', { seat: seatName(slot) })}>
       <span>{t('强度')}</span>
@@ -1354,8 +1364,8 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
     {unsupportedEffort && <small className="seats-menu-note" data-effort-note role="status">
       {t('当前强度「{effort}」不被此模型支持，请改选上方强度或更换模型。', { effort: effortWord(seat.effort, t) })}
     </small>}
-    {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={running} label={fastLabel} note={fastNote} choose={chooseFast} />}
-    {showFast && tiers.length <= 2 && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(running)} data-fast={slot} data-tile-fast={slot}
+    {listSpeeds && <FastTiers slot={slot} tiers={tiers} value={running} label={fastLabel} note={fastNote} choose={chooseFast} />}
+    {showFast && !listSpeeds && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(running)} data-fast={slot} data-tile-fast={slot}
       disabled={!model?.fast && !isFast(running)} aria-label={fastLabel} title={fastNote}
       onClick={() => chooseFast(!isFast(running))}>{t('快速')}<i /></button>}
     {showUltracode && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.ultracode} data-ultracode={slot}
@@ -1468,14 +1478,11 @@ export function SeatsDialog(props: SeatsDialogProps) {
           <DialogStrip state={state} />
           {review.visible ? <RoutingReview source={state.source.info.routing} roles={state.source.info.roles}
             busy={review.busy} refreshed={review.refreshed} act={review.act}
-            close={state.source.info.routing.state === 'rejected' ? review.close : undefined} rawOpen={review.raw} toggleRaw={review.toggle} /> : <>
-          <div className="seats-work">
-            {tab === 'library'
-              ? <RoleLibrary state={state} /> : tab === 'team' && <TeamChart state={state} />}
-            {tab === 'team' && <ModelPalette state={state} />}
-            {props.projectId && <TeamMemoryTab key={props.projectId} projectId={props.projectId} shown={tab === 'memory'}
-              conductor={!!state.source.info.conductor} seatName={state.source.seatName} onCount={state.setMemoryCount} />}
-          </div></>}
+            close={state.source.info.routing.state === 'rejected' ? review.close : undefined} rawOpen={review.raw} toggleRaw={review.toggle} /> : tab !== 'memory' && <div className="seats-work">
+            {tab === 'library' ? <RoleLibrary state={state} /> : <><TeamChart state={state} /><ModelPalette state={state} /></>}
+          </div>}
+          {props.projectId && <TeamMemoryTab key={props.projectId} projectId={props.projectId} shown={tab === 'memory' && !review.visible}
+            conductor={!!state.source.info.conductor} seatName={state.source.seatName} onCount={state.setMemoryCount} onUnsaved={state.setMemoryUnsaved} />}
         </div>
         {!review.visible && <DialogMenu state={state} />}
         {ghost && <span ref={ghostBox} className="seats-ghost" style={{ transform: ghostAt(pointer.current) }} data-family={modelRow(catalog, ghost)?.family}>

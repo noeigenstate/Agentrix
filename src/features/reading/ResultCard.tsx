@@ -96,7 +96,7 @@ export function ResultStatus({ result, taskTitle }: { result: LatestResult; task
 // The latest round while it runs, in the same place: a dot, and when it began.
 export function RunningStatus({ at }: { at: number | null | undefined }) {
   return <span className="result-status is-running"><span className="reading-step-state is-running" aria-hidden="true" />
-    <span className="result-when"><time dateTime={at ? new Date(at).toISOString() : undefined}>{stepTime(at)}</time>{` ${t('开始 · 进行中')}`}</span></span>;
+    <span className="result-when"><time dateTime={at ? new Date(at).toISOString() : undefined}>{stepTime(at)}</time><span className="result-since">{` ${t('开始 · 进行中')}`}</span></span></span>;
 }
 
 // Checks a round actually ran, a line each: what was run, and how it ended.
@@ -221,9 +221,9 @@ export function ImageProgress({ step, paused = false }: { step: string; paused?:
 // a cross when it failed, a grey question when its source could not confirm how it ended.
 export function StepState({ running, failed, filled = false, unconfirmed = false }: { running: boolean; failed: boolean; filled?: boolean; unconfirmed?: boolean }) {
   if (running) return <span className="reading-step-state is-running" role="img" aria-label={t('进行中')} />;
-  if (unconfirmed && !failed) return <Question size={17} weight={filled ? 'fill' : 'regular'} className="reading-step-state is-unknown" aria-label={t('结果未能确认')} />;
-  return failed ? <XCircle size={17} weight="fill" className="reading-step-state is-failed" aria-label={t('失败')} />
-    : <CheckCircle size={17} weight={filled ? 'fill' : 'regular'} className="reading-step-state" aria-label={t('已完成')} />;
+  if (unconfirmed && !failed) return <Question size={16} weight={filled ? 'fill' : 'regular'} className="reading-step-state is-unknown" aria-label={t('结果未能确认')} />;
+  return failed ? <XCircle size={16} weight="fill" className="reading-step-state is-failed" aria-label={t('失败')} />
+    : <CheckCircle size={16} weight={filled ? 'fill' : 'regular'} className="reading-step-state" aria-label={t('已完成')} />;
 }
 
 // 需要你决定 at the end of a pane's conversation, where its other waiting states are, while main waits on the owner's answer to an agent's message
@@ -263,7 +263,7 @@ export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastA
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}
     <span>{label}…</span>
-    <small>{ran < 60 ? t('（{seconds} 秒 · Esc 中断）', { seconds: ran }) : t('（{time} · Esc 中断）', { time: elapsedClock(ran * 1000) })}</small>
+    <small>{ran < 60 ? t('{seconds} 秒 · Esc 中断', { seconds: ran }) : t('{time} · Esc 中断', { time: elapsedClock(ran * 1000) })}</small>
     {quiet >= QUIET_SECONDS && <small className="reading-status-quiet">
       {t('已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。', { minutes: Math.floor(quiet / 60) })}</small>}
   </div>;

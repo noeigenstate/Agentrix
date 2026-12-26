@@ -1,4 +1,5 @@
 import type { FileEntry } from '../../shared/types';
+import { isSeen } from '../../shared/seen.ts';
 
 export const POLL_MS = 3000, POLL_MAX_MS = 30_000, QUIET_TICKS = 3;
 // The wait before the next read: 3 s while things change; after QUIET_TICKS reads in a row that found nothing new, twice as long each time, up to 30 s.
@@ -6,8 +7,8 @@ export const nextPoll = (quiet: number) => quiet < QUIET_TICKS ? POLL_MS : Math.
 // What a folder's listing shows, compared between reads: a file Git ignores still changes it, so its change brings the 3 s pace back as well.
 export const listingKey = (entries: readonly FileEntry[]) => JSON.stringify(entries.map(({ path, kind, size, mtimeMs }) => [path, kind, size, mtimeMs]));
 
-// Seen and used: a minimized window still counts as visible here, as the app keeps running at full pace behind others, but never has the focus.
-export const inFront = () => document.visibilityState === 'visible' && document.hasFocus();
+// Seen and used: behind others the page may still count as visible (always on macOS and Linux, on Windows until it is covered whole), but it never has the focus.
+export const inFront = () => isSeen() && document.hasFocus();
 
 // The explorer's reading of its folders and Git status while the window is in front: one at once, then none while it is hidden or another window has
 // the focus, and one at once when it comes back. `restart` is a change the last read found or the owner's own file action: the wait is 3 s again.

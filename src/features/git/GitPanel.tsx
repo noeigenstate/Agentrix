@@ -86,21 +86,24 @@ function History({ projectId, hidden, status, revision }: { projectId: string; h
   useEffect(() => { if (next != null) void readPage(projectId, pages, next); }, [pages, next]);
   const graph = useMemo(() => commitGraph(data?.commits || []), [data]);
   return <section className="git-history" aria-label={t('已提交历史')}>
-    <h3>{t('已提交历史')}{loading && <SpinnerGap size={13} className="loading-spinner" />}</h3>
+    <h3>{t('已提交历史')}{loading && <SpinnerGap size={12} className="loading-spinner" />}</h3>
     {error ? <p className="git-error" role="status">{error}</p> : !data ? <p className="git-empty">{t('正在读取提交…')}</p> : !data.commits.length ? <p className="git-empty">{offset ? t('没有更多提交') : t('还没有提交记录')}</p> :
       data.commits.map((commit, index) => {
-        const row = graph.rows[index], open = selected === commit.hash;
+        // The dot stands on the subject's middle: branch names under it make three lines of the two, so the subject moves up.
+        const dot = commit.refs ? 13 : 20, row = graph.rows[index], open = selected === commit.hash;
         return <div className="git-commit" key={commit.hash}>
           <button className="git-commit-row" aria-expanded={open} aria-label={t('查看提交 {hash} {subject}', { hash: commit.hash.slice(0, 8), subject: commit.subject })} onClick={() => setSelected(open ? null : commit.hash)}>
             <svg className="git-graph" style={{ width: Math.min(graph.width, 84) }} viewBox={`0 0 ${graph.width} 58`} preserveAspectRatio="none" aria-hidden="true">
-              {row.edges.map((edge, at) => <path key={at} d={edge.node ? `M ${edge.from * 12 + 10} 20 C ${edge.from * 12 + 10} 42 ${edge.to * 12 + 10} 42 ${edge.to * 12 + 10} 58` : `M ${edge.from * 12 + 10} 0 C ${edge.from * 12 + 10} 29 ${edge.to * 12 + 10} 29 ${edge.to * 12 + 10} 58`} className={`git-lane-${edge.color}`} />)}
-              {row.incoming && <path d={`M ${row.lane * 12 + 10} 0 V 20`} className={`git-lane-${row.color}`} />}
-              <circle cx={row.lane * 12 + 10} cy="20" r="4" className={`git-lane-${row.color}`} />
+              {row.edges.map((edge, at) => <path key={at} d={edge.node ? `M ${edge.from * 12 + 10} ${dot} C ${edge.from * 12 + 10} 42 ${edge.to * 12 + 10} 42 ${edge.to * 12 + 10} 58`
+                : `M ${edge.from * 12 + 10} 0 C ${edge.from * 12 + 10} 29 ${edge.to * 12 + 10} 29 ${edge.to * 12 + 10} 58`}
+                className={`git-lane-${edge.color}`} />)}
+              {row.incoming && <path d={`M ${row.lane * 12 + 10} 0 V ${dot}`} className={`git-lane-${row.color}`} />}
+              <circle cx={row.lane * 12 + 10} cy={dot} r="4" className={`git-lane-${row.color}`} />
             </svg>
             <span className="git-commit-copy"><strong title={commit.subject}>{commit.subject || t('(无提交说明)')}</strong>
               {commit.refs && <span className="git-refs" title={commit.refs}>{commit.refs}</span>}
               <small title={`${commit.author} · ${commitTime(commit.date)}`}>{commit.hash.slice(0, 8)} · {commit.author}</small></span>
-            {open ? <CaretDown size={11} /> : <CaretRight size={11} />}
+            {open ? <CaretDown size={12} /> : <CaretRight size={12} />}
           </button>
           {open && <div className="git-commit-expanded" style={{ gridTemplateColumns: `${Math.min(graph.width, 84)}px minmax(0, 1fr)` }}><div className="git-continuation"><svg viewBox={`0 0 ${graph.width} 1`} preserveAspectRatio="none" aria-hidden="true">{row.colors.map((color, index) => <path key={index} d={`M ${index * 12 + 10} 0 V 1`} className={`git-lane-${color}`} vectorEffect="non-scaling-stroke" />)}</svg></div><CommitDetails projectId={projectId} commit={commit} /></div>}
         </div>;
@@ -113,7 +116,7 @@ export function GitPanel({ projectId, hidden, status, error, loading, revision, 
   projectId: string; hidden?: boolean; status: GitStatus | null; error: string; loading: boolean; revision: number; onRefresh: () => void; onOpen: (path: string, mode: GitOpenMode) => void;
 }) {
   return <div className="git-panel" hidden={hidden} aria-label={t('Git 历史与更改')}>
-    <div className="git-toolbar"><span><GitBranch size={16} />{t('源代码管理')}</span>
+    <div className="git-toolbar"><span>{t('源代码管理')}</span>
       <button className="icon-button" aria-label={t('刷新 Git 状态和历史')} onClick={onRefresh}><ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button></div>
     {error ? <p className="git-error" role="status">{error}</p> : !status ? <p className="git-empty">{t('正在读取 Git 状态…')}</p> : !status.repository ? <p className="git-empty">{t('此项目不是 Git 工作区')}</p> : <>
       <div className="git-branch" title={status.upstream ? t('上游：{branch}', { branch: status.upstream }) : t('未设置上游分支')}>

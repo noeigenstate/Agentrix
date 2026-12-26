@@ -18,6 +18,8 @@ import { VoiceOverlay } from './features/voice/VoiceButton';
 import { applyLanguage, t } from './shared/i18n';
 import { cliNames } from './shared/cli-names';
 import { isMac } from './shared/platform';
+import { paceMarks } from './shared/seen.ts';
+import { SystemLoadNotice } from './features/resources/SystemLoadNotice';
 import { applyShortcuts, shortcut, type ShortcutAction } from './features/shortcuts/shortcuts';
 import { gridColumns, gridNeighbor } from './features/workspace/grid-navigation';
 import { quickDictation } from './features/voice/voice-input';
@@ -84,6 +86,7 @@ export function App() {
     dismiss: () => { acknowledgeRoleNotice(); setShownNotice({ key: noticeKey(roleNotice), notice: false }); },
   } : undefined, [roleNotice, freshNotice, acknowledgeRoleNotice]);
   useWorkspaceAppearance(workspace);
+  useEffect(paceMarks, []);
   const shown = !!workspace;
   useEffect(() => {
     if (!shown) return;
@@ -223,7 +226,8 @@ export function App() {
       void perform(ask()).then(value => { if (live && !heard && value !== undefined && value !== null) apply(value); });
       return off;
     };
-    const offState = api.onState(state => { pushed = true; setWorkspace(previous => keepUnchanged(previous, state)); });
+    // The load is SystemLoadNotice's own: a new number there draws nothing here.
+    const offState = api.onState(state => { pushed = true; setWorkspace(previous => keepUnchanged(previous, { ...state, systemLoad: null })); });
     const offFocus = api.onFocusProject(id => focusProjectRef.current(id));
     const offError = api.onError(reportError);
     const offUpdates = follow(apply => api.onUpdateState(apply), () => api.getUpdateState(), setUpdates);
@@ -231,7 +235,7 @@ export function App() {
     const offFullScreen = follow(apply => api.onFullScreen(apply), () => api.isFullScreen(), value => { if (typeof value === 'boolean') setFullScreen(value); });
     const offAuth = follow(apply => api.onSSHAuth(apply), () => api.getSSHAuth(), setSSHAuth);
     const offEditor = api.onEditorClose(id => { void allowNavigation().then(accepted => api.editorCloseResult(id, accepted), () => api.editorCloseResult(id, false)); });
-    api.getState().then(result => { if (!live) return; if (!result.ok) setStartupError(result.error); else if (!pushed && result.value) setWorkspace(result.value); },
+    api.getState().then(result => { if (!live) return; if (!result.ok) setStartupError(result.error); else if (!pushed && result.value) setWorkspace({ ...result.value, systemLoad: null }); },
       (err: unknown) => { if (live) setStartupError(String(err)); })
       // A launch by `agentrix <folder>` shows its project once the workspace is here.
       .then(() => perform(api.takeLaunchProject())).then(id => { if (live && id) void focusProjectRef.current(id); });
@@ -368,10 +372,10 @@ export function App() {
     <div className="titlebar-tools">
       {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
           the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
-      {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={12} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
+      {searchShown && <div className="search-input"><MagnifyingGlass size={16} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={16} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
       {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
     </div>
-    <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={14} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={11} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={14} /></IconButton></div>
+    <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={16} /></IconButton></div>
   </div>,
   [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, paneToggle, activityPane, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
   const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
@@ -395,6 +399,7 @@ export function App() {
   const filePopup = useMemo(() => popup && <FilePopup target={popup} onError={reportError} />, [popup, reportError, language, shortcuts]);
   const seatsHost = useMemo(() => <SeatsHost onError={reportError} />, [reportError, language, shortcuts]);
   const voiceOverlay = useMemo(() => <VoiceOverlay />, [language, shortcuts]);
+  const loadNotice = useMemo(() => <SystemLoadNotice />, [language]);
   // No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded.
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
   const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
@@ -416,13 +421,13 @@ export function App() {
   const switchPosition = projectSwitch ? navigation.current.indexOf(projectSwitch.id) + 1 : 0;
   const closeGuide = () => { setGuide(null); if (settings.guideVersion !== workspace.version) setPreference({ guideVersion: workspace.version }); };
   // Shown inside the settings while they are open: a modal dialog covers everything outside it and takes it from the pointer and the screen reader.
-  const errorToast = error && <div className="notice-toast error-toast" role="alert"><Info size={18} />
+  const errorToast = error && <div className="notice-toast error-toast" role="alert"><Info size={16} />
     <span>{error}</span>
     <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>
   </div>;
 
   const autoHideTitlebar = fullScreen && !isMac && workspace.autoHideTitlebar;
-  return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
+  return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
     {titlebar}
     <div className="workspace-layout">
@@ -430,14 +435,14 @@ export function App() {
       <main className="main-workspace">
         {projectSwitch && switchProject && switchPosition > 0 ? <ProjectSwitchHud target={{ name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition,
           total: navigation.current.length, sequence: projectSwitch.sequence }} /> : NO_SWITCH}
-        {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={15} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={14} /></IconButton></div>}
-        {workspace.warning && <div className="workspace-warning"><Info size={15} />{t(workspace.warning)}</div>}
+        {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={16} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={16} /></IconButton></div>}
+        {workspace.warning && <div className="workspace-warning"><Info size={16} />{t(workspace.warning)}</div>}
         {openFile}
         <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>
           {!projects.length ? <div className="empty-workspace">
             <span className="eyebrow">{t('你的多项目工作台')}</span><h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>
             <p className="agents-empty-note">{t('需要已安装 {agents} 中的一个；可在设置的「编码助手」里查看和安装。', { agents: cliNames() })}</p>
-            <button className="button primary" onClick={() => setAddOpen(true)}><FolderSimplePlus size={18} />{t('添加第一个项目')}</button>
+            <button className="button primary" onClick={() => setAddOpen(true)}><FolderSimplePlus size={16} />{t('添加第一个项目')}</button>
             <div className="empty-hints"><span><Circle weight="fill" size={7} />{t('呼吸光 · 等待查看')}</span><span><CheckCircle weight="fill" size={12} />{t('不发光 · 已查看')}</span></div>
           </div> : <>
             {!focusedId && !visible.length && <div className="no-results"><MagnifyingGlass size={30} weight="light" /><h2>{t('没有找到匹配项目')}</h2><p>{t('试试其他项目名称或目录。')}</p><button className="button secondary small" onClick={() => setQuery('')}>{t('重置搜索')}</button></div>}
@@ -462,6 +467,7 @@ export function App() {
         </div>
       </main>
     </div>
+    {loadNotice}
     {filePopup}
     {seatsHost}
     {memberWindow}

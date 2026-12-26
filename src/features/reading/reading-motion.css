@@ -37,7 +37,8 @@
 /* A code block's 复制 answers the click (ConversationFeed marks it while it says 已复制). */
 .reading-code-bar button[data-copied="true"] { animation: reading-copied var(--motion-dialog) var(--ease-out-expo); }
 /* The sheet that several new blocks of a reply being written appear from under: the conversation's ground, moved down to the first of them and played by unveil
-   (Markdown.tsx); what of it stands below the reply is cut with the reply's paint. A pseudo-element, so no rule that counts a reply's blocks sees it. */
+   (Markdown.tsx); what of it stands below the reply is cut with the reply's paint. A pseudo-element, so no rule that counts a reply's blocks sees it.
+   It stays, unseen and moved by nothing, until the reply is written. */
 .reading-markdown[data-fresh]::after { content: ''; position: absolute; inset: 0; background: var(--reading-surface); opacity: 0; pointer-events: none; }
 /* Send sinks a little deeper than other buttons. */
 .reading-composer .icon-button.reading-send { transition: scale var(--motion-press) var(--ease-out); }

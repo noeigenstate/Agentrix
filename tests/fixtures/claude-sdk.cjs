@@ -8,15 +8,20 @@ function channel() {
       if (failure) throw failure;
     } };
 }
+// The process a query starts through the session's own spawn, as the SDK does. Its input ends with the query: `leaves` then goes at once,
+// `stays` lives on although the query has ended, until kill().
+const CLI = { leaves: "process.stdin.resume().on('end', () => process.exit())", stays: 'setInterval(() => {}, 1000)' };
 function fakeSdk({ auto = true, source = 'ANTHROPIC_API_KEY', preflightSource = 'ANTHROPIC_API_KEY', sessionId = randomUUID(), closeError = false,
-  init = true, interruptResult = true, uniqueSessions = false, tokenSource = 'none' } = {}) {
+  init = true, interruptResult = true, uniqueSessions = false, tokenSource = 'none', cli } = {}) {
   let output = channel();
-  const calls = [], inputs = [], closes = [], interrupts = [], modes = [];
+  const calls = [], inputs = [], closes = [], interrupts = [], modes = [], processes = [];
   let count = 0;
   const sdk = { query(spec) {
     const current = output = channel(); let initialized = false;
     const currentSessionId = spec.options.resume || (uniqueSessions ? randomUUID() : sessionId);
     calls.push(spec);
+    const child = cli && spec.options.spawnClaudeCodeProcess?.({ command: process.execPath, args: ['-e', CLI[cli]], env: process.env });
+    if (child) processes.push(child);
     void (async () => {
       for await (const input of spec.prompt) {
         inputs.push(input);
@@ -35,13 +40,15 @@ function fakeSdk({ auto = true, source = 'ANTHROPIC_API_KEY', preflightSource = 
     return { [Symbol.asyncIterator]: () => current[Symbol.asyncIterator](),
       async initializationResult() { return { account: { apiKeySource: preflightSource, tokenSource } }; },
       async setPermissionMode(mode) { modes.push(mode); return { mode }; },
-      close() { closes.push(spec); closeError ? current.fail(Object.assign(new Error('fake abort'), { name: 'AbortError' })) : current.end(); },
+      close() { closes.push(spec); child?.stdin.end(); closeError ? current.fail(Object.assign(new Error('fake abort'), { name: 'AbortError' })) : current.end(); },
       async interrupt() {
         interrupts.push(spec);
         if (interruptResult) current.put({ type: 'result', uuid: randomUUID(), is_error: true, subtype: 'error_during_execution',
           total_cost_usd: count * 0.1, modelUsage: {}, ...(typeof interruptResult === 'object' ? interruptResult : {}) });
       } };
   } };
-  return { sdk, calls, inputs, closes, interrupts, modes, emit: value => output.put(value), fail: error => output.fail(error), end: () => output.end(), sessionId };
+  const alive = () => processes.filter(child => child.exitCode === null && child.signalCode === null);
+  const kill = () => Promise.all(alive().map(child => new Promise(resolve => { child.once('exit', resolve); child.kill('SIGKILL'); })));
+  return { sdk, calls, inputs, closes, interrupts, modes, processes, alive, kill, emit: value => output.put(value), fail: error => output.fail(error), end: () => output.end(), sessionId };
 }
 module.exports = { fakeSdk, channel };

@@ -275,11 +275,12 @@ function createRoomDelivery(deps) {
 function memberOf(room, role) {
   const runs = roleRuns(room, role.id);
   const running = runs.filter(active), stuck = runs.find(run => run.stuck)?.stuck;
+  const waitingFor = running.every(run => run.waitingFor) && running[0]?.waitingFor;
   const presence = running.some(run => run.state !== 'starting') ? { state: 'online' } : role.presence;
   return { seat: role.id, name: role.name, model: role.model, agent: role.agent, billing: role.billing ?? role.agent,
     running: running.map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null,
     ...(runs.some(run => run.state === 'waiting') && { awaiting: true }),
-    ...(stuck && { stuck }), ...(presence && { presence }) };
+    ...(stuck && { stuck }), ...(waitingFor && { waitingFor }), ...(presence && { presence }) };
 }
 
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true, checkTarget, sent = () => false,
@@ -353,7 +354,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
 
   async function deliverToRoom(room, target, prior, text, messageId, images, batch) {
     const key = keyOf(room, prior ? seatIn(room, prior.seat) : target.seat);
-    if (resuming.has(key)) return failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
+    if (resuming.has(key)) return batch.item ? null : failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
     const submitted = Promise.withResolvers();
     batch.submitted = submitted.resolve;
     return enqueue(key, null, async () => {

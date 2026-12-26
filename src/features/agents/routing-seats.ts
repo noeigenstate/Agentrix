@@ -1,22 +1,37 @@
 import type { CallRow } from './subagent-splits.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import type {
-  FastMode, RoleConfig, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
+  FastMode, RoleConfig, RoleDefinition, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
   SeatRole, SeatsInfo, SeatsSaveError, TeamRole,
 } from '../../shared/types';
 import { aliasTarget } from '../../shared/routing-command.ts';
 import { effortWord, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import {
-  allowsUltracode, baseSeatId, EFFORT, effortRuledOut, modelSeatFast, namesNoModel, orchestrationMode, rankByName, resolveSeatFast, unsupportedEffort, validModel,
+  allowsUltracode, baseSeatId, EFFORT, effortRuledOut, modelSeatFast, namesNoModel, orchestrationMode, rankByName, releaseOf, resolveSeatFast, unsupportedEffort, validModel,
 } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, orderRoles, roleLocks } from '../../../electron/features/routing/role-rules.mjs';
 
 export { agentOfModel, allowsUltracode };
 
+// Main sends a saved speed that is none as it was read (model-seats.cjs writtenFast): the role is stopped until the owner sets one, so no edit reads it as off.
+export const unreadSpeed = (fast?: FastMode) => fast !== undefined && fast !== fastValue(fast);
+const keptSpeed = (fast?: FastMode): FastMode => unreadSpeed(fast) ? fast! : fastValue(fast);
+// The speed a saved seat runs at, by the rule main reports an adjusted one with (model-seats.cjs seatIssues): a saved speed the model's list rules out stays saved and is off.
+export function runningFast({ catalog = [], routing }: SeatsInfo, seat: Seat): FastMode {
+  if (unreadSpeed(seat.fast)) return seat.fast!;
+  const { manifest } = adapterOfModel(seat.model), row = modelRow(catalog, seat.model);
+  const unread = routing?.remote && manifest.models.sshRoutingCatalog && (!row?.available || !row.listed);
+  return fastValue(unread ? seat.fast : modelSeatFast(seat.fast, manifest, row));
+}
+// An accepted seat as it runs.
+function acceptedSeat(info: SeatsInfo, id: SeatId): Seat | undefined {
+  const seat = info.effective[id];
+  return seat && { ...seat, fast: runningFast(info, seat) };
+}
 export function displayedSeat(info: SeatsInfo, id: SeatId) {
-  return id === info.lead ? info.current?.[id] ?? info.effective[id] : info.effective[id];
+  return id === info.lead && info.current?.[id] || acceptedSeat(info, id);
 }
 
 export const seatSettingText = (seat: Seat, model: string, t: (text: string) => string) =>
@@ -46,7 +61,7 @@ export function menuPlacement(anchor: { left: number; top: number; bottom: numbe
 export const getSlot = (map: SeatMap, slot: SlotId): Seat | undefined => map[slot];
 export const withSlot = (map: SeatMap, slot: SlotId, seat: Seat): SeatMap => ({ ...map, [slot]: seat });
 export const sameSeat = (a?: Seat, b?: Seat) => !!a && !!b && a.model === b.model && a.effort === b.effort
-  && fastValue(a.fast) === fastValue(b.fast) && !!a.ultracode === !!b.ultracode;
+  && keptSpeed(a.fast) === keptSpeed(b.fast) && !!a.ultracode === !!b.ultracode;
 export const modelRow = (catalog: SeatModel[], model: string) => {
   const id = canonicalModelId(model);
   return catalog.find(row => row.model === id);
@@ -68,6 +83,8 @@ export function canonicalModel(catalog: SeatModel[], model: string): string {
   return bare(aliasTarget(catalog, id) ?? id).replace(/-\d{8}$/, '');
 }
 export const sameModel = (catalog: SeatModel[], a: string, b: string) => a === b || canonicalModel(catalog, a) === canonicalModel(catalog, b);
+// Whether a run used the model it was asked for, as main's runtimes judge it: its CLI picks the release of an alias, so any release of the line is it.
+export const ranModel = (catalog: SeatModel[], asked: string, actual: string) => sameModel(catalog, asked, actual) || releaseOf(actual)?.[1] === asked;
 // An unlisted model takes its adapter's base efforts. Whether it runs fast is unknown until a model list says so: an adapter that can
 // set fast does not mean this model has it, so the dialog does not offer it; a fast chosen before stays chosen.
 const customRow = (model: string): SeatModel & { effortsReason: 'unknown' } => {
@@ -103,6 +120,13 @@ export const savedDigest = (info: SeatsInfo, scope: Scope): string | null =>
 export const withSavedDigest = (info: SeatsInfo, scope: Scope, digest?: string): SeatsInfo =>
   digest ? { ...info, savedDigests: { ...(info as SavedInfo).savedDigests, [scope]: digest } } as SavedInfo : info;
 
+// Main sends the shipped text beside a definition the open project replaced.
+type SentRole = TeamRole & { definitionEnglish?: RoleDefinition; shipped?: { definition: RoleDefinition; definitionEnglish: RoleDefinition } };
+// A shipped role's text in this draft: the draft's own, else the shipped one. info.roles holds the open project's, which is not the template's.
+function draftText({ shipped, ...role }: SentRole, own?: RoleDefinition): TeamRole {
+  return own ? { ...role, definition: own, definitionEnglish: own } as SentRole : { ...role, ...shipped };
+}
+
 // The draft's roles in shipped order: main sends its roles in the active order, and shippedOrder puts them back.
 function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
   const byId = new Map(info.roles.map(role => [role.id, role]));
@@ -114,7 +138,7 @@ function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
   const roles = shipped.flatMap(role => {
     const values = config.roles[role.id];
     const defaultEnabled = role.defaultEnabled === true, defaultFresh = role.defaultFresh === true;
-    const base = { ...role, defaultEnabled, defaultFresh, enabled: role.locked.includes('enabled') ? defaultEnabled : values?.enabled ?? defaultEnabled,
+    const base = { ...draftText(role, values?.definition), defaultEnabled, defaultFresh, enabled: role.locked.includes('enabled') ? defaultEnabled : values?.enabled ?? defaultEnabled,
       fresh: role.locked.includes('fresh') ? defaultFresh : values?.fresh ?? defaultFresh };
     const copies = overrides.filter(([, value]) => value.from === role.id).map(([id, value]) => customRole(id, value, base));
     return [base, ...copies];
@@ -164,7 +188,7 @@ export function seatOf(value: RoleConfig | undefined, isLead: boolean, catalog?:
   if (!value?.model) return;
   const model = canonicalModelId(value.model);
   const effort = value.effort || defaultEffortFor(model, catalog);
-  return { model, effort, ...(isFast(value.fast) && { fast: fastValue(value.fast) }),
+  return { model, effort, ...(keptSpeed(value.fast) !== false && { fast: value.fast }),
     ...(value.ultracode === true && allowsUltracode(model, isLead) && { ultracode: true }) };
 }
 
@@ -195,9 +219,22 @@ export const baselineFor = (info: SeatsInfo, scope: Scope) =>
 export function updateDraftSeats(config: RoutingConfig, previous: SeatMap, next: SeatMap, chosen?: SlotId): RoutingConfig {
   const roles = { ...config.roles };
   for (const [id, seat] of Object.entries(next)) {
-    if (id === chosen || !sameSeat(previous[id], seat)) roles[id] = { ...roles[id], ...seat, fast: fastValue(seat.fast), ultracode: !!seat.ultracode };
+    if (id === chosen || !sameSeat(previous[id], seat)) roles[id] = { ...roles[id], ...seat, fast: keptSpeed(seat.fast), ultracode: !!seat.ultracode };
   }
   return { ...config, roles };
+}
+
+// The order a save writes. A retired role only the template holds has no card, so a reorder leaves it out: it stays after the role it followed.
+function savedOrder(info: SeatsInfo, config: RoutingConfig, roles: TeamRole[]) {
+  const hidden = (id: SeatId) => !!config.roles[id] && config.roles[id].enabled !== false && !roles.some(role => role.id === id);
+  const before = config.order?.some(hidden) ? config.order : info.template.order ?? [], kept = before.filter(hidden);
+  if (!config.order?.length || !kept.length) return compactOrder(roles, config.order);
+  const team = roles.filter(role => role.enabled && role.kind !== 'lead'), ids = orderRoles(team, config.order, role => role).map(role => role.id);
+  for (const id of kept) {
+    const previous = before.slice(0, before.indexOf(id)).reverse().find(item => ids.includes(item));
+    ids.splice(previous ? ids.indexOf(previous) + 1 : 0, 0, id);
+  }
+  return ids;
 }
 
 export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfig {
@@ -213,14 +250,17 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
     const value = { ...rest, ...(seat && !role.enabled && { enabled: false }), ...seat };
     return Object.keys(value).length ? [[role.id, value] as const] : [];
   });
-  const order = compactOrder(roles, config.order);
+  // The project's info lists no retired role that only the template holds: a save leaves it as it is.
+  entries.push(...Object.entries(config.roles).filter(([id]) => !roles.some(role => role.id === id)));
+  const order = savedOrder(info, config, roles);
   return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {
   const effort = fitEffort(row, seat.effort);
   const fastDefault = adapterOf(row.family)?.manifest.models.fastDefault ?? false;
-  const fast = fastDefault ? seat.fast ?? fastDefault : agentOfModel(seat.model) === row.family && fastValue(seat.fast);
+  // A seat that leaves its speed out is off: only a seat that comes from another CLI takes the new one's default.
+  const fast = agentOfModel(seat.model) === row.family ? fastValue(seat.fast) : fastDefault && (seat.fast ?? fastDefault);
   return { model: row.model, effort, ...(row.fast && { fast: resolveSeatFast(fast, row) }), ...(allowsUltracode(row.model, !!ultracode) && { ultracode: true }) };
 }
 
@@ -232,7 +272,8 @@ function fitEffort(row: SeatModel, effort?: string) {
 
 // The seats a slot held in this draft, one per model, so going back to a model brings back its own depth, speed and Ultracode.
 export const keepSeat = (kept: Seat[], seat?: Seat): Seat[] => seat ? [...kept.filter(item => item.model !== seat.model), seat] : kept;
-const speedFits = (fast: FastMode | undefined, row: SeatModel) => !isFast(fast) || modelSeatFast(fast, adapterOfModel(row.model).manifest, row) === fast;
+// A speed that is none fits no picked model: main refuses it with any model but the saved one.
+const speedFits = (fast: FastMode | undefined, row: SeatModel) => !unreadSpeed(fast) && !isFast(fast) || isFast(fast) && modelSeatFast(fast, adapterOfModel(row.model).manifest, row) === fast;
 
 function assignRow(map: SeatMap, slot: SlotId, row: SeatModel | undefined, catalog: SeatModel[], kept: Seat[]): Edit {
   const current = getSlot(map, slot);
@@ -256,7 +297,7 @@ export function assignCustom(map: SeatMap, slot: SlotId, model: string, catalog:
 }
 
 function moveSeat(seat: Seat, keepUltracode: boolean): Seat {
-  return { model: seat.model, effort: seat.effort, ...(isFast(seat.fast) && { fast: fastValue(seat.fast) }),
+  return { model: seat.model, effort: seat.effort, ...(keptSpeed(seat.fast) !== false && { fast: seat.fast }),
     ...(keepUltracode && allowsUltracode(seat.model, true) && { ultracode: true }) };
 }
 
@@ -293,7 +334,8 @@ export function setFast(map: SeatMap, slot: SlotId, fast: FastMode, catalog: Sea
 }
 
 // The first refusal main would give for this map, or null: 保存 is disabled on it. As main does, what a save leaves as it was in `saved` is not judged again.
-export function firstRefusal(map: SeatMap, catalog: SeatModel[], saved: RoutingConfig['roles'] = {}): SeatsSaveError | null {
+// `speed` is a saved speed that is none, as it was read.
+export function firstRefusal(map: SeatMap, catalog: SeatModel[], saved: RoutingConfig['roles'] = {}): SeatsSaveError & { speed?: string } | null {
   const refuse = (code: SeatsSaveError['code'], seat: string, message: string): SeatsSaveError => ({ ok: false, code, seat, message });
   for (const seat of Object.keys(map)) {
     const value = getSlot(map, seat);
@@ -303,7 +345,8 @@ export function firstRefusal(map: SeatMap, catalog: SeatModel[], saved: RoutingC
     const kept = prior?.model && canonicalModelId(prior.model) === canonicalModelId(value.model) ? prior : null;
     if (!kept && (!validModel(value.model) || namesNoModel(value.model))) return refuse('invalid-model', seat, 'This name is not a model.');
     if (kept?.effort !== value.effort && refusedEffort(value, catalog)) return refuse('invalid-effort', seat, unsupportedEffort(family));
-    if (row && !(kept && fastValue(kept.fast) === fastValue(value.fast)) && !speedFits(value.fast, row)) {
+    if (row && !(kept && keptSpeed(kept.fast) === keptSpeed(value.fast)) && !speedFits(value.fast, row)) {
+      if (unreadSpeed(value.fast)) return { ...refuse('fast-not-allowed', seat, 'The saved speed cannot be read.'), speed: String(value.fast) };
       return refuse('fast-not-allowed', seat, value.fast === 'ultrafast' ? 'This model has no ultrafast mode.' : 'This model has no fast mode.');
     }
   }
@@ -407,7 +450,7 @@ export function routeVerdict(row: CallRow, info?: SeatsInfo | null) {
   // Main supplies this snapshot for new calls. Older call items have no seat verdict.
   const { expected } = item as typeof item & { expected?: Required<Seat> | null };
   if (item.offTeam || !call.model || call.modelUnconfirmed) return 'unknown';
-  const matches = (model: string) => sameModel(info?.catalog ?? [], model, call.model!);
+  const matches = (model: string) => ranModel(info?.catalog ?? [], model, call.model!);
   const differs = (settings: NonNullable<typeof declared>) => !matches(settings.model)
     || settings.effort != null && call.effort != null && settings.effort !== call.effort
     || settings.fast != null && call.fast != null && settings.fast !== call.fast;

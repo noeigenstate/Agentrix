@@ -44,6 +44,9 @@ test("a project's Codex home replaces the host's in every spelling, and the save
   assert.equal(keyed.ANTHROPIC_API_KEY, 'saved-key');
   assert.equal(has(keyed, 'ANTHROPIC_BASE_URL'), false, 'the saved key has its route pinned in settings instead');
   assert.equal(has(keyed, 'OPENAI_API_KEY'), false);
+  for (const key of [null, 'saved-key']) for (const owner of ['gui', 'dispatch']) {
+    assert.equal(has(apiEnvironment({ claude_code_effort_level: 'max' }, key, owner), 'CLAUDE_CODE_EFFORT_LEVEL'), false, 'the chosen depth runs');
+  }
 });
 
 test('a Codex thread config turns off hooks, memories, plugins, apps and notify and always sets developer instructions', () => {
@@ -71,6 +74,13 @@ test("host MCP servers and owner skills are turned off by name and file while pr
   assert.deepEqual(config['skills.config'], [{ path: 'C:/home/.agents/skills/mine/SKILL.md', enabled: false }]);
   assert.deepEqual(await readHostSetup({ request: async () => { throw new Error('unsupported'); } }, 'C:/repo'), { servers: [], skills: [] },
     'a read Codex does not answer leaves its part empty');
+});
+
+test("a Codex thread keeps 5000 tokens of a command's output, or as many as its configuration sets", async () => {
+  const setup = value => readHostSetup({ request: async method => method === 'config/read' ? { config: { tool_output_token_limit: value } } : null }, 'C:/repo');
+  assert.equal(codexThreadConfig(await setup(null)).tool_output_token_limit, 5000);
+  assert.equal(codexThreadConfig(await setup(12000), {}, '', true).tool_output_token_limit, 12000);
+  assert.equal(codexThreadConfig().tool_output_token_limit, 5000, 'a configuration Codex does not answer for counts as none');
 });
 
 test('every Codex start and resume carries the projection, runs without host routing variables and tells a global rules file', async t => {

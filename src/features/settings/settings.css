@@ -22,8 +22,8 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
 /* The cross itself ends on the dialog's right edge of words and buttons, not its 32px button. */
 .dialog-heading > .icon-button { margin-right: -10px; }
-.dialog-heading h2 { margin: 0; font-size: 20px; font-weight: 600; }
-.dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
+.dialog-heading h2 { margin: 0; font-size: var(--fs-verdict); line-height: var(--lh-verdict); font-weight: 600; }
+.dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 24px; }
 /* Rows stand apart by space alone; a hairline starts a new group of them. Their names are regular: the page's title is the one strong line.
    A row's icon stands on its name's line however long the hint under it is, and the hint keeps to a line of about 40 characters. */
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
@@ -34,10 +34,10 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .setting-row > span:has(small) > svg { margin-top: 2px; }
 .setting-row svg { flex: none; color: var(--text-2); }
 .setting-row b { display: block; font-size: 14px; line-height: var(--lh-body); font-weight: var(--fw-regular); }
-/* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters, and only after punctuation or a space (keep-all): Chinese may otherwise
+/* A hint fills its first line and keeps a couple of stray characters off its last (text-wrap: pretty), and only after punctuation or a space (keep-all): Chinese may otherwise
    break between any two characters, in the middle of 项目 or 运行. A stretch longer than the line still breaks. */
 .setting-row small, .settings-note, .settings-section .agents-intro, .about-channel-note { word-break: keep-all; overflow-wrap: anywhere; }
-.setting-row small { display: block; max-width: 480px; margin-top: 2px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
+.setting-row small { display: block; max-width: 480px; margin-top: 2px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: pretty; }
 .setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-control); }
 .setting-row .select-trigger { flex: none; width: 200px; }
 .setting-row input[type="checkbox"] {
@@ -130,24 +130,26 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .settings-sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 12px 16px; border-right: 1px solid var(--hairline);
   border-radius: 15px 0 0 15px; overflow: clip; background: var(--bg-sidebar); }
 .settings-brand { padding: 0 12px 16px; }
-.settings-brand h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.settings-brand h2 { margin: 0; font-size: var(--fs-body); line-height: var(--lh-verdict); font-weight: 600; }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; }
 .settings-nav button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-control); font-size: 13px;
   text-align: left; color: var(--text-2); background: transparent; }
-.settings-nav button svg { flex: none; }
+/* A 16px icon in the 18px the words have always stood after, on the footer's line. */
+.settings-nav button svg { flex: none; margin-inline: 1px; }
 /* Hover takes a lighter fill than the current page, which is in the main text colour. */
 .settings-nav button:hover:not([aria-current]) { color: var(--text-1); background: var(--bg-input); }
 .settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
 .settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--hairline); }
-/* Its 16px icons and its words stand on the lines of the categories' 18px icons and words above. */
+/* Its 16px icons and its words stand on the lines of the categories above. */
 .settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 13px; padding: 8px 8px 8px 9px; font-size: 12px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 100px;
+.settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 97px;
   padding: 0 80px 0 40px; border-bottom: 1px solid var(--hairline); border-top-right-radius: 15px; overflow: clip; background: var(--bg-card); }
-.settings-main-head h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 32px; }
+.settings-main-head h3 { margin: 0; font-size: var(--fs-verdict); font-weight: 600; line-height: var(--lh-verdict); }
 .settings-main-head p { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
-/* The cross ends on the right edge of the page's controls: 40px and the page's 6px scrollbar, less the 10px between the cross and its button's edge. */
-.settings-close { position: absolute; top: 16px; right: 36px; }
+/* The cross ends on the right edge of the page's controls: 40px and the page's 6px scrollbar, less the 10px between the cross and its button's edge.
+   Its centre is the title's, 36px down as the sidebar's title is. */
+.settings-close { position: absolute; top: 20px; right: 36px; }
 /* The scrollbar's room is kept on a page that fits too: the controls' right edge stays where it is from category to category. */
 .settings-pane { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: auto scroll; padding: 8px 40px 32px; border-bottom-right-radius: 15px; background: var(--bg-card); }
 .settings-pane > * { max-width: 800px; margin-inline: auto; }
@@ -169,11 +171,12 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
   .settings-nav { flex-direction: row; flex-wrap: wrap; }
   .settings-nav button { width: auto; }
 }
-/* A short window (from 150% on a 1080p screen the dialog loses its 760px): the head keeps its title and hint in 68px, the rows stand 10px
+/* A short window (from 150% on a 1080p screen the dialog loses its 760px): the head keeps its title and hint in 69px, the rows stand 10px
    apart, and the terminal fonts, the one group of text boxes among dropdowns, stand 20px apart from the rows above. */
 @media (max-height: 800px) {
-  .settings-main-head { height: 68px; }
-  .settings-main-head h3 { font-size: 20px; line-height: 28px; }
+  .settings-main-head { height: 69px; }
+  .settings-main-head h3 { line-height: 24px; }
+  .settings-close { top: 6px; }
   .setting-row { padding: 10px 0; }
   .setting-row:not(.terminal-font-row) + .terminal-font-row { margin-top: 20px; }
 }
@@ -185,12 +188,12 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 /* The usage guide: a centred card with the app mark, the page's text, a hairline and two wide buttons; and the tour that points at the window. */
 .tour-layer { position: fixed; inset: 0; z-index: 400; pointer-events: none; }
 .tour-shade { position: fixed; pointer-events: auto; background: color-mix(in srgb, var(--bg-app) 70%, transparent); }
-.tour-ring { position: fixed; pointer-events: none; border-radius: 8px; box-shadow: 0 0 0 2px var(--text-1); }
+.tour-ring { position: fixed; pointer-events: none; border-radius: var(--radius-control); box-shadow: 0 0 0 2px var(--text-1); }
 .tour-ring.tour-blocked { pointer-events: auto; }
 .tour-bubble { position: fixed; pointer-events: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--hairline); border-radius: 16px; color: var(--text-1); background: var(--bg-menu);
   animation: tour-bubble-in var(--motion-enter) var(--ease-out); }
 @keyframes tour-bubble-in { from { opacity: 0; transform: translate3d(0, 4px, 0); } }
-.tour-bubble h3 { margin: 4px 0 8px; font-size: 16px; font-weight: 600; }
+.tour-bubble h3 { margin: 4px 0 8px; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
 .tour-bubble p { margin: 0 0 8px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .tour-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .tour-bubble::before { content: ''; position: absolute; left: var(--tour-arrow); width: 12px; height: 12px; margin-left: -6px; background: var(--bg-menu);

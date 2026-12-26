@@ -59,9 +59,9 @@ test('native-panel-shimmer and reading-mark-claude animate only transform/opacit
   assert.deepEqual(motion.rule(':root[data-motion="system"] .reading-status.is-claude .reading-status-mark::before', reduce), { animation: 'none' });
 });
 
-test('settings hints wrap with balance, team cards stay compact with a two-line duty, and diagrams cap at max(70vh, 760px)', () => {
+test('settings hints fill their lines, team cards stay compact with a two-line duty, and diagrams cap at max(70vh, 760px)', () => {
   const settings = readCss('src/features/settings/settings.css');
-  assertRule(settings, '.setting-row small', { 'text-wrap': 'balance' });
+  assertRule(settings, '.setting-row small', { 'text-wrap': 'pretty' });
 
   const seats = readCss('src/features/agents/seats-dialog.css');
   assertRule(seats, '.seats-team-duty', { '-webkit-line-clamp': '2' });

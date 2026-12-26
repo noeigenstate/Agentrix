@@ -708,7 +708,7 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   assert.ok(classes(item()).includes('is-stuck'));
   assert.equal(win.ui.all().filter(node => classes(node).includes('team-member-dot')).length, 4, 'one dot per card: the Orchestrator and three members');
   const line = win.ui.all(item()).find(node => classes(node).includes('team-member-preview'));
-  assert.equal(win.ui.text(line), '已 12 分钟没有动静', 'the card says the reason alone');
+  assert.equal(win.ui.text(line), '没有动静', 'the card says the reason alone');
   assert.match(item().props.title, /\n卡在：Task s/, 'the task is in the tooltip');
   const card = () => win.ui.find(node => String(node.props['aria-label'] ?? '').startsWith('前端，'));
   assert.match(card().props['aria-label'], /卡住了，已 12 分钟没有动静，卡在：Task s/);
@@ -723,7 +723,7 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   await press();
   assert.equal(win.events.filter(event => event.type === 'agentrix:member-window').length, 0, 'a stuck card opens the dialog, not the window');
   const text = win.ui.text(dialog());
-  for (const part of ['前端 卡住了', '卡在Task s', '已 12 分钟没有动静', '卡了多久12 分钟', '最后说的话我在等测试跑完']) assert.ok(text.includes(part), `${part} in ${text}`);
+  for (const part of ['前端 卡住了', '卡在Task s', '情况没有动静', '卡了多久12 分钟', '最后说的话我在等测试跑完']) assert.ok(text.includes(part), `${part} in ${text}`);
   assert.deepEqual(['再等等', '结束这次任务', '结束并让它接着做'].map(word => !!button(word)), [true, true, true]);
 
   button('结束并让它接着做').props.onClick(); await win.redraw();

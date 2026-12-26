@@ -110,9 +110,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
       const name = `${project.name} ${terminal.title}`;
       // Everything the split's view below reads besides its handoff. It reads the terminal's values from here, never the terminal: that is a new object
       // with each token count and step of a working card, which the view does not show.
-      const { id, sessionId, ownerShell, agentStarting, error, switchState = null, awaitingDecision = null, nativeRuntimeSessionId = null } = terminal;
+      const { id, sessionId, ownerShell, agentStarting, error, switchState = null, awaitingDecision = null, nativeRuntimeSessionId = null, waitingFor = null } = terminal;
       const roleAwaiting = !!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting));
-      const viewDeps = [id, sessionId, ownerShell, agentStarting, error, switchState, awaitingDecision, nativeRuntimeSessionId, roleAwaiting, native, focused,
+      const viewDeps = [id, sessionId, ownerShell, agentStarting, error, switchState, awaitingDecision, nativeRuntimeSessionId, waitingFor, roleAwaiting, native, focused,
         selected === terminal.id, fontSize, paused, agents, projectVisible, visibleIds.has(terminal.id),
         roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink,
         language, shortcuts];
@@ -121,10 +121,10 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
         {/* Only with several splits: the drag grip (splits are reordered by it), restart and close, in the corner. They lie over the conversation, so they show only
             with the pointer at the split's top edge, the keyboard on one of them, or the split being dragged. */}
         {multiple && <div className="terminal-split-tools">
-          <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={14} /></span>
+          <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={16} /></span>
           <button className="icon-button" title={t('重启此终端')} aria-label={t('重启 {name}', { name })}
-            onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={13} /></button>
-          <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={13} /></button>
+            onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={12} /></button>
+          <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={12} /></button>
         </div>}
         <WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!agentStarting}>
           {/* The note of a run-mode switch that did not go as chosen; the native view draws a change in flight and its question. */}
@@ -135,11 +135,11 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
             onError={onError} onOpenLink={(_id, target) => openLink(target)} remote={project.kind === 'ssh'} />
             : native ? <NativeSessionView terminalId={id} projectId={project.id} autoFocus={focused && selected === id} paused={paused}
               switchState={switchState} handoff={handoff}
-              decision={awaitingDecision} roleAwaiting={roleAwaiting}
+              decision={awaitingDecision} waitingFor={waitingFor} roleAwaiting={roleAwaiting}
               onError={onError} onOpenLink={openLink} />
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
             : ownerShell ? <div className="owner-terminal-start">
-              <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(id))}><TerminalIcon size={13} />{t('打开终端')}</button>
+              <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(id))}><TerminalIcon size={12} />{t('打开终端')}</button>
             </div>
             // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
             // expanded project, or with the owner's first message.

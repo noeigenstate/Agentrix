@@ -29,7 +29,9 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
   const pending = useRef<Flight | null>(null);
   const stop = useRef<(() => void) | null>(null);
   const release = useRef<(() => void) | null>(null);
-  const overviewScroll = useRef({ top: 0, left: 0 });
+  // Where the overview was scrolled as a project opened, and which one; `moved` is another one the overview is gone back to from.
+  const overviewScroll = useRef<{ top: number; left: number; id: string | null }>({ top: 0, left: 0, id: null });
+  const moved = useRef<string | null>(null);
 
   const focus = useCallback((nextId: string | null) => {
     if (currentId.current === nextId) return;
@@ -39,7 +41,8 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     const preview = !nextId ? shell?.querySelector<HTMLElement>('.file-preview') : null;
     const from = (preview || panel)?.getBoundingClientRect();
     const area = shell?.querySelector('.grid-area');
-    if (!currentId.current && area) overviewScroll.current = { top: area.scrollTop, left: area.scrollLeft };
+    if (!currentId.current) overviewScroll.current = { top: area?.scrollTop ?? 0, left: area?.scrollLeft ?? 0, id: nextId };
+    moved.current = nextId || id === overviewScroll.current.id ? null : id;
     // Held before the flight in hand is stopped, so a quick return does not lay out what that flight still held.
     const hold = shell ? holdTurns(shell) : null;
     // A quick return starts at the current animated bounds, without snapping.
@@ -58,13 +61,16 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     // Writing a scroll position lays the new page out at once, so only an overview that was scrolled is written back.
     const scrolled = overviewScroll.current;
     if (!focusedId && area && (scrolled.top || scrolled.left)) { area.scrollTop = scrolled.top; area.scrollLeft = scrolled.left; }
+    // Its card can lie out of the view the overview was left at.
+    if (moved.current) shell?.querySelector(`[data-project-id="${CSS.escape(moved.current)}"]`)?.scrollIntoView({ block: 'nearest' });
+    moved.current = null;
     const flight = pending.current; pending.current = null;
     const land = () => { release.current?.(); release.current = null; };
     if (!shell || !flight) { land(); return; }
     const panel = shell.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(flight.id)}"]`);
     const slot = panel?.parentElement;
     if (!panel || !slot) { land(); return; }
-    // The shell's mark changes where the card lands (the grid stops clipping), so it goes on first. Every size the flight starts from is then
+    // The shell's mark changes where an opening card lands (the grid stops clipping), so it goes on first. Every size the flight starts from is then
     // read in one go. The card's own mark goes on with its sizes after the reads: the grid alone sizes the slot (container-type: size), and a card
     // lifted out before its sizes are set would be laid out once without them and again with them.
     const opening = flight.opening;

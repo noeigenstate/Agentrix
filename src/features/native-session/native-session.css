@@ -11,8 +11,12 @@
 .native-preview { max-height: 160px; }
 .native-ask { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
 .native-ask legend { float: left; width: 100%; padding: 0; }
-.native-ask .reading-choice-options { clear: both; }
-.native-ask .reading-question-input { margin-top: 4px; padding-inline: 12px; }
+/* The options' marks stand on the title's edge, as the field and the buttons do: the padding their hover ground fills reaches out of it. */
+.native-ask .reading-choice-options { clear: both; margin-inline: -12px; }
+.native-ask .reading-question-input { margin-top: 4px; padding-inline: 0; }
+/* A limit the provider told: after its mark, in the words' own size and ink. */
+.reading-status.native-limit { font-size: calc(var(--fs-body) * var(--reading-text)); color: var(--text-1); }
+.native-limit > svg { flex: none; align-self: flex-start; margin-top: 2px; color: var(--warning); }
 .native-error { margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); }
 
 /* A finished session: what ended it and the way to start another. */

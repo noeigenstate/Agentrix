@@ -10,7 +10,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { createCodexRuntime, ROLE_INSTRUCTIONS } = require('../electron/features/codex-app-server/index.cjs');
 const { expandShortPath } = require('../electron/session-files.cjs');
-const { ISOLATION, OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
+const { ISOLATION, OWN_AGENTS_LIMIT, OWNER_QUESTIONS } = require('../electron/features/agent-projection/codex.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
@@ -138,7 +138,7 @@ for (const kind of ['local', 'ssh']) {
         const { session, server } = runtime(t, { kind, spec });
         await session[resume ? 'resume' : 'start']();
         const [request] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
-        assert.deepEqual(request.params.config, { ...ISOLATION, model_reasoning_effort: 'high', developer_instructions: spec.context });
+        assert.deepEqual(request.params.config, { ...ISOLATION, ...OWNER_QUESTIONS, model_reasoning_effort: 'high', developer_instructions: spec.context });
         assert.deepEqual(policyOf(request.params), expected, `${kind} ${permissions} ${resume ? 'resume' : 'start'}`);
         assert.equal((await session.runOptions({})).permissions, permissions);
         await session.close();

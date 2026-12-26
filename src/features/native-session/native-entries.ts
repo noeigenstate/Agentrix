@@ -3,7 +3,7 @@
 // event carried stays empty (no time is 0, no output is made up); a thinking summary is not part of the reading view's conversation.
 import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
-import { roleCallOf } from '../../shared/role-steps.ts';
+import { roleCallOf, roleLines, type RoleCall } from '../../shared/role-steps.ts';
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, itemsInOrder, type NativeItem, type NativeModel } from './native-model.ts';
@@ -25,24 +25,72 @@ const userText = (item: NativeItem) => ownerWords(messageText(item));
 const internal = (item: NativeItem) => item.content.internal === true;
 const idOf = (item: NativeItem) => (typeof item.content.clientMessageId === 'string' && item.content.clientMessageId ? item.content.clientMessageId : item.id);
 
-// By its name, what kind of step a tool is (Claude's tools by their names; Codex's tools carry a server).
-const KINDS: [RegExp, AgentActionBrief['kind']][] = [[/^Read$/, 'read'], [/^(Grep|Glob)$/, 'search'], [/^Web(Fetch|Search)$/, 'web'], [/^(Task|Agent)$/, 'agent'], [/^Skill$/, 'skill'], [/^mcp__/, 'mcp']];
-// The field a kind of step is named by.
-const TARGET_FIELDS: Partial<Record<AgentActionBrief['kind'], string[]>> = { read: ['file_path', 'path'], search: ['pattern', 'query'], web: ['url', 'query'], agent: ['description', 'subagent_type'], skill: ['skill'] };
+// What kind of step a tool is and what it is called, by its name as any of the CLIs spells it (TaskCreate, spawnAgent, view_file).
+const plain = (name: string) => name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+const byName = (rows: [string, string][]) => new Map(rows.flatMap(([value, names]) => names.split(' ').map(name => [name, value] as const)));
+const KINDS = byName([['command', 'bash powershell runcommand'], ['edit', 'edit write multiedit notebookedit'], ['read', 'read readfile viewfile viewfileoutline viewcodeitem'],
+  ['search', 'grep glob ls listdir grepsearch findbyname'], ['web', 'webfetch websearch searchweb readurlcontent'], ['agent', 'task agent spawnagent'], ['skill', 'skill']]);
+const TOOL_WORDS = byName([['查看图片', 'imageview'], ['开始审查', 'enteredreviewmode'], ['结束审查', 'exitedreviewmode'], ['压缩上下文', 'contextcompaction'], ['等待', 'sleep'],
+  ['新建任务', 'taskcreate'], ['更新任务清单', 'taskupdate todowrite'], ['查看任务清单', 'tasklist taskget'], ['查找可用工具', 'toolsearch'], ['整理审查结果', 'reportfindings'],
+  ['开始制定计划', 'enterplanmode'], ['提交计划', 'exitplanmode'], ['查看后台任务输出', 'taskoutput bashoutput'], ['停止后台任务', 'taskstop killshell killbash'],
+  ['等待后台任务', 'monitor'], ['给助手发消息', 'sendmessage'], ['设置定时任务', 'croncreate'], ['取消定时任务', 'crondelete'], ['查看定时任务', 'cronlist'], ['安排稍后继续', 'schedulewakeup'],
+  ['发送通知', 'pushnotification'], ['查看通知', 'readnotifications'], ['查看外部工具的资料', 'listmcpresources readmcpresource readmcpresourcedir'], ['更新外部工具', 'refreshmcptools'],
+  ['切换工作副本', 'enterworktree exitworktree'], ['查找代码定义', 'lsp'], ['运行工作流', 'workflow']]);
+// What Codex does with a helper it already has (collabAgentToolCall's tool, subAgentActivity's kind); any other of these items sends one out.
+const HELPER_ITEMS = new Set(['collabAgentToolCall', 'subAgentActivity']);
+const HELPER_WORDS = byName([['等待助手完成', 'wait'], ['给助手发消息', 'sendinput sendmessage followuptask resumeagent interacted'], ['停止助手', 'closeagent interruptagent interrupted'],
+  ['查看助手进度', 'listagents'], ['助手已完成', 'completed']]);
+// The field a kind of step is named by, and its words when the call gave none: a target is never empty, nor the tool's own name.
+const TARGET_FIELDS: Partial<Record<AgentActionBrief['kind'], string[]>> = { read: ['file_path', 'path'], search: ['pattern', 'query'], web: ['url', 'query'],
+  agent: ['description', 'prompt', 'message', 'subagent_type'], skill: ['skill'] };
+const NAMELESS: Partial<Record<AgentActionBrief['kind'], () => string>> = { read: () => t('文件'), search: () => t('项目文件'), web: () => t('网页'), agent: () => t('子任务'), skill: () => t('技能') };
+const spoken = (name: string) => name.replace(/[_-]+/g, ' ').trim() || name;
+// A helper's task may be a whole brief: its first line, cut short.
+const oneLine = (text: string, max = 80) => { const line = /^[^\r\n]*/.exec(text.trim())![0]; return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
+const namedTarget = (kind: AgentActionBrief['kind'], fields: Record<string, unknown>) =>
+    oneLine(fieldOf(fields, ...TARGET_FIELDS[kind] ?? []), kind === 'agent' ? 80 : Infinity) || NAMELESS[kind]?.() || '';
+// Why a call failed, where its provider says it apart from the output.
+function failureOf({ content: { error } }: NativeItem, state: StepMark) {
+  const said = error && typeof error === 'object' ? (error as { message?: unknown }).message : error;
+  return state === 'failed' && typeof said === 'string' ? said : '';
+}
+// A role call without the tool's name, for a failed round's line ("… 失败：<reason>"); the feed's own line for it comes from `role`, with the team's names.
+const roleTarget = (role: RoleCall, tool: string) => role.call === 'start_role' ? role.title ? t('安排任务：{title}', { title: role.title }) : t('安排任务')
+  : roleLines({ kind: 'mcp', tool, target: '', detail: '', done: true, failed: true, role }, new Map(), new Map(), t)?.[0] ?? spoken(tool);
 
 // A step that ended without a result is cut off, not done: it is drawn as stopped (the cross) and says so.
 // A step whose end the provider could not confirm ("unknown") is not drawn as done: it is marked unconfirmed (the reading view draws a question and counts it as no pass).
 const marks = (state: StepMark) => ({ done: state !== 'running', failed: state === 'failed' || state === 'interrupted', ...(state === 'unknown' ? { unconfirmed: true } : {}) });
 
 function toolStep(item: NativeItem, state: StepMark): Step {
-  const { name, server, fields, path, result } = toolOf(item);
-  const kind = server ? 'mcp' : KINDS.find(([pattern]) => pattern.test(name))?.[1] ?? 'other';
-  const target = server ? `${server} · ${name}` : (kind === 'read' && path) || fieldOf(fields, ...TARGET_FIELDS[kind] ?? []) || name;
+  const { name, server: given, fields, path, result } = toolOf(item), joined = given ? null : /^mcp__(.+?)__(.+)$/.exec(name);
+  const server = given ?? joined?.[1], kind = (server || /^mcp_/.test(name) ? 'mcp' : KINDS.get(plain(name)) ?? 'other') as AgentActionBrief['kind'];
+  if (kind === 'command') return commandStep(item, state);
+  if (kind === 'edit') return fileStep(item, state);
   // A conductor role call keeps the seat, title and run ids it named, so the feed can say which role does what.
-  const role = roleCallOf(name, server, fields);
+  const role = roleCallOf(name, given, fields);
   // A project memory call keeps the note it named, so the feed draws it as one line with the note under it.
-  const memory = memoryNoteOf(name, server, fields, result);
-  return { kind, tool: name, target, detail: '', ...marks(state), output: result, ...(role && { role }), ...(memory && { memory }) };
+  const memory = memoryNoteOf(name, given, fields, result);
+  const words = kind === 'other' ? toolWords(name, fields) : '';
+  const target = role ? roleTarget(role, name) : server ? `${server} · ${spoken(joined?.[2] ?? name)}` : kind === 'mcp' ? spoken(name.slice(4))
+    : kind === 'read' && path || namedTarget(kind, fields) || words || spoken(name);
+  return { kind, tool: name, target, detail: '', ...(words && { phrase: words }), ...marks(state), output: result || failureOf(item, state), ...(role && { role }), ...(memory && { memory }) };
+}
+// The words of a tool that has some, '' for one known by its name only. A step told in them keeps them as its phrase, so the working line says them alone.
+function toolWords(name: string, fields: Record<string, unknown>) {
+  const words = TOOL_WORDS.get(plain(name)), subject = words === '新建任务' ? fieldOf(fields, 'subject') : '';
+  return subject ? t('新建任务：{title}', { title: oneLine(subject) }) : words ? t(words) : '';
+}
+
+// A command line Codex says only reads, or only lists and searches, is told as Claude's Read and Grep; one it cannot tell, or a mixed one, stays a command, and so
+// does the owner's own "!" line.
+function lookOf(item: NativeItem): Pick<Step, 'kind' | 'target'> | null {
+  const actions = Array.isArray(item.content.commandActions) ? item.content.commandActions as (Record<string, unknown> | null)[] : [];
+  const kinds = new Set(actions.map(action => action?.type === 'read' ? 'read' : /^(list|search)/.test(String(action?.type)) ? 'search' : null)), [kind] = kinds;
+  if (kinds.size !== 1 || !kind || item.id.startsWith('shell:')) return null;
+  const targets = [...new Set(actions.map(action => fieldOf(action!, ...(kind === 'read' ? ['path', 'name'] : ['query', 'path']))).filter(Boolean))];
+  const shown = kind === 'read' && targets.length > 1 ? targets.map(file => file.split(/[\\/]/).pop() || file) : targets;
+  return { kind, target: shown.join('、') || NAMELESS[kind]!() };
 }
 
 function commandStep(item: NativeItem, state: StepMark): Step {
@@ -52,19 +100,33 @@ function commandStep(item: NativeItem, state: StepMark): Step {
   // A "!" line's output the model did not get (main says so) is said on its card: the command ran, but the model never saw what it printed.
   const facts = [cwd && shortPath(cwd), !!exitCode && t('未正常结束（代码 {code}）', { code: exitCode }), durationMs !== null && t('用时 {seconds} 秒', { seconds: (durationMs / 1000).toFixed(1) }),
     item.content.modelDelivery === 'rejected' && t('输出未发送给模型')].filter(Boolean).join(' · ');
-  return { kind: 'command', tool: 'command', target: given || fieldOf(toolOf(item).fields, 'command'), detail: facts, ...mark, failed: mark.failed || !!exitCode, output, ...(phrase ? { phrase } : {}) };
+  const look = lookOf(item), step = { tool: 'command', detail: facts, ...mark, failed: mark.failed || !!exitCode, output: output || failureOf(item, state) };
+  return look ? { ...step, ...look } : { ...step, kind: 'command', target: given || fieldOf(toolOf(item).fields, 'command'), ...(phrase ? { phrase } : {}) };
 }
 
 function fileStep(item: NativeItem, state: StepMark): Step {
   const { fields, result } = toolOf(item);
   // A change named by its path, else (an older record) by the input of the Edit or Write.
-  const paths = changedPaths(item).filter(Boolean), named = paths.length ? paths : [fieldOf(fields, 'file_path', 'path')].filter(Boolean);
-  return { kind: 'edit', tool: 'file-change', target: named.join('、'), detail: '', ...marks(state), written: named, output: result };
+  const paths = changedPaths(item).filter(Boolean), named = paths.length ? paths : [fieldOf(fields, 'file_path', 'path', 'notebook_path')].filter(Boolean);
+  return { kind: 'edit', tool: 'file-change', target: named.join('、'), detail: '', ...marks(state), written: named, output: result || failureOf(item, state) };
 }
 
-// A step the provider gives no kind of its own (Codex's item types), in words; its type is never shown.
-const PROVIDER_WORDS: Record<string, string> = { imageView: '查看图片', enteredReviewMode: '开始审查', exitedReviewMode: '结束审查',
-  contextCompaction: '压缩上下文', collabAgentToolCall: '安排助手', sleep: '等待' };
+// A step the provider gives no kind of its own (Codex's item types), in words; its type is never shown. A helper's step reads as Claude's Agent call does.
+function providerStep(item: NativeItem, state: StepMark): Step {
+  const type = String(item.content.providerType ?? 'other'), named = fieldOf(item.content, 'name', 'tool'), { fields } = toolOf(item), reason = failureOf(item, state);
+  const step = { tool: type, detail: '', ...marks(state), ...(reason ? { output: reason } : {}) };
+  if (!HELPER_ITEMS.has(type)) {
+    const words = toolWords(type, fields) || toolWords(named, fields);
+    return { ...step, kind: 'other', target: words || (named ? spoken(named) : t('内置工具')), ...(words && { phrase: words }) };
+  }
+  const helper = HELPER_WORDS.get(plain(named || fieldOf(fields, 'kind')));
+  return { ...step, ...(helper ? { kind: 'other', target: t(helper), phrase: t(helper) } : { kind: 'agent', target: namedTarget('agent', fields) }) };
+}
+function webStep(item: NativeItem, state: StepMark): Step {
+  const reason = failureOf(item, state);
+  return { kind: 'web', tool: 'web', target: fieldOf(item.content, 'query') || messageText(item) || namedTarget('web', toolOf(item).fields),
+    detail: '', ...marks(state), ...(reason ? { output: reason } : {}) };
+}
 function stepOf(item: NativeItem, settled: boolean): Step | null {
   const state = itemState(item, settled);
   const step = ((): Step | null => {
@@ -73,8 +135,8 @@ function stepOf(item: NativeItem, settled: boolean): Step | null {
       case 'file-change': return fileStep(item, state);
       // The question tool is asked as a card and answered there; a step for it would say the same thing twice.
       case 'tool': return toolOf(item).name === 'AskUserQuestion' ? null : toolStep(item, state);
-      case 'web': return { kind: 'web', tool: 'web', target: messageText(item), detail: '', ...marks(state) };
-      case 'other': return { kind: 'other', tool: String(item.content.providerType ?? 'other'), target: t(PROVIDER_WORDS[String(item.content.providerType)] ?? '内置工具'), detail: '', ...marks(state) };
+      case 'web': return webStep(item, state);
+      case 'other': return providerStep(item, state);
       default: return null;
     }
   })();
@@ -113,8 +175,9 @@ function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'l
   const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
   if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
   if (item.kind === 'user-message') {
-    const text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
-    const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
+    // Where the record left pictures out, the ones this window still holds are all of them.
+    const text = userText(item), mine = own?.images?.length ? own.images : undefined, partial = item.content.imagesOmitted === true;
+    const pictures = partial ? mine ?? picturesOf(item) : picturesOf(item) ?? mine, omitted = partial && !mine, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
     return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}),
       ...(joined ? { joined: true as const } : {}) } : null;
   }
@@ -127,8 +190,9 @@ function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'l
     return text || generated && pictures ? { id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) } : null;
   }
   if (line) return { id: item.id, at, role: 'assistant', text: line, notice: true };
-  const tool = stepOf(item, settled);
-  return tool ? { id: item.id, at, role: 'tool', tool, ...spoke } : null;
+  // The pictures a step gave back belong to its output; `imagesOmitted` where some or all could not be kept.
+  const tool = stepOf(item, settled), images = picturesOf(item), omitted = item.content.imagesOmitted === true;
+  return tool ? { id: item.id, at, role: 'tool', tool, ...(images ? { images } : {}), ...(omitted ? { imagesOmitted: true } : {}), ...spoke } : null;
 }
 
 // The entry made for an item, with what it was made from: the model keeps an unchanged item's object from batch to batch, so the same item read

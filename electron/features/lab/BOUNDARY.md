@@ -9,6 +9,8 @@ for the event envelope and `tests/self-format-guard.test.cjs` for the remaining 
 The private executor loads the helper and its declared runtime files unchanged. It injects the authenticated meter,
 which selects the file credential store for any Codex a run starts; no run gets the owner's Codex login. Windows relay diagnostics validate versioned fields
 before rendering the same bounded CI log lines.
+Main injects `processBudget`: each run and each reference test holds one lease from start to end, and a waiting run shows it in `activeModel`.
+The guardian and all it starts run below normal priority. See `tests/lab-resource-wait.test.cjs`.
 
 ## Owns
 - `electron/features/lab/**`

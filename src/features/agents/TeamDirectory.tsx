@@ -12,30 +12,33 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
 import { memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
+import { resourceWords } from '../../shared/project-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { TeamButton, effortWord, failureText, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, effortWord, failureText, heldStop, lateNotice, rateValue } from './AgentCalls';
 import { useLeadSwitch, useMainTurn } from './MainModel';
-import { agentOfModel, modelRow } from './routing-seats.ts';
+import { agentOfModel, modelRow, runningFast } from './routing-seats.ts';
 import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, roomMention, seatModel, stuckChange,
+  type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, memberRequest, roomMention, seatModel, stuckChange,
   teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { openMemberWindow } from './member-window.ts';
-import { StuckDialog } from './StuckDialog';
+import { StuckDialog, stuckReason } from './StuckDialog';
 import './team-directory.css';
 
 type Status = Member['status'];
 type Menu = { seat: string; x: number; y: number; opener: HTMLElement | null };
-type Stuck = { seat: string; opener: HTMLElement | null };
-const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', failed: '出错需看', offline: '离线', idle: '待命' };
+// acted: the member as it was when the owner acted on it. The stop ends its being stuck before the answer is known, and the dialog stays for that.
+type StuckMember = Member & { stuck: NonNullable<Member['stuck']> };
+type Stuck = { seat: string; opener: HTMLElement | null; acted?: StuckMember };
+const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', resources: '等待系统资源', failed: '出错需看', offline: '离线', idle: '待命' };
 
 // One card: avatar with its one status mark (a dot, or a clock while offline), the name (×N, 临时), one indicator, one line; the hover buttons and
 // anything under it follow. An unread reply draws its time and line stronger instead of a second dot.
@@ -83,9 +86,10 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
 
 function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
   const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
-  // The reason alone, never cut (it wraps): the owner decides from it. The task it is stuck on is in the tooltip and the dialog.
-  if (member.status === 'stuck' && member.stuck) return stuckWords(member.stuck.stuck, now, t);
+  // The reason alone, never cut (it wraps): the owner decides from it. Its minutes are at the right. The task it is stuck on is in the tooltip and the dialog.
+  if (member.status === 'stuck' && member.stuck) return stuckReason(member.stuck.stuck, now);
   if (row && failure) return [failureText(failure), row.item.title].join(' · ');
+  if (row?.item.waitingFor) return `${resourceWords(row.item.waitingFor, t)} · ${row.item.title}`;
   if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
   if (member.status === 'offline' && member.presence) return offlineWords(member.presence, t);
@@ -97,7 +101,7 @@ function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
 function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
   const row = leadingRow(member) ?? member.finished, seat = (info?.current ?? info?.effective)?.[member.seat];
   const how = row ? [callModelName(row.call), effortWord(row.call.effort), row.call.fast != null && fastWord(row.call.fast, t, t('普通')), row.call.provider]
-    : seat ? [modelLabel(info?.catalog ?? [], seat.model), effortWord(seat.effort), fastWord(seat.fast, t), seat.ultracode && 'Ultracode'] : [];
+    : seat ? [modelLabel(info?.catalog ?? [], seat.model), effortWord(seat.effort), fastWord(info ? runningFast(info, seat) : seat.fast, t), seat.ultracode && 'Ultracode'] : [];
   const rate = rateValue(row?.call.rate);
   const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join(t('、')) : '';
   return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), stuckTask(member), terminals]
@@ -115,25 +119,31 @@ type Actions = {
 // The hover @: marks the member in the room's composer, or takes its mark away.
 function MentionButton({ member, act }: { member: Member; act: Actions }) {
   const label = t('在群聊里 @ {name}', { name: member.name });
-  return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>;
+  return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={16} /></button>;
 }
 
-// A team member's card: a click opens its window (what it is doing now, or that it has nothing to do and its model), or the stuck dialog while a
-// run of it is stuck; the hover @ marks it in the composer. Parallel work reads ×N on the card and is listed in the window.
+// A team member's card: a click opens its window (what it is doing now, its failed task with the reason, or that it has nothing to do and its
+// model), or the stuck dialog while a run of it is stuck; the hover @ marks it in the composer. Parallel work reads ×N on the card and is listed in the window.
 function MemberCard({ member, info, now, labels, act, projectId }: {
   member: Member; info: SeatsInfo | null; now: number; labels: boolean; act: Actions; projectId: string;
 }) {
   const onOpen = (trigger: HTMLElement) => {
     markSeen(projectId, member);
-    if (member.status === 'stuck') act.stuck(member, trigger); else openMemberWindow({ projectId, seat: member.seat, trigger });
+    if (member.status === 'stuck') act.stuck(member, trigger); else openMemberWindow(memberRequest(projectId, member, trigger));
   };
-  const preview = memberPreview(member, info, now), word = t(STATUS_WORDS[member.status]);
+  const preview = memberPreview(member, info, now);
+  // The label has no indicator, so a stuck member's reason keeps its minutes there.
+  const said = member.status === 'stuck' && member.stuck ? stuckWords(member.stuck.stuck, now, t) : preview;
+  // The line of a held member says the wait itself, and why.
+  const word = member.status !== 'resources' && t(STATUS_WORDS[member.status]);
   return <Card avatar={memberAvatar(member, info)} status={member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
-    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview, stuckTask(member)].filter(Boolean).join(t('，'))}
+    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), said, stuckTask(member)].filter(Boolean).join(t('，'))}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
     {member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
       <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, row.item.title)}</div>)}
+    {member.active.filter(row => row.item.waitingFor).map(row =>
+      <div key={row.item.id} className="team-member-notice">{heldStop(row.terminalId, row.item.id, row.item.title, member.active.length > 1)}</div>)}
   </Card>;
 }
 
@@ -208,7 +218,7 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: spot.x, top: spot.y }} onKeyDown={keys}>
     <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在群聊里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
-      onClick={pick(() => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }); })}><Eye size={16} />{t('看它在做什么')}</button>
+      onClick={pick(() => { markSeen(projectId, member); openMemberWindow(memberRequest(projectId, member, menu.opener)); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
   </div>;
 }
@@ -253,7 +263,9 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
   const closeStuck = () => { stuck?.opener?.focus(); setStuck(null); };
-  const stuckMember = stuck ? members.find(member => member.seat === stuck.seat) : undefined;
+  const stuckMember = members.find((member): member is StuckMember => member.seat === stuck?.seat && !!member.stuck) ?? stuck?.acted;
+  // Gone with what it was opened for: the member stuck again later opens nothing by itself.
+  useEffect(() => { if (stuck && !stuckMember) setStuck(null); }, [stuck, !stuckMember]);
   // Once the team is known and the Orchestrator stands alone, one line says where members come from, and there is nobody to @.
   const alone = !!info && teamRoles(info).length === 0;
   return <div className="team-directory">
@@ -270,6 +282,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
       lead={menu.seat === leadSeat?.seat} alone={alone} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
-    {stuckMember?.stuck && <StuckDialog projectId={projectId} member={stuckMember} stuck={stuckMember.stuck} now={now} onClose={closeStuck} />}
+    {stuckMember && <StuckDialog projectId={projectId} member={stuckMember} stuck={stuckMember.stuck} now={now}
+      onAct={() => setStuck(opened => opened && { ...opened, acted: stuckMember })} onClose={closeStuck} />}
   </div>;
 }

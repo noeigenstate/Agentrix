@@ -2,15 +2,17 @@ import type { AgentProvider } from './agent-events';
 import { adapterOfModel, canonicalModelId, localModel } from '../../electron/features/cli-adapters/registry.mjs';
 import { aliasTargets } from '../../electron/features/routing/seat-rules.mjs';
 
+// A typed or hand-written name can hold an empty part (gpt-6.2-), which stays empty.
+const capital = (part: string) => part.charAt(0).toUpperCase() + part.slice(1);
 // A Gemini release by its words: gemini-4-neon → Gemini 4 Neon. Null for any other model.
-const geminiName = (model: string) => /^gemini-\d/i.test(model) ? model.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join(' ') : null;
+const geminiName = (model: string) => /^gemini-\d/i.test(model) ? model.split('-').map(capital).join(' ') : null;
 
 // A model named the way its CLI prints it: claude-opus-5-5 → Opus 5.5, gpt-6.1-sol → GPT-6.1-Sol, gemini-4-neon → Gemini 4 Neon. A name Claude Code
 // printed itself after /model ("Opus 5.5") and anything unknown stay as they are.
 export function modelName(model: string) {
   const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[\w+\])?$/i.exec(model);
   if (claude) return `${claude[1][0].toUpperCase()}${claude[1].slice(1).toLowerCase()} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`;
-  if (/^gpt-/i.test(model)) return model.split('-').map(part => /^gpt$/i.test(part) ? 'GPT' : /^\d/.test(part) ? part : part[0].toUpperCase() + part.slice(1)).join('-');
+  if (/^gpt-/i.test(model)) return model.split('-').map(part => /^gpt$/i.test(part) ? 'GPT' : capital(part)).join('-');
   const id = canonicalModelId(model);
   // The id is matched in lowercase; what a CLI printed keeps its capitals.
   return geminiName(id) ?? (id === model.toLowerCase() ? model : id);

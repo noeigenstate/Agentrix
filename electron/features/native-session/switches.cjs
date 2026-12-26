@@ -553,6 +553,17 @@ function createSwitches({
       entry.session = session;
       return true;
     },
+    // The source of a failed lead move opens again, now that the process it could not stop has gone. The failure and its retry stay.
+    async restore(id) {
+      const entry = entries.get(id);
+      if (!entry?.state.fromAgent || entry.routing || entry.state.phase !== 'stable' || entry.state.outcome !== 'failed') return false;
+      const { phase, requestId, reason, cause, outcome } = entry.state;
+      entry.rollback = { phase, requestId, reason, cause, outcome };
+      update(entry, { phase: 'rolling-back', requestId: null, reason: restoringSession });
+      kick(entry);
+      while (entry.task) await entry.task;
+      return true;
+    },
     previousHistory(id, version) {
       const entry = entries.get(id);
       return entry?.history?.changeId === version && entry.state.phase === 'stable' && entry.state.outcome === 'switched' ? entry.history : null;

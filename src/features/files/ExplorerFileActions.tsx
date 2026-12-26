@@ -19,18 +19,27 @@ export function moveInMenu(event: KeyboardEvent<HTMLElement>) {
   items[(target + items.length) % items.length].focus();
 }
 
-function EditDialog({ edit, save, close }: { edit: Edit; save: (name: string) => Promise<void>; close: () => void }) {
+export function EditDialog({ edit, save, close, failedLater }: { edit: Edit; save: (name: string) => Promise<void>; close: () => void; failedLater: (text: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null), live = useRef(true);
   const [name, setName] = useState(edit.entry?.name || '');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  useEffect(() => { const release = showModalHeld(dialog.current); input.current?.select(); return release; }, []);
+  useEffect(() => {
+    live.current = true;
+    const release = showModalHeld(dialog.current);
+    input.current?.select();
+    return () => { live.current = false; release?.(); };
+  }, []);
   const title = edit.kind === 'rename' ? t('重命名') : edit.kind === 'directory' ? t('新建文件夹') : t('新建文件');
   // While the name is being written the dialog stays: Esc, × and 取消 would leave the answer (its error) nowhere to show.
+  // The browser closes a dialog all the same at a second Esc; onClose tells of it, or the next one would never open.
+  // An answer that comes after that closes no later dialog, and its error goes to the line under the tree.
   const cancel = (event: SyntheticEvent) => { if (busy) event.preventDefault(); else close(); };
-  return <dialog ref={dialog} className="settings-dialog file-edit-dialog" onCancel={cancel}><form className="dialog-content" onSubmit={async event => {
+  return <dialog ref={dialog} className="settings-dialog file-edit-dialog" onCancel={cancel} onClose={close}><form className="dialog-content" onSubmit={async event => {
     event.preventDefault(); setBusy(true); setError('');
-    try { await save(name); close(); } catch (error) { setError(String((error as Error).message || error)); } finally { setBusy(false); }
+    try { await save(name); if (live.current) close(); }
+    catch (error) { (live.current ? setError : failedLater)(String((error as Error).message || error)); }
+    finally { setBusy(false); }
   }}><div className="dialog-heading"><h2>{title}</h2><button className="icon-button" type="button" aria-label={t('关闭文件操作')} disabled={busy} onClick={close}><X size={16} /></button></div>
     <label className="file-name-label">{t('名称')}<input ref={input} autoFocus value={name} onChange={event => setName(event.target.value)} required aria-label={t('文件或文件夹名称')} autoComplete="off" /></label>
     <p className="project-add-note" title={edit.directory || '/'}>{t('位置：{place}', { place: edit.directory || t('项目根目录') })}</p>{error && <p className="form-error" role="alert">{error}</p>}
@@ -101,7 +110,12 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     return entryFor(row && tree.current?.contains(row) ? row.dataset.nodePath! : selected[0] || '');
   };
   const folder = (entry: FileEntry) => entry.kind === 'directory' || !entry.path ? entry.path : parentOf(entry.path);
-  const targets = (entry: FileEntry) => selected.includes(entry.path) ? selected : [entry.path];
+  // Only what the tree shows as selected: a path without a row (the project's own folder, a file in a folder closed since or deleted elsewhere) is left out.
+  const targets = (entry: FileEntry) => {
+    if (!selected.includes(entry.path)) return [entry.path];
+    const shown = new Set(rows().map(row => row.dataset.nodePath));
+    return selected.filter(path => path === entry.path || shown.has(path));
+  };
   const copy = (paths: string[]) => run(async () => { const result = await unwrap(window.agentrix.copyEntries(project.id, paths)); if (!result.superseded) setMessage(t('已复制 {count} 项，可粘贴到其他位置', { count: result.count })); });
   const copyPaths = (paths: string[], format: 'absolute' | 'relative') => run(async () => {
     const result = await unwrap(window.agentrix.copyPaths(project.id, paths, format));
@@ -173,8 +187,8 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
       onClick={() => { setEdit({ kind: 'rename', directory: parentOf(menu.entry.path), entry: menu.entry }); closeMenu(); }}><PencilSimple size={16} />{t('重命名')}<span>F2</span></button>
     <div className="menu-divider" role="separator" />
     <button role="menuitem" className="danger-text" disabled={menu.targets.includes('')} onClick={() => void remove(menu.targets)}><Trash size={16} />{t('删除')}<span>Delete</span></button>
-  </div>, document.body)}{edit && <EditDialog edit={edit} save={save} close={() => setEdit(null)} />}</>;
-  const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={14} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={12} /></button></div>
+  </div>, document.body)}{edit && <EditDialog edit={edit} save={save} close={() => setEdit(null)} failedLater={setMessage} />}</>;
+  const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={12} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={12} /></button></div>
     : message ? <div className="explorer-file-status" role="status">{message}</div> : null;
   return { tree, selected: new Set(selected), choose, contextMenu, onKeyDown, openCreate, onBackgroundClick, onBackgroundContextMenu, pasteHere: () => void paste(folder(focused())), overlays, status };
 }

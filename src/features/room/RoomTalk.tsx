@@ -31,8 +31,8 @@ export function wordsOf(team: Team) {
 // A task's short name: its title up to the first pause (原生会话：意外断开后… → 原生会话), at most 12 characters.
 const TASK_CUT = /[：:，,；;。（(]/;
 function shortTask(title: string) {
-  const head = title.trim().split(TASK_CUT)[0].trim(), name = head.length >= 2 ? head : title.trim();
-  return name.length > 12 ? `${name.slice(0, 12)}…` : name;
+  const head = title.trim().split(TASK_CUT)[0].trim(), name = [...head.length >= 2 ? head : title.trim()];
+  return name.length > 12 ? `${name.slice(0, 12).join('')}…` : name.join('');
 }
 // A side by its seat, and by its task when several roles of the seat were at work.
 const sideName = (seat: string, task: string | null, short: boolean) => task ? t('{seat}（{task}）', { seat, task: short ? shortTask(task) : task }) : seat;

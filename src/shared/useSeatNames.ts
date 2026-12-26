@@ -1,50 +1,56 @@
 import { useEffect, useState } from 'react';
 import { seatNames, type SeatNames } from './role-steps.ts';
+import { followSeats, type SeatsListener } from './routing-store.ts';
+import type { SeatsInfo } from './types';
 
 // The project's team as its conversations name speakers and role steps: the role names by seat id, whether conductor mode is on and the
-// lead's seat, read from its routing and again when the routing changes. Every view of the project starts from the team read last, and one
-// read serves them all. Every row of a conversation names its speaker with it, so the views share one routing listener: one per row
-// reached the IPC channel's listener limit. Kept apart from the feed so tests that drive the feed's own hooks never run it.
+// lead's seat, read from its routing and again when the routing changes. Every row of a conversation names its speaker with it, so a project's
+// rows follow the shared team read (routing-store.ts) as one: a row that comes later starts from the team read last and asks for nothing. Kept
+// apart from the feed so tests that drive the feed's own hooks never run it.
 export type Team = { names: SeatNames; conductor: boolean; lead: string | null };
 const known = new Map<string, Team>();
 const none: Team = { names: new Map(), conductor: false, lead: null };
 
-const reading = new Map<string, Promise<Team | null>>();
-function read(projectId: string) {
-  const api = window.agentrix;
-  if (!api?.routingSeats) return Promise.resolve(null);
-  if (!reading.has(projectId)) {
-    reading.set(projectId, api.routingSeats(projectId, null).then(info => {
-      const team = { names: seatNames(info), conductor: !!info?.conductor, lead: info?.lead ?? null };
-      known.set(projectId, team); return team;
-    }, () => null).finally(() => reading.delete(projectId)));
-  }
-  return reading.get(projectId)!;
+// The team an answer names. One that names the same stays the same object, so no row draws again for it.
+const textOf = (team: Team) => JSON.stringify([[...team.names], team.conductor, team.lead]);
+function teamOf(projectId: string, info: SeatsInfo | null) {
+  const team = { names: seatNames(info), conductor: !!info?.conductor, lead: info?.lead ?? null }, last = known.get(projectId);
+  if (last && textOf(last) === textOf(team)) return last;
+  known.set(projectId, team);
+  return team;
 }
 
-// The views of each project, told its team when the routing changes; `stopRouting` ends the one listener they share.
-const views = new Map<string, Set<(team: Team) => void>>();
-let stopRouting: (() => void) | null = null;
-function tell(projectId: string) {
-  void read(projectId).then(found => { if (found) views.get(projectId)?.forEach(view => view(found)); });
+// The views of each project and the one listener they share. A read that fails keeps the team shown; the next view to come asks again.
+type Follow = { views: Set<(team: Team) => void>; listener: SeatsListener; failed: boolean; stop: () => void };
+const follows = new Map<string, Follow>();
+function follow(projectId: string) {
+  const own: Follow = { views: new Set(), failed: false, stop: () => {}, listener: (info, ok) => {
+    own.failed = !ok;
+    if (!ok) return;
+    const team = teamOf(projectId, info);
+    own.views.forEach(view => view(team));
+  } };
+  follows.set(projectId, own);
+  own.stop = followSeats(projectId, null, own.listener);
+  return own;
 }
 
 export function useTeam(projectId: string): Team {
   const [team, setTeam] = useState(() => known.get(projectId) ?? none);
   useEffect(() => {
-    let active = true;
-    const view = (found: Team) => { if (active) setTeam(found); };
+    const own = follows.get(projectId) ?? follow(projectId), view = (found: Team) => setTeam(found);
+    own.views.add(view);
+    if (own.failed) {
+      // Followed again before the old follow ends: the store then asks anew and keeps the entry.
+      const stop = own.stop;
+      own.failed = false;
+      own.stop = followSeats(projectId, null, own.listener);
+      stop();
+    }
     setTeam(known.get(projectId) ?? none);
-    if (!views.has(projectId)) views.set(projectId, new Set());
-    views.get(projectId)!.add(view);
-    stopRouting ??= window.agentrix?.onRouting?.(() => { for (const id of views.keys()) tell(id); }) ?? null;
-    void read(projectId).then(found => { if (found) view(found); });
     return () => {
-      active = false;
-      const own = views.get(projectId);
-      own?.delete(view);
-      if (own && !own.size) views.delete(projectId);
-      if (!views.size) { stopRouting?.(); stopRouting = null; }
+      own.views.delete(view);
+      if (!own.views.size) { own.stop(); follows.delete(projectId); }
     };
   }, [projectId]);
   return team;

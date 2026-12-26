@@ -35,7 +35,7 @@ async function hasLabResidue(userData, files = fs) {
 function createLab({ app, userData = app.getPath('userData'), root = path.resolve(__dirname, '../../..'), getProjects, getSettings,
   getMainWindow, BrowserWindow, ipcMain, devUrl = null, getUiZoom, backgroundColor, records, helper = path.join(root, 'integration/dispatch.cjs'),
   t = (source, values) => translate(getSettings().language, source, values), platform = process.platform,
-  safeStorage, engine, hasCleanupResidue = hasLabResidue, engineFactory = options => {
+  safeStorage, processBudget, engine, hasCleanupResidue = hasLabResidue, engineFactory = options => {
     const { LabEngine } = require('./engine.cjs');
     return new LabEngine({ ...options, prices: require('../dashboard/prices.json'),
       safeStorage: options.safeStorage ?? (process.versions.electron ? require('electron').safeStorage : undefined) });
@@ -67,7 +67,7 @@ function createLab({ app, userData = app.getPath('userData'), root = path.resolv
   const initialize = async () => {
     if (disposed) return Promise.reject(new Error(t('实验室已关闭。')));
     if (!initializing) initializing = instance ? Promise.resolve(connect(instance)) : Promise.resolve().then(() =>
-      engineFactory({ userData, getProjects, helper, records, t, safeStorage, platform,
+      engineFactory({ userData, getProjects, helper, records, t, safeStorage, platform, processBudget,
         env: () => claudeBackgroundEnvironment(process.env, getSettings()?.claudeBackgroundTasks) })).then(connect);
     return initializing;
   };

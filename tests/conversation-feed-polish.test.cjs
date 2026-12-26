@@ -89,7 +89,7 @@ test('the working line counts seconds for a minute, then a clock as the sidebar 
   const line = hookHarness('src/features/reading/ResultCard.tsx', parts), small = startedAt => elements(line.render('WorkingLine',
     { agent: 'claude', sessionId: 's', label: 'go', waiting: false, startedAt }).result).find(node => node.type === 'small').props.children;
   t.after(() => line.dispose());
-  assert.deepEqual([small(10_000_000 - 59_000), small(10_000_000 - 3_581_000)], ['（59 秒 · Esc 中断）', '（59:41 · Esc 中断）']);
+  assert.deepEqual([small(10_000_000 - 59_000), small(10_000_000 - 3_581_000)], ['59 秒 · Esc 中断', '59:41 · Esc 中断']);
   let redraws = 0;
   const picture = hookHarness('src/features/reading/ResultCard.tsx', parts, {}, () => redraws++);
   t.after(() => picture.dispose());

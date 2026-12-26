@@ -3,24 +3,41 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { belowMinimum } = require('./capabilities.mjs');
 
+const pathOf = env => String(Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '');
+
+function runnable(file, windows) {
+  try {
+    const stat = fs.statSync(file);
+    return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
+  } catch { return false; }
+}
+
 function findOnPath(name, env, platform) {
   const windows = platform === 'win32';
-  const folders = String(Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '').split(windows ? ';' : ':').filter(Boolean);
+  const folders = pathOf(env).split(windows ? ';' : ':').filter(Boolean);
   const extensions = windows ? ['.exe', '.cmd', '.bat', '.ps1'] : [''];
   for (const folder of folders) {
     for (const extension of extensions) {
-      try {
-        const file = path.resolve(folder.replace(/"/g, ''), name + extension);
-        const stat = fs.statSync(file);
-        if (stat.isFile() && (windows || (stat.mode & 0o111) !== 0)) return file;
-      } catch { }
+      const file = path.resolve(folder.replace(/"/g, ''), name + extension);
+      if (runnable(file, windows)) return file;
     }
   }
   return null;
 }
 
 // Command Prompt and settings share this startup check without running a CLI before its first search.
-const onPath = (name, env, platform = process.platform) => !!findOnPath(name, env, platform);
+// The file that answered for a PATH last time answers again while it is there; a command not found is searched for every time.
+const FOUND_LIMIT = 32, found = new Map();
+function onPath(name, env, platform = process.platform) {
+  const key = JSON.stringify([platform, process.cwd(), name, pathOf(env)]);
+  if (found.has(key) && runnable(found.get(key), platform === 'win32')) return true;
+  found.delete(key);
+  const file = findOnPath(name, env, platform);
+  if (!file) return false;
+  found.set(key, file);
+  if (found.size > FOUND_LIMIT) found.delete(found.keys().next().value);
+  return true;
+}
 
 function probeVersion(file, env, platform, run) {
   const options = { env, timeout: 10000, maxBuffer: 65536, windowsHide: true };

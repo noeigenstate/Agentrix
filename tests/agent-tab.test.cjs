@@ -278,7 +278,8 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   assert.match(html, /team-member is-failed[^]*?测试<\/b>[^]*?出错退出（代码 1） · 跑键盘用例/, 'a failure stays on its card');
   events.length = 0;
   view.button('测试').props.onClick({ currentTarget: 'card' });
-  assert.deepEqual([windows(), splits.getSplits()], [[{ projectId: 'recent', seat: 'qa', trigger: 'card' }], []], 'the failed card opens its window, not a split');
+  const asked = windows().map(({ last, ...request }) => ({ ...request, title: last?.item.title }));
+  assert.deepEqual([asked, splits.getSplits()], [[{ projectId: 'recent', seat: 'qa', trigger: 'card', title: '跑键盘用例' }], []], 'the failed card opens its window on the failed task, not a split');
   assert.equal(view.button('打开 后端 的工作分屏'), undefined, 'no split button on a card');
 });
 

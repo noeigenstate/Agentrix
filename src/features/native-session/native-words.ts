@@ -247,6 +247,7 @@ function crossCliNote(state: SwitchState & { fromAgent: NativeAgent; toAgent: Na
   switch (state.outcome) {
     case 'failed': {
       if (state.cause === 'switch_source_ended') return t('原会话已结束，未能切换到 {target}。请恢复原会话或启动新的总指挥。', { target });
+      if (state.cause === 'interrupted') return t('已停止切换到 {target}，继续使用 {from} 的原会话。', { target, from });
       const detail = crossCliFailure(state, agentWord(state.toAgent), reason === t('运行方式切换失败，已保留原会话。') ? null : reason);
       return [t('未能切换到 {target}，已保留 {from} 的原会话。', { target, from }), detail].filter(Boolean).join(' ');
     }

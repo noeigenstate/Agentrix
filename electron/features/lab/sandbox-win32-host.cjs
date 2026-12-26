@@ -1,6 +1,7 @@
 // The guardian holds the native launcher's lifetime outside LPAC. No private payload is put in argv or a public file.
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const ownedPipes = new Map();
@@ -106,6 +107,8 @@ async function createPipeRelays(addresses, namespace, failed = () => {}, diagnos
 }
 
 async function runGuardian() {
+  // Everything this guardian starts inherits its priority, so the owner's own programs go first. A system may refuse.
+  try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   const modules = config.helper ? JSON.parse(fs.readFileSync(config.helper, 'utf8')) : null;
   const bootstrap = process.env.AGENTRIX_BOOTSTRAP ? JSON.parse(fs.readFileSync(process.env.AGENTRIX_BOOTSTRAP, 'utf8')) : null;

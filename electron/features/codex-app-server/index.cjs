@@ -5,14 +5,14 @@ const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
-const { createEvents, turnCompletion, inlineImage, userContent } = require('./events.cjs');
+const { createEvents, turnCompletion, limitNotice, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
-const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, startupMessage } = require('./compatibility.cjs');
+const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, startupMessage, INIT_PROMPT } = require('./compatibility.cjs');
 const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/codex-account-usage.cjs');
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
-const { readHostSetup, codexThreadConfig, hostRules, hostSkill } = require('../agent-projection/codex.cjs');
+const { readHostSetup, codexThreadConfig, hostRules, hostSkill, OWNER_QUESTIONS } = require('../agent-projection/codex.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { statusPanel } = require('./status.cjs');
 const { fastDowngraded } = require('../dashboard/records-routing.cjs');
@@ -29,6 +29,7 @@ let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
+const loadRefusedCommands = () => require(path.join(__dirname, '../agents/refused-commands.cjs'));
 
 // What the owner's own session may do without asking (Settings.codexPermissions, and /permissions for one session): what
 // thread/start is given. 'config' gives nothing, so the CLI's own configuration decides. The names are electron/codex-permissions.cjs's
@@ -67,6 +68,8 @@ async function listModelRows(rpc, check) {
 
 function modelOption(row) {
   return { value: row.model, displayName: String(row.displayName || row.model), description: String(row.description || ''),
+    // As Codex sent it: an empty list says the model has no depths, a missing one says nothing.
+    supportedReasoningEfforts: row.supportedReasoningEfforts,
     efforts: (row.supportedReasoningEfforts || []).map(value => value.reasoningEffort).filter(value => typeof value === 'string'),
     defaultEffort: row.defaultReasoningEffort, isDefault: row.isDefault, ...fastSupport(row),
     additionalSpeedTiers: row.additionalSpeedTiers ?? row.additional_speed_tiers, serviceTiers: row.serviceTiers ?? row.service_tiers };
@@ -215,12 +218,14 @@ const occupied = new Map();
 const MAX_SCOPES = 64;
 const routingWord = value => typeof value === 'string' && value ? value : null;
 const sameRouting = (a, b) => !!a && !!b && a.model === b.model && a.effort === b.effort && a.fast === b.fast;
+// The depth 'default' names none: none is sent, and any reported one is right.
+const sentEffort = effort => effort === 'default' ? null : effort;
 function routingReasons(actual, declared) {
   const reasons = [];
   if (declared.fast != null && actual.fast != null && actual.fast !== declared.fast) {
     reasons.push(fastDowngraded(actual, declared) ? 'fast_unsupported' : 'fast_mismatch');
   }
-  if (declared.effort != null && actual.effort != null && actual.effort !== declared.effort) reasons.push('effort_mismatch');
+  if (sentEffort(declared.effort) != null && actual.effort != null && actual.effort !== declared.effort) reasons.push('effort_mismatch');
   if (declared.model != null && actual.model != null && actual.model !== declared.model) reasons.push('model_mismatch');
   return reasons;
 }
@@ -390,6 +395,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let releasedThreadId = null, lastAccount = null, lastRouting = null, turnFastDowngrade = false, parkCheck = null;
       const parkState = spec.owner === 'dispatch' || spec.kind === 'ssh' ? null : loadParkState().createParkState(spec);
       const stoppingChildren = new WeakMap();
+      let unstopped = null, closing = null;
       let skills = null, fallbackSkills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyPages = null;
@@ -436,6 +442,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (['stopping', 'stopped', 'failed', 'disconnected'].includes(value)) events.publish('context.compacting', { active: false });
         events.publish('session.state', { state, reason });
       };
+      // A helper's card can wait for the owner while the lead rests: the session then waits, and still takes what an idle one does.
+      const resting = () => state === 'idle' || state === 'waiting' && !active;
+      const restingState = () => requests.waits() ? 'waiting' : 'idle';
+      // What a card does to the state never brings back a session that has left.
+      const requestState = next => { if (['idle', 'running', 'waiting'].includes(state)) setState(next); };
       const windowsLocal = () => platform === 'win32' && spec.kind !== 'ssh';
       const place = () => windowsLocal() ? 'windows' : spec.kind === 'ssh' ? 'ssh' : null;
       const releaseThread = threadId => rpc?.request('thread/unsubscribe', { threadId }).catch(() => {});
@@ -478,10 +489,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const entry = receipts.get(clientMessageId);
         if (entry) entry.turnId = turn.id;
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
+        if (requests.waits()) setState('waiting');
       }
       // Where the owner chose nothing, the thread goes on with what it opened with, whatever the configuration says by then.
       let openedWith = {};
-      const seat = () => ({ model: spec.model ?? openedWith.model ?? null, effort: spec.effort ?? openedWith.effort ?? null, fast: spec.fast ?? openedWith.fast ?? null });
+      const seat = () => ({ model: spec.model ?? openedWith.model ?? null, effort: sentEffort(spec.effort ?? openedWith.effort ?? null), fast: spec.fast ?? openedWith.fast ?? null });
       function chooseSeat(chosen) { Object.assign(spec, chosen); openedWith = {}; turnFastDowngrade = false; }
       const declaredRouting = () => ({ model: spec.model ?? null, effort: spec.effort ?? null, fast: spec.fast ?? null });
       function publishRouting(effective, defaultReason = null) {
@@ -592,7 +604,13 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           method = 'item/completed'; params = { ...params, item: { ...params.msg.item, type: 'imageGeneration' } };
         }
         if (handleEphemeralNotice(method, params)) return;
-        if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
+        // A helper asks and changes files from its own thread.
+        if (method === 'serverRequest/resolved') return requests.resolved(params.requestId);
+        requests.observeFileChange(method, params);
+        if (params.threadId && params.threadId !== events.binding.providerSessionId) {
+          if (events.helperNotice(method, params.threadId, params.turn?.id)) requests.declineEnded();
+          return;
+        }
         parkState?.observe(method, params, [events.binding.providerSessionId, releasedThreadId]);
         if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
         if (method === 'model/rerouted') {
@@ -610,21 +628,21 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         else if (method === 'turn/completed') {
           const turn = params.turn, id = turnId(turn);
           if (typeof id !== 'string' || finished.has(id) || id !== events.binding.turnId) return;
-          finished.add(id); active = false; requests.cancelAll();
-          live?.finish(id, turn);
           const interrupted = stoppingTurn?.id === id;
+          finished.add(id); active = false; requests.cancelAll({ keepHelpers: true });
+          live?.finish(id, turn);
           if (interrupted) stoppingTurn.resolve();
           events.flushUsage();
           const outcome = turnCompletion(interrupted ? { ...turn, status: 'interrupted', error: null } : turn, currentUsage);
           const scope = spec.scopeId || spec.runtimeSessionId, previous = scopes.get(scope);
-          const limited = outcome.status === 'failed' && ['usageLimitExceeded', 'rateLimitExceeded'].includes(outcome.terminalReason);
+          const limited = outcome.status === 'failed' && limitNotice(outcome.terminalReason);
           if (limited || previous?.notice && outcome.status === 'completed' && !outcome.error && !manualCommand) {
-            const limit = limited ? restrictedLimits(previous, outcome.terminalReason === 'usageLimitExceeded' ? 'spend_limit' : 'rate_limited', scope, now())
+            const limit = limited ? restrictedLimits(previous, limited, scope, now())
               : mergeLimits(previous, { ordinaryUsageAllowed: true }, scope, now());
             events.publish('limits.updated', keepScope(scope, limit));
           }
           events.finishTurn(outcome.status, turn.items); events.publish('turn.completed', outcome);
-          manualCommand = null; setState('idle');
+          manualCommand = null; setState(restingState());
           if (limited && outcome.terminalReason === 'usageLimitExceeded') {
             const entry = receipts.get(clientMessageId);
             const safe = !executionSeen && !currentUsage && Array.isArray(turn.items) && turn.items.length === 0 && entry?.input
@@ -632,8 +650,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (!entry?.retried) void resetLimit(safe ? entry : null, id, sendSeq);
           }
           releaseTurnInputs(turnEntries, resetRetry?.entry);
-        } else if (method === 'serverRequest/resolved') requests.resolved(params.requestId);
-        else if (method === 'account/rateLimits/updated') {
+        } else if (method === 'account/rateLimits/updated') {
           const scope = spec.scopeId || spec.runtimeSessionId;
           events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), params, scope, now())));
           if (usageAtLimit(params)) void resetLimit(null, events.binding.turnId, sendSeq);
@@ -649,10 +666,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           scopes.delete(spec.scopeId || spec.runtimeSessionId);
           events.publish('limits.updated', { scopeId: spec.scopeId || spec.runtimeSessionId, billingRoute: 'unknown', observedAtMs: now(), state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'codex-app-server' });
         } else {
-          if (spec.owner === 'dispatch') requests.observeFileChange(method, params);
           if (manualCommand === 'compact' && params.item?.type === 'contextCompaction') params = { ...params, item: { ...params.item, trigger: 'manual' } };
           if (params.item?.type === 'userMessage' && typeof params.item.id === 'string') return userMessage(method, params);
           events.notification(method, params);
+          requests.declineEnded();
         }
       }
       async function finishReset(task, result, failedTurnId, failedSeq, generation, reused) {
@@ -685,10 +702,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             && ['queued', 'delivered'].includes(target.status)
             && target.input && retrySeq === sendSeq && events.binding.turnId === retryTurnId
             && candidate.stop === stops && candidate.routeGen === routingGeneration
-            && !active && !startingTurn && !manualCommand && state === 'idle' && !routing && !closed;
+            && !active && !startingTurn && !manualCommand && resting() && !routing && !closed;
           let retry = eligible();
           if (retry && agentsOff !== ownAgentsOff(spec)) {
-            try { await applyMode(); } catch { switchFailed = true; }
+            try { await modeBeforeSend(); } catch { switchFailed = true; }
             if (closed || generation !== accountGeneration) {
               if (target) delete target.input;
               if (resetting === task) resetting = null;
@@ -770,12 +787,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
         rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: observeMessage, onNotification: notification,
           onDropped: bytes => { parkState?.hold('process_state'); events.publish('item.dropped', { reason: 'too_large', bytes }); },
-          onRequest: message => routing || finished.has(message.params?.turnId) ? rpc.reject(message.id) : requests.open(message), onDisconnect: reason => {
+          onRequest: message => closed ? requests.refuse(message) : routing && !events.helper(message.params?.threadId) || finished.has(message.params?.turnId) ? rpc.reject(message.id) : requests.open(message), onDisconnect: reason => {
             if (closed || isReconnecting()) return;
             permissionProbe = null; permissionEvidence = null; timedOutProbes = 0;
             requests?.cancelAll(); releaseTurnInputs(turnEntries); setState('disconnected', reason);
           } });
-        requests = createRequests(rpc, events, setState, () => !closed && active);
+        requests = createRequests(rpc, events, requestState, () => !closed && active, () => ownPermissions() ? spec.permissions : null, isSessionFolder, spec);
         // SSH resolves Codex before the handshake deadline starts.
         await child.opened;
         onStage('initialize');
@@ -790,11 +807,17 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return compatibility;
       }
 
-      function stopCurrentChild(target) {
+      // A child is this session's until it has gone, so a stop that failed can be asked `again`. What a server runs is not looked at,
+      // and a start that got no process id left none.
+      function stopCurrentChild(target, again = false) {
         if (!target) return Promise.resolve();
-        if (stoppingChildren.has(target)) return stoppingChildren.get(target);
-        const task = Promise.resolve().then(() => stopChild(target, { onTreeStopFailure }))
-          .finally(() => { target.dispose?.(); if (child === target) child = null; });
+        if (stoppingChildren.has(target) && !(again && target === unstopped)) return stoppingChildren.get(target);
+        unstopped = null;
+        const forget = () => { if (child === target) child = null; };
+        const task = Promise.resolve().then(() => stopChild(target, { onTreeStopFailure })).then(forget, error => {
+          if (target.remote || !target.pid) forget(); else unstopped = target;
+          throw error;
+        }).finally(() => target.dispose?.());
         stoppingChildren.set(target, task);
         return task;
       }
@@ -802,10 +825,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         requests = null; permissionProbe = null; permissionEvidence = null; timedOutProbes = 0;
         parkState?.reset(); finished.clear(); events.clearTimers(); events.forgetChildren();
       }
+      const isSessionFolder = cwd => spec.kind === 'ssh' ? scopePathKey(cwd) === scopePathKey(wireCwd) : sameDirectory(cwd, wireCwd);
       function parseSkillMap(result) {
         const next = new Map();
         for (const entry of result?.data || []) {
-          if (typeof entry.cwd !== 'string' || (spec.kind === 'ssh' ? scopePathKey(entry.cwd) !== scopePathKey(wireCwd) : !sameDirectory(entry.cwd, wireCwd))) continue;
+          if (typeof entry.cwd !== 'string' || !isSessionFolder(entry.cwd)) continue;
           for (const skill of Array.isArray(entry.skills) ? entry.skills : []) {
             if (next.size >= 300) break;
             if (skill.enabled !== true || hostSkill(skill) || !/^[\w][\w:.-]{0,159}$/.test(skill.name || '') || next.has(skill.name)
@@ -879,7 +903,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         assertOpen();
         const guarded = processGuard && spec.kind !== 'ssh' && await guardConfig(projected);
         assertOpen();
-        return { ...projected, ...guarded, ...(seat().effort && { model_reasoning_effort: seat().effort }) };
+        return { ...projected, ...guarded, ...(spec.owner === 'gui' && OWNER_QUESTIONS), ...(seat().effort && { model_reasoning_effort: seat().effort }) };
       }
 
       // Every thread on this computer, an owner's (lead or not) and a role's (a read-only one asks no approval), refuses stops by
@@ -1089,7 +1113,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (input.roomNote) userInput.push({ type: 'text', text: input.roomNote, text_elements: [] });
         try {
           await awake(order);
-          if (!active) await applyMode();
+          await modeBeforeSend();
           while (routing) await routing;
           if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw Object.assign(new Error('session_unavailable'), { uncertain: false });
           const command = owned && /^\/([\w][\w:.-]{0,159})(?:\s|$)/.exec(input.text.trim());
@@ -1131,7 +1155,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           || input.images && (!Array.isArray(input.images) || input.images.length > 8 || input.images.some(x => !imageValid(x)))) return Promise.reject(new Error('invalid_input'));
         // Only the owner's own session reads a leading "/" or "!" as a command. A dispatched worker's text is never one: it goes to the model as written.
         const owned = spec.owner !== 'dispatch', name = owned ? commandName(input.text) : null;
-        if (routingCommand(name)) return Promise.reject(routingOwned());
+        const refused = owned && loadRefusedCommands().refusedCommand('codex', input.text);
+        if (refused) return Promise.reject(refused);
+        // The prompt travels as a note beside the typed command, which stays the message the owner sees.
+        if (name === 'init') input = { ...input, roomNote: [translate(INIT_PROMPT), input.roomNote].filter(Boolean).join('\n\n') };
         if (['status', 'usage'].includes(name)) return observe(input, name);
         const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId), order = arrival();
         if (prior) return prior.fingerprint === fingerprint ? prior.promise : Promise.reject(new Error('message_id_conflict'));
@@ -1152,14 +1179,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (['compact', 'review'].includes(name) || owned && input.text.trim().startsWith('!')) {
             if (input.images?.length) throw new Error(translate('命令不能附带图片。'));
             await awake(order);
-            if (!active) await applyMode();
+            await modeBeforeSend();
             while (routing) await routing;
             if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
             if (order.stops !== stops) throw stopped('stopped');
             return localCommand(clientId, input.text.trim(), name);
           }
           if (!parked && !waking && !queuedWhileParked) {
-            if (!active) await applyMode();
+            await modeBeforeSend();
             while (routing) await routing;
             if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
           }
@@ -1193,12 +1220,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const permissionsField = () => ownPermissions() ? { permissions: spec.permissions } : {};
       async function stopForRouting() {
         if (!active && startingTurn) await startingTurn.promise;
-        if (!active) { requests?.cancelAll(); return; }
+        if (!active) { requests?.cancelAll({ resume: true, halt: false }); return; }
         if (stoppingTurn) return stoppingTurn.task;
         const stop = stoppingTurn = { id: events.binding.turnId, ...Promise.withResolvers() };
         const timer = timers.setTimeout(() => stop.reject(new Error('interrupt_timeout')), spec.rpcTimeoutMs || 8000);
         // An interrupt reply only acknowledges the request. The next input must wait for this turn's completion.
-        stop.task = Promise.all([stopTurn(), stop.promise]).finally(() => {
+        stop.task = Promise.all([stopTurn({ halt: false }), stop.promise]).finally(() => {
           timers.clearTimeout(timer);
           stoppingTurn = null;
         });
@@ -1209,7 +1236,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (generation !== routingGeneration) return optionsSnapshot();
         const threadId = events.binding.providerSessionId;
         if (!rpc || !threadId || state === 'disconnected' || active) throw new Error('session_unavailable');
-        const params = { threadId, ...(model != null && { model }), ...(effort != null && { effort }),
+        const depth = sentEffort(effort);
+        const params = { threadId, ...(model != null && { model }), ...(depth != null && { effort: depth }),
           ...(fast !== undefined && { serviceTier: tierOfFast(fast) }) };
         const target = { model, effort, fast };
         let serviceTier = params.serviceTier, unsupportedUpdate = false;
@@ -1240,7 +1268,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           publishRouting({ model: null, effort: null, fast: null });
           return optionsSnapshot();
         }
-        const applied = target.report ?? { model: routingWord(model), effort: routingWord(effort), serviceTier, fast: fastFromTier(serviceTier) };
+        const applied = target.report ?? { model: routingWord(model), effort: routingWord(depth), serviceTier, fast: fastFromTier(serviceTier) };
         if (serviceTier !== params.serviceTier && applied.fast == null) Object.assign(applied, { serviceTier, fast: fastFromTier(serviceTier) });
         threadResponse = { ...threadResponse, model: applied.model, reasoningEffort: applied.effort, serviceTier: applied.serviceTier };
         publishRouting({ model: applied.model, effort: applied.effort, fast: applied.fast });
@@ -1266,7 +1294,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           return keepSeat({ model, effort, fast });
         }
         if (!routing && lastRouting && model === spec.model && effort === spec.effort && fast === spec.fast
-          && model === lastRouting.model && effort === lastRouting.effort && fast === lastRouting.fast) return optionsSnapshot();
+          && model === lastRouting.model && (effort === 'default' || effort === lastRouting.effort) && fast === lastRouting.fast) return optionsSnapshot();
         const generation = ++routingGeneration;
         clearResetRetry();
         const task = Promise.all([changingOptions, threadReady, stopForRouting()])
@@ -1392,7 +1420,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       }
       async function localCommand(id, text, name) {
         const argument = name ? text.slice(name.length + 1).trim() : text.slice(1).trim();
-        if (state !== 'idle') throw new Error(translate('请等待当前任务结束后再运行命令。'));
+        if (!resting()) throw new Error(translate('请等待当前任务结束后再运行命令。'));
         if (name === 'compact' && argument) throw new Error(translate('这个命令不接受参数。'));
         if (!name && !argument) throw new Error(translate('请输入要运行的命令。'));
         const entry = receipts.get(id); turnEntries.add(entry);
@@ -1506,7 +1534,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const assertWanted = () => { if (order.stops !== stops) throw stopped('stopped'); };
         assertWanted();
         if (order.wakeFailure !== wakeFailure) throw wakeFailure;
-        try { await wake(); } catch (error) { assertWanted(); throw error; }
+        // The host's own wake first makes room for the process; without a host the session starts it itself.
+        try { await spec.requestWake?.(); assertWanted(); await wake(); } catch (error) { assertWanted(); throw error; }
       }
       // A read only this process can answer keeps it until the answer.
       async function reading(read) {
@@ -1521,6 +1550,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const task = changingOptions.catch(() => {}).then(async () => {
           await transitions();
           if (closed || parked || !rpc || agentsOff === ownAgentsOff(spec) || spec.kind === 'ssh') return;
+          if (startingTurn) await startingTurn.promise;
           if (active) throw new Error('turn_active');
           reconnecting = reopening = true;
           try {
@@ -1537,10 +1567,13 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         changingOptions = task.catch(() => {});
         return task;
       }
-      async function stopTurn() {
+      // A send applies a switched mode first. Helpers still running in the background would end with the process: the message goes
+      // to the open session, and the mode is taken once they have ended, by the host's mode question or by the next send.
+      const modeBeforeSend = async () => { if (!active && !events.activity().count) await applyMode(); };
+      async function stopTurn({ halt = true } = {}) {
         if (closed || !rpc) return;
         const turnId = active && events.binding.turnId;
-        requests.cancelAll({ resume: true });
+        requests.cancelAll({ resume: true, halt });
         if (turnId) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId });
       }
       // A plain stop also covers the inputs sent before it that Codex has not answered: the turn an unanswered turn/start names is stopped
@@ -1555,6 +1588,16 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         if (!rpc) return;
         return stopTurn();
+      }
+      async function endProcess() {
+        if (child) await stopCurrentChild(child, true);
+        if (parking) await parking.catch(() => {});
+        if (waking) await waking.catch(() => {});
+        if (child) await stopCurrentChild(child, true);
+      }
+      // One that could not end the process can be asked again.
+      function close() {
+        return closing ??= (closed ? endProcess() : shutdown()).catch(error => { closing = null; throw error; });
       }
       // Only an explicit close publishes stopped: the pane consumes it as a request to forget automatic restore.
       async function shutdown(failure) {
@@ -1571,15 +1614,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {}
         }
         rpc?.close();
-        try {
-          if (child) await stopCurrentChild(child);
-          if (parking) await parking.catch(() => {});
-          if (waking) await waking.catch(() => {});
-          if (child) await stopCurrentChild(child);
-        } finally {
+        try { await endProcess(); } finally {
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
           if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
-          try { child?.dispose?.(); child = null; } finally {
+          try { child?.dispose?.(); } finally {
             if (failure) setState('failed', typeof failure.code === 'string' ? failure.code : failure.message);
             else setState('stopped');
           }
@@ -1656,7 +1694,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
         status: () => ({ state, reason: stateReason, requests: requests?.snapshot() || [] }),
-        snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close: () => shutdown(),
+        snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close,
         readLimits, readAccount, planUsage, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
         shell: async (id, command) => {
           try { await send({ clientMessageId: id, text: '!' + command }); return { exitCode: null }; }
@@ -1686,6 +1724,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (closed || !rpc) throw new Error('session_unavailable');
           return getHistoryPages().loadOlderHistory(options);
         }),
+        exited: () => !child || child.exitCode != null || child.signalCode != null,
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };
     },

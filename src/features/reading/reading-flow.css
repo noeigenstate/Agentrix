@@ -22,7 +22,7 @@
 .reading-step { position: relative; display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: start; }
 .reading-step::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: var(--step-node); bottom: calc(-1 * var(--step-space)); width: 2px;
   border-radius: 1px; background: var(--flow-rail); }
-/* The last step of a column draws no rail: the conversation marks its own last step (data-rail-end), and a column of steps alone (a room item) ends on
+/* The last step of a column draws no rail, nor does one before your message: the conversation marks its own (data-rail-end), and a column of steps alone (a room item) ends on
    its last child. */
 .reading-step:last-child::before, .reading-step[data-rail-end]::before { display: none; }
 /* A room item in the rail holds two messages (the lead's order and the role's answer): they stand as far apart as any two messages. */
@@ -86,7 +86,7 @@
 .reading-step.is-user .reading-step-label { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
 .reading-step.is-user > .reading-node { grid-column: 2; grid-row: 1; }
 .reading-step.is-user > .reading-step-body { grid-column: 1; grid-row: 1; align-items: flex-end; }
-.reading-step.is-user::before, .reading-step:has(+ .reading-step.is-user)::before { display: none; }
+.reading-step.is-user::before { display: none; }
 .reading-step.is-user .reading-step-head { flex-direction: row-reverse; line-height: var(--lh-ui); }
 .reading-step-body > .reading-user { box-sizing: border-box; width: fit-content; max-width: min(calc(100% + var(--step-lead)), max(72ch, 72cqw)); margin: 0 calc(-1 * var(--step-lead)) 0 0; }
 /* Your message: a round bubble hugging its content, in the hover grey: one step above the panel in either layout (the card colour
@@ -126,7 +126,7 @@
 .reading-tools-more { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--flow-faint); }
 .reading-tools-caret { flex: none; color: var(--flow-muted); }
 .reading-step-state { flex: none; color: var(--flow-ok); }
-.reading-step-state.is-running { position: relative; display: grid; place-items: center; width: 17px; height: 17px; color: var(--flow-work); }
+.reading-step-state.is-running { position: relative; display: grid; place-items: center; width: 16px; height: 16px; color: var(--flow-work); }
 .reading-step-state.is-running::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .reading-step-state.is-failed { color: var(--flow-fail); }
 /* A step whose end its source could not confirm: a grey question, never the check. */
@@ -154,6 +154,8 @@
 /* The memory the steps kept or took back: one tool pill per note, its whole text and the owner's words under it once opened. */
 .reading-memory { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }
 .reading-memory > .reading-tools.is-open { align-self: stretch; }
+/* Its icon, words and arrow stand on one line however narrow the card: the words give way, with an ellipsis. */
+.reading-memory .reading-tools-head { flex-wrap: nowrap; }
 .reading-tools-head.is-static { cursor: default; }
 .reading-tools-head.is-static:hover { background: var(--soft); }
 .reading-memory-note { padding: 2px 16px 12px 38px; font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--flow-ink); overflow-wrap: anywhere; }

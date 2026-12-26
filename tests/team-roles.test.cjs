@@ -70,6 +70,14 @@ test('stored partial seats are ignored and a saved choice stays when it equals t
   assert.equal(validateTeam(resolve({ roles: manyCustom, order: manyOrder })), null);
 });
 
+test('a role whose text the project replaced still carries its shipped text', () => {
+  const own = resolveTeam(entry, config({}), {}).roles.find(role => role.id === 'qa');
+  assert.equal(own.shipped, undefined);
+  const changed = resolveTeam(entry, config({ qa: { definition: { ...own.definition, description: '只属于这个项目' } } }), {}).roles.find(role => role.id === 'qa');
+  assert.equal(changed.definition.description, '只属于这个项目');
+  assert.deepEqual(changed.shipped, { definition: own.definition, definitionEnglish: own.definitionEnglish });
+});
+
 test('Codex-only library seats expose their seed and portable files retain the explicit override', () => {
   const codex = { codex: true }, defaults = modelSeats.defaultsFor(codex, modelSeats.catalog(codex), roleIds(entry));
   const value = config({ 'game-designer': { enabled: true, ...defaults.orchestrator } });

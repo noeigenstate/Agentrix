@@ -81,7 +81,7 @@ function RuleCard({ line: { current, older }, memory }: { line: RuleLine; memory
     <Failure memory={memory} target={current.id} />
     {live && <RuleActions rule={current} memory={memory} />}
     {older.length > 0 && <button type="button" className="tm-fold" data-rule-history aria-expanded={open} onClick={() => memory.toggle(fold, false)}>
-      <Caret size={14} aria-hidden="true" /><span>{t('更早的版本')}</span><span className="tm-num">{older.length}</span></button>}
+      <Caret size={12} aria-hidden="true" /><span>{t('更早的版本')}</span><span className="tm-num">{older.length}</span></button>}
     {open && older.map(rule => <div key={rule.id} className="tm-older" data-older={rule.id}>
       <p className="tm-meta"><span>{versionWord(rule)}</span><span>{rule.title}</span><span>{relativeTime(rule.confirmedAt ?? rule.createdAt, Date.now())}</span></p>
       <RuleText rule={rule} />
@@ -99,13 +99,13 @@ export function OwnerRules({ memory }: { memory: TeamMemory }) {
         onClick={() => memory.openForm({ kind: 'rule', id: null, title: '', body: '', paths: '' })}><Plus size={16} aria-hidden="true" />{t('新建规则')}</button>
       <p className="tm-hint">{t('每个角色都必须遵守的红线。只有你能写、修改和撤销。')}</p>
     </header>
-    {rulesError && <div className="seats-banner is-bad" role="alert" data-rules-error><Prohibit size={14} aria-hidden="true" />
+    {rulesError && <div className="seats-banner is-bad" role="alert" data-rules-error><Prohibit size={16} aria-hidden="true" />
       <span>{t('没有读到主人规则：{message}', { message: rulesError })}</span></div>}
     {creating && <article className="tm-card" data-rule="new"><RuleForm memory={memory} /></article>}
     {!live.length && !creating && !rulesError && <p className="tm-empty" data-empty="rules">{t('还没有主人规则。你写下的规则会交给每个角色，作为必须遵守的红线。')}</p>}
     {live.map(line => memory.ruleCard(line, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
     {ended.length > 0 && <button type="button" className="tm-fold" data-rules-ended aria-expanded={open} onClick={() => memory.toggle('rules-ended', false)}>
-      <Caret size={14} aria-hidden="true" /><span>{t('已撤销的规则')}</span><span className="tm-num">{ended.length}</span></button>}
+      <Caret size={12} aria-hidden="true" /><span>{t('已撤销的规则')}</span><span className="tm-num">{ended.length}</span></button>}
     {open && ended.map(line => memory.ruleCard(line, () => <RuleCard key={line.current.key} line={line} memory={memory} />))}
   </section>;
 }

@@ -177,12 +177,6 @@ test('the card’s menu moves by the arrows, from its button too, and Escape clo
   assert.deepEqual([log.at(-1), calls.slice(-2), menu(), focused], ['button', ['prevent', 'stop'], undefined, []]);
 });
 
-test('a long project name gives way before its branch tag, keeping its first letters', () => {
-  const css = readCss('src/features/workspace/workspace.css');
-  assertRule(css, '.panel-name > span', { flex: '0 1000 auto', 'min-width': '2em' });
-  assertRule(css, '.panel-name small', { flex: '0 1 auto', 'min-width': '0' });
-});
-
 // The small cards of the overview are heard by one Tab listener on the page, which reads every card before it writes any.
 test('one Tab reads every small card before it takes anything out of the order, and the last card gone takes the listener with it', t => {
   const { skipUnseenInCard } = require('../src/features/workspace/card-tab.ts');

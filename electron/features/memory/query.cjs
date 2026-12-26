@@ -704,7 +704,7 @@ function handoffFailedChecks(db, { since = Date.now() - 7 * DAY, limit = 12, hea
   const candidates = db.prepare(`SELECT rowid,id,command,source,status,summary,commit_sha,ci_run_id,ci_job_name,finished_at,recorded_at
     FROM checks WHERE status IN ('fail','error') AND recorded_at>=? ORDER BY recorded_at DESC,rowid DESC`).all(since);
   if (!candidates.length) return { checks: [], total: 0 };
-  const ctx = createCheckEvaluationContext(db, { repoHead: head });
+  const ctx = createCheckEvaluationContext(db, { repoHead: head, since });
   const seenLocal = new Set(), deduped = [];
   for (const row of candidates) {
     if (row.source === 'ci_github' && !row.commit_sha || supersededCheckVerdict(db, row, ctx)) continue;

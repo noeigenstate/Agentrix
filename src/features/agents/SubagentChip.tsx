@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProjectTerminal } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { CallsCard } from './AgentCalls';
-import { callSources, projectCalls, recentChange, useSplits } from './subagent-splits.ts';
+import { callSources, isRunning, projectCalls, recentChange, useSplits } from './subagent-splits.ts';
 import { wakeAt } from '../../shared/useNow.ts';
 import './subagent-chip.css';
 
@@ -32,7 +32,7 @@ export function SubagentChip({ terminal, terminals }: { terminal: ProjectTermina
   }, [open]);
   useEffect(() => { if (!listed) setOpen(false); }, [listed]);
   if (!listed) return null;
-  const running = items.filter(item => item.state === 'running' || (item.state as string) === 'starting').length;
+  const running = items.filter(isRunning).length;
   return <div className="subagent-chip-anchor" ref={anchor}
     // Tabbing out of the popover closes it; choosing a row closes it too, so the view that opens is not left under it.
     onBlur={event => { if (open && !anchor.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}>

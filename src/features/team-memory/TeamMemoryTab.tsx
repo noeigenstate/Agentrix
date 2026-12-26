@@ -59,7 +59,7 @@ function History({ memory, seatName }: Part) {
   const { history } = memory.groups, open = memory.isOpen('history', false), Caret = open ? CaretDown : CaretRight;
   return <section className="tm-section" id="tm-history" data-group="history" aria-labelledby="tm-history-title">
     <h3 id="tm-history-title"><button type="button" className="tm-fold" data-history-toggle aria-expanded={open} onClick={() => memory.toggle('history', false)}>
-      <Caret size={14} aria-hidden="true" /><span>{t('历史')}</span><span className="tm-num" data-count>{history.length}</span></button></h3>
+      <Caret size={12} aria-hidden="true" /><span>{t('历史')}</span><span className="tm-num" data-count>{history.length}</span></button></h3>
     {open && !history.length && <p className="tm-empty" data-empty="history">{t('没有作废或被新版本取代的条目。')}</p>}
     {open && history.map(entry => memory.entryCard(entry, false, () =>
       <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault={false} />))}
@@ -89,7 +89,7 @@ function GroupNav({ memory }: { memory: TeamMemory }) {
 function Lists({ memory, seatName }: Part) {
   const { entriesError, hasMore, entries } = memory;
   return <>
-    {entriesError && <div className="seats-banner is-bad" role="alert" data-entries-error><Prohibit size={14} aria-hidden="true" />
+    {entriesError && <div className="seats-banner is-bad" role="alert" data-entries-error><Prohibit size={16} aria-hidden="true" />
       <span>{t('没有读到团队记忆：{message}', { message: entriesError })}</span></div>}
     {!entriesError && <Waiting memory={memory} seatName={seatName} />}
     <OwnerRules memory={memory} />
@@ -99,12 +99,14 @@ function Lists({ memory, seatName }: Part) {
   </>;
 }
 
-export function TeamMemoryTab({ projectId, shown, conductor, seatName, onCount }: {
-  projectId: string; shown: boolean; conductor: boolean; seatName: SeatName; onCount: (count: number) => void;
+export function TeamMemoryTab({ projectId, shown, conductor, seatName, onCount, onUnsaved }: {
+  projectId: string; shown: boolean; conductor: boolean; seatName: SeatName; onCount: (count: number) => void; onUnsaved?: (unsaved: boolean) => void;
 }) {
-  const memory = useTeamMemory(projectId, shown, seatName), { groups, ruleLines, ready, unavailable, notice } = memory;
+  const memory = useTeamMemory(projectId, shown, seatName), { groups, ruleLines, ready, unavailable, notice, unsaved } = memory;
   const total = groups.drafts + groups.live.length + ruleLines.live.length;
   useEffect(() => { if (ready && !unavailable) onCount(total); }, [ready, unavailable, total]);
+  // The dialog asks before it closes over words typed here; a panel that goes holds none.
+  useEffect(() => { onUnsaved?.(unsaved); return () => onUnsaved?.(false); }, [unsaved]);
   if (!shown) return null;
   const blocked = unavailable ? <p className="tm-empty" data-unavailable>{unavailable}</p>
     : !ready ? <p className="tm-empty" role="status" data-loading>{t('正在读取团队记忆…')}</p> : null;
@@ -114,7 +116,7 @@ export function TeamMemoryTab({ projectId, shown, conductor, seatName, onCount }
       {!conductor && <p className="tm-lead" data-mode-note>{t('指挥家模式已关闭：这些记忆仍然保留，但角色只在指挥家模式下读取和提出它们。')}</p>}
       <GroupNav memory={memory} />
       <p className="seats-notice" role="status" aria-live="polite" tabIndex={-1} data-memory-notice data-kind="ok">
-        {notice && <CheckCircle size={14} aria-hidden="true" />}{notice}</p>
+        {notice && <CheckCircle size={16} aria-hidden="true" />}{notice}</p>
       <Lists memory={memory} seatName={seatName} />
     </>}</div>
   </section>;

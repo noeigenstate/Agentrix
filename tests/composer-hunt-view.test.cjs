@@ -38,7 +38,7 @@ function sessionView(t, terminalId, stream, sends, now = () => model.fromSnapsho
     ...icons, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
     './action-text': { actionText: none }, './ConversationFeed': feed, './feed-parts': parts, './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => ({}) },
     './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] },
+    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false },
     ...Object.fromEntries(['native-entries.ts', 'native-notices.ts', 'native-composer.ts', 'native-pictures.ts'].map(name => [`./${name}`, real(`src/features/native-session/${name}`)])),

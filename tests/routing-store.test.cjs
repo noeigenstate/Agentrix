@@ -88,8 +88,10 @@ test('SSH Codex routing uses the project catalog and keeps the requested speed t
   assert.equal(store.seatsInfo(remote.id).catalog.find(row => row.model === model).ultrafast, true);
   await store.refreshSeats(remote.id);
   assert.deepEqual(store.setRouting('project', remote.id, store.seatsInfo(remote.id).config, null), { ok: true });
-  assert.equal(store.leadOptions(remote.id, 'codex').fast, 'ultrafast', 'a catalog change leaves the saved request for the server to confirm');
-  assert.equal(store.dispatchSeats(remote.id).developer.fast, 'ultrafast');
+  for (const started of [store.leadOptions(remote.id, 'codex'), store.dispatchSeats(remote.id).developer]) {
+    assert.deepEqual([started.fast, started.lowered], [true, { fast: { from: 'ultrafast', to: true } }], 'a speed the server’s list has lost is lowered here too');
+  }
+  assert.equal(store.seatsInfo(remote.id).effective.developer.fast, 'ultrafast', 'the choice itself is kept');
 });
 
 test('SSH Antigravity uses only the server inventory and a refusal overrides a cached model until recovery', async t => {
@@ -701,7 +703,7 @@ test('worker and lead seats go live in the running conversation', t => {
   assert.equal(store.dispatchSeats(id).designer.model, 'opus');
 });
 
-test('the running lead keeps the saved seat in its own family and reports an unsupported effort instead of lowering it', t => {
+test('the running lead keeps the saved seat in its own family and opens at the model’s default when its effort is lost', t => {
   const { store, projects: [project] } = fixture(t), id = project.id;
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
   let efforts = ['low', 'high'];
@@ -716,11 +718,13 @@ test('the running lead keeps the saved seat in its own family and reports an uns
   assert.notEqual(lead()[0], 'gpt-6.2-sol', 'a Claude conversation keeps a Claude lead');
   assert.equal(save({ model: 'claude-sonnet-5-5', effort: 'high' }).ok, true);
   efforts = ['low'];
-  assert.deepEqual(store.leadOptions(id, 'claude'), { model: 'claude-sonnet-5-5', effort: 'high' });
+  const lowered = { effort: { from: 'high', to: 'low' } };
+  assert.deepEqual(store.leadOptions(id, 'claude'), { model: 'claude-sonnet-5-5', effort: 'low', lowered });
   assert.equal(info().issues.some(issue => issue.slot === 'orchestrator' && issue.code === 'effort-unsupported'), true);
   const launched = store.launch(project, false, sessionId = 'two', { agent: 'claude', started: true });
-  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'high']);
-  assert.match(launched.agentSeats.orchestrator.unavailable, /does not support effort "high"/);
+  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'low'], 'the conversation shows what it opened with');
+  assert.equal(info().effective.orchestrator.effort, 'high', 'the saved seat is kept');
+  assert.deepEqual([launched.agentSeats.orchestrator.unavailable, launched.agentSeats.orchestrator.lowered], [undefined, lowered]);
 });
 
 test('an SSH receipt confirms the team and mode independently of the conversation model', t => {

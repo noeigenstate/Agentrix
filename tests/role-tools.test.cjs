@@ -851,7 +851,7 @@ test('roles_status keeps the ten-minute boundary and role_result can still read 
   assert.equal((await tools.role_result({ id: 'run-1' })).answer, 'Final answer');
 });
 
-test('roles_status caps recent endings by settlement time and writes each summary on one line', async t => {
+test('roles_status caps recent endings by settlement time and writes no indentation', async t => {
   const { env, folder } = session(t, 'conductor');
   const startedAt = Date.UTC(2026, 0, 1), title = 'Review '.repeat(20);
   let next = 0;
@@ -883,7 +883,8 @@ test('roles_status caps recent endings by settlement time and writes each summar
   assert.deepEqual(ended.map(role => role.id), Array.from({ length: 10 }, (_, index) => String(index + 1)));
   assert.deepEqual(ended[0], { id: '1', seat: 'reviewer', title: title.slice(0, 63) + '…', state: 'ended', seconds: 12,
     reason: 'exit', needsDecision: true, refusedCount: 0 });
-  assert.ok(text.split('\n').some(line => line.trim() === JSON.stringify(ended[0]) + ','));
+  assert.ok(text.includes(JSON.stringify(ended[0]) + ','));
+  assert.doesNotMatch(text, /\n/);
   assert.equal(earlierEnded, 0);
   assert.equal(omittedRecentEnded, 2);
   assert.equal((await roles.tools.role_result({ id: '12' })).title, title);

@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { routingCommand } = require('./features/agents/agent-command.cjs');
+const { commandRefusal } = require('./features/agents/refused-commands.cjs');
 
 // Built-in commands as the installed CLIs answer them (checked live with scripts/slash-live.mjs against Claude Code
 // 2.1.294, which no longer knows /agents, /todos, /vim or /pr-comments).
@@ -66,7 +67,7 @@ function metadata(text) {
   const fields = {}, body = match ? text.slice(match[0].length) : text;
   const lines = (match?.[1] || '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const field = /^(name|description):\s*(.*)$/.exec(lines[i]);
+    const field = /^(name|description|paths):\s*(.*)$/.exec(lines[i]);
     if (!field) continue;
     let value = field[2].trim();
     if (/^[>|][-+]?\s*(?:#.*)?$/.test(value)) {
@@ -94,6 +95,14 @@ async function* commandFiles(directory, depth = Infinity) {
   }
 }
 
+// The name a skill runs under. Claude Code puts its own command before a skill's written name, but not before its folder's name,
+// and loads one with `paths` only after a matching file was used: under such a name that skill is not listed.
+function skillName(info, folder) {
+  const written = String(info.name || folder).replace(/^\/+/, '');
+  if (!commandRefusal('claude', written)) return written;
+  return commandRefusal('claude', folder) && info.paths !== undefined ? null : folder;
+}
+
 async function listAgentCommands({ agent, projectPath, routing = true, home = os.homedir(), claudeHome = path.join(home, '.claude'), codexHome = path.join(home, '.codex') }) {
   const builtin = BUILTINS[agent] || BUILTINS.claude;
   const groups = { builtin: Object.entries(builtin).flatMap(([view, commands]) => commands.map(([name, description]) => ({ name: '/' + name, description, source: 'builtin', view }))), project: [], user: [], skill: [] };
@@ -111,7 +120,8 @@ async function listAgentCommands({ agent, projectPath, routing = true, home = os
         const text = await fs.readFile(file, 'utf8');
         if (Buffer.byteLength(text, 'utf8') > 64 * 1024) continue;
         const info = metadata(text);
-        const name = kind === 'skill' ? String(info.name || parts[0]).replace(/^\/+/, '') : relative.slice(0, -3).split(path.sep).join(':');
+        const name = kind === 'skill' ? skillName(info, parts[0]) : relative.slice(0, -3).split(path.sep).join(':');
+        if (name === null) continue;
         groups[source].push({ name: '/' + (kind === 'prompt' ? 'prompts:' : '') + name, description: short(kind === 'skill' ? info.description : info.description ?? info.bodyDescription), source, view: 'reading' });
       } catch { }
     }
@@ -123,14 +133,14 @@ async function listAgentCommands({ agent, projectPath, routing = true, home = os
       await scan(path.join(projectPath, '.claude', 'commands'), 'project', 'command', Infinity);
       await scan(path.join(claudeHome, 'commands'), 'user', 'command', Infinity);
       await scan(path.join(projectPath, '.claude', 'skills'), 'skill', 'skill', 1);
-      await scan(path.join(claudeHome, 'skills'), 'skill', 'skill', 1);
+      await scan(path.join(claudeHome, 'skills'), 'user', 'skill', 1);
     }
   }
-  const seen = new Set();
-  return Object.values(groups).flatMap(group => group.sort(byName)).filter(command => {
-    if (seen.has(command.name) || routing && routingCommand(command.name.slice(1))) return false;
-    seen.add(command.name); return true;
-  });
+  // Of two with one name the CLI runs the repository's (Codex reads none).
+  const { builtin: own, project, user, skill } = groups, winners = new Map();
+  for (const command of [project, skill, own, user].flatMap(group => group.sort(byName))) if (!winners.has(command.name)) winners.set(command.name, command);
+  return [own, project, user, skill].flat().filter(command => winners.get(command.name) === command
+    && !(routing && routingCommand(command.name.slice(1))));
 }
 
 // Commands handled without an owner model turn. The legacy picker's view is not execution metadata.

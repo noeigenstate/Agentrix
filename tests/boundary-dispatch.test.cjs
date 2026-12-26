@@ -161,6 +161,7 @@ test('SSH receives a module whole when a line of one of its template strings beg
   };
   const nested = '// note\nmodule.exports = `a${[1].map(() => `\n  // kept \`${1}\n`)}`;\n';
   assert.equal(carried(nested), nested);
+  assert.equal(carried('exports.a = 1;\r\nexports.b = 2;\r\n'), 'exports.a = 1;\nexports.b = 2;\n', 'a Windows line ending is not sent');
   assert.equal(carried("// a ` note\nmodule.exports = `a${\n  // gone\n  1}`;\n"), "\nmodule.exports = `a${\n\n  1}`;\n");
 });
 
@@ -252,10 +253,9 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  // A Windows checkout (CI's included) has CRLF endings, and the worker counts the bytes it is sent.
-  const crlfBytes = Object.values(carried).reduce((sum, text) => sum + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
-  assert.ok(crlfBytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${crlfBytes} CRLF bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 67, `SSH carries ${count} runtime modules; expected 67`);
+  // A Windows checkout (CI's included) has CRLF endings, and the worker counts the bytes it is sent: none is sent.
+  assert.deepEqual(Object.keys(carried).filter(file => !file.startsWith('shims/') && carried[file].includes('\r\n')), []);
+  assert.ok(count === 68, `SSH carries ${count} runtime modules; expected 68`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

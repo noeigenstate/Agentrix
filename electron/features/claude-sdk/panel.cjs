@@ -85,9 +85,21 @@ const buckets = (limits, clean = v => v) => Object.entries(object(limits?.limits
   return [{ id: clean(id).slice(0, 40), usedPercent: Number.isFinite(window.usedPercent) ? window.usedPercent : null, resetsAtMs: count(window.resetsAtMs) }];
 });
 
-// `read` fetches the SDK's context usage (only /context and /status need it); `session()` is what the session itself holds, with its query's first reply
+// The plan's windows as the CLI reads them (session.planUsage(), null when it cannot), in the shape of `buckets`: a percentage already 0-100.
+const PLAN_WINDOWS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'];
+const planWindows = plan => PLAN_WINDOWS.flatMap(id => {
+  const window = object(object(object(plan).rate_limits)[id]), reset = typeof window.resets_at === 'string' ? Date.parse(window.resets_at) : NaN;
+  return Number.isFinite(window.utilization) && window.utilization >= 0 ? [{ id, usedPercent: window.utilization, resetsAtMs: count(reset) }] : [];
+});
+// A window the plan tells replaces what the session's events said of it; the others stay as the session saw them.
+function usageWindows(plan, seen) {
+  const rows = new Map([...seen, ...planWindows(plan)].map(row => [row.id, row]));
+  return [...PLAN_WINDOWS.flatMap(id => rows.get(id) ?? []), ...[...rows.values()].filter(row => !PLAN_WINDOWS.includes(row.id))];
+}
+
+// `read` fetches the SDK's context usage (only /context and /status need it), `planUsage` the plan's (only /usage); `session()` is what the session itself holds, with its query's first reply
 // (`init`) and its connection, read once the context is.
-async function answer(command, { read, tally, session, summary, limits, clean = v => v }) {
+async function answer(command, { read, planUsage, tally, session, summary, limits, clean = v => v }) {
   let context = null;
   const errors = [];
   if (read) {
@@ -100,15 +112,15 @@ async function answer(command, { read, tally, session, summary, limits, clean = 
   const month = { spentMicros: count(summary.monthUsdMicros) };
   const base = { agent: 'claude', command };
   if (command === 'context') return { ...base, context };
-  if (command === 'cost') return { ...base, ...tally.facts(), month };
+  const { init, connection, ...held } = session(), account = { kind: connection?.kind ?? 'unknown' };
+  if (command === 'cost') return { ...base, ...tally.facts(), month, account };
   if (command === 'usage') {
-    const { tokens } = tally.facts(), notice = limits?.notice;
-    return { ...base, month, today: { spentMicros: count(summary.todayUsdMicros) }, tokens, limits: buckets(limits, clean),
+    const { tokens } = tally.facts(), notice = limits?.notice, plan = await Promise.resolve(planUsage?.()).catch(() => null);
+    return { ...base, account, month, today: { spentMicros: count(summary.todayUsdMicros) }, tokens, limits: usageWindows(plan, buckets(limits, clean)),
       notice: notice ? { code: text(notice.code, 40, clean), resetsAtMs: count(notice.resetsAtMs) } : null };
   }
-  const { init, connection, ...held } = session();
   return { ...base, context, errors, session: { ...held, version: init?.version ?? null, permission: init?.permission ?? null, mcp: init?.mcp ?? [] },
-    account: { kind: connection?.kind ?? 'unknown' } };
+    account };
 }
 
 module.exports = { panelCommand, answer, createTally, initFacts, contextFacts };

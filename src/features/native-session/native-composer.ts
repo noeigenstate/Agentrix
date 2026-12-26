@@ -17,6 +17,7 @@ const NEW = /^\/(?:clear|new|reset)$/, OPTION = /^\/(permissions)(?:\s+([\s\S]*)
 const LOCAL_COMMANDS: Partial<Record<AgentProvider, { shell: boolean; panels: RegExp }>> = {
   claude: { shell: true, panels: /^\/(context|cost|status|usage)$/ },
   codex: { shell: true, panels: /^\/(status|usage)$/ },
+  agy: { shell: false, panels: /^\/(context|status|usage)$/ },
 };
 
 // The action the (trimmed) words ask for; null when they are an ordinary message. `value` is '' when the option is named without one (a menu); a "!" with
@@ -25,8 +26,8 @@ export function composerAction(words: string, agent: AgentProvider = 'claude'): 
   if ((agent === 'claude' ? NEW : /^\/(?:clear|new)$/).test(words)) return { kind: 'new' };
   const manifest = adapterOf(agent)?.manifest;
   const commands = LOCAL_COMMANDS[agent];
-  if (words.startsWith('!') && commands?.shell) return { kind: 'shell', command: words.slice(1).trim() };
-  // The information commands open a window (Codex has two, Claude four); they are no message and take no turn.
+  if (words.startsWith('!') && commands) return commands.shell ? { kind: 'shell', command: words.slice(1).trim() } : { kind: 'unsupported', reason: '此会话不支持运行命令。' };
+  // The information commands open a window (Codex has two, Antigravity three, Claude four); they are no message and take no turn.
   const panel = commands?.panels.exec(words);
   if (panel) return { kind: 'panel', command: panel[1] as PanelCommand };
   // Model routing owns /model, /effort and /fast: they open its settings. /fast on a CLI without a fast tier says so (its adapter's reason) and is no message.

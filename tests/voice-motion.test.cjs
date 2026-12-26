@@ -89,7 +89,7 @@ function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = nu
   return { controller, emit: value => emit(value), get notifications() { return notifications; },
     pasted, written, timers, media, get opens() { return opens; }, get started() { return started; }, phrase: wav => phrase(Promise.resolve(wav)),
     enter() { let taken = false; events.get('keydown')({ key: 'Enter', isComposing: false, preventDefault() { taken = true; }, stopPropagation() {} }); return taken; },
-    hide() { document.hidden = true; events.get('visibilitychange')(); document.hidden = false; },
+    hide() { document.hidden = true; events.get('visibilitychange')?.(); document.hidden = false; },
     recognize: result => recognize(result), cancel() { events.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -108,11 +108,16 @@ test('startup never lists media devices or watches them; the first dictation loo
   f.media.watchers[0][1](); await flush(); assert.equal(f.media.lists, 2, 'a device change is followed once watched');
 });
 
-test('a window hidden while the first use still looks for the microphone starts no recording, and the next click records', async t => {
+test('Escape while the first use still looks for the microphone starts no recording; a window covered meanwhile records all the same', async t => {
+  const covered = voiceController(t); await flush();
+  const looks = covered.controller.toggleDictation('terminal', 'session', assert.fail);
+  covered.hide(); await looks;
+  assert.equal(covered.controller.useVoice().recording, 'terminal');
+  covered.cancel(); await flush();
   const f = voiceController(t); await flush();
   const asked = f.controller.toggleDictation('terminal', 'session', assert.fail);
-  f.hide(); await asked;
-  assert.equal(f.opens, 0, 'the microphone stays closed, also when the window is back before the look ends');
+  f.cancel(); await asked;
+  assert.equal(f.opens, 0, 'the microphone stays closed');
   assert.equal(f.controller.useVoice().recording, null);
   await f.controller.toggleDictation('terminal', 'session', assert.fail);
   assert.equal(f.opens, 1); assert.equal(f.controller.useVoice().recording, 'terminal');

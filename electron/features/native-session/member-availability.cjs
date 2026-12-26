@@ -2,6 +2,7 @@
 // and its last launch did not just fail. Read from facts the app already holds; nothing here starts a CLI.
 const { canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { releaseOf } = require('../routing/seat-rules.mjs');
 const { hasAvailableCredits } = require('../agents/agent-usage.cjs');
 const { createStateReaders, watchAvailability, withMemberPresence } = require('./service-availability.cjs');
 
@@ -16,7 +17,14 @@ const safeCanonical = model => {
   catch { return String(model || ''); }
 };
 const hasDualBilling = agent => adapterOf(agent)?.manifest?.usage?.apiSpend === true;
-const quotaGroupFor = (agent, model) => adapterOf(agent)?.manifest?.usage?.quotaGroup?.(model) ?? null;
+// The allowances the model draws on: its CLI's group, else the CLI's own one, else all but those named after another alias.
+function quotaBuckets(byId, agent, model) {
+  const { usage, models } = adapterOf(agent)?.manifest ?? {}, group = usage?.quotaGroup?.(model);
+  if (group) return Object.keys(byId).filter(id => id === group || id.startsWith(`${group}-`)).map(id => byId[id]);
+  if (Object.hasOwn(byId, agent)) return [byId[agent]];
+  const own = releaseOf(model)?.[1] ?? model.replace(/\[.*\]$/, '');
+  return Object.keys(byId).filter(id => !models?.aliases.some(alias => alias !== own && id.endsWith(`_${alias}`))).map(id => byId[id]);
+}
 function normalizeTimestampMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
   return value < 1e12 ? Math.floor(value * 1000) : Math.floor(value);
@@ -43,17 +51,20 @@ function checkInstall(state) {
   if (state.installed === false || state.status === 'missing') {
     return { reason: 'not_installed', detail: state.reason || 'not_installed' };
   }
+  if (state.incomplete === true) return { reason: 'not_installed', detail: 'incomplete' };
   if (state.tooOld === true || state.status === 'too_old' || OUTDATED_REASONS.has(state.reason)) {
     return { reason: 'not_installed', detail: 'cli_too_old' };
   }
   return null;
 }
 
-function checkCatalog(catalog, model) {
+function checkCatalog(catalog, agent, model) {
   if (!catalog || typeof catalog !== 'object') return null;
   if (!Number.isFinite(catalog.refreshedAt) || catalog.refreshedAt <= 0) return null;
   if (!Array.isArray(catalog.models)) return null;
   const target = safeCanonical(model).toLowerCase();
+  // The CLI resolves its own aliases, so a list that leaves one out does not rule it out.
+  if (adapterOf(agent)?.manifest.models.aliases.includes(target)) return null;
   const found = catalog.models.some(item => {
     if (typeof item === 'string') return safeCanonical(item).toLowerCase() === target;
     if (!item || typeof item !== 'object') return false;
@@ -67,10 +78,8 @@ function checkCatalog(catalog, model) {
 function findExhaustedWindow(quota, { agent, model, now }) {
   const byId = quota?.limitsById;
   if (!byId || typeof byId !== 'object') return null;
-  const group = quotaGroupFor(agent, model);
-  const groups = group && Object.hasOwn(byId, group) ? [byId[group]] : Object.values(byId);
   let earliest = null;
-  for (const bucket of groups) {
+  for (const bucket of quotaBuckets(byId, agent, model)) {
     for (const slot of [bucket?.primary, bucket?.secondary]) {
       if (!slot || !Number.isFinite(slot.usedPercent) || slot.usedPercent < 100) continue;
       const reset = normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt);
@@ -144,7 +153,7 @@ function readPresence(ctx, { projectId, agent, model, billingPath = 'unknown', r
   const spec = { projectId, model, billingPath };
   const install = checkInstall(facts.getInstallState(agent, spec));
   if (install) return offline(install.detail === 'cli_too_old' ? 'cli_too_old' : install.reason);
-  const catalog = checkCatalog(facts.getModelCatalog(agent, spec), model);
+  const catalog = checkCatalog(facts.getModelCatalog(agent, spec), agent, model);
   if (catalog) return offline(catalog.reason);
   const auth = checkAuthForPath(agent, facts.getAccountState(agent, spec), billingPath);
   if (auth) return offline(auth.reason);

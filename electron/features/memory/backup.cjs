@@ -122,9 +122,12 @@ const WINDOWS_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const WINDOWS_RETRY_BUDGET_MS = 750;
 const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CONFLICT_QUARANTINE_SUFFIX = new RegExp(`-memory\\.conflicting_record-${UUID_PATTERN}$`, 'i');
-const BACKUP_TEMP = new RegExp(`^memory-backup\\.jsonl\\.(\\d+)-${UUID_PATTERN}\\.tmp(?:\\.previous)?$`, 'i');
+// Releases before 1.7.2 named the temporary without the process that wrote it.
+const BACKUP_TEMP = new RegExp(`^memory-backup\\.jsonl\\.(?:${UUID_PATTERN}\\.tmp|(\\d+)-${UUID_PATTERN}\\.tmp(?:\\.previous)?)$`, 'i');
 const RETENTION_TEMP = new RegExp(`^\\.retention-state\\.(\\d+)-${UUID_PATTERN}\\.tmp$`, 'i');
 const REBUILD_TEMP = new RegExp(`^memory\\.rebuild-(\\d+)-${UUID_PATTERN}\\.db(?:-wal|-shm)?$`, 'i');
+// Far past any export, which gives up its snapshot after SNAPSHOT_LIMIT.
+const UNOWNED_TEMP_AGE_MS = 24 * 60 * 60 * 1000;
 const activeTemps = new Set();
 const tempTag = () => `${process.pid}-${randomUUID()}`;
 const hashText = value => createHash('sha256').update(value).digest('hex');
@@ -205,6 +208,12 @@ function canSweepTemp(file, pid, isAlive = processAlive) {
   return !activeTemps.has(file) && (pid === process.pid || isAlive(pid) === false);
 }
 
+// Without a process number only the age tells that nobody writes the file any more.
+async function isOldTemp(file) {
+  const info = await fsp.stat(file).catch(() => null);
+  return Boolean(info) && Date.now() - info.mtimeMs > UNOWNED_TEMP_AGE_MS;
+}
+
 async function sweepStaleTemps(dir, pattern, isAlive = processAlive) {
   let entries;
   try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
@@ -214,7 +223,7 @@ async function sweepStaleTemps(dir, pattern, isAlive = processAlive) {
     const match = pattern.exec(entry.name);
     if (!match) continue;
     const file = path.join(dir, entry.name);
-    if (canSweepTemp(file, Number(match[1]), isAlive)) await fsp.rm(file, { force: true }).catch(() => {});
+    if (match[1] ? canSweepTemp(file, Number(match[1]), isAlive) : await isOldTemp(file)) await fsp.rm(file, { force: true }).catch(() => {});
   }
 }
 
@@ -302,13 +311,15 @@ function recoverySpool(db, backupDir) {
   return spoolDir && backupDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir) ? spoolDir : null;
 }
 
-async function recoveryFiles(folder) {
+// `afterSeq` leaves out the receipts a backup already covers before their size is read.
+async function recoveryFiles(folder, afterSeq = null) {
   let entries;
   try { entries = await fsp.readdir(folder, { withFileTypes: true }); }
   catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return []; throw error; }
   const files = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    if (afterSeq !== null && !(Number(RECOVERY_NAME.exec(entry.name)?.[1]) > afterSeq)) continue;
     try { files.push({ name: entry.name, size: (await fsp.stat(path.join(folder, entry.name))).size }); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
@@ -369,6 +380,16 @@ async function writeRetentionState(spoolDir, state, retry = createWindowsRetry()
     await fsp.rm(temporary, { force: true }).catch(() => {});
     activeTemps.delete(temporary);
   }
+}
+
+// Receipts stay until both retained backups cover them, so the folder holds up to two waits' worth:
+// a backup at a quarter of the soft limits keeps it under half of them.
+async function unsavedNearLimit(db, backupDir, writeSeq, recoveryBudget) {
+  const spoolDir = recoverySpool(db, backupDir);
+  if (!spoolDir) return false;
+  const { softMaxFiles, softMaxBytes } = { ...RECOVERY_BUDGET, ...recoveryBudget };
+  const files = await recoveryFiles(path.join(spoolDir, 'recovery-writes'), writeSeq ?? 0);
+  return files.length >= softMaxFiles / 4 || totalBytes(files) >= softMaxBytes / 4;
 }
 
 // Runs under the recovery lock, inside the backup lock when that could be taken. Each stage runs only while the one
@@ -844,6 +865,8 @@ function openSharedDirWatcher(target, dirKey, { dirWatchers, idDirs, projects, f
   return shared;
 }
 
+const backupSize = file => fsp.stat(file).then(({ size }) => size, () => 0);
+
 function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote, pollMs, platform = process.platform }) {
   let stopped = false;
   const dirWatchers = new Map(), idDirs = new Map();
@@ -889,7 +912,11 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote
       state.checkedAt = Date.now();
       const dir = backupDirOf(id);
       attachWatcher(id, state);
-      state.loading = (dir ? backupWrites(path.join(dir, CURRENT)) : Promise.resolve(null))
+      const load = async file => {
+        state.bytes = await backupSize(file);
+        return backupWrites(file);
+      };
+      state.loading = (dir ? load(path.join(dir, CURRENT)) : Promise.resolve(null))
         .then(snapshot => { state.writeSeq ??= snapshot?.writeSeq ?? 0; })
         .catch(error => { onError?.(id, error); })
         .finally(() => { state.loading = null; check(id, state); });
@@ -949,8 +976,11 @@ function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, re
         const db = getDb(id);
         if (isUnavailable(db)) throw memoryError('memory.backup_unavailable', 'The project database is unavailable');
         const combinedLock = lockSignal ? AbortSignal.any([gate.lockSignal, lockSignal]) : gate.lockSignal;
+        const started = performance.now();
         const result = await gate.run(signal => exportBackupJsonl(db, backupDirOf(id), { recoveryBudget, platform, signal, lockSignal: combinedLock }));
         state.writeSeq = result.writeSeq;
+        state.costMs = performance.now() - started;
+        state.bytes = await backupSize(result.file);
         state.failures = 0;
         state.retryAt = null;
       } catch (error) {
@@ -973,7 +1003,13 @@ function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, re
 
 const projectState = () => ({
   since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null, recheck: false, failures: 0, retryAt: null, trimmedAt: null, trimming: null,
+  bytes: 0, costMs: 0, lookTimer: null,
 });
+
+// Every backup writes the whole file again, so the wait after a write grows with the size of the last one (a minute up to 8 MiB,
+// ten times that at 80 MiB) and keeps exports to a fortieth of the time. A failed export has its own backoff.
+const PACE_BYTES = 8 * MIB, PACE_COST = 40;
+const quietWait = (state, debounceMs) => state.failures ? debounceMs : Math.max(debounceMs, debounceMs * state.bytes / PACE_BYTES, state.costMs * PACE_COST);
 
 async function settleWithin(work, capMs, onTimeout) {
   let timer;
@@ -996,12 +1032,35 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
   function schedule(id, state) {
     clearTimeout(state.timer); state.timer = null;
     if (disposed || projects.get(id) !== state || flushing || state.job || state.since == null) return;
-    const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)), (state.retryAt ?? 0) - Date.now());
+    const now = Date.now();
+    state.since = Math.min(state.since, now); // A clock set back leaves the first unsaved write in the future.
+    const wait = Math.max(0, Math.min(quietWait(state, debounceMs), maxDelayMs - (now - state.since)), (state.retryAt ?? 0) - now);
     state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
+    if (wait > debounceMs && !state.failures) lookLater(id, state);
+  }
+  // During a longer wait one look per debounce period, however many writes, starts the backup early when unsaved receipts pile up.
+  function lookLater(id, state) {
+    if (state.lookTimer) return;
+    const idle = () => disposed || projects.get(id) !== state || flushing || state.job || state.since == null;
+    state.lookTimer = setTimeout(async () => {
+      state.lookTimer = null;
+      if (idle()) return;
+      let near = false;
+      try { near = await unsavedNearLimit(getDb(id), backupDirOf(id), state.writeSeq, recoveryBudget); }
+      catch (error) { onError?.(id, error); }
+      if (idle()) return;
+      if (near) void flush(id, state);
+      else lookLater(id, state);
+    }, debounceMs);
+    state.lookTimer.unref?.();
+  }
+  function stopTimers(state) {
+    clearTimeout(state.timer); state.timer = null;
+    clearTimeout(state.lookTimer); state.lookTimer = null;
   }
   function flush(id, state, lockSignal) {
-    clearTimeout(state.timer); state.timer = null;
+    stopTimers(state);
     if (state.job || state.since == null) return state.job;
     state.since = null;
     state.job = Promise.resolve().then(() => retry.export(id, state, lockSignal)).finally(() => {
@@ -1013,7 +1072,12 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     return state.job;
   }
   return {
-    watch(id) { if (!disposed) return watcher.start(id, stateOf(id)); },
+    // A write made while the last backup was still being read was timed without its size.
+    watch(id) {
+      if (disposed) return;
+      const state = stateOf(id);
+      return watcher.start(id, state)?.then(() => { schedule(id, state); });
+    },
     markDirty(id) {
       if (disposed) return;
       const state = stateOf(id);
@@ -1045,12 +1109,12 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
       await state.trimming;
       watcher.forget(id);
       if (state.since != null && !disposed) await flush(id, state);
-      clearTimeout(state.timer); state.timer = null;
+      stopTimers(state);
       if (projects.get(id) === state) projects.delete(id);
     },
     dispose() {
       disposed = true; gate.dispose(); watcher.dispose();
-      for (const state of projects.values()) clearTimeout(state.timer);
+      for (const state of projects.values()) stopTimers(state);
       projects.clear();
     },
   };

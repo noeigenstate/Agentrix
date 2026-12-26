@@ -31,7 +31,7 @@ function sessionView(t, terminalId, room) {
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './action-text': { actionText: none },
     './ConversationFeed': feed, './feed-parts': parts,
     './voice-input': { dictateInto: () => none, useVoice: () => ({}), voiceBoxChanged: (id, value) => { voice.push(value); } }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] },
+    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] },
     './mention-tokens': real('src/features/reading/mention-tokens.ts'),
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false },

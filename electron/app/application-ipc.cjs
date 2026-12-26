@@ -12,9 +12,7 @@ function registerApplicationIpc(host) {
   decisions?.bindHost(host);
   host.roomHost?.setOwnerDecisionObserver?.({
     observe: (project, terminalId, info) => decisions?.observe(project, terminalId, info),
-    clear: (terminalId, { withLead = true } = {}) => {
-      if (withLead || decisions?.get(terminalId)?.speaker?.role === 'role') decisions?.clear(terminalId);
-    },
+    clear: (terminalId, { withLead = true } = {}) => decisions?.clear(terminalId, { rolesOnly: !withLead }),
   });
   const { handle, listen } = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report });
   host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });

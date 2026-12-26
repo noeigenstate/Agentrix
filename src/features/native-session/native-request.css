@@ -1,0 +1,21 @@
+/* What a request card adds to the reading view's card (reading.css): the whole address of a link, never cut nor scrolled, the helper that asks, a field's mistake,
+   and what Agentrix states with what the agent wrote, which scroll together so that the buttons stay near. */
+.native-request .native-link { max-height: none; user-select: text; }
+.native-request .native-asker { margin-top: 0; overflow-wrap: anywhere; }
+.native-request .native-fault { margin: 4px 0 0; }
+.native-request .reading-choice-head [aria-pressed="true"] { border-radius: var(--radius-control); background: var(--bg-selected); color: var(--text-1); }
+.native-request .native-told { display: flex; flex-direction: column; max-height: min(380px, 50cqh); overflow: auto; border-radius: var(--radius-control); }
+.native-request .native-told > * { flex: none; }
+.native-request .native-told:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.native-request .native-told > .reading-choice-context { max-height: none; overflow: visible; font-variant-ligatures: none; }
+.native-request .native-plan { --reading-surface: var(--bg-app); padding: 12px 16px; background: var(--bg-app); border-radius: var(--radius-control); }
+/* Who says what follows. A statement's wrapped lines stand in from its dot, so one never looks like two. */
+.native-request .native-by { margin: 0 0 4px; color: var(--text-3); font-size: calc(var(--fs-meta) * var(--reading-text)); }
+.native-request .native-facts { margin: 0 0 12px; padding-left: 16px; list-style: disc; line-height: 1.6; white-space: break-spaces; overflow-wrap: anywhere; }
+/* Above the agent's text the list gives way once the two together are too tall, down to 40% of the shared height (.native-told), and scrolls by itself: what the
+   agent wrote starts in sight while Allow can be pressed. The height is only that floor; the list starts from its content, so a short one leaves no gap.
+   The scrollbar's room is kept: one that came and went with a resize left the list measured a line too tall. */
+.native-request .native-stated:not(:last-child) { display: flex; flex: 0 1 content; flex-direction: column; height: min(152px, 20cqh); margin-bottom: 12px; }
+.native-request .native-stated:not(:last-child) > .native-facts { min-height: 0; margin-bottom: 0; overflow: auto; scrollbar-gutter: stable; }
+.native-request .native-facts:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control); }
+.native-request .native-facts > li + li { margin-top: 4px; }

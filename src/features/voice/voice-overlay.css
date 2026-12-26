@@ -3,7 +3,7 @@
 .voice-overlay-anchor { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; pointer-events: none; container-type: size; }
 /* Static zoom preserves the existing text metrics and narrow-card sizing; only the stage's transforms move. */
 .voice-overlay { zoom: .82; position: relative; width: 420px; max-width: calc(100% - 32px); display: flex; flex-direction: column; align-items: center;
-  padding: 32px 24px 32px; border: 1px solid var(--hairline); border-radius: 16px; color: var(--text-1); background: var(--bg-menu); box-shadow: var(--shadow-dialog); pointer-events: none; }
+  padding: 32px 24px 32px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); color: var(--text-1); background: var(--bg-menu); box-shadow: var(--shadow-dialog); pointer-events: none; }
 @container (max-width: 560px) or (max-height: 440px) { .voice-overlay { zoom: .62; } }
 .voice-stage { position: relative; width: 100%; height: 196px; display: grid; place-items: center; }
 .voice-halo { position: absolute; left: 50%; top: 50%; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
@@ -26,7 +26,7 @@
 .voice-draft { max-width: 100%; max-height: 4.5em; margin: 8px 0 0; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; font-size: 14px; line-height: 1.5; text-align: center; color: var(--text-2); }
 .voice-overlay-keys { display: flex; align-items: center; gap: 12px; margin-top: 20px; font-size: 13px; color: var(--text-2); }
-.voice-overlay-keys kbd { min-width: 0; padding: 4px 16px; border-radius: 8px; font: var(--fw-regular) 13px var(--font-ui); color: var(--text-1); background: var(--bg-input); }
+.voice-overlay-keys kbd { min-width: 0; padding: 4px 16px; border-radius: var(--radius-control); font: var(--fw-regular) 13px var(--font-ui); color: var(--text-1); background: var(--bg-input); }
 .voice-overlay-keys .voice-keys-gap { width: 1px; height: 20px; margin: 0 12px; background: var(--divider); }
 /* The microphone button: it takes its surroundings' colour when a device is connected or busy, and a solid light disc while it records. */
 .voice-button.mic-missing { color: var(--text-2); }

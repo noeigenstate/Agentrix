@@ -1,10 +1,10 @@
 import {
   useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent,
 } from 'react';
-import { ArrowClockwise, ArrowUp, Clipboard, Copy, DownloadSimple, FileArrowUp, FolderSimple, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowUp, Clipboard, Copy, DownloadSimple, FileArrowUp, FolderSimple, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, FileProgress, Project, Result, TransferConflictMode } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { commandShortcut } from '../../shared/platform';
 import { showModalHeld } from '../../shared/held-turns.ts';
 import { backdropClicked, backdropDown, backdropUp } from '../workspace/backdrop-close.ts';
@@ -24,7 +24,8 @@ function sizeLabel(bytes?: number) {
   return unit === 'B' ? `${value} B` : `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
 }
 
-const timeLabel = (ms?: number) => ms === undefined ? '' : new Date(ms).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+// In the interface's language, whatever the system's is.
+const timeLabel = (ms?: number) => ms === undefined ? '' : new Date(ms).toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 const message = (error: unknown) => String(error instanceof Error ? error.message : error);
 const EMPTY: Selection = { selected: [], anchor: '' };
 const rowId = (index: number) => `remote-files-row-${index}`;
@@ -198,12 +199,12 @@ function Toolbar({ working, count, pick, copy, paste, download }: ToolbarProps) 
   const tool = (label: string, icon: ReactNode, run: () => void, disabled: boolean, keys?: string) => <button type="button" className="remote-files-tool"
     disabled={disabled} title={keys ? `${label} (${keys})` : label} aria-keyshortcuts={keys} onClick={run}>{icon}<span>{label}</span></button>;
   return <div className="remote-files-toolbar" role="toolbar" aria-label={t('远程文件操作')}>
-    {tool(t('上传文件'), <FileArrowUp size={15} />, () => pick('files'), working)}
-    {tool(t('上传文件夹'), <FolderSimple size={15} />, () => pick('folders'), working)}
+    {tool(t('上传文件'), <FileArrowUp size={16} />, () => pick('files'), working)}
+    {tool(t('上传文件夹'), <FolderSimple size={16} />, () => pick('folders'), working)}
     <span className="remote-files-toolbar-gap" />
-    {tool(t('复制'), <Copy size={15} />, copy, working || !count, commandShortcut('C'))}
-    {tool(t('粘贴'), <Clipboard size={15} />, paste, working, commandShortcut('V'))}
-    {tool(count > 1 ? t('下载所选（{count}）', { count }) : t('下载所选'), <DownloadSimple size={15} />, download, working || !count)}
+    {tool(t('复制'), <Copy size={16} />, copy, working || !count, commandShortcut('C'))}
+    {tool(t('粘贴'), <Clipboard size={16} />, paste, working, commandShortcut('V'))}
+    {tool(count > 1 ? t('下载所选（{count}）', { count }) : t('下载所选'), <DownloadSimple size={16} />, download, working || !count)}
   </div>;
 }
 
@@ -213,7 +214,7 @@ type ConflictProps = { pending: PendingConflict; path: string; resolve: (pending
 
 // path: the folder shown. A conflict that comes after the owner went on to another folder says which one it is about.
 function ConflictBar({ pending, path, resolve, dismiss }: ConflictProps) {
-  const place = pending.kind === 'download' ? `${pending.targetName}：` : pending.directory === path ? '' : `${pending.directory || t('项目根目录')}：`;
+  const place = pending.kind === 'download' ? `${pending.targetName}${t('：')}` : pending.directory === path ? '' : `${pending.directory || t('项目根目录')}${t('：')}`;
   return <div className="remote-files-conflict" role="group" aria-label={t(conflictHeadings[pending.kind])}>
     <p role="alert"><strong>{t(conflictHeadings[pending.kind])}</strong>
       <span>{place}{t('{count} 个同名项：{names}', { count: pending.conflicts.length, names: conflictNames(pending.conflicts) })}</span></p>
@@ -241,7 +242,7 @@ function TransferProgress({ progress }: { progress: NonNullable<FileProgress> })
 }
 
 type RowProps = { entry: FileEntry; busy: boolean; open: (path: string) => void; download: (entry: FileEntry) => void; working?: boolean;
-  id?: string; selected?: boolean; choose?: (entry: FileEntry, event: MouseEvent) => void; downloadFolder?: (entry: FileEntry) => void };
+  id?: string; selected?: boolean; choose?: (entry: FileEntry, event: MouseEvent) => void; downloadFolder: (entry: FileEntry) => void };
 
 // A row's own button acts alone: its click does not reach the row, which would change the selection.
 const alone = (act: () => void) => (event: MouseEvent) => { event.stopPropagation(); act(); };
@@ -249,7 +250,8 @@ const alone = (act: () => void) => (event: MouseEvent) => { event.stopPropagatio
 function Row({ entry, busy, open, download, working = false, id, selected = false, choose, downloadFolder }: RowProps) {
   const directory = entry.kind === 'directory';
   const icon = directory ? folderIcon(false) : fileIcon(entry.name);
-  const label = `${t('下载')} ${entry.name}`;
+  const label = `${t(busy ? '下载中…' : '下载')} ${entry.name}`;
+  const turning = <SpinnerGap size={16} className="loading-spinner" />;
   // A click with Ctrl, Cmd or Shift selects the folder (the row handles it) instead of opening it.
   const enter = (event?: MouseEvent) => {
     if (event && (event.ctrlKey || event.metaKey || event.shiftKey)) return;
@@ -261,10 +263,8 @@ function Row({ entry, busy, open, download, working = false, id, selected = fals
       : <span className="remote-files-name" title={entry.path}>{icon}<span>{entry.name}</span></span>}
     <span className="remote-files-size">{directory ? '' : sizeLabel(entry.size)}</span>
     <span className="remote-files-time">{timeLabel(entry.mtimeMs)}</span>
-    <span>{directory ? downloadFolder && <button type="button" className="icon-button remote-files-download-folder" aria-label={label} title={label}
-      disabled={working} onClick={alone(() => downloadFolder(entry))}><DownloadSimple size={15} /></button>
-      : <button type="button" className="remote-files-download" disabled={working} aria-label={label}
-        onClick={alone(() => download(entry))}>{busy ? t('下载中…') : t('下载')}</button>}</span>
+    <button type="button" className="icon-button remote-files-download" aria-label={label} title={label} disabled={working}
+      onClick={alone(() => directory ? downloadFolder(entry) : download(entry))}>{busy ? turning : <DownloadSimple size={16} />}</button>
   </li>;
 }
 
@@ -295,15 +295,20 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
   const listKeys = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.target !== event.currentTarget) return;
     const entry = entries.find(item => item.path === selection.anchor);
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setSelection(moveSelection(selection, order, event.key === 'ArrowDown' ? 1 : -1, event.shiftKey)); }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const next = moveSelection(selection, order, event.key === 'ArrowDown' ? 1 : -1, event.shiftKey);
+      setSelection(next); event.currentTarget.children[order.indexOf(next.anchor)]?.scrollIntoView({ block: 'nearest' });
+    }
     else if (event.key === 'Enter' && entry) { event.preventDefault(); if (entry.kind === 'directory') open(entry.path); else void transfers.downloadFile(entry); }
   };
   // A click on the backdrop lands on the dialog element itself; one inside the content lands on a child.
   const backdrop = (event: MouseEvent<HTMLDialogElement>) => { if (backdropClicked(press, event)) onClose(); };
-  // Escape leaves the dialog open while a transfer runs: its conflict, outcome or error is told here.
+  // Escape leaves the dialog open while a transfer runs: its conflict, outcome or error is told here. The browser closes it all the same at a second one;
+  // onClose tells of it, or the folder button would never open it again.
   const cancel = (event: SyntheticEvent<HTMLDialogElement>) => { if (transfers.working) event.preventDefault(); else onClose(); };
   const active = order.indexOf(selection.anchor);
-  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={cancel}
+  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={cancel} onClose={onClose}
     onMouseDown={event => backdropDown(press, event)} onMouseUp={event => backdropUp(press, event)} onClick={backdrop}
     onKeyDown={onKeyDown} {...focus} {...drop.handlers}>
     <div className="dialog-content">

@@ -258,7 +258,7 @@ class RemoteFilesTest(unittest.TestCase):
 
     def test_claude_runs_only_once_checked_in_the_project_folder_with_the_sdk_arguments_and_its_own_switches(self):
         worker = self.worker
-        worker.agent_env = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "the-servers-own"}
+        worker.agent_env = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "the-servers-own", "CLAUDE_CODE_EFFORT_LEVEL": "max"}
         launched, original = [], subprocess.Popen
         def launch(argv, **options):
             launched.append((argv, options))

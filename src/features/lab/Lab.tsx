@@ -30,7 +30,7 @@ function TitleBar({ title, note, named, actions }: { title: string; note: string
     <div className="window-actions">
       <IconButton label={t('最小化')} onClick={actions.minimize}><Minus size={16} /></IconButton>
       <IconButton label={t('最大化或还原')} onClick={actions.maximize}><Square size={12} /></IconButton>
-      <IconButton label={t('关闭窗口')} className="window-close" onClick={actions.close}><X size={17} /></IconButton>
+      <IconButton label={t('关闭窗口')} className="window-close" onClick={actions.close}><X size={16} /></IconButton>
     </div>
   </div>;
 }

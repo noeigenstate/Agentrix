@@ -7,7 +7,7 @@ import redaction from '../../electron/features/run-steps/redact.cjs';
 // A compact, named team makes every status distinguishable in the actual sidebar.
 export const members = [
   ['product', '产品', 'idle', '待命'], ['developer', '开发', 'working', '核对界面'],
-  ['qa', '测试', 'awaiting', '等待确认'], ['architect', '架构师', 'stuck', '分钟没有动静', 'silent'],
+  ['qa', '测试', 'awaiting', '等待确认'], ['architect', '架构师', 'stuck', '没有动静', 'silent'],
   ['designer', '设计师', 'stuck', '没能正常结束', 'not_ending'], ['reviewer', '审查', 'stuck', '没能启动', 'start_failed'],
   ['backend', '后端', 'offline', '还没给它配模型', 'no_model'], ['security', '安全', 'offline', '命令行工具没装', 'not_installed'],
   ['frontend', '前端', 'unread', '已交回'],

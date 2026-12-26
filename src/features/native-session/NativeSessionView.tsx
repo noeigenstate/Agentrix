@@ -6,7 +6,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
   type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
-import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
+import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop, Warning } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -25,7 +25,8 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
 import type { LeadReceipts } from '../room/RoomLive';
 import { conversationIn, deliveryTold, personOf, type RoomMember } from '../../shared/room-types.ts';
-import type { ConversationEntry, OwnerDecision } from '../../shared/types';
+import { resourceWords } from '../../shared/project-state.ts';
+import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
@@ -43,6 +44,7 @@ import { MAX_PICTURES, readPictures } from './native-pictures.ts';
 import { dismissNative, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
+import { TaskLine } from './TaskLine';
 import { NativePanel } from './NativePanel';
 import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
@@ -67,12 +69,13 @@ const toldSpeed = new Map<string, number>(), closedNotes = new Map<string, reado
 
 // The note of a session that runs other than the owner chose (native-model.ts keeps the difference while it holds). A slower tier is a note of two seconds;
 // a difference that names what runs stays until the owner closes it or a report agrees, the model and thinking level ahead of the speed.
-function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice: speed }: NativeModel) {
+// covered: the card is hidden or something lies in the short note's place, so the note waits until it can be seen.
+function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice: speed }: NativeModel, covered: boolean) {
   const [slower, setSlower] = useState<{ sessionId: string; notice: SpeedNotice } | null>(null), [, redraw] = useState(0);
   useEffect(() => {
-    if (speed?.reason !== 'fast_unsupported' || toldSpeed.get(sessionId) === speed.sequence) return;
+    if (covered || speed?.reason !== 'fast_unsupported' || toldSpeed.get(sessionId) === speed.sequence) return;
     toldSpeed.set(sessionId, speed.sequence); setSlower({ sessionId, notice: speed });
-  }, [sessionId, speed]);
+  }, [sessionId, speed, covered]);
   useEffect(() => {
     if (!slower) return;
     const timer = setTimeout(() => setSlower(null), 2000);
@@ -90,7 +93,7 @@ function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice:
 // Why a session whose process was released did not start again: an error that comes while the session rests, so it is no round's. It stands until a round
 // begins or a start is tried again (retried): one that works says nothing, and one that fails says why anew.
 type Heard = { turn: NativeModel['turn'] | null; rested: boolean; error: NativeModel['error']; failure: NativeModel['error'] };
-function useStartFailure({ turn, session, error }: NativeModel) {
+function useStartFailure({ turn, session, error }: Pick<NativeModel, 'turn' | 'session' | 'error'>) {
   const committed = useRef<Heard>({ turn: null, rested: false, error: null, failure: null }), [, redraw] = useState(0);
   const last = committed.current, rested = session?.state === 'idle' && !turn.running;
   // The events read again make new objects of what was heard: only the failure already told is still one.
@@ -99,6 +102,17 @@ function useStartFailure({ turn, session, error }: NativeModel) {
   useLayoutEffect(() => { committed.current = { turn, rested, error, failure }; });
   const retried = () => { if (committed.current.failure) { committed.current.failure = null; redraw(count => count + 1); } };
   return { failure, retried };
+}
+
+// What was denied without the owner: by Agentrix while the lead moved, or by the CLI itself. It is no error of the round and no start that failed.
+const DENIALS: ReadonlySet<string | null> = new Set(['switch_request_denied', 'permission_denied']);
+// The latest denial, told until the owner's next message (asked: the last one's id), also through a turn that begins by itself, which clears the session's error.
+function useDenial(error: NativeModel['error'], asked: string | null) {
+  const committed = useRef<{ heard: string | null; asked: string | null; text: string | null }>({ heard: null, asked, text: null }), last = committed.current;
+  const heard = error && DENIALS.has(error.code) ? reasonWords(error.message) : null;
+  const text = heard && heard !== last.heard ? heard : last.asked === asked ? last.text : null;
+  useLayoutEffect(() => { committed.current = { heard, asked, text }; });
+  return text;
 }
 
 // A function of one identity for the view's life that runs the newest `run`: what it is handed to never sees a new function.
@@ -130,6 +144,15 @@ function withMembers(model: NativeModel, entries: ConversationEntry[], receipts:
     const id = entry.role === 'user' ? model.items[entry.id]?.content.clientMessageId : undefined, deliveries = typeof id === 'string' ? receipts.get(id) : undefined;
     return deliveries ? { ...entry, deliveries } : entry;
   });
+}
+
+// The owner's last message, by the id it was sent under, the same before and after the runtime echoes it.
+function lastAsked(model: NativeModel, entries: readonly ConversationEntry[], { prompts }: NativePending) {
+  if (prompts.length) return prompts[prompts.length - 1].id;
+  let at = entries.length - 1;
+  while (at >= 0 && entries[at].role !== 'user') at--;
+  const id = at < 0 ? null : entries[at].id, sent = id && model.items[id]?.content.clientMessageId;
+  return typeof sent === 'string' && sent ? sent : id;
 }
 
 // The agent's replies to the owner's last message, read back from the end of the conversation to it.
@@ -164,9 +187,11 @@ type ConversationView = {
   // requests wait unanswered (main settles them as it stops that session).
   open: boolean; writable: boolean; locked: boolean; working: boolean; stopping: boolean; waiting: boolean;
   settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
-  startLine: string | null; errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
+  startLine: string | null; errorLine: string | null; denial: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
   // The members' receipts of the lead's messages that went to them as well (withMembers), and whether the card is hidden (its clocks wait).
   receipts: LeadReceipts; paused: boolean;
+  // Its process waits for free memory or CPU: told on the working line, with its stop, and nothing the owner has to settle.
+  waitingFor: ResourceWait | null;
   // Still replayed or restored (nothing enters with motion), and the requests that came while the session was shown (each rises in once).
   restoring: boolean; newRequests: ReadonlySet<string>;
   // The first block drawn, whether the room's history above waits, and whether the conversation has earlier blocks or pages of its own.
@@ -180,7 +205,7 @@ type ConversationView = {
 
 // The conversation, with what the agent is doing, the result of the latest round and the requests waiting at its end.
 function conversationOf(view: ConversationView) {
-  const { terminalId, projectId, sessionId, kind, model, entries, pending, change, speaker, open, working, result, startLine, errorLine, noticeLine } = view;
+  const { terminalId, projectId, sessionId, kind, model, entries, pending, change, speaker, open, working, result, startLine, errorLine, denial, noticeLine, waitingFor } = view;
   // What the agent is doing, written at the end of the conversation the way the reading view writes it.
   const step = runningStep(entries);
   // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
@@ -190,9 +215,10 @@ function conversationOf(view: ConversationView) {
   const round = model.round, waits = model.requests.length > 0 || !!view.decision || view.roleAwaiting;
   const idleWord = waits || asksChoice(change) || asksMode(model.modeChange) ? t('等你确认') : t('正在思考');
   const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
-    : working ? <WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind} startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt}
-      sessionId={sessionId} waiting={waits} paused={view.paused}
-      label={view.stopping ? t('正在停止') : model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : idleWord)} />
+    : working ? <TaskLine terminalId={terminalId} sessionId={sessionId}><WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind}
+      startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt} sessionId={sessionId} waiting={waits || !!waitingFor} paused={view.paused}
+      label={view.stopping ? t('正在停止') : waitingFor ? resourceWords(waitingFor, t)
+        : model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : idleWord)} /></TaskLine>
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
   // An answer has its round's checks behind its tags; a round that closed on none lists them here.
@@ -201,23 +227,28 @@ function conversationOf(view: ConversationView) {
     {result.kind === 'code' && !result.answered && <ResultChecks result={result} />}
     <ResultActions result={result} projectId={projectId} canSend={open} onContinue={view.continueWith} onRetry={() => view.retry(result.request)} onError={view.setError} />
   </>;
-  // A notice is a line of its own after the turn, so the working line under it is drawn after it too.
-  const last = entries.at(-1), statusInTurn = turnOpen(entries) && !last?.notice && pending.prompts.every(prompt => pending.queued.has(prompt.id));
+  // A notice is a line of its own after the turn, so the working line under it is drawn after it too. So is the wait of a session that wakes with no message:
+  // the round before it stays ended.
+  const wakes = !!waitingFor && view.settled, last = entries.at(-1);
+  const statusInTurn = !wakes && turnOpen(entries) && !last?.notice && pending.prompts.every(prompt => pending.queued.has(prompt.id));
   // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
   const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
     node: <PendingPromptEntries prompts={[message]} receipts={prompt => view.receipts.get(prompt.id)}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
     queuedNote={queuedNote(view.transport)} lead={speaker.lead} members={speaker.members} onSendNow={view.sendNow}
-    sendNow={prompt => oneMessagePerTurn(view.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
+    sendNow={prompt => oneMessagePerTurn(view.transport) && working && !waitingFor && open && prompt.id === nextQueued(pending)} /> }))];
+  const asked = model.requests.length > 0 || asksChoice(change) || asksMode(model.modeChange);
+  const tail = switchLine(change) || errorLine || denial || startLine || noticeLine || view.checkNotice || asked;
   const afterFeed = <>
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail}
       state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}
-    {(switchLine(change) || errorLine || startLine || noticeLine || view.checkNotice || model.requests.length > 0 || asksChoice(change) || asksMode(model.modeChange)) && <div className="native-tail">
+    {tail && <div className="native-tail">
       <SwitchLine state={change} />
       {errorLine && (view.stopped || view.unknown ? <p className="reading-status" role="status">{errorLine}</p>
         : <p className="form-error" role="alert">{errorLine}{view.retrying ? ` · ${t('正在重试')}` : ''}</p>)}
+      {denial && <p className="reading-status" role="status">{denial}</p>}
       {startLine && <p className="form-error" role="alert">{startLine}</p>}
-      {noticeLine && <p className="reading-status" role="status">{noticeLine}</p>}
+      {noticeLine && <p className="reading-status native-limit" role="status"><Warning size={16} weight="fill" aria-hidden="true" />{noticeLine}</p>}
       {view.checkNotice && <BillingLink projectId={projectId} />}
       {model.requests.map(request => <div key={request.id} className="native-request-slot" inert={view.locked} data-enter={view.newRequests.has(request.id) ? 'card' : undefined}>
         <NativeRequestCard request={request} terminalId={terminalId} sessionId={sessionId} who={speaker.name} mark={speaker.mark} /></div>)}
@@ -227,7 +258,7 @@ function conversationOf(view: ConversationView) {
   </>;
   const pages = model.history, opening = view.restoring && !entries.length && !pending.prompts.length;
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
-    status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
+    status: statusInTurn ? status : null, running: working && !wakes, anchor: result?.anchor, ended: resultStatus,
     unfinished: view.stopped || view.unknown || result?.kind === 'failed', reader: view.reader, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
     quote: { disabled: view.writable ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
@@ -299,10 +330,23 @@ function DictationStart({ terminalId, onStart }: { terminalId: string; onStart: 
   return null;
 }
 
+// Gives the box of a card just opened the focus as soon as the browser has laid the project out, still before it is drawn: asked for in the commit itself, the
+// focus had all of it styled and laid out once more. A key that comes first takes the box at once, so it lands there; a focus given elsewhere meanwhile stays.
+export function focusLaidOut(input: RefObject<HTMLTextAreaElement | null>) {
+  const box = input.current;
+  if (!box || document.activeElement === box) return;
+  const first = { capture: true }, stop = () => { observer.disconnect(); window.removeEventListener('keydown', focus, first); window.removeEventListener('focusin', stop, first); };
+  const focus = () => { stop(); input.current?.focus(); }, observer = new ResizeObserver(focus);
+  observer.observe(box); window.addEventListener('keydown', focus, first); window.addEventListener('focusin', stop, first);
+  return stop;
+}
+
 type SessionProps = {
   terminalId: string; projectId: string; entry: NativeEntry; autoFocus: boolean; switchState?: SwitchState | null; handoff: Handoff;
   // The agent's message that waits on the owner's decision (@主人), from main's state of the terminal.
   decision?: OwnerDecision | null;
+  // Main holds the session's process until the computer has room for it (ProjectTerminal's `waitingFor`).
+  waitingFor?: ResourceWait | null;
   // One of the terminal's roles waits for the owner's confirmation (AgentCall's `awaiting`).
   roleAwaiting: boolean;
   // The project card is off screen while another project is expanded: skip reading-view refreshes and live clocks until visible again.
@@ -311,8 +355,8 @@ type SessionProps = {
 };
 
 // The view of a known session (exported for its tests); NativeSessionView below finds the terminal's session and shows this.
-export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, roleAwaiting, paused = false, onError,
-  onOpenLink }: SessionProps) {
+export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, waitingFor = null, roleAwaiting,
+  paused = false, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const { drafts, type } = useDrafts(terminalId, handoff, () => mentions.readTeam());
@@ -341,20 +385,25 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     restore: (words, here, reason) => {
       if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
     }, onError: setError });
-  const routingNote = useRoutingNote(sessionId, model), { failure: startFailure, retried } = useStartFailure(model);
+  // The session's error, but for an automatic denial, which has a line of its own (useDenial).
+  const trouble = DENIALS.has(model.error?.code ?? null) ? null : model.error;
+  const routingNote = useRoutingNote(sessionId, model, paused || !!actions.panel || !!actions.told);
+  const { failure: startFailure, retried } = useStartFailure({ turn: model.turn, session: model.session, error: trouble });
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
-  const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
+  const working = !over && (isWorking(model) || model.compacting || !!waitingFor), waiting = model.session?.state === 'waiting';
+  // Background work can wait for the owner after the turn has ended: it is stopped as a turn is.
+  const stoppable = working || waiting;
   // The round the owner stopped, until it ends: the stop is told the moment it is asked, and can be pressed again as long as the round goes on.
   // A stop main has not answered in STOP_MS is told no more. newestStop: the only one whose answer counts; none once the work ended, so a round without a
   // number hands none on to the next.
-  const roundKey = model.round?.id ?? sessionId, [stopAsk, setStopAsk] = useState<StopAsk | null>(null), stopping = working && stopAsk?.round === roundKey;
+  const roundKey = model.round?.id ?? sessionId, [stopAsk, setStopAsk] = useState<StopAsk | null>(null), stopping = stoppable && stopAsk?.round === roundKey;
   const newestStop = useRef<StopAsk | null>(null);
   useEffect(() => {
     if (!stopAsk || stopAsk.answered) return;
     const timer = setTimeout(() => setStopAsk(current => current?.answered ? current : null), STOP_MS);
     return () => clearTimeout(timer);
   }, [stopAsk]);
-  useLayoutEffect(() => { if (!working) { newestStop.current = null; setStopAsk(null); } }, [working]);
+  useLayoutEffect(() => { if (!working) { newestStop.current = null; setStopAsk(null); } }, [working, waiting]);
   // A session that failed while its conversation is known goes back into it as one that was cut off does (NativeCutOff).
   const cutOff = isCutOff(model), broken = model.session?.state === 'failed', resumable = cutOff || broken && !!model.conversation;
   // A hidden card keeps the conversation it drew: what comes meanwhile is still heard (the drafts, receipts and notices below), and drawn once it shows.
@@ -363,10 +412,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // while hidden, but at once when the card shows or the drafts are handed on: a switch begins (main then takes them, refused ones among them), the session
   // is cut off (what the lead never answered is then in doubt), or the view goes (below).
   const held = paused && !locked && !cutOff, pending = useHeld(held, () => nativePending(model, sent, hidden), [model, sent, hidden]);
+  const denial = useDenial(model.error, lastAsked(model, entries, pending));
   const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   // A switch under way says at the box what it does (stopping the session, then where it goes).
   const shownHints = open ? hints() : [locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
-  const hint = useFittingHint(input, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
+  // An open box too narrow for every hint shows none, never a word cut in two; why a shut one is shut is always there.
+  const hint = useFittingHint(input, shownHints) || (open ? '' : shownHints[0]), hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
   // a terminal, and "@" for a file. Nothing opens while the box is shut. Every change of the box's words that is not the owner's walk through the
@@ -423,7 +474,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const asked = model.requests.length + (asksChoice(change) ? 1 : 0) + (asksMode(model.modeChange) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
   useTypingPlace(terminalId, input);
-  useEffect(() => { if (autoFocus && writable) input.current?.focus(); }, [autoFocus, sessionId, writable]);
+  // A box shut for a moment on a card already open takes the focus back at once: nothing else is laid out then.
+  const opened = useRef(false);
+  useEffect(() => {
+    const opens = autoFocus && !opened.current;
+    opened.current = autoFocus;
+    if (!autoFocus || !writable) return;
+    if (opens) return focusLaidOut(input);
+    input.current?.focus();
+  }, [autoFocus, sessionId, writable]);
   // Main may have released this session's process: it is woken as the owner turns to the card, once for a visit to the box and at once for what is done
   // outside it (a picture dropped, a dictation, the card opened). Never by a drawing, the pointer or a scroll.
   const inBox = useRef(false), wakeUp = () => { if (!inBox.current) { retried(); warmSession(terminalId); } };
@@ -639,12 +698,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   // The owner's stop (Esc or the button) ends the reply and clears the queue; a queued card's 立刻发 ends only the reply, so the queue goes on with it.
   const interrupt = async (options?: { keepQueue: true }) => {
-    const ask: StopAsk = newestStop.current = { round: roundKey };
+    const ask: StopAsk = newestStop.current = { round: roundKey }, background = !working;
     setStopAsk(ask);
     const bridge = nativeBridge(), result = await (options ? bridge?.interrupt(terminalId, sessionId, options) : bridge?.interrupt(terminalId, sessionId))?.catch(failure);
-    if (newestStop.current !== ask) return;
-    setStopAsk(current => current && result?.ok ? { ...current, answered: true } : null);
-    if (result && !result.ok) setError(result.error);
+    const newest = newestStop.current === ask;
+    if (newest) setStopAsk(current => current && result?.ok ? { ...current, answered: true } : null);
+    // The stop takes back the request before main answers, which ends the wait: that background work was not stopped is told all the same.
+    if ((newest || background) && result && !result.ok) setError(result.error);
   };
   const stop = () => interrupt();
   const keyed = useSteady((event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -652,7 +712,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (event.nativeEvent.isComposing) return;
     if (mentions.keys(event) || palette.keys(event)) return;
     if (!palette.open) {
-      if (event.key === 'Escape') { if (working && open) { event.preventDefault(); void stop(); } return; }
+      if (event.key === 'Escape') { if (stoppable && open) { event.preventDefault(); void stop(); } return; }
       if (recall.keys(event)) return;
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
@@ -681,9 +741,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
 
   // The working line and a request card speak as the conversation's turns do: the lead's role and the model's mark. The same speaker while what
   // names it stays, so the conversation is not made again for it.
-  const firstModel = useMemo(() => entries.find(entry => entry.model)?.model ?? model.model, [entries, model.model]);
-  const voice = useMemo(() => model.model ?? latestModel(entries), [model.model, entries]), named = useLeadSpeaker(projectId, kind, voice);
-  const speaker = useMemo(() => named, [named.name, named.detail, named.lead, named.members, kind, voice]); // eslint-disable-line react-hooks/exhaustive-deps -- the mark is kind and voice
+  // The turns a reopened conversation brought name no model: they keep the one it opened on, whatever is chosen before the first new turn.
+  const named = useMemo(() => entries.find(entry => entry.model)?.model ?? null, [entries]), openedOn = useRef<string | null>(null);
+  if (!named && entries.length) openedOn.current ??= model.model;
+  const firstModel = openedOn.current ?? named ?? model.model;
+  const voice = useMemo(() => model.model ?? latestModel(entries), [model.model, entries]), lead = useLeadSpeaker(projectId, kind, voice);
+  const speaker = useMemo(() => lead, [lead.name, lead.detail, lead.lead, lead.members, kind, voice]); // eslint-disable-line react-hooks/exhaustive-deps -- the mark is kind and voice
   // The latest round, once it has ended, gets its status above the result and its actions under it; a turn that failed says how.
   const settled = !over && model.session?.state === 'idle' && !model.turn.running && !pending.prompts.length && !model.requests.length && !asksChoice(change) && !asksMode(model.modeChange);
   // How the turn ended is the provider's own: its status draws the row (a turn that did not complete is never drawn as done) and the sentence main wrote for
@@ -691,9 +754,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // A turn whose end the provider did not tell (unknown) is neither done nor failed: no check and no result card, a quiet line with its sentence.
   const turnStatus = model.turn.status, failed = turnStatus === 'failed', stopped = turnStatus === 'interrupted', unknown = turnStatus === 'unknown', end = model.turn.end;
   const ended = turnStatus && turnStatus !== 'completed' ? sentence(end?.message ?? model.turn.error) ?? (unknown ? t('本轮已结束，完成状态未知。') : null) : null;
-  const noticed = model.limits?.notice?.code !== undefined && model.limits.notice.code === model.error?.code;
+  const noticed = model.limits?.notice?.code !== undefined && model.limits.notice.code === trouble?.code;
   // A session error in words; a bare code (rpc_timeout) that nobody put in words is not shown.
-  const why = ended ?? (noticed || startFailure ? null : reasonWords(model.error?.message));
+  const why = ended ?? (noticed || startFailure ? null : reasonWords(trouble?.message));
   // Codex history replay has no turn end or trustworthy interval between its items.
   const facts = useMemo(() => !support(manifest, 'terminal').ok && !end ? { durationMs: null }
     : turnFacts(end, kind, turnStatus === 'completed'), [manifest, end, kind, turnStatus]);
@@ -714,7 +777,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The words that end a session are told above the box, with the way on: its reason, or the error of a failed one whose reason is a bare code. Nothing else
   // that tells them (the line in the conversation, a refused send, its unsent draft) says them again.
   const endWords = over ? reasonWords(model.session?.reason) ?? (broken && !result ? why : null) : null, toldAtEnd = (words?: string | null) => !!endWords && reasonWords(words) === endWords;
-  const errorLine = !result && why && why !== endWords ? why : null, retrying = !failed && model.error?.willRetry === true;
+  const errorLine = !result && why && why !== endWords ? why : null, retrying = !failed && trouble?.willRetry === true;
   // Why a start failed is a line of its own under any end of the last round, unless an unsent message (or the line over the box) already says it.
   const cause = startFailure && knownCause(startFailure.code ?? ''), startWords = startFailure && !noticed ? reasonWords(startFailure.message) ?? cause : null;
   const startLine = [error, ...unsent.flatMap(draft => Object.values(draft.why ?? {}))].some(told => !!told && (told === startWords || told === cause)) ? null : startWords;
@@ -728,9 +791,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, firstModel, entries, grouped, pending, change, decision, roleAwaiting, speaker,
-    open, writable, locked, working, stopping, waiting, settled, result, stopped, unknown, startLine, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
-    newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, reader, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
-    discardPrompt, sendNow, showEarlier };
+    open, writable, locked, working, stopping, waiting, settled, result, stopped, unknown, startLine, errorLine, denial, retrying, noticeLine, checkNotice, roomInserts, receipts,
+    paused, waitingFor, restoring, newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, reader,
+    onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
   // its working line's clock waits, and then not until it shows.
   const conversation = useHeld(paused, () => conversationOf(view), [...Object.values(view), currentLanguage()]);
@@ -752,7 +815,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   })), whom(draft), gone(draft)].filter(Boolean).join(' · ');
   const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing}
     onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
-  return <div className={`reading-view${dropping ? ' is-dropping' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
+  return <div className={`reading-view${dropping ? ' is-dropping' : ''}${mentions.open ? ' is-listing' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={earlier} autoLoad={!stuck}
@@ -764,8 +827,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       {!stuck && <div className="reading-latest">
         {unseen > 0 && <span className="reading-unseen" role="status">{t('{count} 条新消息', { count: unseen })}</span>}
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')}
-          onClick={toBottom}><ArrowDown size={18} /></button>
+          onClick={toBottom}><ArrowDown size={16} /></button>
       </div>}
+      <div className="reading-ring" aria-hidden="true" />
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote.short && <NativeToast text={routingNote.short} />}
     </div>
@@ -788,24 +852,25 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />
-    <div className="reading-composer">
+    <div className={`reading-composer${writable ? '' : ' is-locked'}`}>
       <MentionPalette mentions={mentions} />
       {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { write({ targets: targets.filter(member => member.seat !== seat) }); input.current?.focus(); }} />}
       {words}
-      <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={15} disabled={!writable} onError={setError} />
+      <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={16} disabled={!writable} onError={setError} />
       {listener}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
-      {working && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
-        aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={15} className="loading-spinner" /> : <Stop size={15} weight="fill" />}</button>}
+      {stoppable && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
+        aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={16} className="loading-spinner" /> : <Stop size={16} weight="fill" />}</button>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)}
         onClick={event => { pressAt.current = event.timeStamp; void send(); }}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;
 }
 
-export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, roleAwaiting, paused = false, onError,
-  onOpenLink }: Omit<SessionProps, 'entry'>) {
+export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, waitingFor = null, roleAwaiting,
+  paused = false, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
   const entry = useNativeEntry(terminalId);
   return nativeShown(entry) ? <NativeSession key={entry.model.identity!.runtimeSessionId} terminalId={terminalId} projectId={projectId} entry={entry} autoFocus={autoFocus}
-    switchState={switchState} handoff={handoff} decision={decision} roleAwaiting={roleAwaiting} paused={paused} onError={onError} onOpenLink={onOpenLink} /> : null;
+    switchState={switchState} handoff={handoff} decision={decision} waitingFor={waitingFor} roleAwaiting={roleAwaiting} paused={paused}
+    onError={onError} onOpenLink={onOpenLink} /> : null;
 }

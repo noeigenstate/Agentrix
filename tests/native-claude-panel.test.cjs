@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
 const { createNativeSessions } = require('../electron/features/native-session/index.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
-const { panelCommand, contextFacts, createTally, initFacts } = require('../electron/features/claude-sdk/panel.cjs');
+const { panelCommand, answer, contextFacts, createTally, initFacts } = require('../electron/features/claude-sdk/panel.cjs');
 
 // Claude's /context, /cost, /status and /usage in native mode answer in the send receipt's `local` field, from the SDK and from what the session already saw. A fake SDK
 // stands in everywhere: no real CLI, key or account is touched.
@@ -149,4 +149,20 @@ test('/usage tells the quota windows and the notice the SDK reported', async t =
   const windows = (await session.send({ clientMessageId: 'u1', text: '/usage' })).local;
   assert.deepEqual(windows.limits, [{ id: 'five_hour', usedPercent: 90, resetsAtMs: 2000000000000 }]);
   assert.equal(windows.notice, null);
+});
+
+test('/usage takes the plan’s windows from the CLI over what the session saw, and keeps that where the plan says nothing', async () => {
+  const seen = { limitsById: { five_hour: { primary: { usedPercent: null, resetsAtMs: 5 } }, seven_day: { primary: { usedPercent: 40, resetsAtMs: 6 } } } };
+  const ask = async planUsage => (await answer('usage', { tally: createTally(), session: () => ({}), summary: {}, limits: seen, planUsage })).limits;
+  const old = [{ id: 'five_hour', usedPercent: null, resetsAtMs: 5 }, { id: 'seven_day', usedPercent: 40, resetsAtMs: 6 }];
+  assert.deepEqual(await ask(async () => ({ rate_limits_available: true, rate_limits: { seven_day_opus: { utilization: 3, resets_at: null }, five_hour: { utilization: 12.5, resets_at: '2033-05-18T03:33:20Z' },
+    seven_day: { utilization: null, resets_at: null }, extra_usage: { utilization: 9 } } })),
+  [{ id: 'five_hour', usedPercent: 12.5, resetsAtMs: 2000000000000 }, old[1], { id: 'seven_day_opus', usedPercent: 3, resetsAtMs: null }]);
+  for (const read of [undefined, async () => null, async () => ({ rate_limits: null }), async () => { throw new Error('gone'); }]) assert.deepEqual(await ask(read), old);
+  let asked = 0; await answer('cost', { tally: createTally(), session: () => ({}), summary: {}, limits: null, planUsage: async () => { asked++; } });
+  for (const command of ['cost', 'usage']) {
+    const told = await answer(command, { tally: createTally(), session: () => ({ connection: { kind: 'subscription' } }), summary: {}, limits: null });
+    assert.deepEqual(told.account, { kind: 'subscription' }, 'the window says who pays');
+  }
+  assert.equal(asked, 0, 'only /usage asks for the plan');
 });

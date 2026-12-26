@@ -3,14 +3,16 @@
 // for through one window event (agentrix:member-window) by the member directory and the conversation; AgentSidebar listens.
 import type { Count, Phase, RemoteRunView, RunProgress, RunStep, RunView } from '../../shared/types';
 import { memoryLine } from '../../shared/memory-steps.ts';
+import { resourceWords } from '../../shared/project-state.ts';
 import type { CallRow } from './subagent-splits.ts';
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
 // ---- opening it -------------------------------------------------------------------------------------------------------------------------
 export const MEMBER_WINDOW = 'agentrix:member-window';
-// seat: whose window; runId: the run to show (one opened from the conversation); trigger: where focus returns when it closes.
-export type MemberWindowRequest = { projectId: string; seat: string; runId?: string | null; trigger?: HTMLElement | null };
+// seat: whose window; runId: the run to show (one opened from the conversation); last: the member's last task, from its card; trigger: where focus
+// returns when it closes.
+export type MemberWindowRequest = { projectId: string; seat: string; runId?: string | null; last?: CallRow | null; trigger?: HTMLElement | null };
 export function openMemberWindow(detail: MemberWindowRequest) {
   window.dispatchEvent(new CustomEvent<MemberWindowRequest>(MEMBER_WINDOW, { detail }));
 }
@@ -31,15 +33,17 @@ export function windowTasks(live: readonly CallRow[], kept: readonly CallRow[]):
 }
 
 export type WindowLayout = { tasks: CallRow[]; selected: CallRow | null; pinned: boolean; list: boolean; runId: string | null };
-// pinned: a run asked for by id that is not among the listed tasks (a finished one opened from the conversation) stands alone, with no list.
+// pinned: a run asked for by id that is not among the listed tasks (a finished one opened from the conversation) stands alone, with no list; so does the member's last
+// task (last), which may have no run of its own.
 // Otherwise the chosen task (or the asked-for run) is shown, else the first; the list shows only when there is a choice to make.
-export function windowLayout({ live, kept, runId = null, chosen = null }: {
-  live: readonly CallRow[]; kept: readonly CallRow[]; runId?: string | null; chosen?: string | null;
+export function windowLayout({ live, kept, runId = null, last = null, chosen = null }: {
+  live: readonly CallRow[]; kept: readonly CallRow[]; runId?: string | null; last?: CallRow | null; chosen?: string | null;
 }): WindowLayout {
-  const tasks = windowTasks(live, kept);
+  const tasks = windowTasks(live, kept), lastKey = last && taskKey(last);
+  if (last && !tasks.some(row => taskKey(row) === lastKey)) return { tasks: [], selected: last, pinned: true, list: false, runId: runIdOf(last) };
   const pinned = !!runId && !tasks.some(row => runIdOf(row) === runId);
   if (pinned) return { tasks: [], selected: null, pinned, list: false, runId };
-  const selected = tasks.find(row => taskKey(row) === chosen) ?? tasks.find(row => !!runId && runIdOf(row) === runId) ?? tasks[0] ?? null;
+  const selected = tasks.find(row => taskKey(row) === chosen) ?? tasks.find(row => taskKey(row) === lastKey) ?? tasks.find(row => !!runId && runIdOf(row) === runId) ?? tasks[0] ?? null;
   return { tasks, selected, pinned, list: tasks.length > 1, runId: selected && runIdOf(selected) };
 }
 
@@ -55,10 +59,10 @@ export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRu
 export const stoppedEnd = (failure: { reason: string; detail?: string | null; stoppedBy?: string }) =>
   failure.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
 // The listed call is the live truth while it runs (waiting when it or its run's record says the owner is to confirm); once it ends (or for a run
-// opened by id) the run's record says how it ended.
+// opened by id) the run's record says how it ended. One held until the computer has room for it has not begun, whatever its record says.
 export function taskState(row: CallRow | null, view: RunView | null): TaskState {
   if (row && isLiveRow(row)) {
-    if (row.item.state === 'starting') return 'starting';
+    if (row.item.state === 'starting' || row.item.waitingFor) return 'starting';
     return row.item.failure ? 'failed' : row.item.awaiting || view?.state === 'waiting' ? 'waiting' : 'running';
   }
   if (view && !isLiveState(view.state)) return view.state;
@@ -66,6 +70,12 @@ export function taskState(row: CallRow | null, view: RunView | null): TaskState 
   return view?.state ?? 'done';
 }
 export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: '等你确认', done: '完成', failed: '未完成', stopped: '已停止' };
+// The run's state in words; a held one says what it waits for.
+export const heldFor = (row: CallRow | null) => row && isLiveRow(row) ? row.item.waitingFor ?? null : null;
+export function stateText(row: CallRow | null, state: TaskState, t: Translate) {
+  const wait = heldFor(row);
+  return wait ? resourceWords(wait, t) : t(STATE_WORDS[state]);
+}
 
 // ---- stages, 经过 and the counts ------------------------------------------------------------------------------------------------------------
 export const PHASE_WORDS: Record<Phase, string> = {

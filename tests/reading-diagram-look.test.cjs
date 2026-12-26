@@ -101,7 +101,7 @@ test('the sheet declares every alias a drawn kind paints with, every colour a th
 });
 
 const themes = readCss('src/shared/styles/themes.css');
-const workbench = '.workspace-layout:not(:has(> .home-layer))';
+const workbench = '.workspace-layout';
 const hex = (value, tokens) => {
   const variable = /^var\((--[\w-]+)\)$/.exec(value);
   if (variable) return hex(tokens[variable[1]], tokens);

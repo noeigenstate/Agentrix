@@ -8,6 +8,7 @@ import { t } from '../../shared/i18n';
 import { effortWord as effortText, fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { timeRuns } from '../../shared/member-state.ts';
+import { resourceWords } from '../../shared/project-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
 import { brandIconOf } from './AgentBrandIcon';
@@ -76,8 +77,11 @@ export const CALL_STATES = {
   // carries a notice.
   starting: { word: '正在启动', icon: <Circle size={14} aria-hidden="true" /> },
 } as const;
-// A row's state word: a starting call by the member list's rule (未确认 only once main marked it), every other state by its table entry.
-const stateWord = (item: CallRow['item']) => item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word;
+// A row's state word: a starting call by the member list's rule (未确认 only once main marked it), every other state by its table entry. One held
+// until the computer has room for it says that, and is drawn as one that has not begun.
+const stateWord = (item: CallRow['item']) => item.waitingFor ? resourceWords(item.waitingFor, t)
+  : t(item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word);
+const drawnState = (item: CallRow['item']): RowState => item.waitingFor ? 'starting' : item.state;
 const MAX_CALL_ITEMS = 4;
 
 // One task line, the same in the Orchestrator's block and in a role group (a plain function, so the element tree stays one level): the state icon in the 16px column,
@@ -165,6 +169,20 @@ async function stopWorker(terminalId: string, callId: string) {
   setStopState(terminalId, callId, result.ok ? null : { pending: false, refusal: result.error });
 }
 
+const stopButton = (terminalId: string, callId: string, title?: string) => <button type="button" className="button secondary small" title={title}
+  aria-label={title && `${t('停止')}${t('：')}${title}`} disabled={stopState(terminalId, callId)?.pending} onClick={() => void stopWorker(terminalId, callId)}>{t('停止')}</button>;
+const stopRefused = (terminalId: string, callId: string) => {
+  const refusal = stopState(terminalId, callId)?.refusal;
+  return refusal && <span role="alert">{t('没能停止它：{message}', { message: refusal })}</span>;
+};
+// 停止 under a role held until the computer has room for it: it starts by itself, so nothing warns or asks. named: the run's title stands beside it (a
+// member card of several runs).
+export const heldStop = (terminalId: string, callId: string, title: string, named = false) => <div className="activity-call-notice is-held">
+  {named && <span>{title}</span>}
+  <span className="activity-call-notice-actions">{stopButton(terminalId, callId, title)}</span>
+  {stopRefused(terminalId, callId)}
+</div>;
+
 // The 15-second notice under a starting worker, with 停止 and 再等等. title names the run where the notice is not drawn in that run's own row
 // (a member card speaks for one of its runs and can hold several).
 export function lateNotice(terminalId: string, callId: string, now: number, title?: string) {
@@ -173,10 +191,10 @@ export function lateNotice(terminalId: string, callId: string, now: number, titl
     <WarningCircle size={14} aria-hidden="true" />
     <span>{title ? t('{title}：已等 15 秒仍未确认，可能没有启动。', { title }) : t('已等 15 秒仍未确认，可能没有启动。')}</span>
     <span className="activity-call-notice-actions">
-      <button type="button" className="button secondary small" disabled={stop?.pending} onClick={() => void stopWorker(terminalId, callId)}>{t('停止')}</button>
+      {stopButton(terminalId, callId)}
       <button type="button" className="button secondary small" disabled={stop?.pending} onClick={() => waitMore(terminalId, callId, now)}>{t('再等等')}</button>
     </span>
-    {stop?.refusal && <span role="alert">{t('没能停止它：{message}', { message: stop.refusal })}</span>}
+    {stopRefused(terminalId, callId)}
   </div>;
 }
 
@@ -187,8 +205,8 @@ type OpenRow = (row: CallRow, trigger: HTMLElement | null) => void;
 // The row is one button: it opens its member's window, which says what it is doing step by step (or why it has no steps).
 export function callItem({ row, now, label, onOpen }: { row: CallRow; now: number; label: boolean; onOpen: OpenRow }) {
   const { item, terminalId, number } = row;
-  const state = item.state as RowState;
-  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(stateWord(item));
+  const state = drawnState(item);
+  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? stateWord(item);
   // A dispatched worker that runs other settings than the lead declared says so in its tooltip.
   const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: effortWord(item.declared.effort) ?? t('未报告'),
     mode: item.declared.fast == null ? t('未报告') : fastWord(item.declared.fast, t, t('普通')) });
@@ -204,7 +222,7 @@ export function callItem({ row, now, label, onOpen }: { row: CallRow; now: numbe
   return <li key={label ? `${terminalId}/${item.id}` : item.id} className={`activity-call-item is-${state}${failure ? ' is-failed' : ''}`} title={title}>
     <button type="button" className={`activity-call-open activity-call-body${label ? ' has-terminal' : ''}`} aria-haspopup="dialog"
       aria-label={t('{role} {title}，{state}', { role: t(item.role), title: item.title, state: word })} onClick={event => onOpen(row, event.currentTarget)}>{cells}</button>
-    {noticeShown(terminalId, item, now) && lateNotice(terminalId, item.id, now)}
+    {item.waitingFor ? heldStop(terminalId, item.id, item.title) : noticeShown(terminalId, item, now) && lateNotice(terminalId, item.id, now)}
   </li>;
 }
 
@@ -244,8 +262,8 @@ const TEAM_STATUS_ICONS = {
 // A role call's state: its class (the icon's colour), icon and word, the words the rest of the Agent tab uses.
 function teamCallState(item: CallRow['item']) {
   const { failure } = item;
-  const state = failure ? (stoppedEnd(failure) ? 'stopped' : 'failed') : item.state;
-  const word = failure ? failureWord(failure) : t(stateWord(item));
+  const state = failure ? (stoppedEnd(failure) ? 'stopped' : 'failed') : drawnState(item);
+  const word = failure ? failureWord(failure) : stateWord(item);
   const icon = state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
   return { state, word, icon };
 }
@@ -262,7 +280,7 @@ function teamTask({ row, roles, info, now, labels, heading, model, onOpen }: {
   row: CallRow; roles: readonly SeatRole[]; info?: SeatsInfo | null; now: number; labels: boolean; heading?: string; model: ReturnType<typeof teamCallModel>; onOpen: OpenRow;
 }) {
   const { item, terminalId } = row, { state, word, icon } = teamCallState(item);
-  const age = item.startedAt == null ? '—' : elapsedClock(Math.max(0, (item.endedAt ?? now) - item.startedAt));
+  const age = item.startedAt == null || item.waitingFor ? '—' : elapsedClock(Math.max(0, (item.endedAt ?? now) - item.startedAt));
   const verdict = routeVerdict(row, info);
   const routingNote = verdict === 'mismatch' || verdict === 'unknown' && (item.endedAt != null || item.state === 'done') ? t(VERDICTS[verdict]) : null;
   // A temporary replica sits in its base seat's group; its line names it with its number (开发 #2), or just #2 under the group's heading.
@@ -283,7 +301,8 @@ function teamTask({ row, roles, info, now, labels, heading, model, onOpen }: {
     {(facts || routingNote) && <li className="activity-call-note" title={[routingNote, facts].filter(Boolean).join('\n')}><span /><p>
       {routingNote && <span data-routing-verdict={verdict}>{routingNote}</span>}{routingNote && facts && ' · '}{facts}
     </p><span /></li>}
-    {noticeShown(terminalId, item, now) && <li className="activity-task-notice">{lateNotice(terminalId, item.id, now)}</li>}
+    {(item.waitingFor || noticeShown(terminalId, item, now)) && <li className="activity-task-notice">
+      {item.waitingFor ? heldStop(terminalId, item.id, subject) : lateNotice(terminalId, item.id, now)}</li>}
   </Fragment>;
 }
 

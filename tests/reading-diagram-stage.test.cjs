@@ -175,6 +175,7 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
     await moving(page);
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.hasFocus = () => false; // One with the focus is drawn whatever Chromium says (src/shared/seen.ts).
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await still(page);

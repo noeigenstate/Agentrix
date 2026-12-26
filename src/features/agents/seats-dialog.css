@@ -21,7 +21,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-head-actions .seats-btn { flex: none; }
 .seats-head > .is-icon { position: absolute; top: 11px; right: 20px; }
 .seats-toolbar { position: relative; z-index: 10; min-height: 48px; border-bottom: 1px solid var(--hairline); }
-.seats-head h2 { font-size: 20px; line-height: 28px; font-weight: 600; white-space: nowrap; }
+.seats-head h2 { font-size: var(--fs-verdict); line-height: var(--lh-verdict); font-weight: 600; white-space: nowrap; }
 .seats-age { color: var(--text-2); white-space: nowrap; }
 .seats-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 
@@ -151,7 +151,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-team-words:has(> .seats-state) > .seats-team-duty { -webkit-line-clamp: 1; text-wrap: wrap; word-break: break-all; }
 /* The full text of a focused line; on a team card it stands over the words, clear of the controls, and carries the duty's focus ring, which it covers. */
 [data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px 44px; z-index: 2; pointer-events: none;
-  padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-menu); color: var(--text-1);
+  padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: var(--radius-control); background: var(--bg-menu); color: var(--text-1);
   white-space: normal; overflow-wrap: anywhere; box-shadow: var(--shadow-pop); }
 .seats-team-info [data-role-detail]:focus-visible::after { inset: auto -4px -4px; border-color: var(--focus-ring); outline: 1px solid var(--focus-ring); }
 .seats-team-duty:focus-visible { outline-color: transparent; }
@@ -192,7 +192,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg-menu); }
 .seats-menu-list :focus-visible { outline-offset: -2px; }
-.seats-model-list { scroll-padding-block-start: 28px; }
+/* It comes to rest with a whole row under the family's name; the room below keeps a row reached by the keys whole when it does. */
+.seats-model-list { scroll-snap-type: y proximity; scroll-padding-block: 28px 16px; }
+.seats-model-list .seats-menu-item { scroll-snap-align: start; }
 .seats-picker-family > span { position: sticky; top: 0; z-index: 1; display: block; padding: 4px 8px; background: var(--bg-menu); color: var(--text-2); }
 .seats-menu .seats-menu-fold { color: var(--text-2); }
 .seats-menu-head, .seats-menu-settings { flex: none; }
@@ -318,7 +320,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-sources, .seats-library-tools, .seats-role-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .seats-sources { flex: none; gap: 4px; }
 .seats-scope-note { color: var(--text-2); font-size: 14px; line-height: 16px; font-weight: 400; }
-.seats-library { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px; background: var(--bg-app); }
+/* On the header's edges: the scrollbar's 6px are kept free on a page that fits too, so nothing moves when it shows. */
+.seats-library { flex: 1; min-height: 0; overflow: auto scroll; padding: 16px 14px 16px 20px; background: var(--bg-app); }
 .seats-library-tools { margin-bottom: 16px; }
 .seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; }
 .seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(284px, 1fr)); gap: 16px; }
@@ -374,7 +377,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-access-option:has(input:checked) .seats-role-access-dot { border: 5px solid var(--text-1); }
 .seats-role-access-option:has(input:checked) > .seats-role-hint { color: var(--text-1); }
 .seats-role-access-option:has(input:disabled) { cursor: default; }
-.seats-role-access-option:has(input:disabled:not(:checked)) .seats-role-access-name { color: var(--text-disabled); }
+/* A level that cannot be chosen steps back by one ink, its name still over its hint; its empty dot and the pointer say the rest. */
+.seats-role-access-option:has(input:disabled:not(:checked)) .seats-role-access-name { color: var(--text-2); }
+.seats-role-access-option:has(input:disabled:not(:checked)) > .seats-role-hint { color: var(--text-3); }
 .seats-role-access-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* The shared rules: one quiet line that opens a read-only list. */
 .seats-role-rules { display: grid; gap: 8px; min-width: 0; }
@@ -408,7 +413,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-model .select-trigger { max-width: 100%; }
 .seats-routing-review {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 16px;
-  flex: 1; min-height: 0; overflow: hidden; padding: 16px 24px; background: var(--bg-app);
+  flex: 1; min-height: 0; overflow: hidden; padding: 16px 20px; background: var(--bg-app);
 }
 .seats-review-main, .seats-review-control { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .seats-review-control { align-self: start; max-height: 100%; overflow: auto; }

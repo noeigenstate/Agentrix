@@ -10,14 +10,14 @@
    spans the whole column: it starts on the avatars' edge and ends on the column's own right edge, where your messages and the report cards end, so it
    stands equally far from both sides of the panel. The column is 800px wide up to a panel of about 950px, then grows with the panel (84% of it), so a
    maximised window widens the text and does not leave two empty bands beside it; it stops at 1200px, past which a line is too long to scan. */
-.reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px;
+.reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px; --reading-rim: var(--space-1);
   --reading-line: 22px; --reading-foot: var(--space-3); --reading-inset: calc(var(--step-node) + 16px); --turn-pad: 16px; --reading-max: clamp(800px, 84%, 1200px);
   --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter));
   --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
   min-height: 0; --reading-surface: var(--bg-card); background: var(--reading-surface); }
-.focus-mode .reading-view { --reading-surface: var(--bg-app); }
+.focus-mode .reading-view { --reading-surface: var(--bg-app); --reading-rim: 0px; }
 /* A low card that cannot hold a one-line box and all that waits on it (pictures and a quote at 125%) scrolls as a whole, so their buttons stay in reach. */
 @container project-slot (max-height: 300px) { .reading-view { overflow: hidden auto; } }
 /* Reserve the reading surface from the shell's first frame, before the agent's startup event arrives. */
@@ -32,24 +32,28 @@
 /* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. The lower fade is as high as the space under
    the last words (--reading-foot), so at the end of the conversation it lies over none of them, and solid at its foot, so no letter is cut there. The fades are the surface's own colour:
    the card's over a project in focus (the app colour) washed the top lines grey. */
-.reading-scroll-area::before { content: ''; position: absolute; inset: 0 var(--reading-gutter); z-index: 1; pointer-events: none;
+.reading-scroll-area::before { content: ''; position: absolute; inset: 0 calc(var(--reading-rim) + var(--reading-gutter)); z-index: 1; pointer-events: none;
   background: linear-gradient(var(--reading-surface), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--reading-surface)) 0 calc(100% - var(--space-1)) / 100% calc(var(--reading-foot) - var(--space-1)) no-repeat,
     linear-gradient(var(--reading-surface) 0 0) bottom / 100% var(--space-1) no-repeat; }
+/* A card's scrollbar stands --reading-rim off the card's edge line, and as much is taken from the column's padding, so the column stays where it is. */
 /* From 150% scale Chromium composites every scroller, and text on a layer without an opaque background of its own falls back from sub-pixel (ClearType)
    to greyscale edges, thinner and greyer. A solid background scrolled with the content ("local") keeps the sub-pixel edges: so on every scroller of words here. */
-.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) var(--reading-foot) var(--reading-pad-left); display: flex;
+.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; margin: 0 var(--reading-rim);
+  padding: 14px calc(var(--reading-pad-right) - var(--reading-rim)) var(--reading-foot) calc(var(--reading-pad-left) - var(--reading-rim)); display: flex;
   flex-direction: column; color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
   scroll-padding: var(--space-1); outline: none; background: var(--reading-surface) local; }
 /* scroll-padding: what the keyboard scrolls into view stops short of the edge, so its focus ring is whole. */
 /* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring on its area, above the fades and the scrollbars, so all four
-   edges show; a mouse click draws none. */
-.reading-scroll-area:has(> .reading-scroll:focus-visible)::after { content: ''; position: absolute; inset: 2px; z-index: 2; border: 2px solid var(--focus-ring);
+   edges show; a mouse click draws none. The ring is an element after the scroller (NativeSessionView.tsx, LeadStart.tsx). */
+.reading-scroll:focus-visible ~ .reading-ring { display: block; }
+.reading-ring { display: none; position: absolute; inset: 2px; z-index: 2; border: 2px solid var(--focus-ring);
   border-radius: 10px; pointer-events: none; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
 .reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
-.reading-latest { position: absolute; right: 18px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
+/* On the message box's right edge, 12px above it (its own margin is 4px of them). */
+.reading-latest { position: absolute; right: var(--reading-edge-right); bottom: var(--space-2); display: flex; align-items: center; gap: 8px; }
 /* Back to the newest message: a round button that floats over the panel, and the count of what is new beside it. */
-.reading-jump.icon-button { width: 36px; height: 36px; border: 1px solid var(--hairline); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-menu);
+.reading-jump.icon-button { width: var(--h-control); height: var(--h-control); border: 1px solid var(--hairline); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-menu);
   box-shadow: var(--raised); }
 .reading-jump.icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .reading-unseen { padding: 4px 9px; border-radius: var(--radius-pill); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1);
@@ -95,8 +99,14 @@
 .reading-markdown ul > li::before { content: ''; position: absolute; left: -14px; top: calc(.5lh - 2px); width: 4px; height: 4px;
   border-radius: 50%; background: var(--text-3); }
 .reading-markdown ul ul > li::before { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
-/* A task's box is its mark. */
-.reading-markdown ul > li:has(> input, > p > input)::before { display: none; }
+/* A task's box is its mark: on the reply's edge, its words where the other items' are; in a numbered list it stands before the words. */
+.reading-markdown ul > li.is-task::before { display: none; }
+.reading-markdown li input { appearance: none; box-sizing: border-box; width: 16px; height: 16px; margin: 0 var(--space-1) 0 0; padding: 0; vertical-align: -3px;
+  border: 1px solid var(--border-hover); border-radius: 4px; background: none; font: inherit; }
+.reading-markdown ul > li.is-task > input, .reading-markdown ul > li.is-task > p > input { position: absolute; left: -20px; top: calc(.5lh - 8px); }
+.reading-markdown li input:checked::before { content: ''; display: block; width: 14px; height: 14px; background: var(--text-1); mask: var(--tick) center / 12px no-repeat; }
+.reading-markdown { --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.6l3.2 3.2L13 5'/%3E%3C/svg%3E"); }
 .reading-markdown ol > li::marker { color: var(--text-2); font-variant-numeric: tabular-nums; }
 /* Inline code is a quiet tint in the ink of the words around it: a thin pad and a small radius, no edge, so a line full of names and paths still
    reads as a sentence. At .9em Cascadia's taller lower case stands level with the text around it. */
@@ -130,10 +140,18 @@
 /* A table is lines only, on the reply's own surface: a hairline under each row, a deeper one under the head, its first words on the reply's edge.
    A table reads at the size of the text around it (smaller, its cells were too small to read), its digits of one width so a column of numbers lines up.
    It is as wide as the reply, its columns sharing what is left over by their words; wider, it scrolls sideways by itself. */
-.reading-markdown table { display: block; container-type: inline-size; overflow-x: auto; margin: var(--space-3) 0; border-collapse: separate; border-spacing: 0;
+.reading-markdown table { display: block; container-type: inline-size scroll-state; overflow-x: auto; margin: var(--space-3) 0; border-collapse: separate; border-spacing: 0;
   background: var(--reading-surface, var(--bg-card)) local; font-size: inherit; font-variant-numeric: tabular-nums; }
 /* The rows of a table that scrolls stand in a box as wide as their words: an empty caption as wide as the table draws that box out to it. */
 .reading-markdown table::before { content: ''; display: table-caption; width: 100cqi; }
+/* The head's own padding is the space under a heading. */
+.reading-markdown :is(h2, h3) + table { margin-top: 0; }
+/* A table or a diagram cut at its right edge fades there until it is scrolled. The fade is as high as anything can be and takes that height back, so it covers
+   the box and gives it no size; what stands over the box's top is never reached. */
+@container scroll-state((scrollable: right) and (not (scrollable: left))) {
+  .reading-markdown table::after, .reading-diagram::after { content: ''; position: relative; z-index: 1; display: block; width: 24px; height: 9999px; pointer-events: none;
+    margin: -9999px 0 0 calc(100% - 24px + var(--fade-out, 0px)); background: linear-gradient(to right, transparent, var(--reading-surface, var(--bg-card))); }
+}
 /* Your message hugs its words, and so does a table in it. */
 .reading-user .reading-markdown table { container-type: normal; width: fit-content; max-width: 100%; }
 .reading-user .reading-markdown table::before { content: none; }
@@ -189,6 +207,9 @@
 .reading-status.is-waiting { color: var(--warning); }
 .reading-status > small { flex: none; font-size: inherit; color: var(--text-3); font-variant-numeric: tabular-nums; }
 /* A whole sentence, which a narrow card wraps. */
+/* The time after what the agent is doing, set apart by the quiet dot the line has further on, with a space's width on both sides; it is not read out. */
+.reading-status.is-working > span + small { margin-left: -4px; }
+.reading-status.is-working > span + small::before { content: '· ' / ''; }
 .reading-status > .reading-status-quiet { flex: 0 1 auto; min-width: 0; }
 .reading-status-mark { flex: none; width: 14px; font-style: normal; text-align: center; }
 /* Claude's mark breathes in place with transform and opacity only (composited); with motion off it stays still at ✻. Codex's dot pulses. */
@@ -213,7 +234,7 @@
 .reading-commands.dropdown { position: absolute; position-anchor: --chat-input; position-area: top center; inset: 4px 1px 3px; align-self: end; justify-self: stretch; width: auto; z-index: 7;
   padding: 4px; max-height: min(266px, 100% - 7px); overflow-y: auto; transform-origin: bottom center; }
 /* That room is the view's only while the box does not contain the list; a flex item keeps its layer without a position. */
-.reading-composer:has(> .reading-commands) { position: static; z-index: 7; }
+.reading-view.is-listing .reading-composer { position: static; z-index: 7; }
 /* Slash commands listed in the page, between the conversation and the message box. */
 .reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
   border: 1px solid var(--hairline); }
@@ -255,7 +276,7 @@
 .reading-composer textarea:focus-visible { outline: none; box-shadow: none; }
 .reading-composer textarea:disabled { cursor: not-allowed; }
 /* A locked composer reads as locked: no input fill and the quiet divider as its edge, the send button already off; a draft kept in it stays in the secondary text colour, readable. */
-.reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
+.reading-composer.is-locked { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
 .reading-choice { --choice-accent: var(--warning); padding: 12px 16px; border-radius: var(--radius-panel); background: var(--bg-input) local; border: 1px solid var(--hairline);
@@ -305,7 +326,7 @@
 .reading-question-review dd { margin: 2px 0 0; color: var(--text-1); }
 .reading-question-warning { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; line-height: 1.45; color: var(--text-1); overflow-wrap: anywhere; }
 .reading-question-warning svg { flex: none; margin-top: 2px; color: var(--warning); }
-/* The review's rows, the options' numbers and the own-answer field all start 12px in from the card's content edge. */
+/* The review's words start 12px in from the card's content edge; a question's marks and its field stand on it (native-session.css). */
 .reading-question-option { align-items: flex-start; padding: 8px 12px; border-radius: var(--radius-control); }
 .reading-question-option .reading-choice-label b { display: block; line-height: 20px; }
 .reading-question-mark { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: var(--radius-control); color: var(--choice-accent);
@@ -365,6 +386,8 @@
 @container (max-width: 480px) {
   .reading-view { --reading-left: calc(16px + var(--reading-em)); --reading-right: calc(16px + var(--reading-em)); --reading-inset: 0px; --turn-pad: 0px; }
 }
+/* A card too small to spare them has 14px at each side: the scrollbar off the edge, and room for a focus ring. */
+@container (max-width: 320px) { .reading-view { --reading-left: var(--space-2); --reading-right: var(--space-2); } }
 /* With one edge, the avatars' rail and the tools' icon have no column to stand in; query project-slot so .reading-scroll does not hide it early. */
 @container project-slot (max-width: 480px) {
   .reading-step::before { display: none; }

@@ -207,6 +207,13 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     return () => { current(); if (placer.current === current) placer.current = null; };
   }, [paneScope, scroller]);
   useLayoutEffect(() => { placer.current?.setPaused(paused); }, [paused]);
+  // The scroller says that the history shows something (lead-start.css). Its own ref is not set yet when both are drawn at once.
+  const shows = groups.length > 0;
+  useLayoutEffect(() => {
+    const area = root.current?.parentElement;
+    area?.classList.toggle('has-history', shows);
+    return () => area?.classList.remove('has-history');
+  }, [shows]);
   // What the history holds (drawn, or loaded a page up), the live items leave to it: one entry is drawn once.
   const idsBySegment = useRef<{ scope: string; map: Map<string, CachedGroupIds> }>({ scope: paneScope, map: new Map() });
   if (idsBySegment.current.scope !== paneScope) idsBySegment.current = { scope: paneScope, map: new Map() };
@@ -219,7 +226,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     lastShown.current = { projectId, terminalId, ids: shownIds };
     showInHistory(projectId, terminalId, shownIds);
   }, [projectId, terminalId, shownIds, paused]);
-  return <div ref={root} className={`room-history${groups.length ? ' has-history' : ''}`}>
+  return <div ref={root} className={`room-history${shows ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
     {!held && (!done || hidden > 0) && (pages > 0 || stalled) && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
     {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={handleError} onOpenLink={handleOpenLink} />}

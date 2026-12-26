@@ -678,8 +678,8 @@ test('the lab CSP allows its own assets and dev socket without external images o
 
 test('a source card that cannot run keeps its reason at the secondary text colour, and the three source cards stay equal in one row at any width', () => {
   const sheet = css();
-  assertRule(sheet, '.choice:disabled > :not(.reason)', { opacity: '.45' }, 'the card dims its icon and words');
-  assertRule(sheet, '.choice:disabled .reason', { opacity: '1', color: 'var(--text-2)' }, 'the reason is not dimmed');
+  assertRule(sheet, '.choice:disabled', { opacity: '1', color: 'var(--text-2)' }, 'the name and the reason stay readable');
+  assertRule(sheet, '.choice:disabled .muted:not(.reason)', { color: 'var(--text-3)' }, 'the description steps back by color, not by fading');
   assertRule(sheet, '.choices.three', { 'grid-template-columns': 'repeat(3, minmax(0, 1fr))' });
   const narrow = '@media (max-width: 1000px)';
   assert.ok(sheet.atRules.includes(narrow));

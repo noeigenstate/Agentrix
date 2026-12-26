@@ -905,7 +905,7 @@ function createRoleDelivery(deps) {
       const directory = pending?.directory ?? roleInputDirectory(deps, id);
       if (directory && !deps.quitting) {
         try {
-          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope']) {
+          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope', 'lowered']) {
             try { fs.rmSync(path.join(directory, name), { force: true }); } catch (error) { deps.report(error); }
           }
         } catch (error) { deps.report(error); }
@@ -1077,7 +1077,7 @@ function trackedCodex(deps, codexFactory) {
 }
 
 function createClaudeProvider(deps, directory, createClaudeRuntime) {
-  const runtime = createClaudeRuntime({ directory, safeStorage: deps.safeStorage,
+  const runtime = createClaudeRuntime({ directory, safeStorage: deps.safeStorage, translate: deps.t,
     loadSdk: deps.createSdkLoader({ packaged: deps.app.isPackaged }), request: deps.netRequest(deps.electronNet),
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
     // A role of an SSH project runs on the channel its request came over (features/ssh/control-tunnel.cjs), never a new one.
@@ -1152,7 +1152,7 @@ function nativeProviders(deps, directory, state) {
     const { id } = adapter.manifest;
     providers[id] = {};
     loaders[id] = async factory => {
-      const runtime = await factory({ dataDir: deps.app.getPath('userData'), clientVersion: deps.app.getVersion?.(), onTreeStopFailure: deps.report,
+      const runtime = await factory({ dataDir: deps.app.getPath('userData'), clientVersion: deps.app.getVersion?.(), onTreeStopFailure: deps.report, translate: deps.t,
         launchRemote: launchRemote.bind(null, deps),
         remoteContext: (spec, { context, roleServer, child }) => adapter.nativePolicy.ownerContext({ ...spec, context, roleServer, child }, adapter) });
       if (typeof runtime?.create !== 'function') return runtime;
@@ -1385,13 +1385,15 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
 async function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
   if (!deps.refreshHandoff || spec.kind === 'ssh' && !remote) return;
   await deps.refreshHandoff(deps.findProject(spec.terminalId), spec.terminalId, cwd, remote).catch(() => {});
+  // Read before the note is touched, so the note changes in one step.
+  const facts = spec.kind !== 'ssh' && typeof spec.context === 'string' ? await leadFacts(deps, spec, cwd) : '';
   const prior = overviewBase.get(spec);
   if (prior && spec.context === prior.last) spec.context = prior.base;
   if (spec.kind !== 'ssh' && !spec.takeover && deps.withoutEmptyHandoff) {
     spec.context = deps.withoutEmptyHandoff(spec.context, deps.handoffFile(spec.terminalId));
   }
   if (spec.kind !== 'ssh' && typeof spec.context === 'string') {
-    const base = spec.context, next = withProjectOverview(base, leadFacts(deps, spec, cwd));
+    const base = spec.context, next = withProjectOverview(base, facts);
     overviewBase.set(spec, { base, last: next });
     spec.context = next;
   }
@@ -1403,10 +1405,15 @@ async function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 const overviewBase = new WeakMap();
 const OVERVIEW_HEADING = '\n\n# Project overview (written by Agentrix at this session\'s start)\n\n';
 const OVERVIEW_BYTES = 8 * 1024;
-function leadFacts(deps, spec, cwd) {
+async function leadFacts(deps, spec, cwd) {
   const project = deps.findProject?.(spec.terminalId);
-  if (!deps.projectFacts || !project || project.kind === 'ssh' || deps.routing?.seatsInfo?.(project.id)?.conductor !== true) return '';
-  try { return String(deps.projectFacts(cwd || project.path, { maxTotalInlineBytes: 4096 }) ?? '').trim(); } catch { return ''; }
+  const conductor = () => deps.routing?.seatsInfo?.(project.id)?.conductor === true;
+  if (!deps.projectFacts || !project || project.kind === 'ssh' || !conductor()) return '';
+  try {
+    const facts = String(await deps.projectFacts(cwd || project.path, { maxTotalInlineBytes: 4096 }) ?? '').trim();
+    // The mode may have been changed while the files were read.
+    return conductor() ? facts : '';
+  } catch { return ''; }
 }
 
 function withProjectOverview(base, facts) {
@@ -1506,6 +1513,68 @@ function createRoutingHistory(deps) {
   return { identify, bindRouting, claimRoomNote, forgetProject, clear: () => conversations.clear() };
 }
 
+// The reports that already tell of a difference in words of their own.
+const TOLD_DIFFERENCES = new Set(['model_mismatch', 'effort_mismatch', 'fast_unsupported', 'fast_mismatch']);
+// What a start lowered because the model has lost it (routing/model-seats.cjs lowerSeat), told once in the conversation it starts.
+// Every CLI reports its route as it opens and after a change of seat, so the sentence goes with those reports, as main's sentence
+// of a difference does (native-model.ts), and stands until the owner closes it. A resume, a reconnect or a restart of the same
+// conversation with the same values is silent: what was told is kept beside the pane's other records.
+function createLoweredNotes(deps) {
+  const told = new Map();
+  const fileOf = id => {
+    const directory = roleInputDirectory(deps, id);
+    return directory && path.join(directory, 'lowered');
+  };
+  function read(id) {
+    if (!told.has(id)) told.set(id, fileOf(id) ? readJson(fileOf(id), null) : null);
+    return told.get(id);
+  }
+  function save(id, value) {
+    told.set(id, value);
+    const file = fileOf(id);
+    if (!file) return;
+    if (value) writeJson(file, value); else fs.rmSync(file, { force: true });
+  }
+  function words({ effort, fast }) {
+    return [effort && deps.t('已调整：这个模型不支持所存的强度，实际使用 {substitute}', { substitute: effort.to === 'default' ? deps.t('默认') : effort.to }),
+      fast && (fast.to === true ? deps.t('已调整：这个模型不支持极速，实际使用快速') : deps.t('已调整：这个模型不支持快速，已自动关闭'))]
+      .filter(Boolean).join(deps.t('；'));
+  }
+  function describe(event) {
+    const { terminalId: id, runtimeSessionId, provider, payload: { declared, reason, notice } } = event;
+    const remote = deps.nativeSpecs?.get(id)?.kind === 'ssh' && !!deps.adapterOf?.(provider)?.nativePolicy?.rememberModelOptions;
+    const seat = deps.routing?.leadOptions?.(event.projectId, provider, { remote });
+    if (!seat?.lowered) { if (read(id)) save(id, null); return; }
+    const { model, lowered: { effort, fast } } = seat;
+    // A report about the seat before a change says nothing of this one. A depth of null is one its CLI has no word for.
+    if (declared?.model !== model || effort && declared.effort != null && declared.effort !== effort.to
+      || fast && declared.fast != null && declared.fast !== fast.to) return;
+    const key = JSON.stringify([provider, model, effort ?? null, fast ?? null]), thread = event.providerSessionId ?? null, prior = read(id);
+    if (prior?.key !== key || prior.runtimeSessionId !== runtimeSessionId) {
+      if (prior?.key === key && thread && prior.thread === thread) return;
+      save(id, { key, runtimeSessionId, thread });
+    }
+    if (TOLD_DIFFERENCES.has(reason)) return;
+    const text = words(seat.lowered);
+    return notice ? { reason, notice: text + deps.t('；') + deps.t(notice) } : { reason: 'effort_mismatch', notice: text };
+  }
+  return {
+    // The router's own event is changed, so a snapshot read later says the same as the window heard.
+    tell(event) {
+      if (event.type !== 'routing.updated' || event.replay || event.runId) return;
+      try {
+        const difference = describe(event);
+        if (difference) event.payload = { ...event.payload, ...difference };
+      } catch (error) { deps.report(error); }
+    },
+    // Some CLIs name a new conversation only after its first message.
+    bind(id, runtimeSessionId, thread) {
+      const prior = told.get(id);
+      if (prior?.runtimeSessionId === runtimeSessionId && prior.thread !== thread) save(id, { ...prior, thread });
+    },
+  };
+}
+
 function readFailure(message, { code, stage, method, category, exitCode, signal }) {
   return Object.assign(new Error(message), { code, stage, ...(method && { method }), category, exitCode, signal, uncertain: false });
 }
@@ -1514,7 +1583,9 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
   const flush = id => (deps.flushRoleEnds ?? fallbackFlush)?.(id);
   const { identify, bindRouting, claimRoomNote, forgetProject, clear: clearRoutingHistory } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
-  const boundSessions = new WeakMap();
+  const boundSessions = new WeakMap(), lowered = createLoweredNotes(deps);
+  const batch = createEventBatcher({ send: (channel, payload) => deps.send(channel, payload), now: deps.now });
+  const emit = Object.assign(event => { lowered.tell(event); batch(event); }, { flush: batch.flush, close: batch.close });
   let sdkLoader;
   function bindSessionThread(current, id, providerSessionId, isDelta = false) {
     const spec = current.nativeSpec, prev = boundSessions.get(current);
@@ -1572,7 +1643,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     },
     ...(deps.stderrTail && { redact: deps.stderrTail }),
   }) : null);
-  return { directory, diagnosticLog, claude: deps.claudeRuntime, codex, ...providers,
+  return { directory, diagnosticLog, processBudget: deps.processBudget, claude: deps.claudeRuntime, codex, ...providers,
     resolveSpec(id, agent, resume, validateOnly, launch) {
       const spec = deps.nativeSpec(id, agent, resume, validateOnly, launch);
       // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.
@@ -1762,7 +1833,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       }
     },
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason, flush),
-    emit: createEventBatcher({ send: (channel, payload) => deps.send(channel, payload), now: deps.now }), changed: (id, event) => {
+    emit, changed: (id, event) => {
       if (!event) { (id ? deps.broadcast || deps.scheduleState : deps.scheduleState)?.(); return; }
       const observeDecision = () => {
         if (event.replay || event.type === 'item.delta') return;
@@ -1796,7 +1867,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
         if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId) {
           if (switching && event.payload.fromAgent && event.payload.phase !== 'stable') ownerDecisionsOf(deps.sessions)?.clear(id, { leadOnly: true });
-          if (event.providerSessionId) bindSessionThread(current, id, event.providerSessionId, event.type === 'item.delta');
+          if (event.providerSessionId) {
+            lowered.bind(id, event.runtimeSessionId, event.providerSessionId);
+            bindSessionThread(current, id, event.providerSessionId, event.type === 'item.delta');
+          }
         }
         observeDecision();
       } catch (error) { deps.report(error); }

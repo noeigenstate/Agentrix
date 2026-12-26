@@ -2,8 +2,8 @@
 const { modelRow, mergeModelRow } = require('./model-catalog.cjs');
 const { canLead } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf, localModel, canonicalModelId } = require('../cli-adapters/registry.mjs');
-const { adapterOfModel, agentOfModel, EFFORT, effortValue, effortRuledOut, allowsUltracode, validModel, namesNoModel, rankByName: rankOf, unsupportedEffort, modelSeatFast,
-  speedUnknown, noFastMode, versionOrder, releaseOf, aliasTargets } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, EFFORT, effortValue, effortRuledOut, allowsUltracode, validModel, namesNoModel, orchestrationMode, rankByName: rankOf, unsupportedEffort,
+  modelSeatFast, versionOrder, releaseOf, aliasTargets } = require('./seat-rules.mjs');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const TEAM_ROLES = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
 // The retired research seat keeps its old model for projects that still use it.
@@ -51,15 +51,38 @@ function unreadableSeat({ model, effort, fast }) {
   return isSpeed(fast) ? null : `The settings hold "${fast}", which is no speed. Set fast to true, false or "ultrafast".`;
 }
 // The seat a start or a seat file takes: an unreadable value goes as a word no CLI knows, never as another depth.
+const UNREADABLE = 'unreadable';
 const startSeat = seat => unreadableSeat(seat)
-  ? { ...seat, ...(!validModel(seat.model) && { model: 'unreadable' }), effort: EFFORT.test(seat.effort) ? seat.effort : 'unreadable', ...(!isSpeed(seat.fast) && { fast: false }) } : seat;
+  ? { ...seat, ...(!validModel(seat.model) && { model: UNREADABLE }), effort: EFFORT.test(seat.effort) ? seat.effort : UNREADABLE, ...(!isSpeed(seat.fast) && { fast: false }) } : seat;
+// What the settings hold in place of those words, for the sentence of a refusal alone. Null for a readable seat.
+const writtenSeat = seat => unreadableSeat(seat) ? { ...(!validModel(seat.model) && { model: seat.model.replace(BRACKETED, '$1') }),
+  ...(!EFFORT.test(seat.effort) && { effort: seat.effort }), ...(!isSpeed(seat.fast) && { fast: seat.fast }) } : null;
+// The one rule for a choice its model has lost, for lead, role and project file: a speed goes down to the best one left, and a
+// lead's depth to the model's default (a role's is refused). `lowered` says from what to what. A list nobody has read lowers nothing.
+function lowerSeat(seat, row, { isLead = false } = {}) {
+  if (unreadableSeat(seat)) return seat;
+  const { manifest } = adapterOfModel(seat.model), lowered = {};
+  const fast = seat.fast ? modelSeatFast(seat.fast, manifest, row) : seat.fast;
+  if (fast !== seat.fast) lowered.fast = { from: seat.fast, to: fast };
+  const effort = isLead && seat.effort !== UNREADABLE && effortRuledOut(seat.effort, row) ? defaultEffortFor(seat.model, [row]) : seat.effort;
+  if (effort !== seat.effort) lowered.effort = { from: seat.effort, to: effort };
+  if (!Object.keys(lowered).length) return seat;
+  return { ...seat, effort, ...(fast !== undefined && { fast }), lowered: { ...seat.lowered, ...lowered } };
+}
+// What was lowered, in the words of a project file's review.
+function loweredWords({ model, lowered = {} }) {
+  const { effort, fast } = lowered, speed = fast?.from === 'ultrafast' ? 'ultrafast' : 'fast';
+  return [effort && `${model} does not support effort "${effort.from}". It runs at "${effort.to}".`,
+    fast && `${model} has no ${speed} mode. It runs ${fast.to ? 'in fast mode' : 'at standard speed'}.`].filter(Boolean);
+}
 
 // `stored` reads a choice as it was saved. `saved` is the seat a new save starts from: what the save leaves as it was is not judged again.
 function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchestrator', remote = false, saved = null) {
   const model = object(raw) && raw.model !== undefined ? writtenModel(raw.model) : null;
   const kept = model !== null && saved?.model === model ? saved : null;
+  if (model === null && stored) fail('invalid-model', seat, 'The settings hold a depth or speed but no model, so they are not used. Choose a model for this role.');
   if (model === null || !stored && !kept && !validModel(raw.model)) fail('invalid-model', seat, 'Expected a valid model id of at most 160 characters.');
-  if (!stored && !kept && namesNoModel(model)) fail('invalid-model', seat, 'This name is not a model.');
+  if (!stored && !kept && (namesNoModel(model) || orchestrationMode(model))) fail('invalid-model', seat, 'This name is not a model.');
   const { manifest } = adapterOfModel(model);
   if (isLead && !canLead(manifest)) fail('invalid-model', seat, 'This CLI is available only for dispatched roles.');
   const row = models?.find(row => row.model === model);
@@ -99,7 +122,8 @@ function catalog(installed, knownModels = [], refusals = {}) {
     if (index < 0) rows.push(normalized);
     else rows[index] = rows[index].source === 'alias' ? normalized : mergeModelRow(rows[index], normalized, row);
     const merged = index < 0 ? normalized : rows[index];
-    const aliasIndex = row.alias && aliasesOf(row.alias).includes(row.alias) ? rows.findIndex(item => item.model === row.alias) : -1;
+    // A release its CLI no longer lists still names the alias it once ran under.
+    const aliasIndex = normalized.listed && row.alias && aliasesOf(row.alias).includes(row.alias) ? rows.findIndex(item => item.model === row.alias) : -1;
     if (aliasIndex >= 0) {
       rows[aliasIndex] = { ...merged, model: row.alias, label: rows[aliasIndex].label, source: 'alias', listed: true };
     }
@@ -120,7 +144,8 @@ function catalogDefaults({ id, models: { aliases, fallback, fastDefault } }, kno
   return [modelRow({ model: fallback, label, fast: fastDefault }, 'cached')];
 }
 
-const high = model => ({ model, effort: 'high' });
+// A default nobody chose: high, or the model's own depth where its list has no high.
+const high = (model, models) => ({ model, effort: effortRuledOut('high', models.find(row => row.model === model)) ? defaultEffortFor(model, models) : 'high' });
 
 function providerDefault({ id, models: { fallback, preferred, fastDefault } }, rows) {
   // A row's `available` follows the last read of the list, which moves no default.
@@ -140,7 +165,7 @@ function providerDefault({ id, models: { fallback, preferred, fastDefault } }, r
     }
   }
   const row = rows.find(item => item.model === model);
-  return { ...high(model), ...(fastDefault && row?.fast === true && { fast: true }) };
+  return { ...high(model, rows), ...(fastDefault && row?.fast === true && { fast: true }) };
 }
 
 function defaultsFor(installed, models = [], seatIds = TEAM_ROLES) {
@@ -164,7 +189,7 @@ function defaultsFor(installed, models = [], seatIds = TEAM_ROLES) {
     const provider = index === 0 ? lead : roleProviders.get(id) ?? primary;
     if (!provider) return [];
     const useSonnet = index > 0 && SONNET_ROLES.has(id) && agentOfModel('sonnet') === provider;
-    return [[id, useSonnet ? high('sonnet') : { ...defaults.get(provider) }]];
+    return [[id, useSonnet ? high('sonnet', models) : { ...defaults.get(provider) }]];
   }));
 }
 
@@ -193,15 +218,16 @@ function modelIdentity(models) {
 
 const hasRemoteCatalog = ({ models }) => models.sshRoutingCatalog || models.remoteCatalog;
 
-function resolveSeat(choice, fallback, installed, models, isLead = false, remote = false) {
+function resolveSeat(choice, fallback, installed, models, isLead = false) {
   const selected = choice ?? fallback;
   if (!selected) return null;
-  const seat = { ...selected, model: canonicalModelId(selected.model) };
+  let seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
-  const { manifest } = adapterOfModel(seat.model);
-  const remoteChoice = remote && !!choice && hasRemoteCatalog(manifest);
-  if (!choice && row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
-  if (seat.fast !== undefined && !(remoteChoice && manifest.models.sshRoutingCatalog)) seat.fast = modelSeatFast(seat.fast, manifest, row);
+  if (choice) seat = { ...lowerSeat(seat, row, { isLead }) };
+  else {
+    if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
+    if (seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
+  }
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
@@ -217,7 +243,7 @@ function leadOptions(map, agent, installed, models = [], lead = 'orchestrator', 
   const configured = Object.hasOwn(map, lead) && agentOfModel(map[lead].model) === agent;
   if (!installed[agent] && !(remote && configured && hasRemoteCatalog(adapter.manifest))) return null;
   const fallback = providerDefault(adapter.manifest, models);
-  return resolveSeat(configured ? startSeat(map[lead]) : null, fallback, installed, models, true, remote);
+  return resolveSeat(configured ? startSeat(map[lead]) : null, fallback, installed, models, true);
 }
 
 function leadConfiguration(map, lead, installed, models, remote = false, refusals = {}) {
@@ -262,8 +288,9 @@ function seatCliIssue(slot, family, row, models, state = {}) {
   return null;
 }
 
+// An issue's `substitute` is what runs instead of the choice. A refused depth has none: only the lead opens without its depth.
 function seatIssues(map, models, remote = false, state = {}) {
-  const issues = [];
+  const issues = [], lead = state.lead ?? TEAM_ROLES[0];
   for (const [slot, seat] of Object.entries(map)) {
     if (!validModel(seat.model)) {
       // No CLI is at fault, so none is named.
@@ -278,12 +305,13 @@ function seatIssues(map, models, remote = false, state = {}) {
     if (cliIssue) issues.push(cliIssue);
     else if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', family, model: seat.model, substitute: seat.model });
     if (badEffort || effortRuledOut(seat.effort, row)) {
-      issues.push({ slot, code: 'effort-unsupported', family, model: seat.model, effort: seat.effort, efforts: [...(row ?? manifest.models).efforts] });
+      issues.push({ slot, code: 'effort-unsupported', family, model: seat.model, effort: seat.effort, efforts: [...(row ?? manifest.models).efforts],
+        ...(slot === lead && !badEffort && { substitute: defaultEffortFor(seat.model, models) }) });
     }
     if (cliIssue || unreadable) continue;
     if (remote && manifest.models.sshRoutingCatalog && (!row?.available || !row.listed || row.fastReason === 'unknown')) continue;
-    // An unlisted model's speed is unknown: it is asked for as chosen, so nothing was adjusted.
-    if (seat.fast && (noFastMode(manifest) || !speedUnknown(row))) {
+    // An unlisted model's speed is unknown: it is asked for as chosen, unless its CLI has no such speed at all.
+    if (seat.fast) {
       const substitute = modelSeatFast(seat.fast, manifest, row);
       if (seat.fast !== substitute) issues.push({ slot, code: 'fast-unsupported', substitute });
     }
@@ -295,7 +323,7 @@ function seatIssues(map, models, remote = false, state = {}) {
 // file may be older than the install or sign-in, and the start looks for the program itself and says what it found.
 function seatUnavailableMessage(issue, seat) {
   const unreadable = unreadableSeat(seat);
-  if (unreadable || issue?.code !== 'effort-unsupported') return unreadable;
+  if (unreadable || issue?.code !== 'effort-unsupported' || issue.substitute) return unreadable;
   const supported = issue.efforts?.length ? ` (supported: ${issue.efforts.join(', ')})` : '';
   return `${seat.model} does not support effort "${seat.effort}"${supported}.`;
 }
@@ -303,5 +331,6 @@ function seatUnavailableMessage(issue, seat) {
 // The same for a choice that is still under review.
 const seatStop = (seat, row) => seatUnavailableMessage(effortRuledOut(seat.effort, row) ? { code: 'effort-unsupported', efforts: row.efforts } : null, seat);
 
-module.exports = { cleanSeat, unreadableSeat, startSeat, seatStop, cleanStoredSeats, defaultEffortFor, cliStateOf, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
+module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, loweredWords, seatStop, cleanStoredSeats, defaultEffortFor,
+  cliStateOf, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

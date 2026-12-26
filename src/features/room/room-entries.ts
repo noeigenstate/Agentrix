@@ -107,6 +107,9 @@ export function roomParts(groups: readonly RoomGroup[], names?: TargetNames): Ro
 export const historyIds = (groups: readonly RoomGroup[]) => groups.flatMap(group =>
   [...group.entries.filter(entry => historyEntry(entry)).map(entry => entry.id), ...settledItems(group.entries).ids]);
 
+const runsOf = (entries: readonly LiveEntry[], kinds?: readonly string[]) => entries.flatMap(({ blocks }) =>
+  blocks.flatMap(block => 'runId' in block && (!kinds || kinds.includes(block.kind)) ? [block.runId] : []));
+
 // Main's newest word on the history's records, from what it pushed since a page was read (room:entries): a changed receipt, a run that ended or an
 // answer that came replaces the record it names or joins its segment by time, so a receipt drawn above the switch line is never stale and what a
 // segment said is drawn in it, never under the switch line; a receipt is merged as a bubble's is (inPlaceOf). A group nothing changed is the same group.
@@ -122,7 +125,9 @@ export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string,
   const next = groups.map(group => {
     // The current conversation's records the live room holds are its to draw, between the turns below; nothing pushed joins this group.
     if (group.active) {
-      const held = new Set([...live.values()].map(entry => roomKey(entry.id))), entries = group.entries.filter(entry => !held.has(roomKey(entry.id)));
+      // Nor does an older record of a run whose end the live room tells (its dispatch, from before the records the room holds): it would say the end twice.
+      const held = new Set([...live.values()].map(entry => roomKey(entry.id))), told = runsOf([...live.values()], ['handback', 'run-stop']);
+      const entries = group.entries.filter(entry => !held.has(roomKey(entry.id)) && !runsOf([entry]).some(runId => told.includes(runId)));
       if (entries.length === group.entries.length) return group;
       changed = true;
       return { ...group, entries };

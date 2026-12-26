@@ -107,6 +107,11 @@ export function useLeadSwitch(terminal: ProjectTerminal | undefined, seats: Seat
     const current = settingWords(now, differs, label, other && agentLabel(agent));
     return t('没能切换到 {target}，仍在用 {current}', { target: words(differs), current });
   }
+  // A switch that is over is not under way: where the CLI runs other than was saved, the session's own word on it is told, if it gave one.
+  if (mine?.outcome) {
+    const told = entry?.model.routingNotice ?? entry?.model.speedNotice;
+    return told ? t(told.text) : null;
+  }
   // A lead moved to another CLI by hand has no switch to tell; the same CLI's own differs from what was saved until its switch lands.
   return moved ? null : t('正在切换到 {model}', { model: words(differs) });
 }

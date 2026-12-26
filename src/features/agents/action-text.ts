@@ -21,5 +21,6 @@ export function actionText(action: AgentActionBrief) {
   if (action.kind === 'mcp') { const [server, tool] = target.split(' · '); return t('调用 {server} 的 {tool}', { server, tool: tool || t('工具') }); }
   if (action.kind === 'agent') return `${t('派出助手')} ${target}`.trim();
   if (action.kind === 'command') return action.phrase ? `${t(action.phrase)} ${action.object || ''}`.trim() : `${t('运行')} ${target}`.trim();
-  return `${t('调用工具')} ${target}`.trim();
+  // A step with words of its own (更新任务清单) says them alone; a tool known by its name only is said to be called.
+  return action.phrase ? target : `${t('调用工具')} ${target}`.trim();
 }

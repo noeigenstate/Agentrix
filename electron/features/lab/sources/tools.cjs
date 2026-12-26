@@ -63,6 +63,8 @@ async function execCommand(command, id, argv, options) {
 async function hostCommand(file, args, { env, signal, timeoutMs = 120000, stdin = '', cwd } = {}) {
   aborted(signal);
   const child = spawn(file, args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  // The owner's own programs go first. A tool that has ended already, or a system that refuses, changes nothing.
+  try { if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
   let stdout = '', stderr = '', bytes = 0, failure, stopping;
   const stop = error => { failure ||= error; stopping ||= stopTree(child); };
   const abort = () => stop(Object.assign(infrastructure('实验已停止。'), { name: 'AbortError' }));

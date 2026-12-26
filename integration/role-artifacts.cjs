@@ -74,9 +74,8 @@ const repoRelative = file => {
 };
 const finishRole = {
   name: 'finish_role',
-  description: 'Save your concise final handback (answer,decisions, approvals, findings, verification, dead ends). '
-    + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details. '
-    + 'Agentrix checks the handback before it saves it: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do. '
+  description: 'Save your concise final handback: only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details. '
+    + 'It is checked first: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do. '
     + 'Once saved, send nothing more, not even a short confirmation: Agentrix uses what finish_role saved.',
   inputSchema: object({
     // The brief carries these rules once, in the task's language.
@@ -85,16 +84,14 @@ const finishRole = {
     needsApproval: list(object({ action: string, reason: string })),
     findings: { ...list({ ...string, maxLength: 1000 }, 20),
       description: 'Essential handoff details only for the lead or next role (changed interfaces/data, pitfalls, file paths, commands; '
-        + 'line numbers only for a defect or blocker); '
-        + 'omit trivial or unchanged notes. Up to 20 items, 1000 chars each.' },
+        + 'line numbers only for a defect or blocker); omit trivial or unchanged notes.' },
     verification: object({
       ran: list(object({ command: string, result: { ...string, enum: ['pass', 'fail', 'skipped'] }, note: string })),
       unverified: list(string),
     }),
     deadEnds: { ...list(deadEnd, 10),
-      description: 'Required. Every approach you tried and abandoned (tried, failedBecause, constraint, paths). '
-        + 'paths must be repo-relative paths or globs (no leading /, drive, ., .., or trailing /; e.g. "src/api/**", '
-        + '"tests/a.test.cjs"; if an external/temp script failed, name the affected repo path). '
+      description: 'Required. Every approach you tried and abandoned. paths: repo-relative paths or globs (no leading /, drive, ., .., or trailing /), '
+        + 'e.g. "src/api/**"; for a failed external/temp script, the affected repo path. '
         + '[] states that you abandoned none. Each becomes an UNVERIFIED 待核实 team memory draft.' },
   }, ['answer', 'deadEnds']),
 };
@@ -102,8 +99,8 @@ const finishRole = {
 const nonblank = { ...string, minLength: 1, pattern: '\\S' };
 const risks = {
   ...list(object({ kind: { ...string, enum: ['access', 'data-loss', 'outward', 'concurrency', 'crash-recovery'] }, where: nonblank, why: nonblank })),
-  description: 'Required. Report your own changes even if tested. Include login, permissions or security (access), irreversible deletion or migration (data-loss), '
-    + 'sending, publishing or payments (outward), concurrency, locks or atomic writes (concurrency), and crash recovery. Use [] for no risk or no edits.',
+  description: 'Required. Your own changes, even if tested: login, permissions or security (access), irreversible deletion or migration (data-loss), '
+    + 'sending, publishing or payments (outward), concurrency, locks or atomic writes (concurrency), and crash recovery. [] for no risk or no edits.',
 };
 const localFinishRole = { ...finishRole, inputSchema: object({ ...finishRole.inputSchema.properties, risks }, ['answer', 'deadEnds', 'risks']) };
 const RISKS_REQUIRED = 'Handback refused: finish_role needs risks. List your own high-risk changes as { kind, where, why } even if tested, '
@@ -272,7 +269,7 @@ async function waitDirectory(dir, links = 0) {
 }
 
 const waitRoots = (cwd, folder) => Promise.all([cwd, folder, os.tmpdir()].map(dir => waitDirectory(waitPath(dir))));
-function containsDirectory(root, dir) {
+function contains(root, dir) {
   if (!root) return false;
   const relative = path.relative(root, dir);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
@@ -281,7 +278,7 @@ function containsDirectory(root, dir) {
 async function waitFile(file, roots) {
   if (!file) return null;
   const dir = await waitDirectory(path.dirname(file));
-  if (!dir || roots && !roots.some(root => containsDirectory(root, dir))) return null;
+  if (!dir || roots && !roots.some(root => contains(root, dir))) return null;
   const target = path.join(dir, path.basename(file));
   try {
     const stat = await fs.lstat(target);
@@ -541,4 +538,4 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
 
 module.exports = { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
-  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };
+  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, words, sameFile, contains, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };

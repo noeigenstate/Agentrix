@@ -1607,7 +1607,9 @@ test('the model and role menus close on an outside click, on a second click of t
     byAttr(h.render(), attr, open).props.onClick(pickButton(open));
     closes.push(`${kind} second click: ${!liveMenu(h)}`);
     byAttr(h.render(), attr, open).props.onClick(pickButton(open));
-    byAttr(liveMenu(h), 'data-menu-close').props.onClick();
+    const cross = byAttr(liveMenu(h), 'data-menu-close');
+    assert.deepEqual([cross.props.className, cross.props.children.props.size], ['seats-btn is-icon', 16], 'a 16 px cross in the 32 px button');
+    cross.props.onClick();
     closes.push(`${kind} ✕: ${!liveMenu(h)}`);
     byAttr(h.render(), attr, open).props.onClick(pickButton(open));
     byAttr(h.render(), 'role', 'dialog').props.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} });
@@ -2254,7 +2256,7 @@ test('the routing key refreshes accepted roles and shows the lead the conversati
   assert.equal(findAll(tree, node => node.props['data-seat']).length, 16);
   assert.equal(byAttr(tree, 'data-seat', 'x-off'), undefined);
   assert.match(textOf(byAttr(tree, 'data-seat', 'x-role-0')), /Saved 0GPT-6\.2-Solmedium · Fast/i);
-  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /Orchestrator AgentOpushigh/i);
+  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /OrchestratorOpushigh/i);
   assert.doesNotMatch(textOf(tree), /after restart/i);
   assert.match(tree.props['aria-label'], /needs review/);
   const ultracodeSeat = { ...DEFAULTS.orchestrator, ultracode: true };

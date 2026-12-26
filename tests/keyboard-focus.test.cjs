@@ -2,6 +2,8 @@
 // and the routing key's rows that are not in effect keep readable ink.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { readCss } = require('./helpers/css-rules.cjs');
 const { skipUnseenOnTab } = require('../src/features/workspace/card-tab.ts');
 
@@ -37,8 +39,13 @@ test('for one Tab press a small card takes what its conversation hides out of th
 test('the conversation shows a focus ring when Tab reaches it; a row not in effect keeps the secondary ink, never faded', () => {
   const reading = readCss('src/features/reading/reading.css');
   assert.equal(reading.rule('.reading-scroll:focus-visible'), undefined, 'the scroller draws no outline its scrollbars or clipping could hide');
-  assert.deepEqual(reading.rule('.reading-scroll-area:has(> .reading-scroll:focus-visible)::after'), { content: "''", position: 'absolute', inset: '2px', 'z-index': '2',
+  assert.deepEqual(reading.rule('.reading-ring'), { display: 'none', position: 'absolute', inset: '2px', 'z-index': '2',
     border: '2px solid var(--focus-ring)', 'border-radius': '10px', 'pointer-events': 'none' }, 'the ring sits on the area, above the fades, on all four edges');
+  assert.deepEqual(reading.rule('.reading-scroll:focus-visible ~ .reading-ring'), { display: 'block' });
+  for (const file of ['native-session/NativeSessionView.tsx', 'terminal/LeadStart.tsx']) {
+    const view = fs.readFileSync(path.join(__dirname, '../src/features', file), 'utf8'), at = view.indexOf('<div className="reading-ring" aria-hidden="true" />');
+    assert.ok(at > view.indexOf('<div className="reading-scroll" ref={scroller}'), `${file}: the ring comes after its scroller`);
+  }
   const pane = readCss('src/features/agents/activity-pane.css');
   assert.equal(pane.rule('.activity-routing-row.is-unavailable'), undefined, 'no opacity takes the row below its ink');
   assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable .activity-routing-model'), { color: 'var(--flow-muted)' },

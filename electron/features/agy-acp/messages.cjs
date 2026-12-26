@@ -18,6 +18,7 @@ const localMessages = {
   agy_session_not_found: 'Google Antigravity CLI（agy）确认找不到这条对话，已无法接回（原对话可能已被删除或清理）。',
   frame_limit: 'Google Antigravity CLI（agy）返回的单条内容过大，超出通信上限，暂时无法加载。',
   process_exited: 'Google Antigravity CLI（agy）进程意外退出，请重试。',
+  process_stop_timeout: '旧会话没有按时退出',
   process_failed: 'Google Antigravity CLI（agy）进程意外退出，请重试。',
   disconnected: '与 Google Antigravity CLI（agy）的连接已断开，请重试。',
   write_failed: '与 Google Antigravity CLI（agy）的连接已断开，请重试。',
@@ -33,6 +34,15 @@ function refusalMessage(error) {
   // Masked before it is cut: a secret or path cut short is no longer recognized.
   const reason = diagnosticLine(diagnosticLine(error.serverMessage, { limit: Infinity }).replace(PATHS, '<path>'));
   return NO_REASON.test(reason) ? null : `Google Antigravity CLI（agy）拒绝了请求：${reason}`;
+}
+
+const QUOTA = /\bquota\b|usage limit/i, RATE = /RESOURCE_EXHAUSTED|rate.?limit|too many requests/i;
+// Why agy refused a prompt, for the turn it ends: its code, its sentence for the owner (null: none) and the shared limit notice's words.
+function turnRefusal(error, spec) {
+  const code = typeof error.code === 'string' ? error.code : error.message;
+  const said = error.message === 'rpc_rejected' && error.serverMessage || '';
+  const limit = QUOTA.test(said) ? { code: 'spend_limit', message: '用量已达上限' } : RATE.test(said) ? { code: 'rate_limited', message: '请求受到限流' } : null;
+  return { code: limit?.code ?? code, message: (spec?.kind === 'ssh' ? remoteMessages[code] : null) ?? localMessages[code] ?? refusalMessage(error) ?? limit?.message ?? null, limit };
 }
 
 function startupMessage(error, spec) {
@@ -51,4 +61,7 @@ function startupMessage(error, spec) {
     : '无法启动 Google Antigravity CLI（agy）会话。';
 }
 
-module.exports = { remoteMessages, localMessages, refusalMessage, startupMessage };
+// The commands a conversation answers itself, never sent to agy. Here because the SSH helper carries this file and not the adapter.
+const observationCommands = ['/status', '/usage', '/context'];
+
+module.exports = { observationCommands, remoteMessages, localMessages, refusalMessage, turnRefusal, startupMessage };

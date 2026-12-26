@@ -65,14 +65,14 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
   font: var(--fw-regular) var(--fs-ui) var(--font-ui); color: var(--text-2); background: none; }
 .home-nav button:hover { color: var(--text-1); background: var(--bg-hover); }
 .home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
-.home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: 11px; font-weight: var(--fw-strong); line-height: 17px; text-align: center;
+.home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: var(--fs-meta); font-weight: var(--fw-strong); line-height: 17px; text-align: center;
   color: var(--button-primary-text); background: var(--button-primary); }
 .home-nav :is(button):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* Full screen (Windows and Linux): the title bar slides up out of the way; touching the top edge, tabbing into the bar or an open app menu (drawn on the page body) brings it back over the content.
    Only keyboard focus counts: the focus a click leaves on a button would keep the bar down after the pointer has gone. */
 .app-shell.titlebar-auto .titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; transform: translateY(-100%); transition: transform var(--motion-enter) var(--ease-out); }
 .app-shell.titlebar-auto .titlebar-reveal { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 299; }
-.app-shell.titlebar-auto:has(.titlebar-reveal:hover, .titlebar:hover, .titlebar :focus-visible, .titlebar-brand[aria-expanded="true"]) .titlebar { transform: none; }
+.app-shell.titlebar-auto :is(.titlebar-reveal:hover + .titlebar, .titlebar:is(:hover, :has(:focus-visible, .titlebar-brand[aria-expanded="true"]))) { transform: none; }
 /* macOS draws its own window buttons at the left of the title bar, so the page's buttons go and the room for them is kept whenever the bar shows (windowed, or full screen while searching). */
 :root[data-platform="darwin"] .window-actions { display: none; }
 /* The window buttons end at x=68 (electron/main.cjs trafficLightPosition); 84 puts the first tab 16px after them, the space between the items (4px gap + 12px padding each side). */
@@ -141,8 +141,8 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
   font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); white-space: nowrap; color: var(--tone-text, var(--tone));
   background: color-mix(in srgb, var(--tone) var(--tag-mix), transparent); }
-kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; font: var(--fw-regular) 11px var(--font-ui); color: var(--text-3); white-space: nowrap; }
-.eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
+kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; font: var(--fw-regular) var(--fs-meta) var(--font-ui); color: var(--text-3); white-space: nowrap; }
+.eyebrow { font-size: var(--fs-meta); font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
 
 /* What floats draws its shadow as a ring of its own over its edge. Drawn by the box it is one picture with the colour, which Chromium then does not take for a
    solid ground, and the words over it lose their sub-pixel edges. Fixed, so a box that scrolls does not cut it. While the box opens (a transform) it holds the

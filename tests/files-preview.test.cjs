@@ -63,7 +63,7 @@ function component(file, name, props, bridge) {
     addEventListener(type, callback) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(callback); },
     removeEventListener(type, callback) { listeners.get(type)?.delete(callback); },
   };
-  global.document = { activeElement: null };
+  global.document = { activeElement: null, hasFocus: () => false };
   const filename = path.resolve('src/features/files', file), mod = new Module(filename, module);
   mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const original = mod.require.bind(mod);

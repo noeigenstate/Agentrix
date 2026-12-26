@@ -1,15 +1,29 @@
 import markedCjkFriendly from 'marked-cjk-friendly';
-import { Tokenizer, type MarkedExtension } from 'marked';
+import { Tokenizer, type MarkedExtension, type Tokens } from 'marked';
 
 // Keep multiplication readable instead of letting marked interpret the middle number as emphasis.
 const productAtStart = /^\d+(?:\*\d+){2,}/;
 const productTail = /^(?:\*\d+){2,}/;
 const longStars = '*'.repeat(64);
+const emStrong = markedCjkFriendly().tokenizer!.emStrong!;
+// A file or folder named with two underscores (__init__.py, __tests__/a.ts) is no bold word.
+const underscoredName = /^__\w+?__(?=[\\/]|\.[a-z])/i;
+// Where a bare address ends that marked reads on through: at Chinese punctuation, or at any such character right after its port.
+const afterAddress = /[\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff3d\uff5b-\uff65“”‘’…]|(?<=^[a-z]+:\/\/[^/]+:\d+)[^\x00-\x7f]/i;
 
 export const markdownEmphasis: MarkedExtension = {
   // Only take the emphasis tokenizer: the package also changes GFM strikethrough.
   tokenizer: {
-    emStrong: markedCjkFriendly().tokenizer!.emStrong,
+    emStrong(source, masked, before) {
+      const name = underscoredName.exec(source)?.[0];
+      return name ? { type: 'text', raw: name, text: name } as unknown as Tokens.Strong : emStrong.call(this, source, masked, before);
+    },
+    // One "~" is a range or "about" (1~2 天，3~4 天); only two strike.
+    del: source => /^~(?!~)/.test(source) ? undefined : false,
+    url(source) {
+      const token = Tokenizer.prototype.url.call(this, source), end = token ? token.raw.search(afterAddress) : -1;
+      return end < 0 ? token : Tokenizer.prototype.url.call(this, source.slice(0, end));
+    },
     inlineText(source) {
       const token = Tokenizer.prototype.inlineText.call(this, source);
       if (!token || source[token.raw.length] !== '*') return token;

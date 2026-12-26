@@ -857,7 +857,10 @@ test('a broker run that never reports its session is stopped at the start limit 
     return { connectDispatchControl: async ({ timeout }) => {
       assert.equal(timeout, 5000, 'a local registration waits 5 s');
       return { close() { closed = true; for (const reject of pending) reject(Object.assign(new Error('control_disconnected'), { uncertain: true })); },
-        request(method) { methods.push(method); return new Promise((_resolve, reject) => pending.add(reject)); } };
+        request(method) {
+          methods.push(method);
+          return method === 'resources.hold' ? Promise.resolve() : new Promise((_resolve, reject) => pending.add(reject));
+        } };
     } };
   });
   const events = [];
@@ -868,7 +871,7 @@ test('a broker run that never reports its session is stopped at the start limit 
   });
   assert.equal(code, 1);
   assert.equal(closed, true);
-  assert.deepEqual(methods.slice(0, 2), ['claude-sdk.run', 'control.deliver'], 'the run is asked to stop');
+  assert.deepEqual(methods.filter(method => method !== 'resources.hold').slice(0, 2), ['claude-sdk.run', 'control.deliver'], 'the run is asked to stop');
   assert.deepEqual(events.filter(event => event.type === 'dispatch.start-failed').map(event => [event.code, event.message]),
     [['timeout', 'session not reported within 0.1 s']]);
   assert.equal(events.find(event => event.type === 'dispatch.ended')?.reason, 'unconfirmed');

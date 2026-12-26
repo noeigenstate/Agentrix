@@ -146,12 +146,12 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   const [projectImages, setProjectImages] = useState(false);
   // One category at a time: the sidebar chooses it and the pane beside it shows only that category.
   const sections = [
-    { id: 'appearance', title: t('外观'), hint: t('语言、缩放与动画'), icon: <Palette size={17} /> },
-    { id: 'terminal', title: t('终端与编辑'), hint: t('终端、会话恢复与编辑器'), icon: <TerminalIcon size={17} /> },
-    { id: 'agents', title: t('编码助手'), hint: cliNames('and'), icon: <Robot size={17} /> },
-    { id: 'runtime', title: t('运行方式'), hint: t('Claude 的 API 密钥与原生模式'), icon: <Cpu size={17} /> },
-    { id: 'shortcuts', title: t('键盘快捷键'), hint: t('查看和修改快捷键'), icon: <Keyboard size={17} /> },
-    { id: 'about', title: t('更新与关于'), hint: t('版本信息、应用更新与相关资源'), icon: <Info size={17} /> },
+    { id: 'appearance', title: t('外观'), hint: t('语言、缩放与动画'), icon: <Palette size={16} /> },
+    { id: 'terminal', title: t('终端与编辑'), hint: t('终端、会话恢复与编辑器'), icon: <TerminalIcon size={16} /> },
+    { id: 'agents', title: t('编码助手'), hint: cliNames('and'), icon: <Robot size={16} /> },
+    { id: 'runtime', title: t('运行方式'), hint: t('Claude 的 API 密钥与原生模式'), icon: <Cpu size={16} /> },
+    { id: 'shortcuts', title: t('键盘快捷键'), hint: t('查看和修改快捷键'), icon: <Keyboard size={16} /> },
+    { id: 'about', title: t('更新与关于'), hint: t('版本信息、应用更新与相关资源'), icon: <Info size={16} /> },
   ];
   const current = sections.find(section => section.id === activeSection) || sections[0];
   const choose = (id: string) => { setProjectImages(false); setActiveSection(id); pane.current?.scrollTo({ top: 0 }); };
@@ -194,7 +194,8 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   [current.id === 'runtime', projectId, focusOnOpen, codexPermissions, agyPermissions, claudePermissions, claudeBackgroundTasks, update, language]);
   const shortcuts = useMemo(() => current.id === 'shortcuts' && <ShortcutSettings settings={shown} update={update} />, [current.id === 'shortcuts', shown, update]);
   // React tells no blur for a field that goes with the dialog, and the text fields save as they are left.
-  const cancel = () => { dialog.current?.querySelector<HTMLElement>(':focus')?.blur(); close(); };
+  // A file picker given up inside the dialog sends its own cancel up here: only the dialog's own closes it.
+  const cancel = (event?: React.SyntheticEvent) => { if (event && event.target !== event.currentTarget) return; dialog.current?.querySelector<HTMLElement>(':focus')?.blur(); close(); };
   // A drag over the window's edge ends in a click on the dialog itself, whichever end was inside: only one with both ends on the scrim closes.
   const onScrim = (event: React.MouseEvent) => event.target === event.currentTarget;
   return <dialog className="settings-dialog settings-paned" ref={dialog} onCancel={cancel} onMouseDown={event => { scrimPress.current = onScrim(event); }}
@@ -203,18 +204,18 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
       <aside className="settings-sidebar">
         <div className="settings-brand"><h2>{t('工作台设置')}</h2></div>
         <nav className="settings-nav" aria-label={t('设置分类')} onKeyDown={navKeys}>{sections.map(section => <button type="button" key={section.id} data-settings-tab={section.id} aria-controls={section.id === 'appearance' && projectImages ? 'settings-project-images' : `settings-${section.id}`} aria-current={current.id === section.id ? 'page' : undefined} onClick={() => choose(section.id)}>{section.icon}<span>{section.title}</span></button>)}</nav>
-        <div className="settings-sidebar-footer"><button className="text-button" onClick={onGuide}><BookOpen size={15} />{t('使用指南')}</button><button className="text-button danger-text" onClick={quit}><Power size={15} />{t('退出应用')}</button></div>
+        <div className="settings-sidebar-footer"><button className="text-button" onClick={onGuide}><BookOpen size={16} />{t('使用指南')}</button><button className="text-button danger-text" onClick={quit}><Power size={16} />{t('退出应用')}</button></div>
       </aside>
       <div className="settings-main">
         <header className="settings-main-head">
           <h3>{projectImages ? t('项目缩略图') : current.title}</h3>
           <p>{projectImages ? t('自动选择、固定图片与原有编号') : current.hint}</p>
-          <button type="button" className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={close}><X size={18} /></button>
+          <button type="button" className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={close}><X size={16} /></button>
         </header>
         <div className="settings-pane" ref={pane}>
       <section className="settings-section" id="settings-appearance" aria-label={t('外观')} hidden={current.id !== 'appearance' || projectImages}>{appearance}</section>
       <section className="settings-section" id="settings-project-images" aria-label={t('项目缩略图')} hidden={current.id !== 'appearance' || !projectImages}>
-        {projectImages && <><button type="button" className="text-button" data-project-images-back onClick={() => choose('appearance')}><ArrowLeft size={15} />{t('返回外观')}</button><ProjectImagesSettings projects={projects} /></>}
+        {projectImages && <><button type="button" className="text-button" data-project-images-back onClick={() => choose('appearance')}><ArrowLeft size={16} />{t('返回外观')}</button><ProjectImagesSettings projects={projects} /></>}
       </section>
       <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>{terminal}</section>
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={!agentsShown}>{agentsPage}</section>

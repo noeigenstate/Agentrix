@@ -209,7 +209,7 @@ function readCodexAccount({ env = process.env, cwd, codexHome, signal, timeout =
           write({ id: 2, method: 'account/read', params: { refreshToken: false } });
         } else if (stage === 2) {
           const account = message.result?.account;
-          connection = { kind: account === null ? 'none' : account?.type === 'apiKey' ? 'api'
+          connection = { kind: account === null ? 'none' : ['apiKey', 'amazonBedrock', 'gcp'].includes(account?.type) ? 'api'
             : ['chatgpt', 'chatgptAuthTokens'].includes(account?.type) ? 'subscription' : 'unknown',
           active: false, source: 'codex-account-usage account/read', observedAt: null };
           if (connection.kind !== 'unknown') {

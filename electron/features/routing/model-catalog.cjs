@@ -24,10 +24,15 @@ function trackModelRuntime(runtime, { local = true, runtimes, observe }) {
 
 const listedEffort = item => effortValue(typeof item === 'string' ? item : item?.reasoningEffort ?? item?.value ?? item?.id);
 
+// A CLI's own list that says the model has no depths. A session's `efforts` is empty also where its list named none, so it says nothing.
+const reportsNoEfforts = raw => raw?.supportsEffort === false
+  || [raw?.supportedEffortLevels, raw?.supportedReasoningEfforts].some(list => Array.isArray(list) && !list.length);
+
 function explicitEfforts(raw) {
   if (!raw || typeof raw !== 'object' || raw.effortsReason === 'unknown') return [];
   const supplied = raw.efforts ?? raw.supportedEffortLevels ?? raw.supportedReasoningEfforts;
   const list = Array.isArray(supplied) ? supplied.map(listedEffort).filter(Boolean) : [];
+  if (!list.length && reportsNoEfforts(raw)) return ['default'];
   const fallbackDefault = listedEffort(raw.defaultEffort ?? raw.defaultReasoningEffort);
   if (fallbackDefault && fallbackDefault !== 'default' && list.length && !list.includes(fallbackDefault)) {
     list.push(fallbackDefault);
@@ -36,7 +41,8 @@ function explicitEfforts(raw) {
 }
 
 const isDefaultOnlyEfforts = efforts => Array.isArray(efforts) && efforts.length === 1 && efforts[0] === 'default';
-const hasRealEfforts = efforts => Array.isArray(efforts) && efforts.some(value => value !== 'default');
+// The depths of a row no list described are its CLI's, a guess that confirms none.
+const readEfforts = row => row.effortsReason !== 'unknown' && Array.isArray(row.efforts) && row.efforts.some(value => value !== 'default');
 // A session adds the model it runs to its list by its bare id, with no depths and no speed. That row confirms neither.
 const namesOnly = raw => {
   const label = raw?.label || raw?.displayName;
@@ -54,7 +60,7 @@ function mergeModelRow(prior, incoming, raw) {
   if (!prior || !incoming) return incoming ?? prior ?? null;
   const rawEfforts = explicitEfforts(raw);
   const keepPriorEfforts = !rawEfforts.length
-    || isDefaultOnlyEfforts(incoming.efforts) && hasRealEfforts(prior.efforts);
+    || isDefaultOnlyEfforts(incoming.efforts) && readEfforts(prior) && !reportsNoEfforts(raw);
   const merged = { ...incoming };
   if (namesOnly(raw)) merged.label = prior.label;
   if (keepPriorEfforts && prior.efforts?.length) {
@@ -137,8 +143,9 @@ class ModelCatalog {
       }
       const existing = result[existingIndex];
       const replace = existing.listed === false && stamped.listed !== false
-        || existing.listed === stamped.listed && !hasRealEfforts(existing.efforts) && hasRealEfforts(stamped.efforts);
-      result[existingIndex] = replace ? mergeModelRow(existing, stamped, raw) : mergeModelRow(stamped, existing, raw);
+        || existing.listed === stamped.listed && !readEfforts(existing) && readEfforts(stamped);
+      const alias = existing.alias ?? stamped.alias;
+      result[existingIndex] = { ...(replace ? mergeModelRow(existing, stamped, raw) : mergeModelRow(stamped, existing, existing)), ...(alias && { alias }) };
     }
     return result;
   }

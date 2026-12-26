@@ -2,7 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
 const { projectPaths } = require('../../project-paths.cjs');
-const { resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
+const { withoutPosition, resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { isPageFile } = require('./file-kind.cjs');
 const { editorPath } = require('./editor-guard.cjs');
@@ -161,15 +161,15 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
       let value = String(target);
       if (/^file:\/\//i.test(value)) value = decodeURIComponent(new URL(value).pathname);
       else if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/:[0-9]+(?::[0-9]+)?$/.test(value)) throw new Error('只支持网页链接和远程项目内文件。');
-      const withoutPosition = value.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)$/, '');
-      for (const candidate of new Set([value, withoutPosition])) {
+      const file = withoutPosition(value);
+      for (const candidate of new Set([value, file])) {
         const relative = path.posix.relative(remote.info.root, path.posix.resolve(remote.info.root, candidate));
         if (relative === '..' || relative.startsWith('../')) throw new Error('该链接指向远程项目目录之外。');
         try {
           const stat = await remote.request('stat', { path: relative });
           const found = stat.directory ? (stat.realPath === '.' ? '' : stat.realPath) : relative;
           return { kind: stat.directory ? 'directory' : 'file', path: found, absolute: path.posix.join(remote.info.root, found) };
-        } catch (error) { if (candidate === withoutPosition) throw error; }
+        } catch (error) { if (candidate === file) throw error; }
       }
     }
     const link = await resolveTerminalLink(project, target);

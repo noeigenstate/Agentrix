@@ -68,8 +68,11 @@ export function UserMessage({ text, images, imagesOmitted = false, rendered = fa
   return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
     <Markdown text={markedWords(quote, lead, members)} /></blockquote>}
     {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
-    {imagesOmitted && !shown.images.length && <small className="reading-user-note" role="note">{t('图片已省略，文字仍然保留。')}</small>}</>;
+    {imagesOmitted && <OmittedPictures some={shown.images.length > 0} />}</>;
 }
+// some: others of the same message or step are shown.
+export const OmittedPictures = ({ some }: { some: boolean }) =>
+  <small className="reading-user-note" role="note">{some ? t('部分图片已省略。') : t('图片已省略，文字仍然保留。')}</small>;
 
 // A click shows the picture larger, in the popup over the conversation.
 export function UserImages({ images, numbers, onRemove }: { images: readonly string[]; numbers?: readonly number[]; onRemove?: (index: number) => void }) {

@@ -17,6 +17,10 @@ const CONTROL_WRITE_LIMIT = 1500;
 const LEGACY_IMPORT_VERSION = 3;
 const REPLAY_INTERVAL = 1000;
 const IDLE_CHECK_MS = 60_000;
+const ROOM_INDEX_DELAY_MS = 10_000;
+// The smallest page cache that keeps the index of the room lookups between two of them. SQLite's own is 2 MB.
+const READ_CACHE_KB = 8 * 1024;
+const systemClock = { now: () => Date.now(), setTimeout: (...args) => setTimeout(...args), clearTimeout: timer => clearTimeout(timer) };
 // The end reason of a run whose helper was found gone while its row was still open.
 const ORPHAN_END_REASON = 'no_living_worker';
 const RESTART_END_REASON = 'restart-interrupted';
@@ -533,7 +537,7 @@ function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
   return restored;
 }
 
-function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
+function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report, onOpened }) {
   const locations = createLocationCache(256), verified = new Map(), active = new Map(), warned = new Map(), touched = new Set(), retrying = new Set();
   // Worktrees and subdirectories share the same database. Even a project using only direct reads keeps it open.
   const projectKey = scope => scope.projectId ?? (scope.remote ? scope.folder : scope.cwd);
@@ -563,6 +567,8 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     locations.forgetScope(scope);
     return paths;
   }
+  // Every project of this database was closed and only work under way still holds it.
+  const abandoned = dbPath => active.get(dbPath)?.users.size === 0;
   function warnReplay(spoolDir, source = path.join(spoolDir, 'pending-writes'), reasons = ['recovery']) {
     if (!warned.has(spoolDir)) warned.set(spoolDir, new Set());
     const known = warned.get(spoolDir), next = [...reasons].filter(reason => !known.has(reason));
@@ -615,6 +621,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
         fresh = true;
         recovery.clearFailure(dbPath);
         void backups.watch(dbPath);
+        onOpened(dbPath);
         if (db.repairedInputs || db.repairedReplies) backups.markDirty(dbPath);
       }
     }
@@ -709,7 +716,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, leavesWith, detach, forget };
+  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, leavesWith, detach, abandoned, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -872,7 +879,7 @@ function matchesLegacySources(previous, stamp, detachedFiles) {
   } catch { return false; }
 }
 
-function createGitSync(backups) {
+function createGitSync(backups, abandoned) {
   const jobs = new Map();
   const repoKey = (scope, location) => {
     const raw = path.resolve(location?.gitRoot ?? scope.cwd);
@@ -884,10 +891,8 @@ function createGitSync(backups) {
     if (!entry) {
       const roots = new Set([scope.cwd]);
       const clear = () => { if (jobs.get(key) === entry) jobs.delete(key); };
-      const job = syncNewCommits(db, scope.cwd, { writer, roots, onSynced: clear }).then(result => {
-        if (result.added) backups.markDirty(db.dbPath);
-        return result;
-      }).finally(clear);
+      const job = syncNewCommits(db, scope.cwd, { writer, roots, onSynced: clear,
+        onStored: () => backups.markDirty(db.dbPath), stopped: () => abandoned(db.dbPath) }).finally(clear);
       entry = { job, roots };
       jobs.set(key, entry);
     } else {
@@ -1029,13 +1034,57 @@ function createIdleScheduler({
   };
 }
 
+// Adds the index of the room lookups to a database an earlier release made, some time after its project opened. The build is one
+// transaction: a build that was cut short leaves nothing and the next opening starts it again. A request that is waiting
+// goes first and a locked database is tried again later; until then, or after any other failure, the lookups read the rows.
+function createRoomIndexBuild(storage, { getDb, hasIncoming = () => false, delayMs = ROOM_INDEX_DELAY_MS, clock }) {
+  const waiting = new Set();
+  let timer = null;
+  function schedule() {
+    if (!timer && waiting.size) (timer = clock.setTimeout(run, delayMs))?.unref?.();
+  }
+  function run() {
+    timer = null;
+    if (!hasIncoming()) {
+      const [dbPath] = waiting;
+      waiting.delete(dbPath);
+      try { build(getDb(dbPath)); }
+      catch (error) { if (storage.isBusy(error)) waiting.add(dbPath); }
+    }
+    schedule();
+  }
+  function build(db) {
+    const { ROOM_INDEX_SQL, hasRoomIndex } = require('./room-records.cjs');
+    if (db?.available && !hasRoomIndex(db)) storage.runInTx(db, () => db.exec(ROOM_INDEX_SQL));
+  }
+  return {
+    add(dbPath) { waiting.add(dbPath); schedule(); },
+    dispose() { waiting.clear(); clock.clearTimeout(timer); timer = null; },
+  };
+}
+
 // The read-only connection each database's direct reads share. It is used while the file at its path is the one it opened
-// and no recovery has begun there; otherwise it is closed and a new one opened. A read that fails closes it too.
-function createReadConnections(storage) {
-  const open = new Map();
+// and no recovery has begun there; otherwise it is closed and a new one opened. A read that fails closes it too. Its page
+// cache is given back once the project has had no such read for idleMs.
+function createReadConnections(storage, { idleMs = IDLE_CHECK_MS, clock }) {
+  const open = new Map(), readAt = new Map();
+  let timer = null;
+  function schedule() {
+    if (!timer && readAt.size) (timer = clock.setTimeout(rest, Math.max(0, Math.min(...readAt.values()) + idleMs - clock.now())))?.unref?.();
+  }
+  function rest() {
+    timer = null;
+    for (const [dbPath, at] of readAt) {
+      if (clock.now() - at < idleMs) continue;
+      readAt.delete(dbPath);
+      try { open.get(dbPath).exec('PRAGMA shrink_memory'); } catch { drop(dbPath); }
+    }
+    schedule();
+  }
   function drop(dbPath) {
     const db = open.get(dbPath);
     open.delete(dbPath);
+    readAt.delete(dbPath);
     try { db?.close(); } catch { /* Already closed. */ }
   }
   function current(dbPath) {
@@ -1050,14 +1099,22 @@ function createReadConnections(storage) {
     has: dbPath => open.has(dbPath),
     read(dbPath, use, { keep = true } = {}) {
       const db = current(dbPath) ?? storage.openMemoryDb(dbPath, { readOnly: true, waitForLock: false });
-      if (keep && db.available && db.fileIdentity && !open.has(dbPath)) open.set(dbPath, db);
+      if (keep && db.available && db.fileIdentity && !open.has(dbPath)) {
+        db.exec('PRAGMA cache_size = -' + READ_CACHE_KB);
+        open.set(dbPath, db);
+      }
       const shared = open.get(dbPath) === db;
+      if (shared) { readAt.set(dbPath, clock.now()); schedule(); }
       try { return use(db); }
       catch (error) { if (shared) drop(dbPath); throw error; }
       finally { if (!shared) db.close(); }
     },
     drop,
-    dispose() { for (const dbPath of [...open.keys()]) drop(dbPath); },
+    dispose() {
+      for (const dbPath of [...open.keys()]) drop(dbPath);
+      clock.clearTimeout(timer);
+      timer = null;
+    },
   };
 }
 
@@ -1133,11 +1190,15 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     roleRunning, getDb: key => resolver.idleConnection(key), hasIncoming: options.hasIncoming,
     idleMs: options.idleMs, warn: options.warn, clock: options.clock, onTick: options.onTick,
   });
-  const gitSync = createGitSync(backups);
+  const gitSync = createGitSync(backups, dbPath => resolver.abandoned(dbPath));
   const imports = createLegacyImports(userData, modules, backups);
-  const reads = createReadConnections(storage), queue = createQueueProbe(storage);
+  const clock = { ...systemClock, ...options.clock };
+  const reads = createReadConnections(storage, { idleMs: options.idleMs, clock }), queue = createQueueProbe(storage);
+  const roomIndex = createRoomIndexBuild(storage, {
+    getDb: key => dbs.get(key), hasIncoming: options.hasIncoming, delayMs: options.roomIndexDelayMs, clock,
+  });
   const resolver = createMemoryScopeResolver({
-    userData, storage, dbs, backups, legacySources: imports.sources, applySpoolOperation, report,
+    userData, storage, dbs, backups, legacySources: imports.sources, applySpoolOperation, report, onOpened: roomIndex.add,
     async rebuildFromBackup(dbPath, ...args) {
       reads.drop(dbPath);
       const writer = dbs.get(dbPath);
@@ -1415,6 +1476,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (op === 'flush') {
       idle.dispose();
       retry.dispose();
+      roomIndex.dispose();
       try {
         await imports.flush();
         sweep(undefined, true);

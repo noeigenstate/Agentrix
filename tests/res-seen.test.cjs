@@ -15,26 +15,27 @@ function bridge() {
   return { api, listeners, sent };
 }
 
-function mainWindow() {
+function mainWindow(platform) {
   const { api, listeners } = bridge(), told = [], throttled = [];
   const window = Object.assign(new EventEmitter(), { isDestroyed: () => false, show: () => window.emit('show'), flashFrame() {},
     webContents: Object.assign(new EventEmitter(), { setBackgroundThrottling: value => throttled.push(value) }) });
-  registerWindowLifecycle({ window, getSettings: () => ({}), isQuitting: () => false, clearAttention() {}, updateIndicators() {},
+  registerWindowLifecycle({ window, getSettings: () => ({}), isQuitting: () => false, clearAttention() {}, updateIndicators() {}, platform,
     send: (channel, value) => listeners[channel]?.({}, value) });
   api.onSeen(seen => told.push(seen));
   return { window, told, throttled };
 }
 
-test('the page hears that its window is minimized or hidden and back, and nothing of one another window covers', () => {
-  const { window, told, throttled } = mainWindow();
+for (const platform of ['win32', 'darwin', 'linux']) test(`the page hears that its window is minimized or hidden and back, and nothing of another window in front, on ${platform}`, () => {
+  const { window, told, throttled } = mainWindow(platform);
   window.emit('ready-to-show');
   assert.deepEqual(told.splice(0), [true]);
   for (const event of ['blur', 'focus', 'maximize', 'unmaximize']) window.emit(event);
   window.webContents.emit('dom-ready');
   assert.deepEqual(told, []);
+  assert.deepEqual(throttled.splice(0), platform === 'win32' ? [false, true, false] : [false], 'only on Windows may Chromium pause it, and only without the focus');
   for (const event of ['minimize', 'restore', 'hide', 'show']) window.emit(event);
   assert.deepEqual(told.splice(0), [false, true, false, true]);
-  assert.deepEqual(throttled, [false, true, false, true, false]);
+  assert.deepEqual(throttled, [true, false, true, false]);
   window.emit('minimize'); window.emit('enter-full-screen');
   assert.deepEqual(told.splice(0), [false, true], 'a full-screen window comes back without a restore event');
   window.emit('minimize'); told.length = 0;

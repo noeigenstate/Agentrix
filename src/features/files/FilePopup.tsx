@@ -130,13 +130,13 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const preview = shown?.kind === 'preview' ? shown.preview : null;
   const Icon = target.kind === 'folder' ? Folder : target.kind === 'image' || target.kind === 'picture' || preview?.kind === 'image' ? ImageIcon : preview?.kind === 'video' ? FilmStrip : preview?.kind === 'html' ? Globe : FileText;
   let body: ReactNode;
-  if (!shown) body = <div className="file-popup-message">{slow && <><SpinnerGap size={22} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
+  if (!shown) body = <div className="file-popup-message">{slow && <><SpinnerGap size={20} className="loading-spinner" />{t('正在读取文件…')}</>}</div>;
   else if (shown.kind === 'error') body = <div className="file-popup-message" role="status"><Icon size={28} /><p>{t(shown.message)}</p></div>;
   else if (shown.kind === 'folder' && target.kind === 'folder') body = <div className="file-popup-folder" role="list">
-    {parent !== null && <button type="button" role="listitem" onClick={() => showPopup({ ...target, path: parent })}><ArrowUp size={15} />{t('上一级')}</button>}
+    {parent !== null && <button type="button" role="listitem" onClick={() => showPopup({ ...target, path: parent })}><ArrowUp size={16} />{t('上一级')}</button>}
     {shown.listing.entries.map(entry => <button type="button" role="listitem" key={entry.path} title={entry.path}
       onClick={() => entry.kind === 'link' ? openLink(entry.path) : showPopup({ kind: entry.kind === 'directory' ? 'folder' : 'file', projectId: target.projectId, path: entry.path })}>
-      {entry.kind === 'directory' ? <Folder size={15} weight="fill" /> : <File size={15} />}{entry.name}</button>)}
+      {entry.kind === 'directory' ? <Folder size={16} weight="fill" /> : <File size={16} />}{entry.name}</button>)}
     {!shown.listing.entries.length && <p className="file-popup-message">{t('这个文件夹是空的。')}</p>}
     {shown.error && <p className="form-error" role="alert">{t(shown.error)}</p>}
     {shown.listing.nextOffset != null && <button type="button" disabled={!shown.loadMore} onClick={shown.loadMore}>{shown.loadMore ? t('加载更多') : t('正在读取…')}</button>}
@@ -158,8 +158,8 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   return <div className="file-popup-overlay" onMouseDown={event => { if (event.target === event.currentTarget) closePopup(); }}>
     {edge(-1)}
     <div ref={card} className={`file-popup${wide ? ' is-wide' : ''}${picture ? ' is-picture' : ''}`} role="dialog" aria-modal="true" aria-label={name} tabIndex={-1}>
-      <div className="file-popup-head"><Icon size={15} /><strong title={target.path}>{name}</strong><small>{t('Esc 关闭')}</small>
-        <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={closePopup}><X size={15} /></button></div>
+      <div className="file-popup-head"><Icon size={16} /><strong title={target.path}>{name}</strong><small>{t('Esc 关闭')}</small>
+        <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={closePopup}><X size={16} /></button></div>
       <div className="file-popup-body">{body}</div>
       {textPage && textPage.count > 1 && <form className="text-pagination file-popup-pagination" noValidate onSubmit={event => {
         event.preventDefault();
@@ -167,10 +167,10 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
         setPageInput(String(page + 1)); selectPage(page);
       }}>
         <button type="button" className="preview-option" disabled={!pageIndex || loading} onClick={() => selectPage(0)}>{t('首页')}</button>
-        <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!pageIndex || loading} onClick={() => selectPage(pageIndex - 1)}><CaretLeft size={15} /></button>
+        <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!pageIndex || loading} onClick={() => selectPage(pageIndex - 1)}><CaretLeft size={16} /></button>
         <label>{t('第')} <input aria-label={t('文件页码')} type="number" min={1} max={textPage.count} value={pageInput} onChange={event => setPageInput(event.target.value)} /> {t('/ {count} 页', { count: textPage.count })}</label>
         <button type="submit" className="preview-option" disabled={loading}>{t('跳转')}</button>
-        <button type="button" className="icon-button" aria-label={t('下一页')} disabled={pageIndex >= textPage.count - 1 || loading} onClick={() => selectPage(pageIndex + 1)}><CaretRight size={15} /></button>
+        <button type="button" className="icon-button" aria-label={t('下一页')} disabled={pageIndex >= textPage.count - 1 || loading} onClick={() => selectPage(pageIndex + 1)}><CaretRight size={16} /></button>
         <button type="button" className="preview-option" disabled={pageIndex >= textPage.count - 1 || loading} onClick={() => selectPage(textPage.count - 1)}>{t('末页')}</button>
       </form>}
     </div>

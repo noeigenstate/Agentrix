@@ -42,4 +42,28 @@ function createStartGate() {
   };
 }
 
-module.exports = { createStartGate };
+// Room on this computer for one conversation's process, and what a pane says while it waits for it. A start takes its profile slot
+// first and room second: room never waits for a slot and an owner's wait for it is bounded, so neither can hold the other forever.
+function createStartRoom(processBudget, changed) {
+  const waits = new Map();
+  return {
+    guards: spec => !!processBudget && spec.kind !== 'ssh' && spec.owner !== 'dispatch',
+    waitingFor: id => waits.get(id) ?? null,
+    async acquire({ terminalId, agent }, signal, onWait) {
+      let shown = null;
+      try {
+        return await processBudget.acquire(agent, { owner: true, signal, onWait({ reason, freePercent }) {
+          if (signal.aborted) return;
+          shown = { kind: 'resources', reason, freePercent };
+          waits.set(terminalId, shown);
+          onWait();
+          changed(terminalId);
+        } });
+      } finally {
+        if (shown && waits.get(terminalId) === shown) { waits.delete(terminalId); changed(terminalId); }
+      }
+    },
+  };
+}
+
+module.exports = { createStartGate, createStartRoom };

@@ -26,10 +26,10 @@ export function memberMark({ awaiting, stuck, working, presence }: {
 
 export const MARK_WORDS: Record<MemberMark, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', offline: '离线', online: '在线' };
 
-// A call whose clock runs: in progress (not ended, done or under review) and neither stuck nor waiting for the owner. Only this is working
+// A call whose clock runs: in progress (not ended, done or under review), neither stuck nor waiting for the owner, nor held until the computer has room for it. Only this is working
 // time: the member list, the member window, the Agent tab's model list and the activity pane tick for it, or count it as working, alone.
-export const timeRuns = (item: { endedAt: number | null; state?: string; stuck?: MemberStuck | null; awaiting?: string | boolean | null }) =>
-  item.endedAt == null && item.state !== 'done' && item.state !== 'reviewing' && !item.stuck && !item.awaiting;
+export const timeRuns = (item: { endedAt: number | null; state?: string; stuck?: MemberStuck | null; awaiting?: string | boolean | null; waitingFor?: object | null }) =>
+  item.endedAt == null && item.state !== 'done' && item.state !== 'reviewing' && !item.stuck && !item.awaiting && !item.waitingFor;
 
 export const stuckMinutes = (stuck: MemberStuck, now: number) => Math.max(1, Math.floor((now - stuck.since) / 60_000));
 

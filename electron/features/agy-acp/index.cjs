@@ -5,14 +5,16 @@ const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { TextDecoder } = require('node:util');
 const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
-const { createRequests } = require('./requests.cjs');
+const { createRequests, cleanText } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
 const { createConnection, projectExtensions, initialize, openSession, configure, setConfig, effectiveOptions, routeGap, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
-const { refusalMessage } = require('./messages.cjs');
+const { observationCommands, refusalMessage } = require('./messages.cjs');
 const { listHistory } = require('./history.cjs');
 const { agyProfileDir } = require('./profile.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
-const { TurnQueue, turnOutcome } = require('./turns.cjs');
+const { TurnQueue, turnOutcome, UNREADABLE } = require('./turns.cjs');
+const { routingCommand } = require('../agents/agent-command.cjs');
+const { versionOf } = require('./locator.cjs');
 
 const occupied = new Set();
 const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
@@ -31,6 +33,7 @@ function sessionBrainDir(profile, sessionId) {
 
 // A previous prompt can leave RUNNING entries even after a restart. Start at this prompt's byte offset, and only
 // inspect newly appended, complete lines when a deadline fires. A missing local transcript leaves ACP as the evidence.
+// A read answers false at the log's end, true when more is left for the next read, and null when it could not read.
 function openTaskLog(profile, sessionId) {
   const dir = sessionBrainDir(profile, sessionId);
   if (!dir) return null;
@@ -42,31 +45,33 @@ function openTaskLog(profile, sessionId) {
   return visit => {
     let fd;
     try {
-      if (!fsSync.lstatSync(dir).isDirectory() || !fsSync.lstatSync(file).isFile()) return;
+      const found = fsSync.lstatSync(file, { throwIfNoEntry: false });
+      if (!found && !offset) return false;
+      if (!fsSync.lstatSync(dir).isDirectory() || !found?.isFile()) return null;
       fd = fsSync.openSync(file, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0));
       const size = fsSync.fstatSync(fd).size;
-      if (size <= offset) return;
+      if (size <= offset) return size < offset ? null : false;
       const end = Math.min(size, offset + TASK_LOG_READ_LIMIT);
       const bytes = Buffer.alloc(Math.min(512 * 1024, end - offset));
       while (offset < end) {
         const count = fsSync.readSync(fd, bytes, 0, Math.min(bytes.length, end - offset), offset);
-        if (!count) return;
+        if (!count) return null;
         offset += count;
         const lines = decoder.decode(bytes.subarray(0, count), { stream: true }).split('\n');
         const tail = lines.pop();
         for (const part of lines) {
-          const line = partial === null ? '' : partial + part;
+          const line = partial === null ? null : partial + part;
           partial = '';
-          if (!line) continue;
-          let row;
-          try { row = JSON.parse(line); } catch { continue; }
+          if (line === '') continue;
+          let row = UNREADABLE;
+          if (line !== null) try { row = JSON.parse(line); } catch { /* Told as unreadable. */ }
           if (row) visit(row);
         }
         // Keep an unfinished row across chunks and rechecks. Bound a broken row until its next newline.
         if (partial !== null) partial = partial.length + tail.length <= TASK_LOG_READ_LIMIT ? partial + tail : null;
       }
       return offset < size;
-    } catch { /* The CLI may not have created its log yet. */ }
+    } catch { return null; }
     finally { if (fd !== undefined) fsSync.closeSync(fd); }
   };
 }
@@ -127,6 +132,20 @@ async function readReplayTranscript(profile, sessionId) {
   return { events: [], firstAt: null, lastAt: null, mtimeMs: fallbackStat.mtimeMs, birthtimeMs: fallbackStat.birthtimeMs };
 }
 
+// The commands agy lists for a session. Its own are described here in the window's words, others (skills) in their author's.
+const COMMAND_LIMIT = 300, COMMAND_WORDS = { usage: '查看额度', compact: '压缩上下文' };
+function commandRows(listed) {
+  const rows = listed.flatMap(command => {
+    const name = typeof command?.name === 'string' ? command.name.replace(/^\//, '') : '';
+    if (!/^\w[\w:.-]{0,159}$/.test(name) || routingCommand(name)) return [];
+    const description = Object.hasOwn(COMMAND_WORDS, name) ? COMMAND_WORDS[name] : typeof command.description === 'string' ? cleanText(command.description).slice(0, 1024) : '';
+    return [{ name: '/' + name, description, source: Object.hasOwn(COMMAND_WORDS, name) ? 'builtin' : 'skill', view: 'reading' }];
+  });
+  return [...new Map(rows.map(row => [row.name, row])).values()].slice(0, COMMAND_LIMIT);
+}
+
+const known = facts => Object.fromEntries(Object.entries(facts).filter(([, value]) => value != null));
+
 function configChoices(options, id, map = value => value) {
   return (config(options, id)?.options ?? []).filter(option => typeof option?.value === 'string')
     .map(({ value, name }) => ({ value: map(value), label: typeof name === 'string' ? name : value }));
@@ -140,13 +159,20 @@ class AgySession {
   // What the last replies ran on, and the choices a resume could not apply (routeGap).
   seen = {};
   refused = new Set();
+  // A freed session: its process has ended and the conversation is kept. `parking` and `waking` are the changes under way; `stops`
+  // counts the owner's stops, which take back a message that still waits for a wake.
+  parked = false;
+  parking = null;
+  waking = null;
+  stops = 0;
+  listed = null;
 
-  constructor(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext }) {
+  constructor(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext, limited, translate }) {
     this.spec = { ...spec, agent: 'agy' };
-    Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext });
+    Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext, translate });
     this.events = createEvents(this.spec, emit, now, timers);
-    this.turns = new TurnQueue({ events: this.events, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
-      onActivity: this.reportActivity,
+    this.turns = new TurnQueue({ events: this.events, spec: this.spec, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
+      onActivity: this.reportActivity, limited,
       beforeTurn: () => this.applyPendingRouting(), ownAgentsOff: () => ownAgentsOff(this.spec),
       onDisconnect: code => { this.disconnect(code); void this.connection.close().catch(() => {}); } });
   }
@@ -162,8 +188,11 @@ class AgySession {
 
   observeProcess = child => {
     this.reportActivity({ workerPid: child.pid });
+    this.running = true;
     child.once('exit', () => {
       this.processExited = true;
+      this.running = false;
+      if (this.unstopped) this.unlock();
       this.reportActivity({ processExitedAt: this.now() });
     });
   };
@@ -181,12 +210,17 @@ class AgySession {
   };
 
   notification = (method, params) => {
-    if (this.closing || this.disconnected || method !== 'session/update' || !params?.update || params.sessionId !== this.sessionId) return;
+    if (this.closing || this.disconnected || method !== 'session/update' || !params?.update) return;
+    // A new session's list can come before the answer that names the session.
+    if (params.update.sessionUpdate === 'available_commands_update' && Array.isArray(params.update.availableCommands))
+      this.listed = { sessionId: params.sessionId, rows: commandRows(params.update.availableCommands) };
+    if (params.sessionId !== this.sessionId) return;
     if (params.update.sessionUpdate === 'usage_update') {
       if (this.state === 'starting') this.historyContext = params.update;
       else this.events.context(params.update, { immediate: this.state === 'idle' });
     } else if (this.historyItems) this.historyItems.update(params.update, params);
-    else this.turns.update(params.update);
+    // What the load of a wake replays was done by the process before.
+    else if (!this.reopening) this.turns.update(params.update);
   };
 
   // A difference stays told until a later reply or change shows the chosen value: a turn that names no model proves nothing.
@@ -209,12 +243,21 @@ class AgySession {
     this.lock = key;
   }
 
+  unlock() {
+    if (this.lock) occupied.delete(this.lock);
+    this.lock = null;
+  }
+
+  // A local process that did not stop still has the conversation, so no other session opens it until that process has gone.
   async closeConnection() {
     try { await this.connection?.close(); }
-    finally {
-      if (this.lock) occupied.delete(this.lock);
-      this.lock = null;
+    catch (error) {
+      this.unstopped = this.spec.kind !== 'ssh' && !this.processExited;
+      if (!this.unstopped) this.unlock();
+      throw error;
     }
+    this.unstopped = this.running = false;
+    this.unlock();
   }
 
   async open(resumed, override) {
@@ -229,29 +272,7 @@ class AgySession {
       const local = remote ? {} : await this.prepareLocal(spec, owner);
       const startedOver = resumed && !remote && await this.startsOver(spec);
       if (startedOver) resumed = false;
-      this.connection = await this.connect({ spec, ...local, purpose: 'session', signal: this.startup.signal, rpcTimeoutMs: spec.rpcTimeoutMs, checkOpen: this.checkOpen,
-        onMessage: (message, method) => {
-          const at = this.now();
-          const outcome = method === 'session/prompt' ? message.error ? 'failed' : turnOutcome(message.result).status : null;
-          this.reportActivity({ lastMessageAt: at, ...(outcome && { turnEndedAt: at, turnOutcome: outcome, commandRunning: false }) });
-        }, onProcess: this.observeProcess,
-        onNotification: this.notification, onDisconnect: this.disconnect, onRequest: message => this.requests?.open(message),
-        onDropped: bytes => this.historyItems
-          ? this.historyItems.drop(bytes)
-          : this.events.publish('item.dropped', { reason: 'too_large', bytes }, { replay: this.state === 'starting' }) });
-      const { rpc } = this.connection;
-      if (remote) {
-        spec.cwd = this.connection.cwd;
-        Object.assign(spec, this.remoteContext?.(spec, this.connection));
-      }
-      this.requests = createRequests({ spec, rpc, events: this.events, providerSessionId: () => this.sessionId,
-        active: () => this.turns.awaitingApproval(), setState: this.setState });
-      const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : this.profile ? await fs.realpath(this.profile) : 'agy-data-folder';
-      this.checkOpen();
-      if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
-      const initialized = await initialize(this.connection, this.clientVersion);
-      this.imagePrompts = initialized.agentCapabilities?.promptCapabilities?.image === true;
-      this.checkOpen();
+      const physicalProfile = await this.dial(spec, local, resumed);
       openingSession = true;
       const session = await this.openProtocolSession(spec, resumed);
       openingSession = false;
@@ -261,8 +282,7 @@ class AgySession {
       this.events.provider(this.sessionId);
       this.options = await configure(this.connection, session, spec, { resumed, onFallback: kind => this.refused.add(kind) });
       this.checkOpen();
-      this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs,
-        cancelTimeoutMs: spec.cancelTimeoutMs, openTaskLog: () => openTaskLog(this.profile, this.sessionId) });
+      this.bindTurns();
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
       this.model(null);
       if (!owner && startedOver) this.events.publish('worker.notice', { text: STARTED_OVER });
@@ -289,6 +309,142 @@ class AgySession {
     }
   }
 
+  // Starts a process and shakes hands with it. What a process that was let go still says counts for nothing.
+  async dial(spec, local, resumed) {
+    const link = this.link = {}, current = handle => (...args) => this.link === link ? handle(...args) : undefined;
+    this.processExited = false;
+    this.connection = await this.connect({ spec, ...local, purpose: 'session', signal: this.startup.signal, rpcTimeoutMs: spec.rpcTimeoutMs, checkOpen: this.checkOpen,
+      onMessage: (message, method) => {
+        const at = this.now();
+        const outcome = method === 'session/prompt' ? message.error ? 'failed' : turnOutcome(message.result).status : null;
+        this.reportActivity({ lastMessageAt: at, ...(outcome && { turnEndedAt: at, turnOutcome: outcome, commandRunning: false }) });
+      }, onProcess: this.observeProcess,
+      // A wake whose process goes away fails by itself and leaves the session freed.
+      onNotification: current(this.notification), onDisconnect: current(code => { if (!this.reopening) this.disconnect(code); }),
+      onRequest: current(message => this.requests?.open(message)),
+      onDropped: current(bytes => {
+        if (this.reopening) return;
+        if (this.historyItems) this.historyItems.drop(bytes);
+        else this.events.publish('item.dropped', { reason: 'too_large', bytes }, { replay: this.state === 'starting' });
+      }) });
+    const remote = spec.kind === 'ssh', { rpc } = this.connection;
+    if (remote) {
+      spec.cwd = this.connection.cwd;
+      Object.assign(spec, this.remoteContext?.(spec, this.connection));
+    }
+    this.requests = createRequests({ spec, rpc, events: this.events, providerSessionId: () => this.sessionId,
+      active: () => this.turns.awaitingApproval(), setState: this.setState, translate: this.translate });
+    const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : this.profile ? await fs.realpath(this.profile) : 'agy-data-folder';
+    this.checkOpen();
+    if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
+    const { agentCapabilities, agentInfo } = await initialize(this.connection, this.clientVersion, { forms: spec.owner === 'gui' });
+    this.imagePrompts = agentCapabilities?.promptCapabilities?.image === true;
+    this.loadable = agentCapabilities?.loadSession === true;
+    this.version = versionOf(String(agentInfo?.version ?? ''));
+    this.checkOpen();
+    return physicalProfile;
+  }
+
+  bindTurns() {
+    const { spec, connection: { rpc }, requests, profile, sessionId } = this;
+    this.turns.bind({ rpc, requests, profile, sessionId, turnTimeoutMs: spec.turnTimeoutMs, cancelTimeoutMs: spec.cancelTimeoutMs,
+      openTaskLog: () => openTaskLog(profile, sessionId) });
+  }
+
+  // Whether the process may be freed now: only an owner's local session at rest, whose conversation the program can load again.
+  parkable() {
+    const { spec, connection, turns } = this;
+    const reason = this.closing || this.disconnected ? 'closed' : this.waking ? 'waking' : this.parking ? 'parking' : this.parked ? 'already_parked'
+      : spec.kind === 'ssh' ? 'remote' : spec.owner !== 'gui' ? 'dispatch'
+      : !connection || connection.rpc.closed || !this.sessionId ? 'not_started'
+      : !this.loadable ? 'load_unsupported'
+      : this.requests.snapshot().length ? 'open_request' : turns.active ? 'turn_active' : turns.queue.length || this.pendingSends ? 'input_queued'
+      : this.configuring || this.stagedOptions || this.routingChanges.length ? 'options_changing' : this.state !== 'idle' ? 'not_idle'
+      : turns.running.unfinished() ? 'background_activity'
+      // A conversation agy has not written yet could not be loaded again.
+      : !fsSync.existsSync(sessionBrainDir(this.profile, this.sessionId) ?? '') ? 'not_saved' : null;
+    return reason ? { ok: false, reason } : { ok: true };
+  }
+
+  async park() {
+    if (!this.parkable().ok) return false;
+    const { link } = this;
+    this.link = null;
+    return this.parking = (async () => {
+      try {
+        await this.closeConnection();
+        if (this.closing) return false;
+        this.connection = null;
+        return this.parked = true;
+      } catch (error) {
+        this.link = link;
+        this.disconnect('process_stop_timeout');
+        throw error;
+      } finally { this.parking = null; }
+    })();
+  }
+
+  async wake() {
+    await this.parking?.catch(() => {});
+    if (this.waking) return this.waking;
+    if (!this.parked || this.closing) return;
+    return this.waking = this.reopen().finally(() => { this.waking = null; });
+  }
+
+  // The same conversation in a new process. The stream still holds what was said, so what the load replays is dropped. A failure ends the
+  // new process and leaves the session freed, to be tried again. One that did not stop then is ended first, or no other starts.
+  async reopen() {
+    if (this.connection) {
+      await this.closeConnection();
+      this.connection = null;
+    }
+    this.checkOpen();
+    const { declared, effective } = this.routing, before = new Set(this.refused);
+    const spec = Object.assign(this.spec, { providerSessionId: this.sessionId });
+    this.reopening = true;
+    try {
+      const local = await this.prepareLocal(spec, true);
+      if (!await this.recorded(this.sessionId)) throw errorWithCode('agy_session_not_found');
+      await this.dial(spec, local, true);
+      const session = await openSession(this.connection, spec, true);
+      this.checkOpen();
+      this.refused = new Set();
+      const seat = { ...spec, model: declared.model ?? effective.model, effort: declared.effort ?? effective.effort };
+      const options = await configure(this.connection, session, seat, { resumed: true, onFallback: kind => this.refused.add(kind) });
+      this.checkOpen();
+      if (this.connection.rpc.closed) throw errorWithCode('process_exited');
+      this.options = options;
+      this.bindTurns();
+      this.routing = { ...this.routing, effective: effectiveOptions(options) };
+      this.parked = false;
+      if (this.routing.effective.model !== effective.model || this.routing.effective.effort !== effective.effort || this.refused.size !== before.size) {
+        this.seen = {};
+        this.model(null);
+      }
+    } catch (error) {
+      this.link = null;
+      if (this.parked) this.refused = before;
+      try {
+        await this.closeConnection();
+        this.connection = null;
+      } catch { /* Kept for the next wake or the close to end. */ }
+      throw error;
+    } finally { this.reopening = false; }
+  }
+
+  // An order that finds the session freed waits for its process. The host makes room for it first; without a host the session starts it itself.
+  async awake() {
+    await this.parking?.catch(() => {});
+    if (!this.parked) return;
+    await this.spec.requestWake?.();
+    await this.wake();
+    this.checkOpen();
+  }
+
+  recorded(sessionId) {
+    return fs.lstat(sessionBrainDir(this.profile, sessionId)).then(stat => stat.isDirectory(), () => false);
+  }
+
   async prepareLocal(spec, owner) {
     spec.cwd = path.resolve(spec.cwd);
     const extensions = !owner || spec.mcpServers?.length ? await projectExtensions(spec.cwd) : {};
@@ -304,7 +460,7 @@ class AgySession {
   // startup context and handoff instead of failing to load.
   async startsOver(spec) {
     if (!this.profile) return false;
-    const recorded = await fs.lstat(sessionBrainDir(this.profile, spec.providerSessionId)).then(stat => stat.isDirectory(), () => false);
+    const recorded = await this.recorded(spec.providerSessionId);
     if (!recorded) spec.providerSessionId = null;
     return !recorded;
   }
@@ -338,6 +494,7 @@ class AgySession {
   }
 
   async setModelOptions(patch, betweenTurns = false) {
+    if (this.parked || this.parking) await this.awake();
     this.checkOpen();
     if ((!betweenTurns && (this.state !== 'idle' || this.routingChanges.length)) || this.configuring)
       throw errorWithCode('agy_session_busy', '请等待当前操作完成后再切换模型或强度。');
@@ -414,6 +571,7 @@ class AgySession {
 
   async applyRouting({ model, effort }) {
     if (!this.routing) await this.opening;
+    if (this.parked || this.parking) await this.awake();
     this.checkOpen();
     if (!this.routing) throw errorWithCode('agy_session_busy');
     const patch = { ...(model && { model }), ...(effort && { effort }) };
@@ -461,15 +619,43 @@ class AgySession {
     if (this.spec.owner === 'dispatch' && input?.images?.length && !this.imagePrompts) {
       return Promise.resolve({ clientMessageId: input.clientMessageId, status: 'rejected', reason: '这个角色收不了图片：当前 Antigravity 会话没有提供图片输入。' });
     }
-    const available = !this.closing && ((!this.configuring && !this.stagedOptions) || this.routingChanges.length > 0)
-      && ['idle', 'running', 'waiting'].includes(this.state);
+    const local = this.observe(input);
+    if (local) return Promise.resolve({ clientMessageId: input.clientMessageId, status: 'consumed', local });
+    if (this.parked || this.parking) return this.sendAwake(input);
+    return this.deliver(input);
+  }
+  // What the owner's /status, /usage and /context show: only what the session was told already, so a freed one stays freed and a turn goes on.
+  // Null for every other input. The model and depth are those the last reply ran on, else the applied ones.
+  observe(input) {
+    const command = input?.text?.trim?.(), { spec, seen, routing, version, turns } = this;
+    if (spec.owner !== 'gui' || !observationCommands.includes(command) || input.images?.length || !this.usable) return null;
+    const { model, effort } = { ...routing.effective, ...seen };
+    return { command: command.slice(1), session: known({ model, effort, cwd: spec.cwd, version, permissions: spec.permissions }),
+      context: known(this.events.contextUse()), limits: turns.limits };
+  }
+  get usable() { return !this.closing && ['idle', 'running', 'waiting'].includes(this.state); }
+  // A message for a freed session goes once its process is back, unless a stop came after it.
+  async sendAwake(input) {
+    const { stops } = this;
+    this.pendingSends = (this.pendingSends ?? 0) + 1;
+    try { await this.awake(); }
+    finally { this.pendingSends--; }
+    return stops === this.stops ? this.deliver(input) : { clientMessageId: input.clientMessageId, status: 'rejected' };
+  }
+  deliver(input) {
+    const available = this.usable && ((!this.configuring && !this.stagedOptions) || this.routingChanges.length > 0);
     return this.turns.send(input, available);
   }
-  interrupt(options) { return this.turns.interrupt(options); }
+  interrupt(options) {
+    if (!options?.keepQueue) this.stops++;
+    return this.turns.interrupt(options);
+  }
+  // The / list: what the program offers in this session, without what model routing decides.
+  commands() { return this.listed && this.listed.sessionId === this.sessionId ? this.listed.rows : []; }
   answer(id, answer) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.answer(id, answer); }
   cancel(id) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.cancel(id); }
   workerIntent(id) { return this.requests?.workerIntent(id); }
-  activity() { return { known: true, count: 0 }; }
+  activity() { return { known: true, count: this.closing || this.disconnected || this.parked ? 0 : this.turns.running?.background() ?? 0 }; }
   snapshot() {
     const state = this.state === 'idle' && (this.configuring || this.routingChanges.length) ? 'running' : this.state;
     return { ...this.events.snapshot(), state, requests: this.requests?.snapshot() ?? [] };
@@ -477,27 +663,42 @@ class AgySession {
   readActualModel() { return this.profile ? readActualModel(this.profile, this.sessionId) : Promise.resolve(null); }
   bindHost() { this.connection?.bindHost?.(); }
   get pid() { return this.connection?.pid; }
+  exited() { return !this.running; }
   get executionExited() { return this.processExited === true; }
 
+  // Ends the process, and the one that a start, wake or release still under way leaves.
+  async endProcesses() {
+    const { connection } = this;
+    let failure;
+    await this.closeConnection().catch(error => { failure = error; });
+    await Promise.allSettled([this.opening, this.waking, this.parking]);
+    if (this.connection !== connection) await this.closeConnection();
+    else if (failure) throw failure;
+  }
+
+  // One that could not end the process can be asked again.
   close() {
-    return this.closing ??= Promise.resolve().then(async () => {
-      if (!this.connection) this.startup.abort();
-      this.setState('stopping');
-      this.rejectRouting('session_closed');
-      this.turns.end('interrupted', 'session_closed');
-      this.events.dispose?.();
-      try {
-        await this.closeConnection();
-        await this.opening?.catch(() => {});
-      } finally { this.setState('stopped'); }
-    });
+    const first = !this.closing;
+    this.closing = true;
+    return this.ending ??= Promise.resolve().then(async () => {
+      if (first) {
+        if (!this.connection) this.startup.abort();
+        this.setState('stopping');
+        this.rejectRouting('session_closed');
+        this.turns.end('interrupted', 'session_closed');
+        this.events.dispose?.();
+      }
+      try { await this.endProcesses(); }
+      finally { if (first) this.setState('stopped'); }
+    }).catch(error => { this.ending = null; throw error; });
   }
 }
 
-function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = globalThis, report, remoteContext, ...processOptions } = {}) {
-  const connect = createConnection(processOptions);
+function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = globalThis, report, remoteContext, translate, ...processOptions } = {}) {
+  // `limited`: the conversations whose notice of a limit still shows (turns.cjs clearLimits).
+  const connect = createConnection(processOptions), limited = new Set();
   return {
-    create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext }),
+    create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext, limited, translate }),
     history: (spec, { signal } = {}) => listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
       : { ...spec, geminiDir: agyProfileDir({ dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null }) }, { signal, clientVersion }),
     // The catalog probe runs in a throwaway profile beside the neutral one.

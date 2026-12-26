@@ -7,7 +7,8 @@ const { resolveProjectPath } = require('./project-files.cjs');
 // A file name with its line (and column), README.md:10, is a file and not a protocol; javascript:, data: and the like stay refused.
 // The rule of src/features/reading/reading-paths.ts and src/features/terminal/TerminalPane.tsx, written alike.
 const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
-const withoutPosition = value =>value.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)$/, '');
+// A position can name a range of lines: a.ts:42-51, a.ts#L42-L51.
+const withoutPosition = value => value.replace(/(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/, '');
 
 function linkPathText(target, stripPosition = false) {
   if (typeof target !== 'string' || !target.trim() || target.length > 4096 || /[\x00-\x1f\x7f]/.test(target)) throw new Error('无效的链接。');
@@ -79,4 +80,4 @@ async function resolveTerminalLink(project, target) {
   throw new Error('未找到链接文件。相对路径从当前项目根目录开始。');
 }
 
-module.exports = { resolveTerminalLink, resolveRevealPath, resolveRevealPathText, FILE_POSITION };
+module.exports = { withoutPosition, resolveTerminalLink, resolveRevealPath, resolveRevealPathText, FILE_POSITION };

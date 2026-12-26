@@ -1,7 +1,7 @@
 const { createEventStream } = require('../../shared/native-events.cjs');
 const { commandPhrase } = require('../../command-phrase.cjs');
 const { TRANSPORT } = require('./session.cjs');
-const { toolIntent } = require('./requests.cjs');
+const { toolIntent, toolInput, cleanText } = require('./requests.cjs');
 
 const TEXT_LIMIT = 262144;
 const REASONING_THROTTLE_MS = 1000;
@@ -10,10 +10,19 @@ const USAGE_THROTTLE_MS = 750;
 // A slice can keep an oversized provider frame alive; copy when clipping.
 const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
 const bounded = text => copyPrefix(text, TEXT_LIMIT);
+// Secrets go before the cut, so none is left half visible.
+const ARGUMENTS_LIMIT = 16384, ERROR_LIMIT = 2000, EVENT_BYTES = 1024 * 1024, EVENT_SPARE = 4096;
+const cleaned = (text, limit = TEXT_LIMIT) => copyPrefix(cleanText(text), limit);
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const STATUS = new Map([['pending', 'pending'], ['in_progress', 'in-progress'], ['completed', 'completed'], ['failed', 'failed']]);
 const CHUNKS = { user_message_chunk: 'user-message', agent_message_chunk: 'agent-message', agent_thought_chunk: 'reasoning-summary' };
-const TOOL_KINDS = new Set(['command', 'file-change', 'tool']);
+const TOOL_KINDS = new Set(['command', 'file-change', 'tool', 'web']);
+const WEB_TOOLS = new Set(['search_web', 'read_url_content']);
+// agy's own tools the window and the role steps know by another agent's name for the same thing.
+const PLAN_TOOL = 'update_steps', SHARED_NAMES = { [PLAN_TOOL]: 'TodoWrite', ask_question: 'AskUserQuestion' };
+// A skipped step is over; a failed one is not done.
+const STEP_STATUS = { pending: 'pending', in_progress: 'in-progress', done: 'completed', completed: 'completed', skipped: 'completed', failed: 'pending' };
+const STEPS = 100, STEP_CHARS = 200;
 const TIMESTAMP_KEYS = ['occurredAtMs', 'timestamp', 'createdAt', 'created_at', 'at'];
 const toolOutput = update => typeof update.rawOutput === 'string' ? update.rawOutput
   : Array.isArray(update.content) ? update.content.flatMap(block => block?.content?.type === 'text' ? [block.content.text] : []).join('\n') : null;
@@ -210,7 +219,10 @@ function createEvents(spec, emit, now = Date.now, timers = globalThis) {
     ...stream,
     now,
     captureReply: emit.captureReply,
+    // The pictures that tools give back in this process may add to the stream's 4 MB, so that they do not push its messages out.
+    picture: pictureBudget(1024 * 1024),
     dispose: clearUsageTimer,
+    contextUse: () => ({ tokens: contextTokens, window: contextWindow }),
     beginRound() { round = null; lastUsageAt = -Infinity; clearUsageTimer(); },
     context(update, { immediate = false } = {}) {
       const nextTokens = count(update.used), nextWindow = count(update.size);
@@ -257,14 +269,15 @@ function publishReplay(events, items, status, timing) {
   });
 }
 
-// Bound pictures until the replay has its timestamps. Never follow a history URI.
-function replayPictures() {
-  const sizes = new Map();
+// Bound pictures until the replay has its timestamps, which drops the oldest; live ones stop at the total. Never follow a URI.
+// `spare`: the bytes of the item's event that its other content takes.
+function pictureBudget(total, replay = false) {
+  const sizes = replay ? new Map() : new WeakMap();
   let bytes = 0;
-  return (item, { mimeType, data }) => {
+  return (item, { mimeType, data }, spare = 0) => {
     const content = item.content ??= { images: [] }, used = sizes.get(content) ?? 0;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) || typeof data !== 'string' || used + data.length > 1024 * 1024
-      || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || content.images.length >= 8) {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) || typeof data !== 'string' || spare + used + data.length > EVENT_BYTES
+      || !replay && bytes + data.length > total || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || content.images.length >= 8) {
       content.imagesOmitted = true;
       return;
     }
@@ -272,7 +285,7 @@ function replayPictures() {
     content.images.push(image);
     sizes.set(content, used + image.length);
     bytes += image.length;
-    while (bytes > 4 * 1024 * 1024) {
+    while (replay && bytes > total) {
       const [oldest, size] = sizes.entries().next().value;
       sizes.delete(oldest);
       bytes -= size;
@@ -282,14 +295,40 @@ function replayPictures() {
   };
 }
 
-function buildToolEntry(previous, update, occurredAtMs) {
-  const intent = toolIntent(update);
-  const kind = ({ command: 'command', edit: 'file-change' })[intent.operation] || previous?.kind || 'tool';
-  const output = toolOutput(update), command = typeof intent.command === 'string' ? bounded(intent.command) : null;
-  const content = { ...previous?.content, ...(intent.tool && { tool: intent.tool }), ...(output !== null && { output: bounded(output) }) };
+// The whole to-do list a call of the plan tool gives, or null.
+function planSteps(steps) {
+  if (!Array.isArray(steps)) return null;
+  return steps.filter(step => typeof step?.title === 'string' && step.title.trim()).slice(0, STEPS)
+    .map(step => ({ step: cleaned(step.title.trim(), STEP_CHARS), status: STEP_STATUS[step.status] ?? 'pending' }));
+}
+
+// What a step that is neither a command nor a file change was asked, under the names the other agents' steps use.
+function toolDetails(kind, tool, input, path) {
+  const text = cleanText(JSON.stringify(input));
+  let given = copyPrefix(text, ARGUMENTS_LIMIT);
+  if (text.length <= ARGUMENTS_LIMIT) try { given = JSON.parse(text); } catch { /* Cleaning cut into the JSON: its text stays. */ }
+  const query = kind === 'web' && [given.query, given.url].find(value => typeof value === 'string' && value);
+  return { name: SHARED_NAMES[tool] ?? tool, arguments: given, ...(query && { query }), ...(path && { path }) };
+}
+
+function buildToolEntry(previous, update, occurredAtMs, picture) {
+  const intent = toolIntent(update), tool = intent.tool ?? previous?.content.tool;
+  const kind = ({ command: 'command', edit: 'file-change' })[intent.operation] || (WEB_TOOLS.has(tool) ? 'web' : previous?.kind || 'tool');
+  const given = toolOutput(update), output = given === null ? null : cleaned(given), command = typeof intent.command === 'string' ? bounded(intent.command) : null;
+  const content = { ...previous?.content, ...(intent.tool && { tool: intent.tool }), ...(output !== null && { output }) };
+  const input = ['tool', 'web'].includes(kind) && tool && toolInput(update);
+  if (input) Object.assign(content, toolDetails(kind, tool, input, intent.paths[0]));
+  if (update.status === 'failed' && content.output) content.error = copyPrefix(content.output, ERROR_LIMIT);
   if (kind === 'command' && command) Object.assign(content, { command, phrase: commandPhrase(command).phrase, cwd: intent.paths[0] ?? null, exitCode: null });
   if (kind === 'file-change' && intent.paths.length) content.changes = intent.paths.slice(0, 100).map(path => ({ path, kind: 'edit', diff: null }));
-  return { kind, status: STATUS.get(update.status) || previous?.status || 'in-progress', content, occurredAtMs: previous?.occurredAtMs ?? occurredAtMs };
+  const pictures = Array.isArray(update.content) ? update.content.flatMap(block => block?.content?.type === 'image' ? [block.content] : []) : [];
+  if (pictures.length) {
+    content.images = [];
+    const spare = EVENT_SPARE + Buffer.byteLength(JSON.stringify(content));
+    for (const image of pictures) picture({ content }, image, spare);
+  }
+  return { kind, status: STATUS.get(update.status) || previous?.status || 'in-progress', content, occurredAtMs: previous?.occurredAtMs ?? occurredAtMs,
+    plan: tool === PLAN_TOOL && planSteps(input?.steps) || previous?.plan };
 }
 
 function clearPending(state) {
@@ -397,6 +436,7 @@ function appendLiveChunk(state, kind, text, occurredAtMs) {
 
 function turnItems(events, turnId, replay = false) {
   const items = new Map();
+  let plan = null;
   const remember = (itemId, item) => {
     items.set(itemId, item);
     if (items.size > 1000) items.delete(items.keys().next().value);
@@ -406,7 +446,7 @@ function turnItems(events, turnId, replay = false) {
     events.publish('item.upsert', { kind, status, content }, { itemId, replay, ...(occurredAtMs !== null && { occurredAtMs }) });
   };
   const state = {
-    events, turnId, items, remember, picture: replay && replayPictures(),
+    events, turnId, items, remember, picture: replay ? pictureBudget(4 * 1024 * 1024, true) : events.picture,
     textKey: null, textIndex: 0, dropIndex: 0, pendingText: '', pendingKind: null, pendingAt: null, thoughtKey: null, lastThoughtAt: -Infinity,
     resetReplay() { clearPending(state); state.textKey = null; state.thoughtKey = null; },
     settleText(status = 'completed') {
@@ -425,9 +465,12 @@ function turnItems(events, turnId, replay = false) {
     if (typeof id !== 'string' || !id) return;
     const itemId = replay ? `${turnId}:${id.slice(0, 120)}` : id;
     if (replay) state.resetReplay(); else state.settleText('completed');
-    const entry = buildToolEntry(items.get(itemId), update, occurredAtMs);
-    if (replay) remember(itemId, entry);
-    else put(itemId, entry.kind, entry.status, entry.content, entry.occurredAtMs);
+    const entry = buildToolEntry(items.get(itemId), update, occurredAtMs, state.picture);
+    if (entry.status === 'completed' && entry.plan) plan = entry.plan;
+    if (replay) { remember(itemId, entry); return; }
+    put(itemId, entry.kind, entry.status, entry.content, entry.occurredAtMs);
+    items.get(itemId).plan = entry.plan;
+    if (entry.status === 'completed' && entry.plan) events.publish('plan.updated', { explanation: null, steps: entry.plan });
   }
   return {
     update(value, envelope) {
@@ -443,7 +486,12 @@ function turnItems(events, turnId, replay = false) {
       remember(`${turnId}:dropped:${++state.dropIndex}`, { kind: 'item.dropped', bytes, occurredAtMs: null });
     },
     finish(status, timing = {}) {
-      if (replay) { state.resetReplay(); publishReplay(events, items, status, timing); return; }
+      if (replay) {
+        state.resetReplay();
+        publishReplay(events, items, status, timing);
+        if (plan?.some(step => step.status !== 'completed')) events.publish('plan.updated', { explanation: null, steps: plan }, { replay: true });
+        return;
+      }
       clearPending(state); state.textKey = null;
       for (const [itemId, entry] of items) {
         if (!['in-progress', 'pending'].includes(entry.status)) continue;

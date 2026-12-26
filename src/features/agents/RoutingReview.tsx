@@ -47,7 +47,8 @@ function valueText(value: string | boolean | undefined) {
 const sizeKb = (bytes: number) => Math.ceil(bytes / 1024);
 const sizeMb = (bytes: number) => (Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1);
 export const routingLayer = (source: RoutingSource) => t(layers[source.layer]);
-export function routingError(error: { code: string; message?: string; field?: string; bytes?: number; limit?: number }) {
+export function routingError(error: { code: string; message?: string; field?: string; speed?: string; bytes?: number; limit?: number }) {
+  if (error.speed !== undefined) return t('保存的速度“{value}”读不出来，请选择一个速度。', { value: escapeRoutingText(error.speed) });
   if (error.code === 'role-definition') {
     const field = (error.field ?? '').replace(/^definition\.?/, '') || 'definition';
     return t('角色定义里“{field}”不符合要求，请打开这个角色修改。', { field: t(definitionFields[field] ?? definitionFields.definition) });

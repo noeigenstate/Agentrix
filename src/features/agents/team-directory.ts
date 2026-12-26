@@ -9,11 +9,13 @@ import { knownTime } from '../../shared/time.ts';
 import { memberMark, stuckMinutes, timeRuns, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
-import { stoppedEnd } from './member-window.ts';
+import { stoppedEnd, type MemberWindowRequest } from './member-window.ts';
+import { followSeats } from './routing-store.ts';
 import type { CallRow } from './subagent-splits.ts';
 
 // The card's one mark (src/shared/member-state.ts): a live call waiting for the owner is amber; stuck and failed are both red; idle is online.
-export type MemberStatus = 'awaiting' | 'stuck' | 'failed' | 'working' | 'offline' | 'idle';
+// resources: all it has to do is held until the computer has room for it, so it is not at work yet (a neutral grey).
+export type MemberStatus = 'awaiting' | 'stuck' | 'failed' | 'working' | 'resources' | 'offline' | 'idle';
 export type Member = {
   seat: string; name: string; temporary: boolean; status: MemberStatus; unread: boolean;
   // active: calls in progress (the ×N count); finished: the newest finished call within 最近完成's window.
@@ -81,7 +83,8 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
     const failed = member.active.some(failedRow) || failedRow(member.finished) && member.unread;
     const awaiting = member.active.some(row => !!row.item.awaiting);
     const mark = memberMark({ awaiting, stuck: !!member.stuck || failed, working: member.active.length > 0, presence: member.presence });
-    member.status = mark === 'stuck' ? member.stuck ? 'stuck' : 'failed' : mark === 'online' ? 'idle' : mark;
+    const held = mark === 'working' && member.active.every(row => row.item.waitingFor);
+    member.status = held ? 'resources' : mark === 'stuck' ? member.stuck ? 'stuck' : 'failed' : mark === 'online' ? 'idle' : mark;
   }
   return [...members.values()].sort((a, b) => Number(a.temporary) - Number(b.temporary) || tierOf(a) - tierOf(b) || a.order - b.order);
 }
@@ -97,6 +100,7 @@ export function memberIndicator(member: Member, now: number): { kind: 'awaiting'
   if (member.status === 'stuck' && member.stuck) return { kind: 'stuck', at: stuckMinutes(member.stuck.stuck, now) };
   // The time belongs to the call the card's line names: how long it has run, or when it ended.
   const row = leadingRow(member), started = knownTime(row?.item.startedAt), ended = knownTime(row?.item.endedAt) ?? knownTime(member.finished?.item.endedAt);
+  if (row?.item.waitingFor) return { kind: 'none' };
   if (row && timeRuns(row.item) && started !== null) return { kind: 'elapsed', at: now - started };
   return ended !== null ? { kind: 'time', at: ended } : { kind: 'none' };
 }
@@ -104,9 +108,9 @@ export function memberIndicator(member: Member, now: number): { kind: 'awaiting'
 // When the stuck minutes a card shows next go up, so the directory at rest draws itself again then instead of every second.
 export const stuckChange = (member: Member, now: number) => member.stuck ? member.stuck.stuck.since + (stuckMinutes(member.stuck.stuck, now) + 1) * 60_000 : null;
 
-// What the owner most needs to know about a call: waiting for the owner, then stuck or failed, then running, then still starting.
+// What the owner most needs to know about a call: waiting for the owner, then stuck or failed, then running, then still starting or held.
 const urgency = (row: CallRow) => row.item.awaiting && row.item.endedAt == null ? 4 : row.item.stuck || failedRow(row) ? 3
-  : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
+  : row.item.state === 'starting' || row.item.waitingFor ? 1 : row.item.endedAt == null ? 2 : 0;
 const before = (a: CallRow, b: CallRow) => urgency(a) - urgency(b) || (a.item.startedAt ?? -Infinity) - (b.item.startedAt ?? -Infinity);
 // The call a card speaks for: the most pressing one in progress (the newest of its kind), and a failure the owner has not seen ahead of
 // calls that are only running or starting. The order main lists calls in says nothing about which one matters.
@@ -115,6 +119,10 @@ export function leadingRow(member: Member) {
   const unseenFailure = member.unread && failedRow(member.finished) ? member.finished : null;
   return live && (urgency(live) >= 3 || !unseenFailure) ? live : unseenFailure ?? live;
 }
+
+// What a member's window is asked for: a failed member's opens on the failed task its card speaks for, any other's on what it is doing.
+export const memberRequest = (projectId: string, member: Member, trigger: HTMLElement | null): MemberWindowRequest =>
+  ({ projectId, seat: member.seat, ...(member.status === 'failed' && { last: leadingRow(member) }), trigger });
 
 // The idle line's model: the seat's accepted model, shortened to its catalog label.
 export function seatModel(info: SeatsInfo | null | undefined, seat: string) {
@@ -150,20 +158,12 @@ export function roomMention(detail: RoomMention) {
   window.dispatchEvent(new CustomEvent<RoomMention>(ROOM_MENTION, { detail }));
 }
 
-// The team as the selected terminal runs it, read again when the routing changes.
+// The team as the selected terminal runs it, read once for every view that shows it and again when the routing changes. A read that fails keeps the
+// team shown.
 export function useDirectorySeats(projectId: string, terminalId: string | undefined) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
-  useEffect(() => {
-    const api = typeof window === 'undefined' ? undefined : window.agentrix;
-    if (!api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request;
-      void api.routingSeats(projectId, terminalId ?? null).then(next => { if (active && request === mine) setInfo(next); }, () => {});
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
-  }, [projectId, terminalId]);
+  // One listener for as long as the view lives: followSeats knows a view that follows again by it, and asks anew for that one.
+  const [listener] = useState(() => (next: SeatsInfo | null, ok: boolean) => { if (ok) setInfo(next); });
+  useEffect(() => followSeats(projectId, terminalId ?? null, listener), [projectId, terminalId, listener]);
   return info;
 }

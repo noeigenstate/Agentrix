@@ -15,6 +15,18 @@ test('session notices appear once in order across the snapshot and earlier pages
   assert.ok(full.events.every(event => event.replay) && live.length === notices.length && full.lastSequence === live.length);
 });
 
+test('a window that loads the end of a conversation gets the running turn\'s list of tasks, and none of a turn that is over', () => {
+  const stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {});
+  const plans = () => stream.snapshot({ tailVisible: 1 }).events.filter(event => event.type === 'plan.updated').map(event => event.payload.steps[0].step);
+  const turn = (id, step) => { stream.turn(id); stream.publish('turn.started', {}); if (step) stream.publish('plan.updated', { explanation: null, steps: [{ step, status: 'pending' }] }); };
+  turn('one', 'first');
+  for (const itemId of ['a', 'b', 'c']) stream.publish('item.upsert', { kind: 'assistant-message', status: 'completed', content: { text: itemId } }, { itemId });
+  assert.deepEqual(plans(), ['first']);
+  stream.publish('turn.completed', { status: 'completed' });
+  turn('two');
+  assert.deepEqual(plans(), []);
+});
+
 test('the exact 4 MiB boundary follows escaped UTF-8 bytes through head-prefix delta joins, cuts and replacements', () => {
   const first = { itemId: 'first' }, second = { itemId: 'second' };
   for (const mode of ['join', 'cut-split', 'at-cap']) {

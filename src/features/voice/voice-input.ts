@@ -158,7 +158,6 @@ function start() {
     if (looking) looking.dropped = true;
     if (snapshot.recording || stopping) void cancelDictation();
   };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
   document.addEventListener('focusin', event => {
     const id = (event.target as Element | null)?.closest?.<HTMLElement>('[data-terminal-id]')?.dataset.terminalId;
     if (id) lastTerminal = id;
@@ -266,8 +265,8 @@ async function finish() {
   finally { stopping = null; if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
 }
 
-// While the first use looks for a microphone, another click or press is the same request, not one to end it. Escape or a window
-// hidden meanwhile drops it, as it cancels a recording.
+// While the first use looks for a microphone, another click or press is the same request, not one to end it. Escape
+// drops it, as it cancels a recording; a window covered or minimized meanwhile goes on.
 let looking: { dropped: boolean } | null = null;
 
 // Click once to start talking. Click again, press Enter or press Ctrl+T to insert the recognised text into this

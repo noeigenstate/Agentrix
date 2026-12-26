@@ -171,6 +171,21 @@ function reconcile(record, original) {
   return { ...record, entry: { ...original, id: record.entry.id, deliveries } };
 }
 
+// Messages of one refresh that reach their pane in the same turn read it once: no event can land between them. One held
+// back by its lock or by a read of its own comes in a later turn, when anything may have been written, and reads the pane again.
+function shareScope(scope) {
+  const reads = new Map();
+  return (projectId, terminalId) => {
+    const key = JSON.stringify([projectId, terminalId]);
+    let read = reads.get(key);
+    if (!read) {
+      reads.set(key, read = scope(projectId, terminalId));
+      process.nextTick(() => reads.delete(key));
+    }
+    return read;
+  };
+}
+
 // Keep full-sized attachments private until the last waiting recipient has been resolved.
 // A pane or project that is gone (`roomClosed` on scope's error) ends its mail: only that message's own file is removed.
 function createRoomPending({ directory, scope, retry, publish, validate, sent, saved, latest, settled, recovered, recipientOf, closed = () => false, report = () => {}, now = Date.now,
@@ -449,7 +464,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     if (target.seat && address === 'run:' + runId) return targets.length === 1;
     return address === recipientOf(room, target);
   }
-  async function checkClaims(record, original) {
+  async function checkClaims(record, original, readScope) {
     const { entry, projectId } = record, { targets, id, roomId } = entry;
     const runs = new Map(), matches = sameMessage(entry, original);
     let room, damaged = false;
@@ -462,7 +477,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
         damaged = true;
         continue;
       }
-      room ??= await scope(projectId, roomId);
+      room ??= await readScope(projectId, roomId);
       if (!matchesRecipient(room, target, runId, targets, item.status)) {
         damaged = true;
         continue;
@@ -476,7 +491,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     return { runs, damaged, room };
   }
   // A truncated file has no pane identity. Look up its ID as each pane opens, under the same lock as delivery and withdrawal.
-  async function verified(id, projectId, terminalId, resending = false) {
+  async function verified(id, projectId, terminalId, resending = false, readScope = scope) {
     let record = records.get(id);
     if (record && (record.projectId !== projectId || record.entry.roomId !== terminalId)) return;
     if (!record && !unverified.has(id) && markers.has(id)) {
@@ -486,7 +501,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
         return validDelivery(item, target) && !pendingDelivery(item);
       })) {
         // The synchronous preview claim may have removed the marker since the startup scan.
-        const room = recovered && await scope(projectId, terminalId);
+        const room = recovered && await readScope(projectId, terminalId);
         if (room && existsSync(claimFile(id))) recovered(room, original, original.deliveries);
         await settled?.(projectId, original);
         await clearClaim(id);
@@ -503,7 +518,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       || await sent?.({ projectId, terminalId }, id))) return;
     const targets = record?.entry.targets;
     const sameRecipients = targets && validTargets(original?.targets) && targets.length === original.targets.length && targets.every((target, i) => sameTarget(target, original.targets[i]));
-    const checks = sameRecipients ? await checkClaims(record, original) : {};
+    const checks = sameRecipients ? await checkClaims(record, original, readScope) : {};
     const damaged = record?.damaged || checks.damaged || original && !sameRecipients;
     const source = original === undefined ? record?.entry : original;
     let deliveries;
@@ -527,7 +542,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     // The original and the durable outcome must both be available before retiring the only
     // copy of a candidate. A failed read or write must leave it ready for verification again.
     if (validTargets(original?.targets) && (!original.deliveries || original.deliveries.some(pendingDelivery))) {
-      const room = checks.room ?? await scope(projectId, terminalId);
+      const room = checks.room ?? await readScope(projectId, terminalId);
       await publish({ ...room, segmentId: original.segmentId }, original, deliveries);
     }
     if (record) {
@@ -541,20 +556,20 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     markers.delete(id);
     unverified.delete(id);
   }
-  async function reopen(id, projectId, terminalId, room, resending = false) {
+  async function reopen(id, projectId, terminalId, room, resending = false, readScope = scope) {
     const reopening = unverified.has(id), queued = records.get(id);
     // A primary survives in the workspace after close. Check its mark before looking for an original
     // that may no longer be readable, and only apply the startup mark to mail from the previous run.
     if (projectId === terminalId && queued?.projectId === projectId && queued.entry.roomId === terminalId) {
-      room ??= await scope(projectId, terminalId);
+      room ??= await readScope(projectId, terminalId);
       if (room.project.primaryTerminalClosed || reopening && room.closedAtStartup) {
         await discard(id);
         return {};
       }
     }
-    const record = await verified(id, projectId, terminalId, resending);
+    const record = await verified(id, projectId, terminalId, resending, readScope);
     if (!record) return {};
-    room ??= await scope(projectId, terminalId);
+    room ??= await readScope(projectId, terminalId);
     if (reopening && !record.unpublished) recovered?.(room, record.entry, record.entry.deliveries);
     return { record, room };
   }
@@ -571,13 +586,13 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       && record.entry.deliveries.some((item, i) => matches(record, item, i)));
     refreshBatch(batch, true, { room, matches });
   }
-  function refreshBatch(batch, background = false, direct) {
+  function refreshBatch(batch, background = false, direct, readScope = shareScope(scope)) {
     const tasks = [];
     batch.sort(([, a], [, b]) => a.entry.at - b.entry.at || a.order - b.order);
     for (const [id, { projectId, entry }] of batch) {
       let request = refreshing.get(id);
       if (!request) {
-        request = { ...direct, background };
+        request = { ...direct, background, readScope };
         request.task = refresh(id, projectId, entry.roomId, request).then(finishBatch);
         refreshing.set(id, request);
         if (background) void request.task.catch(report);
@@ -590,11 +605,11 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     return tasks;
   }
   const groupAt = (record, i) => record.groups?.[i] ?? i;
-  function refresh(id, projectId, terminalId, request = {}) {
+  function refresh(id, projectId, terminalId, request) {
     return serialized(id, async () => {
       let record, room;
       try {
-        ({ record, room } = await reopen(id, projectId, terminalId, request.room));
+        ({ record, room } = await reopen(id, projectId, terminalId, request.room, false, request.readScope));
         if (!record) return [];
       } catch (error) {
         if (error?.notReady === true) return [];
@@ -694,8 +709,9 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     async refreshRoom(projectId, terminalId) {
       await ready;
       if (!records.size && !unverified.size && !markers.size) return;
-      const tasks = refreshBatch([...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId));
-      for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) tasks.push(refresh(id, projectId, terminalId));
+      const readScope = shareScope(scope), mine = [...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId);
+      const tasks = refreshBatch(mine, false, undefined, readScope);
+      for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) tasks.push(refresh(id, projectId, terminalId, { readScope }));
       await finishBatch(tasks);
     },
     async withdraw(projectId, terminalId, id, target) {

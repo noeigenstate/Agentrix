@@ -6,9 +6,8 @@ const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-r
 const { OWN_AGENTS_OFF, ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { adapterOf } = require('../cli-adapters/registry.mjs');
 const { releasedFrom } = require('../cli-adapters/capabilities.mjs');
+const { settingsFolder } = require('./settings-sweep.cjs');
 const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
 // These instructions describe host capabilities proved by the paired real-CLI tests.
 // Keep the CLI's own preset and entrypoint; do not replace its system prompt.
@@ -23,9 +22,7 @@ const ultracodeOn = spec => spec.ultracode === true && !ownAgentsOff(spec);
 const NATIVE_CONTEXT = IDENTITY_CONTEXT + '\n'
   + 'If you need the user to run a shell command themselves, suggest they type `! <command>` in the prompt; its output becomes context in this conversation.\n';
 function privateSettings(value, signal) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-settings-'));
-  const file = path.join(directory, 'settings.json');
-  const remove = () => { try { fs.unlinkSync(file); } catch { } try { fs.rmdirSync(directory); } catch { } };
+  const { file, remove } = settingsFolder();
   try {
     fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
     signal.addEventListener('abort', remove, { once: true });

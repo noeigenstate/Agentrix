@@ -29,7 +29,7 @@
   background: var(--bg-app); }
 .markdown-body :is(th, td) { padding: 8px 16px; border: 1px solid var(--border); text-align: left; }
 .markdown-body th { background: var(--bg-input); font-weight: 600; }
-.markdown-body img { display: inline-block; max-width: 100%; height: auto; border-radius: 8px; vertical-align: middle; }
+.markdown-body img { display: inline-block; max-width: 100%; height: auto; border-radius: var(--radius-control); vertical-align: middle; }
 .markdown-body input[type="checkbox"] { accent-color: var(--text-1); margin-right: 8px; vertical-align: middle; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--divider); margin: 28px 0; }
 .markdown-body kbd { color: var(--text-1); }

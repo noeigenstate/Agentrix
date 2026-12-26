@@ -5,7 +5,7 @@ const { EventEmitter } = require('node:events'), { PassThrough } = require('node
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
-const { builtinCommands, unsupported } = require('../electron/features/codex-app-server/compatibility.cjs');
+const { builtinCommands, unsupported, INIT_PROMPT } = require('../electron/features/codex-app-server/compatibility.cjs');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const catalog = [
   { model: 'model-a', isDefault: true, supportedReasoningEfforts: ['low', 'high', 'ultra'].map(reasoningEffort => ({ reasoningEffort })), defaultReasoningEffort: 'high', additionalSpeedTiers: ['fast'] },
@@ -128,9 +128,9 @@ test('built-ins execute protocol controls, review root turns complete once, and 
     assert.deepEqual([status.status, status.local.command, status.local.account.kind, status.local.limits.map(row => row.usedPercent)], ['consumed', 'status', 'none', [null, null]], 'the answer is the receipt, with unread quota unknown');
     assert.equal(f.events.filter(row => row.type === 'item.upsert').length, itemsBefore, 'and no item of the conversation');
     assert.ok(f.wire.slice(before).every(row => !row.method.startsWith('turn/')));
-    for (const text of ['/fork', '/reset', '/reviewing nope']) {
+    for (const text of ['/fork', '/reset', '/stop', '/subagents', '/plugins list', '/reviewing nope']) {
       if (text.startsWith('/reviewing')) continue;
-      await assert.rejects(f.session.send({ clientMessageId: text.slice(1), text }), /原生模式暂不支持/);
+      await assert.rejects(f.session.send({ clientMessageId: text.slice(1).replace(' ', '-'), text }), /原生模式暂不支持|请直接(?:让|询问) Codex|不加载插件/);
     }
     // /permissions is the composer's menu (run options), never words for the model.
     await assert.rejects(f.session.send({ clientMessageId: 'permissions', text: '/permissions full' }), /请使用原生输入框的命令菜单/);
@@ -144,8 +144,11 @@ test('built-ins execute protocol controls, review root turns complete once, and 
     const sent = f.wire.filter(row => row.method === 'turn/start' && row.params.threadId).slice(turns);
     assert.equal(sent[0].params.input[0].text, '/prompts:mine ARG');
     assert.deepEqual(sent[1].params.input.at(-1), { type: 'skill', name: 'lookup', path: path.join(f.root, 'SKILL.md') });
-    assert.deepEqual(builtinCommands().map(row => row.name), ['/new', '/clear', '/compact', '/review', '/status', '/usage', '/permissions']);
+    assert.deepEqual(builtinCommands().map(row => row.name), ['/new', '/clear', '/init', '/compact', '/review', '/status', '/usage', '/permissions']);
     assert.equal(unsupported.has('fork'), true);
+    // /init runs as a prompt beside the typed text.
+    await f.session.send({ clientMessageId: 'init', text: '/init keep it short' }); await tick();
+    assert.deepEqual(f.wire.findLast(row => row.method === 'turn/start').params.input.map(part => part.text), ['/init keep it short', INIT_PROMPT]);
   }
 });
 

@@ -7,7 +7,7 @@ const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const themes = readCss('src/shared/styles/themes.css'), reading = readCss('src/features/reading/reading.css');
 const report = readCss('src/features/room/room-report.css'), member = readCss('src/features/agents/member-window.css');
 const settings = readCss('src/features/settings/settings.css');
-const workbench = '.workspace-layout:not(:has(> .home-layer))';
+const workbench = '.workspace-layout';
 
 // The app's own tokens, and inside the workbench its staged ones.
 const scopes = [['app', themes.rule(':root')], ['workbench', { ...themes.rule(':root'), ...themes.rule(workbench) }]];

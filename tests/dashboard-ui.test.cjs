@@ -130,7 +130,6 @@ test('the overview ranks models by reliability with a large pass rate, an outcom
   assert.deepEqual([...list[1].matchAll(/class="seg (\w+)" style="width:([\d.]+)%"/g)].map(match => [match[1], Number(match[2])]),
     [['passed', 50], ['failed', 20], ['untested', 10], ['unfinished', 20]]);
   assert.match(list[1], /aria-label="GPT-6.1-Sol：测试通过 5 · 测试失败 2 · 没有测试 1 · 没做完 2"/);
-  assert.match(list[1], /测试通过 5<\/span>.*测试失败 2<\/span>.*没有测试 1<\/span>.*没做完 2<\/span>/);
   assert.doesNotMatch(list[0], /class="seg unfinished"/, 'an outcome with no tasks takes no part of the bar');
   for (const word of ['测试通过', '测试失败', '没有测试', '没做完']) assert.match(html, new RegExp(`<i class="swatch \\w+" aria-hidden="true"></i>${word}`));
 }));

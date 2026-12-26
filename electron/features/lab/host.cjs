@@ -1,9 +1,12 @@
 // The guardian stays outside the model sandbox so an app crash can still sweep re-parented processes.
 const fs = require('node:fs');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { killMarked } = require('./process.cjs');
 const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 
+// Everything this guardian starts inherits its priority, so the owner's own programs go first. A system may refuse.
+try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
 let disconnected = false;
 process.once('disconnect', () => {
   if (disconnected) return;

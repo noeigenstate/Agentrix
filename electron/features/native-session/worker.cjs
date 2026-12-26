@@ -6,6 +6,7 @@ const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
 const { refusalHint } = require('../cli-adapters/workers.cjs');
 const { withoutShims } = require('../../shared/agentrix-shims.cjs');
+const { releasesStart, lowerPriority } = require('../resources/role-starts.cjs');
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACP_WORKER = 'agy-acp.run';
 // The role brief is the helper's whole startup prompt; its limit is this request's own, not a renderer input default.
@@ -83,7 +84,7 @@ function workerEnvironment(env) {
 }
 
 function registerClaudeWorker({ control, claude, context = () => '', env = () => process.env, roleResultServer, resolveBrokerImages }) {
-  return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
+  return control.onRequest('claude-sdk.run', releasesStart(async (run, payload, stream) => {
     checkWorkerRequest(payload, CLAUDE_CHECKS);
     if (payload.images?.length && payload.imageRefs?.length) {
       throw Object.assign(new Error('Invalid role start request: invalid field imageRefs.'), { code: 'invalid_worker_request' });
@@ -112,11 +113,11 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent),
       initialImages: resolved?.images ?? payload.images, initialConsume: resolved?.consume ?? null,
       resolveImageRef: ref => resolveBrokerImageSet(resolveBrokerImages, run, [ref]) });
-  });
+  }));
 }
 
 function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, geminiDirOf = () => undefined, env = () => process.env, roleResultServer, readRoleResult }) {
-  return control.onRequest(ACP_WORKER, (run, payload, stream) => {
+  return control.onRequest(ACP_WORKER, releasesStart((run, payload, stream) => {
     const adapter = adapterOf(run.agent);
     if (adapter?.worker?.brokerMethod !== ACP_WORKER || run.local !== true) {
       throw Object.assign(new Error('Invalid role start request: this run cannot start an Antigravity role here.'), { code: 'invalid_worker_request' });
@@ -149,7 +150,7 @@ function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, gemi
     const worker = driveWorker({ spec, payload, stream, create, approval: { publishRefusal, hasResult } });
     stream.waitOnClose?.(worker);
     return worker;
-  });
+  }));
 }
 
 function deniedTurnMessage({ action, reason }) {
@@ -218,6 +219,7 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
   const resultOf = (status, reason = failureReason) => workerOutcome(status, reason, cancelled);
   const completed = new Promise(resolve => { finish = resolve; });
   const onEvent = event => {
+    if (event.type === 'worker.activity' && spec.kind !== 'ssh') lowerPriority(event.payload.workerPid);
     if (event.type === 'input.receipt' && event.payload?.status === 'consumed') consumeFor(event.payload.clientMessageId);
     if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; failureReason = null; }
     else if (event.type === 'error') failureReason = eventFailureReason(event) || failureReason;

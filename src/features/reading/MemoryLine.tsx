@@ -28,7 +28,7 @@ function NoteLine({ entry, note }: { entry: ConversationEntry; note: MemoryNote 
   return <div className={`reading-tools${open ? ' is-open' : ''}`}>
     <button type="button" className="reading-tools-head" aria-expanded={open} title={line} onClick={() => setOpen(!open)}>
       {state}<span>{line}</span>
-      {open ? <CaretUp size={13} weight="bold" className="reading-tools-caret" /> : <CaretDown size={13} weight="bold" className="reading-tools-caret" />}
+      {open ? <CaretUp size={12} weight="bold" className="reading-tools-caret" /> : <CaretDown size={12} weight="bold" className="reading-tools-caret" />}
     </button>
     {open && <div className="reading-memory-note">
       {kept.text && <Markdown text={kept.text} />}

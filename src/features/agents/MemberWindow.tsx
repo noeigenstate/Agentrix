@@ -1,14 +1,15 @@
 // A member's window, opened from its row in the directory or from the conversation: only the tasks it is doing now (a list only when there are
 // several, the one waiting for the owner first and chosen), each with its stages, counts and steps as they happen; an idle member shows one
 // sentence and its model. The roles' talk the shown run took part in (asking or answering) is drawn among its steps by time as chat messages; it is
-// private, so it lights no unread mark. A finished run opened from the conversation stands alone, its report on top. A run that ends while the window is
+// private, so it lights no unread mark. A finished run opened from the conversation, or the failed task a card opened, stands alone, its report on top. A run that ends while the window is
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, X } from '@phosphor-icons/react';
-import type { Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
+import type { FastMode, Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
+import { fastWord } from '../../shared/fast-mode.ts';
 import { knownTime } from '../../shared/time.ts';
 import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
@@ -19,12 +20,12 @@ import { baseSeatId, formatReplicaName, replicaOfSeat, roleName } from '../../sh
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { effortWord, failureText } from './AgentCalls';
-import { agentOfModel, resolveSeatId, sameModel } from './routing-seats.ts';
+import { agentOfModel, ranModel, resolveSeatId } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
-  type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isLiveRow, isLiveState,
-  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
+  type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, clockOf, countWords, heldFor, isLiveRow, isLiveState,
+  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
 import { FileCards, Markdown, openLinkInPopup, openReplyLink, replyFiles, useReadingPaths, withoutDelivery } from '../reading/feed-parts';
@@ -73,17 +74,19 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const { member, live, kept, listed } = useMemberTasks(project, info, seat);
   const [chosen, choose] = useState<string | null>(null);
   // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
-  const layout = windowLayout({ live, kept, runId: request.runId, chosen });
+  const layout = windowLayout({ live, kept, runId: request.runId, last: request.last, chosen });
+  const origin = !layout.pinned ? null : request.last ? t('这个成员最近一次的任务') : t('从对话里打开的这一次任务');
   const row = layout.selected ?? (layout.pinned ? [...listed.values()].find(item => runIdOf(item) === layout.runId) ?? null : null);
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
   const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
-  // The clock ticks only for time that runs: the shown run starting or running, not stuck, and a listed task neither stuck nor waiting for the owner.
+  // The clock ticks only for time that runs: the shown run starting or running, not stuck, and a listed task neither stuck, waiting for the owner nor held.
   const state = taskState(row, view), running = (state === 'starting' || state === 'running') && (!row || timeRuns(row.item));
   const moving = running || layout.tasks.some(task => timeRuns(task.item));
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { box.current?.querySelector<HTMLButtonElement>('[data-close]')?.focus(); }, []);
+  // Its head, not its cross, which would show a ring to a pointer; Tab goes on to the head's controls.
+  useEffect(() => { box.current?.querySelector<HTMLElement>('.member-window-head')?.focus(); }, []);
   useEffect(() => { if (member) markSeen(project.id, member); }, [project.id, member]);
   const name = formatReplicaName(member?.name ?? baseSeatId(view?.seat ?? request.seat), replicaOfSeat(row?.item.seat ?? view?.seat ?? request.seat));
   const nameId = `member-window-${project.id}`;
@@ -101,7 +104,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} moving={moving} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} moving={moving}
-          pinned={layout.pinned} name={name} talk={talk} projectId={project.id} headWords={status.words(Date.now())} />
+          origin={origin} name={name} talk={talk} projectId={project.id} headWords={status.words(Date.now())} />
           : <Idle model={seatModel(info, seat)} />}
       </section>
     </div>
@@ -119,16 +122,18 @@ function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
 function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean) {
   const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
   const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
+  // Held until the computer has room for all of it: not at work yet, so the dot is that of a run that has not begun.
+  const held = mark === 'working' && live.every(heldFor), dot = held ? 'is-starting' : mark === 'offline' ? null : HEAD_DOT[mark];
   // A copy someone stopped never speaks for the head while another still runs (member-window stoppedEnd).
   const lead = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
   const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t) : mark === 'offline' && presence ? offlineWords(presence, t)
-    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : lead ? t(STATE_WORDS[rowState(lead)]) : t('待命');
-  return { mark, words };
+    : live.length > 1 && !held ? t('{count} 个进行中', { count: live.length }) : lead ? stateText(lead, rowState(lead), t) : t('待命');
+  return { mark, dot, words };
 }
 
 // What a run says it runs, and how that differs from what was chosen for it (null: no known difference). Until it confirms its start main shows what was
 // asked for, which is said as unconfirmed; a thinking level that was chosen and never reported is said so.
-function runSettings({ call, item }: CallRow, info: SeatsInfo | null) {
+export function runSettings({ call, item }: CallRow, info: SeatsInfo | null) {
   const unconfirmed = item.state === 'starting' || item.notice === 'unconfirmed' || item.failure?.reason === 'unconfirmed';
   const chosen = [item.expected, item.declared].filter(settings => !!settings), level = unconfirmed ? null : call.effort;
   const unreported = !level && chosen.some(({ effort }) => effort && effort !== 'default') ? t('思考强度未报告') : null;
@@ -136,21 +141,24 @@ function runSettings({ call, item }: CallRow, info: SeatsInfo | null) {
   const actual = call.model;
   if (unconfirmed || call.modelUnconfirmed || item.offTeam || !actual || actual === 'unreported') return { words, gap: null };
   const levelOff = (effort: string | null) => !!effort && effort !== 'default' && !!level && effort !== level;
-  const asked = chosen.find(({ model, effort }) => !sameModel(info?.catalog ?? [], model, actual) || levelOff(effort));
+  const speedOff = (fast: FastMode | null | undefined) => fast != null && call.fast != null && fast !== call.fast;
+  const asked = chosen.find(({ model, effort, fast }) => !ranModel(info?.catalog ?? [], model, actual) || levelOff(effort) || speedOff(fast));
   if (!asked) return { words, gap: null };
-  const label = (model: string, effort: string | null) => [modelName(model), levelOff(asked.effort) && effortWord(effort)].filter(Boolean).join(' · ');
-  return { words, gap: t('设置的是 {requested}，实际运行的是 {current}。', { requested: label(asked.model, asked.effort), current: label(actual, level) }) };
+  const label = (model: string, effort: string | null, fast: FastMode | null | undefined) =>
+    [modelName(model), levelOff(asked.effort) && effortWord(effort), speedOff(asked.fast) && fastWord(fast, t, t('普通'))].filter(Boolean).join(' · ');
+  return { words, gap: t('设置的是 {requested}，实际运行的是 {current}。',
+    { requested: label(asked.model, asked.effort, asked.fast), current: label(actual, level, call.fast) }) };
 }
 
-function WindowHead({ id, name, seat, member, row, info, status: { mark, words }, moving, onMention, onClose }: {
+function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, words }, moving, onMention, onClose }: {
   id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; status: ReturnType<typeof headStatus>; moving: boolean;
   onMention?: () => void; onClose: () => void;
 }) {
   const { words: model, gap } = row ? runSettings(row, info) : { words: seatModel(info, seat), gap: null };
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
-  return <header className="member-window-head">
+  return <header className="member-window-head" tabIndex={-1}>
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
-      {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${HEAD_DOT[mark]}`} />}</span>
+      {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${dot}`} />}</span>
     <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}{gap && <small title={gap}>{gap}</small>}</span>
     <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}>
       {mark === 'awaiting' ? <span className="member-window-badge soft-tag">{words(0)}</span> : <Ticking live={moving}>{words}</Ticking>}</span>
@@ -191,8 +199,8 @@ function TaskList({ name, tasks, selected, moving, onPick }: {
       return <li key={taskKey(row)} role="presentation">
         <button type="button" role="tab" aria-selected={row === selected} tabIndex={row === selected ? 0 : -1} className="member-window-task" title={title} onClick={() => onPick(taskKey(row))}>
         <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{title}</span>
-        <Elapsed startedAt={row.item.startedAt} endedAt={row.item.endedAt} moving={moving} />
-        <span className={`member-window-task-sub ${DOT[state]}`}>{t(STATE_WORDS[state])}</span>
+        <Elapsed startedAt={heldFor(row) ? null : row.item.startedAt} endedAt={row.item.endedAt} moving={moving} />
+        <span className={`member-window-task-sub ${DOT[state]}`}>{stateText(row, state, t)}</span>
       </button></li>;
     })}</ul>
   </nav>;
@@ -203,24 +211,27 @@ function Idle({ model }: { model: string | null }) {
 }
 
 // The run: title, state and time, its stages, 经过 and counts on top; the report (once it ended), then the steps by stretch, below.
-function RunBody({ row, runId, read, view, state, moving, pinned, name, talk, projectId, headWords }: {
-  row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; moving: boolean; pinned: boolean; name: string;
+function RunBody({ row, runId, read, view, state, moving, origin, name, talk, projectId, headWords }: {
+  row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; moving: boolean; origin: string | null; name: string;
   talk: readonly TalkMessage[]; projectId: string; headWords: string;
 }) {
-  const title = row?.item.title ?? view?.title ?? '', live = isLiveState(state);
-  const startedAt = row?.item.startedAt ?? view?.startedAt ?? null, endedAt = live ? null : view?.endedAt ?? row?.item.endedAt ?? null;
+  // Neither main's list nor a record knows the run: it is named by where it was opened, and no state is claimed for it.
+  const known = !!row || !!view, named = row?.item.title || view?.title, live = isLiveState(state);
+  const title = named || (read.loaded && origin ? origin : '');
+  // A held run has not begun: no time runs for it.
+  const startedAt = heldFor(row) ? null : row?.item.startedAt ?? view?.startedAt ?? null, endedAt = live ? null : view?.endedAt ?? row?.item.endedAt ?? null;
   const missing: Missing | null = !runId ? 'helper' : isRemote(read.view) ? 'remote' : view?.missing ?? null;
   const steps = view?.steps ?? [], progress = view?.progress;
   // An ended run, or one whose start nobody recorded, has not just started.
   const counts = (now: number) => progress ? countWords(progress.counts, live ? now - (knownTime(startedAt) ?? 0) : Infinity, t) : [];
   // The head already says the state when it says the same word: the title's tag keeps its colour and the time only.
-  const word = t(STATE_WORDS[state]) === headWords ? null : t(STATE_WORDS[state]);
+  const said = stateText(row, state, t), word = said === headWords ? null : said;
   return <>
     <div className="member-window-top">
       <div className="member-window-title"><h2 title={title}>{title}</h2>
-        {(word || knownTime(startedAt) !== null) && <span className={`member-window-tag ${DOT[state]}`}>
+        {known && (word || knownTime(startedAt) !== null) && <span className={`member-window-tag ${DOT[state]}`}>
           {word}<Elapsed startedAt={startedAt} endedAt={endedAt} moving={moving} /></span>}</div>
-      {pinned && <p className="member-window-sub">{t('从对话里打开的这一次任务')}</p>}
+      {origin && !!named && <p className="member-window-sub">{origin}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
       <Ticking live={moving}>{now => counts(now).length > 0 && <p className="member-window-counts">
         {counts(now).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}</Ticking>

@@ -40,6 +40,8 @@ function callRun(room, call, binding = {}) {
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
       : call.starting || call.unconfirmed ? 'starting' : call.awaiting ? 'waiting' : 'running',
     ...(call.stuck && !call.done && { stuck: call.stuck }),
+    // Held until the computer has room: beside the state, which stays 'starting', never 'waiting' (that is the owner's).
+    ...(call.waitingFor && !call.done && { waitingFor: call.waitingFor }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     ...(binding.ownerMessageId ? { ownerMessageId: binding.ownerMessageId } : {}),
     ...(origin ? { origin } : {}),
@@ -82,7 +84,8 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
     if (!run.restored && run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
   }
   const savedById = new Map(savedRuns.map(run => [run.id, run]));
-  const runs = new Map(records.map(run => [run.id, run]));
+  // A wait for resources is live only: a record saved during one says nothing of now.
+  const runs = new Map(records.map(({ waitingFor: _waitingFor, ...run }) => [run.id, run]));
   for (const call of room.session?.calls?.calls?.values() ?? []) {
     const owned = ownerRuns.get(call.key);
     const paneOwned = owned?.terminalId === room.terminalId ? owned : null;
@@ -110,12 +113,13 @@ async function reconcileRoster(runs, { readRun }) {
     const session = receipt.started?.session ?? run.session;
     if (!active) return { ...run, session };
     if (receipt.ended || receipt.settled) {
-      return { ...run, session, stuck: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
+      return { ...run, session, stuck: undefined, waitingFor: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
         state: settledState(receipt.ended ?? { exitCode: receipt.exitCode }) };
     }
+    const { kind, reason, freePercent = null } = receipt.waiting ?? {}, waitingFor = kind === 'resources' ? { kind, reason, freePercent } : undefined;
     // A started receipt says nothing of the owner's confirmation: a waiting run stays waiting.
     const state = ['starting', 'waiting'].includes(run.state) ? run.state : receipt.started ? 'running' : run.state;
-    return { ...run, state, session };
+    return { ...run, state, session, waitingFor };
   }));
 }
 

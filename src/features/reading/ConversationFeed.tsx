@@ -18,7 +18,7 @@ import { PathText } from './PathText';
 import { useReadingPaths } from './useReadingPaths';
 import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts';
 import { pathTooltip } from './reading-paths';
-import { DeliveryNotes, UserMessage, type MessageEntry } from './PendingPromptEntries';
+import { DeliveryNotes, OmittedPictures, UserImages, UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import type { TeamName } from './room-mentions.ts';
 import { plainNames, type PlainNames } from './member-names.ts';
@@ -74,18 +74,20 @@ function useQuote(quote: MessageQuoteAction | undefined) {
   return useMemo(() => offered ? { disabled, pick } : undefined, [offered, disabled, pick]);
 }
 
-// The rail runs from a step down to the next one in its column, so the column's last step draws none. That step is marked here whenever the
-// column's children change, in place of a later-sibling selector the style engine checks again for every step on each change of a long
-// conversation. An attribute, not a class: React rewrites a step's class names whenever its own change, and would drop the mark.
+// The rail runs from an agent's step down to the next one in its column, so the column's last step and one before your message draw none. They are
+// marked here whenever the column's children change, in place of a later-sibling selector the style engine checks again for every step on each change
+// of a long conversation. An attribute, not a class: React rewrites a step's class names whenever its own change, and would drop the mark.
 function useRailEnd(column: RefObject<HTMLDivElement | null>) {
   useLayoutEffect(() => {
     const node = column.current;
     if (!node || typeof MutationObserver === 'undefined') return;
-    let end: Element | null = null;
+    let ends = new Set<Element>();
     const mark = () => {
-      const steps = node.querySelectorAll(':scope > .reading-step'), last = steps[steps.length - 1] ?? null;
-      if (last === end) return;
-      end?.removeAttribute('data-rail-end'); last?.setAttribute('data-rail-end', ''); end = last;
+      const steps = [...node.querySelectorAll(':scope > .reading-step')], last = steps.at(-1);
+      const now = new Set(steps.filter(step => step === last || step.nextElementSibling?.matches('.reading-step.is-user')));
+      for (const step of ends) if (!now.has(step)) step.removeAttribute('data-rail-end');
+      for (const step of now) if (!ends.has(step)) step.setAttribute('data-rail-end', '');
+      ends = now;
     };
     mark();
     const observer = new MutationObserver(mark);
@@ -256,7 +258,7 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
       {failed > 0 && <em>{t('{count} 个失败', { count: failed })}</em>}
       {edited.slice(0, 3).map(file => <code key={file} className="reading-tools-file"><PathText text={file} literal /></code>)}
       {edited.length > 3 && <small className="reading-tools-more">+{edited.length - 3}</small>}
-      {shown ? <CaretUp size={13} weight="bold" className="reading-tools-caret" /> : <CaretDown size={13} weight="bold" className="reading-tools-caret" />}
+      {shown ? <CaretUp size={12} weight="bold" className="reading-tools-caret" /> : <CaretDown size={12} weight="bold" className="reading-tools-caret" />}
     </button>
     {shown && <ul className="reading-tools-tree">{entries.flatMap(entry => {
       // A role call reads as what its role does, a line for each role a wait returned; the JSON it returned is never shown, a failure keeps one reason.
@@ -268,6 +270,8 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
         {head}{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
+        {!!entry.images?.length && <UserImages images={entry.images} />}
+        {(entry as MessageEntry).imagesOmitted && <OmittedPictures some={!!entry.images?.length} />}
       </li>;
       return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b title={line}>{line}</b>)}</RoleLines>
         : said ? [step(entry.id, <b title={said}>{said}</b>)]

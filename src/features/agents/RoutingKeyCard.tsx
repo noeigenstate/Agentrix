@@ -7,6 +7,12 @@ import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { displayedSeat, seatSettingText } from './routing-seats';
 import { followSeats } from './routing-store.ts';
 
+// How a list was last fitted, by all that decides it: the pane's size, the heights of the cards above and the list's own words. A project gone back to is
+// fitted as it was, without a measurement. looser: what the card, the pane's last, needed below its top one step looser than it is, at which width of the
+// pane, and whether it is at its tightest.
+type Fit = { dense: boolean; compact: boolean; looser: { width: number; height: number; tightest: boolean } };
+const fits = new Map<string, Fit>(), FITS = 100;
+
 export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats, leadWorking }: {
   projectId?: string; terminalId: string; sessionId: string | null; workingSeats?: ReadonlySet<SeatId>; leadWorking?: boolean;
 }) {
@@ -23,9 +29,11 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   useLayoutEffect(() => {
     const rows = rowsRef.current, pane = rows?.closest('.activity-pane'), card = rows?.closest<HTMLElement>('.activity-routing-key');
     if (!rows || !pane) return;
-    let frame = 0;
-    // What the card, the pane's last, needed below its top one step looser than it is, at which width of the pane, and whether it is at its tightest.
-    let looser = { width: 0, height: 0, tightest: false };
+    let frame = 0, last: string | null = null, looser: Fit['looser'] = { width: 0, height: 0, tightest: false };
+    // The sizes as the browser last reported them: reading them here would lay the page out.
+    const sizes = new Map<Element, string>();
+    const decides = () => card && sizes.size > pane.children.length
+      ? [sizes.get(pane), ...[...pane.children].map(child => child === card ? '' : sizes.get(child)), document.documentElement.lang, card.textContent].join('|') : null;
     const overflows = () => pane.scrollHeight > pane.clientHeight;
     // A tight list stays as it is while it could not be looser: undoing it to measure laid the pane out twice more at every step of a resize.
     const settled = () => !!card && pane.clientWidth === looser.width && card.offsetTop + looser.height > pane.clientHeight && (looser.tightest || !overflows());
@@ -34,7 +42,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
       if (over && card) looser = { width: pane.clientWidth, height: pane.scrollHeight - card.offsetTop, tightest };
       return over;
     };
-    const fit = () => {
+    const measure = () => {
       if (tightened.current ? settled() : !overflows()) return;
       // Usage and wrapped labels take their measured space before the routing list changes columns.
       rows.removeAttribute('data-compact');
@@ -42,9 +50,28 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
       tightened.current = rows.toggleAttribute('data-dense', tooTall(false));
       if (tightened.current) rows.toggleAttribute('data-compact', tooTall(true));
     };
-    const resize = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; fit(); }); });
+    const fit = () => {
+      const key = decides(), known = key === null ? undefined : fits.get(key);
+      // Kept only once the browser reports the same sizes again: a card that changed between a report and its frame was measured with its new size.
+      if (key !== null && key === last) {
+        if (fits.size >= FITS) fits.clear();
+        fits.set(key, { dense: rows.hasAttribute('data-dense'), compact: rows.hasAttribute('data-compact'), looser });
+        return;
+      }
+      last = key;
+      if (known) {
+        tightened.current = known.dense; looser = known.looser;
+        rows.toggleAttribute('data-dense', known.dense); rows.toggleAttribute('data-compact', known.compact);
+        return;
+      }
+      measure();
+    };
+    const resize = new ResizeObserver(entries => {
+      for (const { target, contentRect } of entries ?? []) if (contentRect) sizes.set(target, `${contentRect.width}x${contentRect.height}`);
+      frame ||= requestAnimationFrame(() => { frame = 0; fit(); });
+    });
     const observe = () => {
-      resize.disconnect();
+      resize.disconnect(); sizes.clear();
       resize.observe(pane);
       for (const child of pane.children) resize.observe(child);
     };
@@ -62,7 +89,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const title = t('模型路由'), badge = pending ? t('路由文件待确认') : '';
   // The lead row shows what the conversation runs; a saved model, effort or fast setting it does not run yet follows as its target.
   const words = (seat: Seat) => seatSettingText(seat, modelLabel(info.catalog, seat.model), t);
-  const leadNow = info.current?.[info.lead], leadSaved = info.effective[info.lead];
+  const leadNow = info.current?.[info.lead], leadSaved = displayedSeat({ ...info, current: null }, info.lead);
   const leadTarget = leadNow && leadSaved && (modelLabel(info.catalog, leadNow.model) !== modelLabel(info.catalog, leadSaved.model)
     || leadNow.effort !== leadSaved.effort || fastValue(leadNow.fast) !== fastValue(leadSaved.fast)) ? words(leadSaved) : '';
   const leadTip = leadTarget && t('已设为 {target}，当前对话仍在用 {current}', { target: leadTarget, current: words(leadNow!) });
@@ -74,7 +101,8 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     <span ref={rowsRef} className="activity-routing-rows">{roles.map(role => {
       const seat = displayedSeat(info, role.id);
       const name = titleOf(role), effort = effortWord(seat?.effort, t) ?? '—';
-      const ultracode = role.id === info.lead && info.effective[role.id]?.ultracode === true;
+      // A lead on its way to other settings shows the Ultracode it runs with; the target says its own.
+      const ultracode = role.id === info.lead && (leadTarget ? leadNow : leadSaved)?.ultracode === true;
       const fast = fastWord(seat?.fast, t);
       const settingTitle = [effortWord(seat?.effort, t), fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
       return <span key={role.id} className={`activity-routing-row${info.conductor ? '' : ' is-unavailable'}`} data-seat={role.id}>

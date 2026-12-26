@@ -75,6 +75,7 @@ function startWhy(error, stderr, key) {
   if (error?.code === 'sdk_initialization_timeout') {
     return { text: 'Claude Code 初始化 {seconds} 秒仍未完成，尚未发送消息。请稍后重试。', values: { seconds: Math.max(1, Math.round((error.elapsedMs ?? 0) / 1000)) } };
   }
+  if (error?.code === 'process_stop_timeout') return { text: '上一个 Claude Code 还没有退出，尚未发送消息。请稍后再发送一次。', values: {} };
   const tail = stderrTail(String(stderr), { mask }), output = tail ? '，尚未发送消息。错误输出：{stderr}' : '，尚未发送消息，也没有错误输出。';
   if (error?.errorClass === 'process_exited_nonzero' && Number.isInteger(error.exitCode)) {
     return { text: `Claude Code 启动后退出（退出码 {code}）${output}`, values: { stderr: tail, code: error.exitCode } };
@@ -104,7 +105,7 @@ function startupFailure(error, { stderr = '', key = null } = {}) {
   }
   const why = startWhy(error, stderr, key);
   return Object.assign(new Error(whyText(why)), {
-    code: error?.code === 'sdk_initialization_timeout' ? 'sdk_initialization_timeout' : 'sdk_startup_failed', beforeInput: true, why,
+    code: ['sdk_initialization_timeout', 'process_stop_timeout'].includes(error?.code) ? error.code : 'sdk_startup_failed', beforeInput: true, why,
   });
 }
 

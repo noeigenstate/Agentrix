@@ -15,6 +15,8 @@
 .room-run-line:hover { background: var(--bg-hover); color: var(--text-1); transition-duration: 0s; }
 .room-run-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--running); }
 .room-run-dot.is-waiting { background: var(--warning); }
+/* Held until the computer has room for it: the member window's neutral ring of a run that has not begun. */
+.room-run-dot.is-held { box-sizing: border-box; border: 1.5px solid var(--text-3); background: transparent; }
 .room-run-what { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .room-run-state { color: var(--text-1); }
 .room-run-clock { flex: none; font-variant-numeric: tabular-nums; color: var(--text-3); }

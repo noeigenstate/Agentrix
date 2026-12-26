@@ -162,7 +162,7 @@ test('the transfer bar scales a full-width fill from its left end, keeping the r
   assert.deepEqual(bar({ totalBytes: 200, transferredBytes: 50 }), [25, undefined, { transform: 'scaleX(0.25)' }]);
   assert.deepEqual(bar({}), [undefined, 'is-indeterminate', undefined]);
   const sheet = readCss('src/features/files/files.css');
-  assertRule(sheet, '.remote-files-progress-track > span', { width: '100%', 'transform-origin': 'left center', transition: 'transform .2s' });
+  assertRule(sheet, '.remote-files-progress-track > span', { width: '100%', 'transform-origin': 'left center', transition: 'transform var(--motion-fast)' });
   assertRule(sheet, '.remote-files-progress-track > span.is-indeterminate', { width: '30%' });
 });
 

@@ -152,6 +152,14 @@ async function directoryPath(project, relative = '') {
   if (!inside(await fs.realpath(project.path), value) || !(await fs.stat(value)).isDirectory()) throw new Error('请选择项目内的文件夹。');
   return value;
 }
+// Windows lets every user make a junction, but a symbolic link only with a privilege, and fs.cp makes the latter of both.
+async function copyJunction(source, target) {
+  if (process.platform !== 'win32' || !(await fs.lstat(source)).isSymbolicLink()) return false;
+  const folder = await fs.readlink(source);
+  if (!/^[a-z]:[\\/]/i.test(folder) || (await fs.stat(source).catch(() => null))?.isFile()) return false;
+  await fs.symlink(folder, target, 'junction');
+  return true;
+}
 async function unusedName(directory, name) {
   const extension = path.extname(name); const stem = name.slice(0, name.length - extension.length);
   for (let index = 0; index < 10000; index++) {
@@ -208,8 +216,10 @@ class FileOperations {
     if (project.kind === 'ssh') return this.remote(project.id).request('create', { path: normalized, name, kind });
     const parent = await directoryPath(project, normalized);
     const filename = path.join(parent, name);
-    if (kind === 'directory') await fs.mkdir(filename);
-    else await fs.writeFile(filename, '', { flag: 'wx' });
+    try {
+      if (kind === 'directory') await fs.mkdir(filename);
+      else await fs.writeFile(filename, '', { flag: 'wx' });
+    } catch (error) { throw error.code === 'EEXIST' ? new Error('已存在同名文件。') : error; }
     return { path: path.posix.join(normalized, name), kind };
   }
   async rename(project, relative, name) {
@@ -389,7 +399,7 @@ class FileOperations {
       const targetName = await unusedName(parent, name);
       const staging = path.join(parent, `.agentrix-copy-${randomUUID()}`);
       try {
-        await fs.cp(source, staging, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true, filter: () => { check(); return true; } });
+        await fs.cp(source, staging, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true, filter: async (from, to) => { check(); return !await copyJunction(from, to); } });
         check();
         const target = path.join(parent, targetName);
         try { await fs.lstat(target); throw new Error('目标文件已存在，请重试。'); } catch (error) { if (error.code !== 'ENOENT') throw error; }

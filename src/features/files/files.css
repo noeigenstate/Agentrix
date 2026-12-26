@@ -92,11 +92,16 @@
 .tree-chevron { width: 12px; height: 16px; display: flex; align-items: center; flex-shrink: 0; color: var(--text-2); }
 .file-icon, .folder-icon { flex-shrink: 0; color: var(--text-2); }
 .tree-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tree-placeholder { font-size: 11px; line-height: 28px; color: var(--text-3); }
-/* The project's first read: one row's height, a small turning mark where the icons stand and the words where the names start. */
-.tree-loading { display: flex; align-items: center; gap: 6px; height: 28px; }
-.tree-loading .loading-spinner { margin: 0 2px; color: var(--text-3); }
-.tree-error { margin: 4px 8px; font-size: 11px; line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
+.tree-placeholder { font-size: var(--fs-meta); line-height: 28px; color: var(--text-3); }
+/* What stands for the whole tree (empty, being read, not read) starts on the sidebar's text line in the ink of the Git panel's such words, and its first line ends before
+   the file actions where the sidebar is narrow and they lie over that row's right end. */
+.file-tree > .tree-node > .tree-children > :is(.tree-placeholder, .tree-error) { margin: 0; padding: 0 var(--space-2); }
+.file-tree > .tree-node > .tree-children > .tree-placeholder { color: var(--text-2); }
+@media (max-width: 1100px) {
+  .file-tree > .tree-node > .tree-children > :is(.tree-placeholder, .tree-error)::before { content: ''; float: right; width: 92px; height: 28px; } }
+/* The project's first read: one row's height, a small turning mark and the words. */
+.tree-loading .loading-spinner { margin: 0 var(--space-2) 0 0; vertical-align: -1px; color: var(--text-3); }
+.tree-error { margin: 4px 8px; font-size: var(--fs-meta); line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
 .tree-load-more { display: block; min-height: var(--h-control); margin-top: 4px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1);
   font-size: var(--fs-meta); }
@@ -110,40 +115,49 @@
 .tree-block.can-rest[data-far] > * { display: none; }
 .tree-node .tree-node > .tree-children::before { content: ''; position: absolute; top: 0; bottom: 0; left: var(--tree-guide); z-index: 1;
   width: 1px; background: var(--hairline); pointer-events: none; }
-.file-edit-dialog { width: min(420px, calc(100vw - 32px)); }
 .file-name-label { display: block; margin-top: 24px; font-size: 12px; }
-.explorer-file-status { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--divider); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
+.explorer-file-status { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--divider); font-size: var(--fs-meta); line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
 .explorer-file-status span { min-width: 0; flex: 1; }
 .explorer-file-status .icon-button { flex-shrink: 0; width: 32px; height: 32px; }
 /* An SSH project's remote files (RemoteFilesDialog.tsx): the place and its actions, a scrolling list, a status line. */
-.remote-files-dialog { width: min(760px, calc(100vw - 40px)); }
+/* Both classes: the shared .settings-dialog width (settings.css) is loaded later and won over one, so the names were cut and the tools wrapped. */
+.settings-dialog.remote-files-dialog { width: min(760px, calc(100vw - 40px)); }
 .remote-files-dialog .dialog-content { display: flex; flex-direction: column; gap: 12px; height: min(560px, calc(100vh - 80px)); }
-.remote-files-dialog .dialog-heading h2 { font-size: 16px; }
-.remote-files-place { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.remote-files-dialog .dialog-heading h2 { font-size: var(--fs-verdict); line-height: var(--lh-verdict); }
+/* The first button's icon, not its box, stands on the line of the title and the tools. */
+.remote-files-place { display: flex; align-items: center; gap: 4px; min-width: 0; margin-left: -8px; }
 .remote-files-place .icon-button { flex-shrink: 0; width: 32px; height: 32px; }
 .remote-files-crumbs { display: flex; flex: 1; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--text-2); }
-.remote-files-host { flex-shrink: 0; margin-right: 4px; color: var(--text-3); }
-.remote-files-crumbs button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+/* Short of room the host gives way first, then the folders passed; the folder shown last of all. Each keeps its first letters and "…"; the whole place is the tooltip. */
+.remote-files-crumbs > * { min-width: 2em; }
+.remote-files-crumbs > span:not(.remote-files-host) { display: flex; align-items: center; }
+.remote-files-host { flex-shrink: 1000; margin-right: 4px; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
+.remote-files-crumbs > :last-child { flex-shrink: .01; }
+.remote-files-crumbs button { min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis;
+  padding: 2px 4px; border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; font: inherit; }
 .remote-files-crumbs button:hover, .remote-files-crumbs button[aria-current] { color: var(--text-1); }
 .remote-files-crumbs button:hover { background: var(--bg-hover); }
 .remote-files-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--divider); border-radius: var(--radius-control);
   background: var(--bg-card); }
-.remote-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 128px 88px; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+.remote-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 128px 32px; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
   border-radius: var(--radius-control); font-size: 12px; }
 .remote-files-row:hover { background: var(--bg-hover); }
 /* Not for a press on the row's own download button. */
 .remote-files-row:active:not(:has(button:not(.remote-files-name):active)) { background: var(--bg-selected); }
 .remote-files-name { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-1); font: inherit; text-align: left; }
 .remote-files-name > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* As high as its row, so a click beside the letters opens the folder too. */
+button.remote-files-name { align-self: stretch; }
 button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-size, .remote-files-time { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .remote-files-size { text-align: right; }
-.remote-files-download { height: 32px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
-  background: var(--bg-input); color: var(--text-1); font-size: 11px; white-space: nowrap; }
-.remote-files-download:hover:not(:disabled) { background: var(--bg-hover); }
-.remote-files-placeholder { padding: 8px; font-size: 11px; color: var(--text-3); }
-.remote-files-status { min-height: 20px; margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-2); }
+/* A file's and a folder's download: one icon button, which says what it does in its hint. */
+.remote-files-download { width: 32px; height: 32px; border-radius: var(--radius-control); }
+.remote-files-placeholder { padding: 8px; font-size: var(--fs-meta); color: var(--text-3); }
+.remote-files-status { margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-2); }
 .remote-files-status.is-error { color: var(--danger); }
+/* With nothing to tell it takes no room, the gap above it included; it stays in the page, so what it says next is announced. */
+.remote-files-status:empty { margin-top: -12px; }
 .remote-files-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .remote-files-toolbar-gap { flex: 1; }
 .remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
@@ -154,8 +168,8 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-list { transition: background-color var(--hover-ms) ease, border-color var(--hover-ms) ease; }
 .remote-files-list.is-drop-target { border: 1px dashed var(--focus-ring); background: var(--bg-hover); transition-duration: 0s; }
 .remote-files-row { user-select: none; cursor: default; }
-.remote-files-row.is-selected, .remote-files-row.is-selected:hover { background: var(--bg-selected); }
-.remote-files-download-folder { width: 32px; height: 32px; }
+/* Its size and time step up: --text-3 is 4.1:1 on the selected grey. */
+.remote-files-row.is-selected, .remote-files-row.is-selected:hover { --text-3: var(--text-2); background: var(--bg-selected); }
 .remote-files-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px;
   border-radius: var(--radius-control); background: var(--bg-input); font-size: 12px; }
 .remote-files-conflict p { display: flex; flex: 1 1 240px; flex-direction: column; gap: 2px; min-width: 0; margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
@@ -168,7 +182,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-progress-track { position: relative; height: 4px; overflow: hidden; border-radius: 2px; background: var(--divider); }
 /* A known share is the whole track scaled from its left end (scaleX inline), so a step redraws the bar without laying the dialog out again. */
 .remote-files-progress-track > span { position: absolute; inset: 0 auto 0 0; width: 100%; border-radius: inherit; background: var(--text-2); transform-origin: left center;
-  transition: transform .2s; }
+  transition: transform var(--motion-fast); }
 .remote-files-progress-track > span.is-indeterminate { width: 30%; animation: remote-files-progress 1.2s ease-in-out infinite; }
 @keyframes remote-files-progress { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 /* Without motion (the app's setting, or the system's under "system") the unknown share is the whole track, dimmed, not a still 30% stub. */
@@ -180,7 +194,8 @@ button.remote-files-name:hover > span { text-decoration: underline; }
    room the tab always keeps there. */
 .file-preview { position: absolute; inset: 0; z-index: 5; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
 .file-tabs { display: flex; height: 40px; flex-shrink: 0; border-bottom: 1px solid var(--divider); background: var(--bg-titlebar); }
-.file-tabs .terminal-tab { align-self: center; height: var(--h-control); margin: 0 var(--space-1); padding: 0 var(--space-3); border-right: 0; border-radius: var(--radius-control); }
+.file-tabs .terminal-tab { flex-shrink: 0; align-self: center; white-space: nowrap; height: var(--h-control); margin: 0 var(--space-1);
+  padding: 0 var(--space-3); border-right: 0; border-radius: var(--radius-control); }
 .selected-file-tab { position: relative; display: flex; gap: 8px; align-items: center; min-width: 0; margin-bottom: -1px; padding: 0 8px 0 16px; border: solid var(--divider);
   border-width: 0 1px; font-size: 12px; color: var(--text-1); background: var(--bg-app); }
 .selected-file-tab::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--select-bar); }
@@ -189,9 +204,9 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .selected-file-tab .icon-button { width: 32px; height: 32px; margin-left: 8px; }
 .selected-file-tab .icon-button:not(:hover, :focus-visible) { color: var(--text-3); }
 .file-tab-dirty { flex: none; width: var(--space-2); height: var(--space-2); margin-right: calc(-1 * var(--space-4)); border-radius: 50%; background: var(--warning); }
-.preview-readonly { align-self: center; margin-left: auto; padding: 0 16px; font-size: 11px; white-space: nowrap; color: var(--text-3); }
+.preview-readonly { align-self: center; margin-left: auto; padding: 0 16px; font-size: var(--fs-meta); white-space: nowrap; color: var(--text-3); }
 .preview-readonly.is-dirty { color: var(--text-1); }
-.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 8px 4px 16px; font-size: 11px; color: var(--text-3); }
+.file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 8px 4px 16px; font-size: var(--fs-meta); color: var(--text-3); }
 .file-preview-toolbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview-toolbar > div { display: flex; align-items: center; gap: 4px; }
 .file-preview-toolbar .icon-button { width: 32px; height: 32px; }
@@ -199,7 +214,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
    where the note does not fit beside the facts it wraps onto a second line out of sight, so a narrow window drops it whole in either language. With the
    warning nothing wraps; the facts and the warning shorten with an ellipsis instead. */
 .file-preview-footer { display: flex; flex: 0 0 28px; flex-wrap: wrap; align-content: flex-start; justify-content: space-between; column-gap: 12px; height: 28px; overflow: hidden;
-  padding: 0 16px; border-top: 1px solid var(--divider); font-size: 11px; line-height: 27px; font-variant-numeric: tabular-nums; color: var(--text-3); }
+  padding: 0 16px; border-top: 1px solid var(--divider); font-size: var(--fs-meta); line-height: 27px; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .file-preview-footer > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file-preview-footer:has(> .is-dirty) { flex-wrap: nowrap; }
 .file-preview-message { display: flex; flex: 1; min-height: 0; padding: 32px; align-items: center; justify-content: center; flex-direction: column; gap: 12px; font-size: 12px; color: var(--text-1); }
@@ -209,7 +224,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
   background: transparent; color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .preview-option:hover { color: var(--text-1); background: var(--bg-hover); }
 .preview-option[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
-.zoom-label { min-width: 38px; text-align: center; font: 400 11px var(--font-mono); color: var(--text-3); }
+.zoom-label { min-width: 38px; text-align: center; font: var(--fw-regular) var(--fs-meta) var(--font-mono); color: var(--text-3); }
 .editor-action { display: inline-flex; align-items: center; gap: 4px; }
 .image-viewport { flex: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--bg-app); }
 .image-canvas { display: flex; align-items: center; justify-content: center; padding: 20px; }
@@ -220,7 +235,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .video-viewport { display: flex; flex: 1; min-height: 0; min-width: 0; background: var(--bg-app); }
 .preview-video { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .html-preview-frame { display: block; flex: 1; min-height: 0; width: 100%; border: 0; background: white; }
-.text-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 4px 12px; border-top: 1px solid var(--divider); font-size: 11px; color: var(--text-3); }
+.text-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 4px 12px; border-top: 1px solid var(--divider); font-size: var(--fs-meta); color: var(--text-3); }
 .text-pagination > span { margin-right: auto; }
 .text-pagination label { white-space: nowrap; }
 .text-pagination input { width: 64px; height: 32px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--text-1); background: var(--bg-input); }
@@ -270,7 +285,8 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .conflict-marker.current { background: rgb(from var(--success) r g b / .24); }
 .conflict-marker.incoming { background: rgb(from var(--accent-text) r g b / .24); }
 .conflict-actions > div { position: absolute; right: 14px; display: flex; align-items: center; gap: 8px; }
-.conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control); font-size: 11px; line-height: 1.6; color: var(--text-1);
+/* 24px, all the height a line of code leaves. */
+.conflict-actions button { pointer-events: auto; height: 24px; padding: 0 var(--space-2); border: 1px solid var(--hairline); border-radius: var(--radius-control); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-1);
   background: var(--bg-input); cursor: pointer; }
 .conflict-actions button:hover:not(:disabled) { background: var(--bg-hover); }
 .conflict-actions button:disabled { color: var(--text-disabled); cursor: not-allowed; }
