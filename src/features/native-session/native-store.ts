@@ -5,7 +5,8 @@
 // changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
 // brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame. A session shown in one of the
 // overview's small cards, or in a card behind an opened project, is told of more words of a reply it already shows only once a CARD_PACE; all else it is told
-// as any other (news). A to-do list that changes is told to its own line alone (useNativeTasks).
+// as any other (news). A to-do list that changes is told to its own line alone (useNativeTasks). An opened conversation is drawn again for more words of its last
+// reply only as often as they are drawn (useNativeEntry's `drawn`): in between it would be drawn whole and nothing in it would change.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
@@ -84,8 +85,12 @@ const untold = new Set<string>(), drawCosts = new Map<string, number>();
 const news = new Set<string>(), toldAt = new Map<string, number>(), views = new Map<string, Element>();
 // Of these, the ones with nothing to tell but a changed to-do list, and when their views hear of it at the latest: their other news brings it sooner.
 const listOnly = new Map<string, number>();
-// The readers of a terminal's to-do list are kept apart from those of its session, under this key.
-const listKey = (terminalId: string) => `${terminalId}/tasks`;
+// Of these, the ones whose conversation has more to show than its last reply grown.
+const shows = new Set<string>();
+// The readers of a terminal's to-do list are kept apart from those of its session, under this key, and so is the view that draws its conversation.
+const listKey = (terminalId: string) => `${terminalId}/tasks`, viewKey = (terminalId: string) => `${terminalId}/view`;
+// When each conversation was last told to draw (performance.now()'s, as the reply's own pace is), and the timer of the words it has not heard of.
+const drawnAt = new Map<string, number>(), viewTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let storeGeneration = 0;
 // Who asked for a refresh and waits to hear whether the terminal's session shows: told after its views, or once no read is left that could bring it.
 const showingWaits = new Map<string, ((shown: boolean) => void)[]>();
@@ -94,12 +99,27 @@ function answerWaits(terminalId: string, shown: boolean) {
   showingWaits.delete(terminalId);
   waits?.forEach(answer => answer(shown));
 }
-// Each terminal's own readers, and the readers of every entry once however many terminals changed.
-function announce(terminalIds: readonly string[]) {
+function tellView(terminalId: string) {
+  const view = terminalReaders.get(viewKey(terminalId));
+  stopView(terminalId);
+  if (!view) return;
+  drawnAt.set(terminalId, performance.now());
+  tell(view);
+}
+// A reply that grew is told once its pace is over: at once after a pause, and right then, not with the frame after.
+function tellGrown(terminalId: string) {
+  if (viewTimers.has(terminalId) || !terminalReaders.has(viewKey(terminalId))) return;
+  const left = (drawnAt.get(terminalId) ?? -Infinity) + CARD_PACE - performance.now();
+  if (left > 0) viewTimers.set(terminalId, setTimeout(tellView, Math.ceil(left), terminalId)); else tellView(terminalId);
+}
+function stopView(terminalId: string) { clearTimeout(viewTimers.get(terminalId)); viewTimers.delete(terminalId); }
+// Each terminal's own readers, and the readers of every entry once however many terminals changed. grown: those whose conversation waits for its pace.
+function announce(terminalIds: readonly string[], grown: ReadonlySet<string> = new Set()) {
   if (!terminalIds.length) return;
-  for (const id of terminalIds) { untold.delete(id); news.delete(id); listOnly.delete(id); toldAt.set(id, Date.now()); }
-  for (const id of terminalIds) { tell(terminalReaders.get(id)); tell(terminalReaders.get(listKey(id))); }
+  for (const id of terminalIds) { untold.delete(id); news.delete(id); shows.delete(id); listOnly.delete(id); toldAt.set(id, Date.now()); }
+  for (const id of terminalIds) { tell(terminalReaders.get(id)); tell(terminalReaders.get(listKey(id))); if (!grown.has(id)) tellView(id); }
   tell(readers);
+  for (const id of grown) tellGrown(id);
   for (const id of terminalIds) if (nativeShown(entries.get(id))) answerWaits(id, true);
 }
 function publish(terminalId: string, entry: NativeEntry) { put(terminalId, entry); announce([terminalId]); }
@@ -205,13 +225,18 @@ function flushAll() {
   try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
 }
 
+// Whether a terminal's view stands in one of the overview's small cards, or in a card behind an opened project.
+function inCard(terminalId: string) {
+  const view = views.get(terminalId);
+  return !!view?.closest('.app-shell:not(.focus-mode) .project-slot') || view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none';
+}
+
 // How long (ms) an untold terminal still waits: only one with nothing but a changed to-do list to tell, and a small card, or one behind an opened project,
 // with nothing but more words, do. A card that is opened reads the store in the commit that opens it, so it waits with none. A clock set back lets it go at once.
 function waitOf(terminalId: string) {
   const due = listOnly.get(terminalId);
   if (due !== undefined) return due - Date.now() > LIST_WAIT ? 0 : Math.max(0, due - Date.now());
-  const view = views.get(terminalId), covered = () => view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none';
-  if (news.has(terminalId) || !view?.closest('.app-shell:not(.focus-mode) .project-slot') && !covered()) return 0;
+  if (news.has(terminalId) || !inCard(terminalId)) return 0;
   const left = (toldAt.get(terminalId) ?? 0) + CARD_PACE - Date.now();
   return left > CARD_PACE ? 0 : Math.max(0, left);
 }
@@ -232,7 +257,7 @@ async function tellInTurn() {
   }
   if (picked.length) {
     const generation = storeGeneration, start = performance.now();
-    announce(picked);
+    announce(picked, new Set(picked.filter(id => !shows.has(id) && !inCard(id))));
     await null;
     if (generation !== storeGeneration) return;
     const share = Math.max(0, performance.now() - start) / picked.length;
@@ -248,6 +273,10 @@ async function tellInTurn() {
 const adds = ({ items }: NativeModel, { type, itemId, payload }: AgentEvent) => QUIET_EVENTS.has(type) || type === 'item.delta'
   && (payload.channel === 'reasoning-summary' || !!items[itemId ?? '']?.deltas[payload.channel]);
 
+// Whether an event only adds to the words of the conversation's last reply while its turn runs (they are drawn at the reply's own pace), or shows nothing.
+const grows = (model: NativeModel, event: AgentEvent) => adds(model, event) && (event.type !== 'item.delta' || event.payload.channel === 'reasoning-summary'
+  || model.turn.running && event.payload.channel !== 'output' && event.itemId === model.order.at(-1));
+
 // Folds one terminal's waiting events in one go; its views are still to be told.
 function fold(terminalId: string) {
   const events = takeBatch(terminalId), known = entries.get(terminalId);
@@ -259,6 +288,7 @@ function fold(terminalId: string) {
   untold.add(terminalId);
   if (model.tasks !== known.model.tasks) tell(terminalReaders.get(listKey(terminalId)));
   if (!events.every(event => adds(known.model, event))) news.add(terminalId);
+  if (!events.every(event => grows(known.model, event))) shows.add(terminalId);
   // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
   if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
     stopResync(terminalId);
@@ -312,10 +342,11 @@ export const useNativeEntries = () => useSyncExternalStore(subscribe, () => entr
 export function useNativeValue<T>(select: (all: ReadonlyMap<string, NativeEntry>) => T) {
   return useSyncExternalStore(subscribe, () => select(entries), () => select(entries));
 }
-// One terminal's entry, told only of its own session's news: an entry is replaced only when its own session changes.
-export function useNativeEntry(terminalId: string) {
+// One terminal's entry, told only of its own session's news: an entry is replaced only when its own session changes. drawn: for the view that draws the
+// conversation, told of more words of its last reply only as often as those are drawn (tellGrown); whenever it is drawn it reads all there is.
+export function useNativeEntry(terminalId: string, drawn = false) {
   const read = () => entries.get(terminalId);
-  return useSyncExternalStore(subscribeTerminal(terminalId), read, read);
+  return useSyncExternalStore(subscribeTerminal(drawn ? viewKey(terminalId) : terminalId), read, read);
 }
 // One terminal's to-do list, told only when it changes and with no other news of its session.
 export function useNativeTasks(terminalId: string): NativeTasks | null {
@@ -431,15 +462,15 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
 function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
-    takeBatch(id); stopResync(id); answerWaits(id, false);
-    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold, news, listOnly, toldAt, drawCosts]) held.delete(id);
+    takeBatch(id); stopResync(id); stopView(id); answerWaits(id, false);
+    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures, untold, news, shows, listOnly, toldAt, drawnAt, drawCosts]) held.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
   const kept = new Map([...entries].filter(([id]) => !closed.has(id)));
   const switches = new Set([...dismissedSwitches].filter(key => !closed.has(key.slice(0, key.lastIndexOf('/')))));
   if (kept.size === entries.size && switches.size === dismissedSwitches.size) return;
   entries = kept; dismissedSwitches = switches;
-  for (const id of [...closed].flatMap(terminalId => [terminalId, listKey(terminalId)])) { tell(terminalReaders.get(id)); terminalSubscribes.delete(id); }
+  for (const id of [...closed].flatMap(terminalId => [terminalId, listKey(terminalId), viewKey(terminalId)])) { tell(terminalReaders.get(id)); terminalSubscribes.delete(id); }
   tell(readers); tell(usageReaders);
 }
 
@@ -448,8 +479,9 @@ export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null; stopForgetting?.(); stopForgetting = null;
   for (const timer of resyncing.values()) clearTimeout(timer);
   stopFrame();
+  for (const id of [...viewTimers.keys()]) stopView(id);
   for (const id of [...showingWaits.keys()]) answerWaits(id, false);
-  batches.clear(); untold.clear(); news.clear(); listOnly.clear(); toldAt.clear(); views.clear(); drawCosts.clear(); historyAsks.clear(); storeGeneration++;
+  batches.clear(); untold.clear(); news.clear(); shows.clear(); listOnly.clear(); toldAt.clear(); drawnAt.clear(); views.clear(); drawCosts.clear(); historyAsks.clear(); storeGeneration++;
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
   pendingRefresh.clear(); snapshotFailures.clear();
   for (const group of [readers, usageReaders, terminalReaders, terminalSubscribes]) group.clear();

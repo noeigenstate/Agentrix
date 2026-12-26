@@ -869,7 +869,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
 
 export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, waitingFor = null, roleAwaiting,
   paused = false, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
-  const entry = useNativeEntry(terminalId);
+  const entry = useNativeEntry(terminalId, true);
   return nativeShown(entry) ? <NativeSession key={entry.model.identity!.runtimeSessionId} terminalId={terminalId} projectId={projectId} entry={entry} autoFocus={autoFocus}
     switchState={switchState} handoff={handoff} decision={decision} waitingFor={waitingFor} roleAwaiting={roleAwaiting} paused={paused}
     onError={onError} onOpenLink={onOpenLink} /> : null;

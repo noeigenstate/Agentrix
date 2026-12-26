@@ -1,6 +1,10 @@
 /* The native session view is the reading view's (reading.css, reading-flow.css): its rail, cards, result row and composer. Only what a session without a
    terminal alone has is styled here: the requests waiting on you and the question about a run-mode change, a finished session's notice, and the notes over a card. */
 
+/* A block, where the other conversations' scrollers are flex boxes (reading.css): the column in it is one already, and one in another had every message laid
+   out twice for each new word of a reply. */
+.reading-view[data-native-session] .reading-scroll { display: block; }
+
 /* The requests and the switch question stand at the end of the timeline, on the content edge and width of the agent's own cards (reading-flow.css: the reply
    text and the tool pills start --reading-inset in from the rail). A request is never scrolled inside: it grows in the conversation. */
 .native-tail { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-left: var(--reading-inset); }
