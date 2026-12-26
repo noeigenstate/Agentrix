@@ -124,10 +124,10 @@ function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => v
 // open for days ended with every terminal on the slower DOM renderer. Create it and set it before terminal.open(): open() then starts on the renderer
 // chosen, and answers the terminal owes the shell never wait behind a renderer switch. The scrollbar guard sits
 // in xterm's viewport, which both renderers share.
-// Only a terminal with room holds a GPU context, some 14 to 25 MB each: one opened hidden (roomAtOpen) starts without, one hidden gives its own back
+// Only a terminal with room holds a GPU context, some 14 to 47 MB each (a large one at 200%): one opened hidden (roomAtOpen) starts without, one hidden gives its own back
 // after REST_MS, so going back and forth between projects makes none anew, and one shown again has it before xterm draws it and before its pane is
 // fitted: the DOM renderer's cells have another width. For the same reason a terminal covered or scrolled away keeps its context: it can still be fitted.
-const KEPT_MS = 60_000, REST_MS = 600_000;
+const KEPT_MS = 60_000, REST_MS = 120_000;
 export function gpuRenderer(terminal: Terminal, roomAtOpen = true) {
   let gpu: ((rest?: boolean) => void) | null = null, wanted = false, shown = roomAtOpen, retries = 0, timer = 0, resting = 0, since = 0;
   // Without WebGL, or with one lost over and over, the DOM renderer stays until the setting is chosen again.

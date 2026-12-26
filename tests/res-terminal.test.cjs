@@ -66,7 +66,9 @@ test('only terminals with room hold a GPU context, with 1, 4 and 8 of them, and 
     const addons = [...contexts];
     list.forEach(({ terminal }) => { terminal.on(false); terminal.on(true); });
     assert.deepEqual([[...contexts], timers.size], [addons, 0]);
-    list.forEach(({ terminal }) => terminal.on(false)); pass();
+    list.forEach(({ terminal }) => terminal.on(false));
+    assert.deepEqual([...timers.values()].map(({ ms }) => ms), Array(count).fill(120_000), 'each is given back two minutes after it was hidden');
+    pass();
     assert.deepEqual([contexts.size, timers.size], [0, 0], `${count} hidden for a while hold nothing`);
     log.draws.length = 0;
     list.forEach(({ terminal }) => terminal.on(true));
