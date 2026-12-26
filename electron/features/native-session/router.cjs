@@ -664,6 +664,12 @@ function createRouter({
     resolveSpec(id, record.spec.agent, false, true);
     return record;
   }
+  // The session a message for `runtimeSessionId` goes to. The window hears a moment late that a session was replaced to keep its conversation
+  // (a lead move that failed, a seat its process could not take): what it sends meanwhile is for that same conversation.
+  function addressed(id, runtimeSessionId) {
+    const record = sessions.get(id);
+    return record?.replaced?.has(runtimeSessionId) ? record.spec.runtimeSessionId : runtimeSessionId;
+  }
   function requireStarted(record) {
     if (reconnecting.has(record.spec.terminalId)) throw new Error('SSH 连接已断开，正在尝试自动重连，请等待重连后再试。');
     if (busy.has(record.spec.terminalId)) throw new Error('会话正在启动，请稍后重试。');
@@ -2016,7 +2022,10 @@ function createRouter({
       retainRoomSegment(record, old, commit, restoring);
       sessions.set(id, record);
       if (old?.ownerInterrupted) record.ownerInterrupted = true;
-      if (transition.routing) delete old.resuming;
+      if (transition.routing) {
+        delete old.resuming;
+        record.replaced = new Set(old.replaced).add(old.spec.runtimeSessionId);
+      }
       commitRoom(captured, spec, commit, record);
       finishPreparation?.(true);
       if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
@@ -2660,6 +2669,7 @@ function createRouter({
       if (automatic && startingPane(id)) return { status: 'rejected', reason: 'starting' };
       if (automatic && reconnectingPane(id)) return { status: 'rejected', reason: 'reconnecting' };
       if (starting.has(id)) await starting.get(id).promise;
+      runtimeSessionId = addressed(id, runtimeSessionId);
       const record = current(id, runtimeSessionId), { nativePolicy } = record, arrived = arrival(record);
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
       const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';

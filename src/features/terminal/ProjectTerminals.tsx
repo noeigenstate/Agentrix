@@ -92,7 +92,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id, terminal.nativeRuntimeSessionId ?? null); }, [terminals]);
   useEffect(() => {
     const node = area.current; if (!node) return;
-    const observer = new ResizeObserver(() => setCap(columnCap(node.clientWidth)));
+    let told: number | null = null;
+    const observer = new ResizeObserver(() => { const cap = columnCap(node.clientWidth); if (cap !== told) setCap(told = cap); });
     observer.observe(node); return () => observer.disconnect();
   }, []);
   useEffect(() => area.current ? watchSplitEdges(area.current) : undefined, []);

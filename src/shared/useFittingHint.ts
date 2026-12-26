@@ -34,7 +34,7 @@ export function useFittingHint(box: RefObject<HTMLTextAreaElement | null>, hints
   useLayoutEffect(() => {
     const node = box.current, canvas = document.createElement('canvas').getContext('2d');
     if (!node || !canvas) return;
-    let measured = '', empty = 0;
+    let measured = '', empty = 0, told = -1;
     const fit = () => {
       if (!node.value) empty = node.clientHeight;
       const size = [node.clientWidth, node.parentElement?.clientWidth, empty].join(' ');
@@ -42,7 +42,8 @@ export function useFittingHint(box: RefObject<HTMLTextAreaElement | null>, hints
       measured = size;
       const style = getComputedStyle(node);
       canvas.font = style.font;
-      setIndex(fittingIndex(hints, roomOf(node, node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)), text => canvas.measureText(text).width));
+      const fits = fittingIndex(hints, roomOf(node, node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)), text => canvas.measureText(text).width);
+      if (fits !== told) setIndex(told = fits);
     };
     const observer = new ResizeObserver(fit);
     observer.observe(node);

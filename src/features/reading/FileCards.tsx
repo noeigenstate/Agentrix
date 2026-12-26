@@ -58,8 +58,10 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved,
   // Asked for once it is near the view; a video that leaves the view stops playing.
   useEffect(() => {
     const node = root.current; if (!node) return;
+    let told = false;
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setSeen(true);
+      // Told once: React would keep every further word of it until the card is drawn again.
+      if (entry.isIntersecting) { if (!told) setSeen(told = true); }
       else video.current?.pause();
     }, { rootMargin: '200px' });
     observer.observe(node);
