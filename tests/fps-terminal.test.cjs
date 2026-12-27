@@ -29,7 +29,8 @@ test('a chunk of output moves the scrollbar once, to its last line, however many
   selection.keepPausedScroll(terminal);
   await write(lines(200));
   assert.deepEqual(viewport.syncs, [core.buffer.ybase]);
-  // Chunks that wait together are parsed together, in order.
+  // Chunks that wait together are parsed together, in order; the parser's time slice stands still, so a slow computer does not split them.
+  t.mock.method(performance, 'now', () => 0);
   viewport.syncs.length = 0;
   for (let i = 0; i < 5; i++) terminal.write(lines(10, 200 + i * 10));
   await write('');
