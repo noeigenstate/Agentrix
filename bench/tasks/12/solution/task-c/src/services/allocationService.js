@@ -90,19 +90,21 @@ export function createAllocationService(store, { now = () => new Date() } = {}) 
 
     getStockSummary(query) {
       const { warehouseId, sku } = requireObject(query, 'query');
-      const wh = findWarehouse(store, warehouseId).warehouseId, code = findSku(store, sku).sku;
+      const wh = validateWarehouseId(warehouseId), code = validateSku(sku);
+      findWarehouse(store, wh);
+      findSku(store, code);
       return stockSummary(store.readCollection('lots'), store.readCollection('reservations'), wh, code, time.today());
     },
 
     reserveForOrder(input) {
       const { orderId, warehouseId, lines, ttlMinutes = 120, allowPartial = false } = requireObject(input, 'request');
-      const id = requireId(orderId, 'orderId');
+      const id = requireId(orderId, 'orderId'), wh = validateWarehouseId(warehouseId);
       const wanted = requireArray(lines, 'lines').map(line => ({ sku: validateSku(line.sku), qty: validatePositiveInt(line.qty, 'qty') }));
       if (new Set(wanted.map(line => line.sku)).size !== wanted.length) throw new ValidationError('lines repeat a sku');
       validatePositiveInt(ttlMinutes, 'ttlMinutes');
       return store.transaction(() => {
         if (!store.readCollection('orders').some(order => order.id === id)) throw new NotFoundError(`order ${id} not found`);
-        const wh = findWarehouse(store, warehouseId, { active: true }).warehouseId;
+        findWarehouse(store, wh, { active: true });
         const skus = store.readCollection('skus');
         for (const line of wanted) findSku(store, line.sku, { skus });
         const reservations = store.readCollection('reservations'), ms = time.ms();

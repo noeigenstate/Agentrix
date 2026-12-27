@@ -143,7 +143,8 @@ export function createHttpServer(app, { bodyLimitBytes = BODY_LIMIT_BYTES, sseHe
   async function handle(req, res) {
     const rateHeaders = {};
     try {
-      const url = new URL(req.url, 'http://localhost');
+      // A path starting with // must stay a path; resolved against a base it would be read as a host.
+      const url = new URL(req.url.startsWith('/') ? `http://localhost${req.url}` : req.url, 'http://localhost');
       const matched = router.match(req.method, url.pathname);
       if (matched.status === 'not_found') throw new NotFoundError(`no route for ${url.pathname}`, { code: 'ROUTE_NOT_FOUND' });
       if (matched.status === 'method_not_allowed') {

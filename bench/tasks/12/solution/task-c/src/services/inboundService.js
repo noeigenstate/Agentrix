@@ -3,7 +3,8 @@ import { ConflictError, InsufficientStockError, InvalidStateError, NotFoundError
 import { computeVolume, isLotExpired } from '../core/inventoryModel.js';
 import {
   checkCapacity, clock, findBin, findSku, findWarehouse, journal, knownExpiry, optionalDate, optionalNote, putStock, requireArray,
-  requireObject, reservedQty, unitVolumes, validateBinCode, validateLotCode, validateNonEmptyString, validatePositiveInt,
+  requireObject, reservedQty, unitVolumes, validateBinCode, validateLotCode, validateNonEmptyString, validatePositiveInt, validateSku,
+  validateWarehouseId,
 } from '../core/records.js';
 
 export function createInboundService(store, { now = () => new Date() } = {}) {
@@ -21,6 +22,7 @@ function receiveMethods(store, time) {
   return {
     receive(input) {
       const { warehouseId, sku, lotCode, expiresAt = null, allocations, quarantineIfExpired = false, note = '' } = requireObject(input, 'receipt');
+      const wh = validateWarehouseId(warehouseId), skuCode = validateSku(sku);
       const code = validateLotCode(lotCode), expiry = optionalDate(expiresAt), text = optionalNote(note);
       const wanted = requireArray(allocations, 'allocations').map(item => ({
         binCode: validateBinCode(item.binCode), qty: validatePositiveInt(item.qty, 'qty'),
@@ -28,8 +30,8 @@ function receiveMethods(store, time) {
       if (new Set(wanted.map(item => item.binCode)).size !== wanted.length) throw new ValidationError('allocations repeat a bin');
       if (typeof quarantineIfExpired !== 'boolean') throw new ValidationError('quarantineIfExpired must be a boolean');
       return store.transaction(() => {
-        const wh = findWarehouse(store, warehouseId, { active: true }).warehouseId;
-        const skus = store.readCollection('skus'), item = findSku(store, sku, { active: true, skus });
+        findWarehouse(store, wh, { active: true });
+        const skus = store.readCollection('skus'), item = findSku(store, skuCode, { active: true, skus });
         const bins = store.readCollection('bins'), lots = store.readCollection('lots');
         const targets = wanted.map(entry => findBin(bins, wh, entry.binCode));
         const known = knownExpiry(lots, item.sku, code);

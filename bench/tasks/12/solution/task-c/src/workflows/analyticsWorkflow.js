@@ -79,8 +79,9 @@ function expiryMethods(store, time) {
     },
 
     getExpiringSoonReport(warehouseId, { withinDays = 30 } = {}) {
-      const wh = findWarehouse(store, warehouseId).warehouseId;
+      const wh = validateWarehouseId(warehouseId);
       validateNonNegativeInt(withinDays, 'withinDays');
+      findWarehouse(store, wh);
       const today = time.today(), last = addDays(today, withinDays);
       return store.readCollection('lots')
         .filter(lot => lot.warehouseId === wh && lot.status === 'active' && lot.qty > 0 && lot.expiresAt !== null

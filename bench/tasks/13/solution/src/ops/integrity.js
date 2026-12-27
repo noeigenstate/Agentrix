@@ -70,7 +70,7 @@ function checkHolds(state, issue) {
     const match = HELD_PATTERN.exec(accountId);
     if (match) tenants.add(match[1]);
   }
-  const openByTenant = {};
+  const openByTenant = Object.create(null); // a tenant may be named like an object member, e.g. constructor
   for (const hold of Object.values(holds)) {
     tenants.add(hold.tenantId);
     if (hold.status === 'OPEN') openByTenant[hold.tenantId] = (openByTenant[hold.tenantId] ?? 0) + hold.amountMicros;

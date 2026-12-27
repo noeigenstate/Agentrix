@@ -145,9 +145,10 @@ function placeMethods(store, time) {
     },
 
     listBins(warehouseId, { kind, zone, activeOnly = false } = {}) {
-      const wh = findWarehouse(store, warehouseId).warehouseId;
+      const wh = validateWarehouseId(warehouseId);
       const wantedKind = kind === undefined ? undefined : checkKind(kind);
       const wantedZone = zone === undefined ? undefined : validateZone(zone);
+      findWarehouse(store, wh);
       return store.readCollection('bins')
         .filter(bin => bin.warehouseId === wh && (wantedKind === undefined || bin.kind === wantedKind)
           && (wantedZone === undefined || bin.zone === wantedZone) && (!activeOnly || bin.active))

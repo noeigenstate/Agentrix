@@ -51,7 +51,8 @@ function failure(error) {
 export function createHandler(service) {
   const table = routes(service);
   return async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
+    // A path starting with // must stay a path; resolved against a base it would be read as a host.
+    const url = new URL(req.url.startsWith('/') ? `http://localhost${req.url}` : req.url, 'http://localhost');
     const found = table.find(([pattern]) => pattern.test(url.pathname));
     if (!found) return send(res, 404, { error: 'not found' });
     const [pattern, methods] = found;

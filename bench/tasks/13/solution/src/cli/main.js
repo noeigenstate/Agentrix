@@ -152,7 +152,7 @@ const COMMANDS = {
 
 function splitArgv(argv) {
   const positionals = [];
-  const opts = {};
+  const opts = Object.create(null);
   let json = false;
   for (let i = 0; i < argv.length; i += 1) {
     const item = String(argv[i]);
@@ -199,8 +199,8 @@ function parseInvocation(argv) {
   const { positionals, opts, json } = splitArgv(argv);
   if (positionals.length === 0) throw new UsageError('chronomesh <command> <subcommand> [options]');
   const key = positionals.slice(0, 2).join(' ');
+  if (!Object.hasOwn(COMMANDS, key)) throw new UsageError(`unknown command: ${key}`);
   const command = COMMANDS[key];
-  if (!command) throw new UsageError(`unknown command: ${key}`);
   const allowed = [...GLOBAL_OPTIONS, ...(command.options ?? [])];
   for (const name of Object.keys(opts)) if (!allowed.includes(name)) throw new UsageError(`unknown option --${name} for ${key}`);
   const names = command.args ?? [];

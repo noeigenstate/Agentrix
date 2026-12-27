@@ -206,7 +206,7 @@ export async function runCli(argv, { dataDir, now = () => new Date(), stdout, st
     stdout.write(options.has('--json') ? JSON.stringify(value) + '\n' : command.text(value, args).map(line => line + '\n').join(''));
     return command.code ? command.code(value) : 0;
   } catch (error) {
-    stderr.write(`error: ${error.message}\n`);
+    stderr.write(`error: ${error.message.replace(/\s*[\r\n]+\s*/g, ' ')}\n`);
     return error instanceof UsageError ? 2 : 1;
   }
 }

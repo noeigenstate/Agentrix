@@ -128,6 +128,10 @@ function packMethods(store, time) {
   return {
     pickAndPack(orderId, pickedItems, { maxBoxVolume } = {}) {
       validatePositiveInt(maxBoxVolume, 'maxBoxVolume');
+      const picked = mergeItems(requireArray(pickedItems, 'pickedItems').map(item => ({
+        sku: validateSku(item.sku), lotCode: validateLotCode(item.lotCode), binCode: validateBinCode(item.binCode),
+        qty: validatePositiveInt(item.qty, 'qty'),
+      })));
       return store.transaction(() => {
         const order = load(store, orderId,['allocated']);
         const reservations = store.readCollection('reservations'), lots = store.readCollection('lots');
@@ -140,10 +144,6 @@ function packMethods(store, time) {
             throw new InvalidStateError(`order ${order.id} no longer holds valid stock for ${line.sku}`);
           }
         }
-        const picked = mergeItems(requireArray(pickedItems, 'pickedItems').map(item => ({
-          sku: validateSku(item.sku), lotCode: validateLotCode(item.lotCode), binCode: validateBinCode(item.binCode),
-          qty: validatePositiveInt(item.qty, 'qty'),
-        })));
         const expected = mergeItems(active.map(item => ({ sku: item.sku, lotCode: item.lotCode, binCode: item.binCode, qty: item.qty })));
         if (JSON.stringify(picked) !== JSON.stringify(expected)) throw new ValidationError(`picked items do not match order ${order.id}`);
         const volumes = new Map(store.readCollection('skus').map(item => [item.sku, item.unitVolume]));

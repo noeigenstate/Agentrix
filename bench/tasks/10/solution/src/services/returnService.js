@@ -64,6 +64,8 @@ function inspectMethods(store, time) {
       const code = validateSku(sku), lot = validateLotCode(lotCode), text = optionalNote(note);
       const target = targetBinCode === null ? null : validateBinCode(targetBinCode);
       if (!DISPOSITIONS.includes(disposition)) throw new ValidationError(`disposition must be one of ${DISPOSITIONS.join(', ')}`);
+      if (disposition === 'scrap' && target !== null) throw new ValidationError('a scrapped line has no target bin');
+      if (disposition !== 'scrap' && target === null) throw new ValidationError('targetBinCode is required');
       return store.transaction(() => {
         const record = findById(store, 'returns', returnId, 'return');
         if (record.status !== 'open') throw new InvalidStateError(`return ${record.id} is ${record.status}`);
@@ -73,14 +75,12 @@ function inspectMethods(store, time) {
         const at = time.iso(), wh = record.warehouseId;
         const base = { warehouseId: wh, sku: code, lotCode: lot, refType: 'return', refId: record.id, note: text };
         if (disposition === 'scrap') {
-          if (target !== null) throw new ValidationError('a scrapped line has no target bin');
           journal(store, at, { ...base, type: 'RETURN_SCRAP', binCode: null, qtyDelta: 0, note: text || `scrapped ${line.qty}` });
         } else {
           const lots = store.readCollection('lots'), expiresAt = knownExpiry(lots, code, lot) ?? null;
           if (disposition === 'restock' && isLotExpired({ expiresAt }, time.today())) {
             throw new InvalidStateError(`lot ${lot} has expired and cannot be restocked`);
           }
-          if (target === null) throw new ValidationError('targetBinCode is required');
           const skus = store.readCollection('skus'), bins = store.readCollection('bins');
           const kind = disposition === 'restock' ? 'storage' : 'quarantine';
           findBin(bins, wh, target, { kind });
