@@ -1,6 +1,8 @@
 const { leadRunFile } = require('../features/agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { createCloseRoles } = require('./close-roles.cjs');
 const { closeWindowForQuit } = require('./process-lifecycle.cjs');
+const { projectTerminalIds } = require('./public-state.cjs');
 const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAgent, support } = require('../features/cli-adapters/registry.cjs');
 
 // A pane is the owner's own shell or a native conversation. A shell reports only where its prompt is; every CLI typed
@@ -8,7 +10,7 @@ const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAge
 const TERMINAL_EXIT_TIMEOUT_MS = 5000;
 const HISTORY_LENGTH = 1024 * 1024;
 const RESTARTING = new WeakMap();
-function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null }) {
+function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0 }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
   const ended = live => {
@@ -21,11 +23,14 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     const project = findProject(id);
     const selected = () => all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
     const chosen = selected(), live = chosen.filter(item => item.status !== 'exited'), count = live.length;
-    if (!count && !always) return true;
+    // Closing ends the roles the panes' conversations have at work, a restart keeps them.
+    const roles = verb === '重启' ? 0 : await openRoles(all ? projectTerminalIds(project) : [id]);
+    if (!count && !roles && !always) return true;
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
-      message: count ? t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count }) : t('移除项目“{name}”？', { name: project.name }),
-      detail: count ? ended(live) : t('项目文件会保留，以后可以重新添加。'),
+      message: count || !all ? t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count: count || 1 }) : t('移除项目“{name}”？', { name: project.name }),
+      detail: [count ? ended(live) : all && t('项目文件会保留，以后可以重新添加。'),
+        roles && t('{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。', { count: roles })].filter(Boolean).join('\n'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
     // A restored or restarted session can take the same pane while the dialog is open.
@@ -210,6 +215,7 @@ function startTerminal(deps, shellCache, id, { allowContinue } = {}) {
   assertTerminalAvailable(deps);
   const process = deps.process || globalThis.process;
   const project = deps.findProject(id);
+  deps.closeRoles?.release(id);
   const old = deps.sessions.get(id);
   if (old && old.status !== 'exited' || deps.sshViewOpening?.(id)) return;
   if (old) disposeTerminal(deps, id, { preserveCalls: true });
@@ -374,10 +380,16 @@ function cleanupTerminalFiles(deps, s, closePane = false) {
 
 function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = false, preserveCalls = false, discardStaged = false } = {}) {
   const s = deps.sessions.get(id);
+  // The owner closes the pane: the roles it has at work end with it. Every other way here keeps them, or quits.
+  const closing = !preserveNative && !preserveSwitch && !preserveCalls, roles = closing && !deps.quitting ? deps.closeRoles?.take(id) : null;
+  if (!closing && !deps.quitting) deps.closeRoles?.keep(id);
   deps.sessions.delete(id);
   deps.nativeSpecs.delete(id);
   if (preserveCalls && !preserveSwitch) (s?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
-  if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
+  if (!preserveNative && !preserveSwitch) {
+    const forget = () => deps.nativeSessions?.forget(id).catch(deps.report);
+    if (roles) roles.forget(forget); else void forget();
+  }
   if (!preserveSwitch && !preserveCalls) {
     // An explicit close cancels a pending restart even if the primary already carried an earlier close flag.
     RESTARTING.get(deps.sessions)?.delete(id);
@@ -401,7 +413,9 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   s.gate.dispose();
   if (!preserveSwitch) { s.promptQueue?.reset(); s.completionWork?.reset(); }
   if (!s.nativeStructured) killTerminal(deps, s.terminal);
-  if (!preserveSwitch || discardStaged) cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls);
+  if (preserveSwitch && !discardStaged) return;
+  const clean = () => cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls);
+  if (roles) roles.clean(clean); else clean();
 }
 
 function spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process, size }) {
@@ -557,6 +571,7 @@ function createTerminalLifecycle(deps) {
     disposeTerminal: disposeTerminal.bind(null, deps),
     cleanupTerminalFiles: cleanupTerminalFiles.bind(null, deps),
     restartPane: restartPane.bind(null, deps),
+    ...(deps.loadDispatch && { closeRoles: createCloseRoles(deps) }),
   };
 }
 

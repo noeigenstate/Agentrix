@@ -1,0 +1,74 @@
+/* Adding, removing and setting several team roles at once: the library's ticks and bar, the team's selection and its two boxes. */
+.seats-dialog :is(.seats-batch-tick, .seats-batch-cover) > input[type="checkbox"] { flex: none; width: 16px; min-width: 16px; height: 16px; margin: 0; accent-color: var(--text-1); cursor: pointer; }
+/* It stays in sight over a long library, on the library's own ground. */
+.seats-batch-bar { position: sticky; top: -16px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; margin-bottom: 12px;
+  background: var(--bg-app); color: var(--text-2); }
+.seats-batch-over { display: inline-flex; align-items: center; gap: 4px; color: var(--text-1); }
+.seats-batch-over > svg { flex: none; color: var(--warning); }
+/* The tick is pressed anywhere in 32px. */
+.seats-batch-tick { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin: 0 -8px; cursor: pointer; }
+/* As high as the number box, so ticking a role moves no card. */
+.seats-library-duty { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 28px; }
+.seats-library-duty > p { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seats-batch-count { display: inline-flex; flex: none; align-items: center; gap: 8px; color: var(--text-2); }
+.seats-batch-count > input { width: 56px; height: 28px; padding: 0 4px 0 8px; border: 1px solid var(--border-hover); border-radius: var(--radius-control); background: var(--bg-input);
+  color: var(--text-1); font: inherit; }
+
+/* One quiet button beside the caption; while members are selected, a bar that stays over the scrolled cards. */
+.seats-batch-select { display: flex; align-items: center; gap: 8px; margin-block: -6px; --btn-fill: transparent; }
+.seats-batch-select.is-on { position: sticky; top: calc(-1 * var(--chart-top, 20px)); z-index: 3; flex: 0 0 min(100%, 3 * var(--seat-width) + 2 * var(--seat-gap)); flex-wrap: wrap; min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-panel); background: var(--bg-card); --btn-fill: var(--bg-hover); }
+/* It stops at the chart's edge, over the chart's own top padding (seats-dialog.css), so no card shows above it; a card reached by the keys stops under it. */
+@media (max-height: 840px) { .seats-batch-select.is-on { --chart-top: 12px; } }
+@media (min-width: 941px) and (max-height: 840px) { .seats-batch-select.is-on { --chart-top: 8px; } }
+.seats-chart:has(.seats-batch-select.is-on) { scroll-padding-top: 72px; }
+/* The caption goes over the bar, which is as wide as the three columns of cards. */
+.seats-team-group:has(> .seats-batch-select.is-on) > h4 { flex: 0 0 100%; text-align: center; }
+.seats-batch-hint { color: var(--text-3); }
+.seats-batch-cover { position: absolute; inset: 0; z-index: 2; border-radius: var(--radius-panel); cursor: pointer; user-select: none; }
+.seats-batch-cover > input { position: absolute; top: 16px; inset-inline-end: 16px; }
+.seats-batch-cover:hover { box-shadow: inset 0 0 0 1px var(--border-hover); }
+.seats-batch-cover:has(input:checked) { box-shadow: inset 0 0 0 2px var(--text-1); }
+.seats-batch-cover:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* The whole card carries the ring of its checkbox. */
+.seats-dialog .seats-batch-cover > input:focus-visible { outline: none; }
+.seats-team-card[inert] { cursor: pointer; }
+.seats-team-card[inert] .seats-role-more { visibility: hidden; }
+
+.seats-role-scrim.seats-batch-scrim { align-items: center; justify-content: center; padding: 20px; }
+.seats-batch-confirm { display: flex; flex-direction: column; gap: 12px; width: min(520px, 100%); max-height: 100%; min-height: 0; padding: 20px;
+  border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--bg-menu); box-shadow: var(--shadow-dialog); }
+.seats-batch-confirm .seats-role-editor-body { display: grid; flex: 0 1 auto; align-content: start; gap: 12px; }
+.seats-batch-confirm p { color: var(--text-1); overflow-wrap: anywhere; }
+.seats-batch-confirm p > span { display: block; color: var(--text-2); }
+.seats-batch-confirm .seats-banner { align-items: flex-start; }
+.seats-batch-confirm > footer { display: flex; flex: none; justify-content: flex-end; gap: 8px; }
+
+/* 设置模型…: what to set beside what it changes; each side scrolls by itself. */
+.seats-batch-confirm.is-models { width: min(960px, 100%); }
+.seats-batch-columns { background: var(--bg-menu); display: grid; flex: 0 1 auto; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: minmax(0, 1fr); gap: 20px; height: 560px; min-height: 0; }
+/* Room inside for the focus ring, which the scrolled side would cut. */
+.seats-batch-columns > .seats-role-editor-body { gap: 16px; margin: -4px; padding: 4px; overflow: auto; background: var(--bg-menu); overscroll-behavior: contain; }
+.seats-batch-setting { display: grid; gap: 8px; min-width: 0; --btn-fill: transparent; }
+.seats-batch-setting > p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.seats-batch-confirm :is(.seats-batch-setting, .seats-batch-columns li) b { font-weight: var(--fw-strong); }
+.seats-batch-setting .seats-gem { --seats-inset: var(--bg-input); border-color: var(--hairline); touch-action: auto; }
+.seats-batch-models { display: grid; gap: 4px; padding: 4px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); }
+.seats-batch-models > .seats-menu-list { max-height: 280px; }
+.seats-batch-lead { display: flex; align-items: flex-start; gap: 8px; padding-top: 12px; border-top: 1px solid var(--hairline); color: var(--text-1); cursor: pointer; }
+.seats-dialog .seats-batch-lead > input { flex: none; width: 16px; min-width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--text-1); }
+.seats-batch-lead small { display: block; color: var(--text-2); font-size: var(--fs-ui); line-height: 20px; }
+.seats-batch-columns ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.seats-batch-columns li { display: grid; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+.seats-batch-columns :is(li > span, .seats-batch-idle, .seats-banner span > span) { color: var(--text-2); }
+.seats-batch-columns .seats-banner span > span { display: block; }
+.seats-batch-columns .seats-banner span > span + span { margin-top: 8px; }
+.seats-batch-columns .seats-banner .seats-btn { display: flex; width: fit-content; max-width: 100%; height: auto; min-height: 32px; margin-top: 4px; border-color: var(--border-hover);
+  color: var(--text-1); text-align: start; white-space: normal; }
+.seats-batch-columns [data-batch-followers] { display: grid; gap: 8px; }
+.seats-batch-effect { flex: none; padding-top: 12px; border-top: 1px solid var(--hairline); }
+@media (max-width: 760px) {
+  .seats-batch-columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; overflow: auto; }
+  .seats-batch-columns > .seats-role-editor-body { overflow: visible; }
+}
+.seats-batch-notice > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

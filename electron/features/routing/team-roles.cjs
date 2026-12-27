@@ -19,6 +19,9 @@ const developerSpecialties = new Set(['frontend', 'backend', 'performance', 'des
 const codexLibraryRoles = new Set(['concept-art']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const emptyConfig = () => ({ roles: {} });
+// Copies of a role follow their number, x-qa-2 before x-qa-10, as the window draws them (src/features/agents/routing-seats.ts byNumber).
+const numbers = new Intl.Collator('en', { numeric: true });
+const byNumber = (a, b) => numbers.compare(a, b) || (a < b ? -1 : Number(a > b));
 function hasConfiguredV1Team(config) {
   if (!object(config)) return false;
   const roles = object(config.roles) ? config.roles : {};
@@ -245,7 +248,7 @@ function resolveTeam(entry, config, defaults) {
     picks.set(id, resolved);
     return resolved;
   };
-  const custom = Object.keys(overrides).sort().filter(validCustomRoleId).map(id => [id, overrides[id]]);
+  const custom = Object.keys(overrides).sort(byNumber).filter(validCustomRoleId).map(id => [id, overrides[id]]);
   const shipped = builtIn.flatMap(base => {
     const resolved = chosen(base.id);
     return [resolved, ...custom.filter(([, value]) => value.from === base.id)

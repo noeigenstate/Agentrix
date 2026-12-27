@@ -128,7 +128,7 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const imageIds = Array.isArray(options?.imageIds) && options.imageIds.length ? options.imageIds : null;
       const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }), ...(imageIds && { imageIds }) } : null;
-      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner' } : { text, ...(room && { room }) }) };
+      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner', ...(options?.noResume && { noResume: true }) } : { text, ...(room && { room }) }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
       const record = recorder(target, receipt);
       const notify = async () => {
@@ -189,7 +189,8 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
   return {
     interveneAgent: (terminalId, callId, text) => submit(terminalId, callId, text, false),
     interveneRoom: (terminalId, callId, text, ownerMessageId, images, options) => submit(terminalId, callId, text, false, ownerMessageId, images, options),
-    stopAgent: (terminalId, callId) => submit(terminalId, callId, '', true),
+    // noResume: the role ends for good, also with messages waiting that would have it go on.
+    stopAgent: (terminalId, callId, { noResume = false } = {}) => submit(terminalId, callId, '', true, undefined, undefined, { noResume }),
     async receipts(terminalId, callId) {
       const target = await resolve(terminalId, callId);
       if (!target || target.local !== true || target.route !== 'dispatch' || target.terminalId !== terminalId

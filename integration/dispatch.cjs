@@ -66,6 +66,7 @@ const diagnosticLine = (...args) => fails.diagnosticLine(...args);
 const dispatchCompanions = Object.freeze(['role-tools.cjs', 'role-artifacts.cjs']);
 const runtimeFiles = () => require(path.join(runtime, 'features/cli-adapters/ssh-runtime.cjs')).runtimeFiles({ runtime, outboxFile, shims: shims.runtimeFiles() });
 
+const controlFile = path.join(runtime, 'features/agents/dispatch-control.cjs');
 const mem = lazy(() => require(path.join(runtime, 'features/agents/dispatch-memory.cjs')));
 const openDispatchMemory = (cwd, opts = {}) => isSshDispatch(opts.env ?? process.env) ? { available: false, reason: 'ssh_memory_on_desktop' } : mem.openDispatchMemory(cwd, opts);
 const readCodeFingerprint = (cwd, env = process.env, gitRoot, opts) => isSshDispatch(env) ? null : mem.readCodeFingerprint(cwd, gitRoot, opts);
@@ -613,7 +614,8 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   const lang = options.language ?? reportLanguage(brief, options.roleCard);
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
-      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : [])];
+      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits; '
+      + 'a check: only the risks its brief names, in its words, that it left unchecked or found still broken.'] : [])];
   const rulesAt = fixed.push(roleDef.reportRules(lang, options.roleCard, shared)) - 1;
   if (shared !== undefined) fixed.push(shared);
   const cardIndex = options.roleCard ? fixed.push(options.roleCard) - 1 : -1;
@@ -653,6 +655,7 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (snapshots) parts.push(snapshots);
   }
   if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
+  if (options.role === roles.get('review')) parts.push('Limit each command running your own script to 60 seconds.');
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
   let prefix = fixed.join('\n\n');
@@ -1551,13 +1554,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   const exited = new Promise(resolve => { exit = resolve; }), controller = new AbortController();
   try {
     // The child registers the run before launching the model.
-    // What stops it before its run reports goes to its log with the stack and the code.
-    const script = 'const report = error => console.error((error?.stack || error?.message || String(error)) + (error?.code ? ` (code ${error.code})` : \'\'));'
-      + 'process.on(\'uncaughtException\', error => { report(error); process.exit(1); });'
-      + 'process.on(\'unhandledRejection\', error => { report(error); process.exit(1); });'
-      + 'require(process.argv[1]).runDetached(process.argv[2], { pinnedSeats: true }).then(code => { process.exitCode = code; })'
-      + '.catch(error => { report(error); process.exitCode = 1; });';
-    child = launch(process.execPath, ['-e', script, __filename, file], {
+    child = launch(process.execPath, ['-e', `require(${JSON.stringify(controlFile)}).runHelper(() => require(process.argv[1]), process.argv[1], process.argv[2])`, __filename, file], {
       cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['ignore', descriptor, descriptor],
     });
     child.once('exit', (code, signal) => exit({ code, signal }));
@@ -1856,7 +1853,10 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
-      return await startDetached(argv, { env, emit, launch, source, onTiming, signal, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched });
+      // A role outlives the conversation that starts it.
+      const outside = launch === spawn && require(controlFile).outsideLauncher(env, __dirname);
+      try { return await startDetached(argv, { env, emit, launch: outside.launch ?? launch, source, onTiming, signal, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched }); }
+      finally { outside.release?.(); }
     } catch (error) { return fail(error.message); }
   }
   return runWorker(argv, deps, emit);
@@ -1936,6 +1936,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.activity?.({ workerPid: process.pid });
     process.once('exit', () => {
       if (workerProcess === process) detached?.activity?.({ processExitedAt: Date.now() });
+      if (launch === spawn) require(controlFile).endLeftGroup(process.pid);
     });
     try {
       detached?.trackProcess?.(process.pid);

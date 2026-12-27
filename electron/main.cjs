@@ -13,6 +13,8 @@ const integrationDir = app.isPackaged ? path.join(process.resourcesPath, 'integr
 // Before anything here starts a process: one started earlier could outlive the app.
 const processJob = createProcessJob({ integrationDir, shell });
 const processesEndWithApp = processJob.attach();
+const { endOwnedProcesses, endLeaving } = require('./features/agents/own-processes.cjs');
+endOwnedProcesses({ helper: processJob.helper });
 
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
 const { registerApplicationIpc, runningWork } = require('./app/application-ipc.cjs');
@@ -253,7 +255,7 @@ const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCl
 });
 const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
 const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = createCloseGuards({ app, dialog, getWindow: () => window,
-  sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; },
+  sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; }, openRoles: ids => host.closeRoles.running(ids),
   ending: processesEndWithApp ? {
     list: processJob.list,
     installing: () => !!agents.installing || Object.values(cliUpdates.state()).some(cli => cli.updating),
@@ -345,6 +347,7 @@ const host = {
   get dispatchControl() { return dispatchControl; }, set dispatchControl(value) { dispatchControl = value; },
   loadDispatchControl: () => import('./features/agents/dispatch-control.cjs'),
   loadTeamLocator: () => require('./features/team/team-locate.cjs'),
+  controlMemory: memory, loadDispatch: () => require(path.join(integrationDir, 'dispatch.cjs')),
   loadDispatchRegistration: () => require('./features/agents/dispatch-registration.cjs'),
   get safeStorage() { return require('electron').safeStorage; },
   createRemoteCodexProcess: remote => require('./features/ssh/codex-process.cjs').createRemoteCodexProcess(remote),
@@ -593,6 +596,7 @@ app.whenReady()
       progress: value => filesIpc.setProgress(value),
     });
     runtimeDir = fs.mkdtempSync(path.join(app.getPath('userData'), 'runtime-'));
+    require('./features/agents/dispatch-control.cjs').recordMainProcess(runtimeDir);
     cleanStaleRuntimeFolders({ fs, path, retryFileOperation, report: error => console.error('Runtime cleanup:', error) }, app.getPath('userData'), runtimeDir);
     eventServer = await createEventServer(onEvent);
     await startNativeWithWarnings({
@@ -689,6 +693,7 @@ registerQuit({
   flushRooms: rooms.flush,
   flushMemory: memory.flush,
   cliUpdates, disposeSessionFiles, roomHost,
+  endLeaving,
   closeRemoteLinks: () => remoteConnection.closeAllLinks?.({ force: true }),
   clearTimers: () => { stateBroadcaster.dispose(); processBudget.close(); for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },

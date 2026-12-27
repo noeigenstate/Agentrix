@@ -90,7 +90,7 @@ function createProcessJob({ integrationDir, shell, platform = process.platform, 
     } catch (error) { failed('processes not listed', error); return []; }
   }
 
-  return { attach, openOutside, startOutside, list };
+  return { attach, openOutside, startOutside, list, helper: platform === 'win32' && exists(helper) ? helper : null };
 }
 
 module.exports = { createProcessJob, installsCli };

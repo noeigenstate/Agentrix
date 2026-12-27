@@ -127,6 +127,10 @@ function draftText({ shipped, ...role }: SentRole, own?: RoleDefinition): TeamRo
   return own ? { ...role, definition: own, definitionEnglish: own } as SentRole : { ...role, ...shipped };
 }
 
+// Copies of a role follow their number, x-qa-2 before x-qa-10, as main orders them (team-roles.cjs byNumber).
+const numbers = new Intl.Collator('en', { numeric: true });
+const byNumber = (a: SeatId, b: SeatId) => numbers.compare(a, b) || (a < b ? -1 : Number(a > b));
+
 // The draft's roles in shipped order: main sends its roles in the active order, and shippedOrder puts them back.
 function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
   const byId = new Map(info.roles.map(role => [role.id, role]));
@@ -134,7 +138,7 @@ function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
     const role = byId.get(id);
     return role && role.source !== 'custom' ? [role] : [];
   });
-  const overrides = Object.keys(config.roles).sort().map(id => [id, config.roles[id]] as const);
+  const overrides = Object.keys(config.roles).sort(byNumber).map(id => [id, config.roles[id]] as const);
   const roles = shipped.flatMap(role => {
     const values = config.roles[role.id];
     const defaultEnabled = role.defaultEnabled === true, defaultFresh = role.defaultFresh === true;

@@ -8,16 +8,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { leadRunRegistry, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
-const { COALESCE_MS, runProjectCheck } = require('../electron/features/native-session/role-batches.cjs');
+const { COALESCE_MS, runProjectCheck, readCodeState, createRoleBatches } = require('../electron/features/native-session/role-batches.cjs');
 
 const end = (id, fields) => ({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0, ...fields });
 const wrote = { filesChangedCount: 1, filesChanged: ['src/a.js'] };
 
 function tempFolder(t, prefix) {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return folder;
 }
 
@@ -169,4 +170,52 @@ test('the default check stops its own process tree at its limit and reports no e
   // Killed at once; the system clears an orphan away a moment later (seen on a busy macOS runner).
   const gone = () => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
   await waitFor(gone, 'the test script\'s own process is gone');
+});
+
+test('one folder runs one test at a time for all panes, and a run is skipped while the code is the failed one', async () => {
+  let active = 0;
+  const gates = [], together = [], batches = createRoleBatches({ now: Date.now, every: () => () => {}, report: assert.ifError, codeState: async () => 'code',
+    runBatchCheck: () => { const gate = Promise.withResolvers(); together.push(++active); gates.push(gate); return gate.promise.finally(() => active--); } }, () => {});
+  const one = batches.rerunTests('one', 'src'), two = batches.rerunTests('two', path.resolve('src'));
+  await waitFor(() => gates.length === 1, 'the first run starts');
+  gates[0].resolve({ exitCode: 1 });
+  assert.equal((await one).exitCode, 1);
+  await waitFor(() => gates.length === 2, 'the second run starts');
+  gates[1].resolve({ exitCode: 0 });
+  assert.equal((await two).exitCode, 0);
+  assert.deepEqual(together, [1, 1]);
+  assert.deepEqual([(await batches.rerunTests('one', 'src', 'code')).exitCode, gates.length], [1, 2]);
+});
+
+test('a pane that waits past its limit for another pane\'s run in the folder has no result, not a failure', async () => {
+  const batches = createRoleBatches({ now: Date.now, every: () => () => {}, report: assert.ifError, autoCheckMs: 300,
+    runBatchCheck: (_cwd, _members, signal) => new Promise(resolve => signal.addEventListener('abort', () => resolve({ exitCode: null }))) }, () => {});
+  const answers = await Promise.all([batches.rerunTests('one', 'src', 'code'), batches.rerunTests('two', 'src', 'code')]);
+  assert.deepEqual(answers.map(answer => answer.exitCode), [null, null]);
+});
+
+test('closing the pane while the tests run again leaves no process behind', async t => {
+  const folder = project(t, 'node hang.js', { 'hang.js': 'require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000);' });
+  const file = path.join(folder, 'pid'), batches = createRoleBatches({ now: Date.now, every: () => () => {}, report: assert.ifError,
+    runBatchCheck: (cwd, _members, signal) => runProjectCheck(cwd, { signal }) }, () => {});
+  const running = batches.rerunTests('pane', folder);
+  await waitFor(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'the test script runs');
+  batches.discard('pane');
+  assert.equal(await running, null);
+  const pid = Number(fs.readFileSync(file, 'utf8'));
+  await waitFor(() => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } }, 'the test script is gone');
+});
+
+test('the code state changes with a commit or an edit of a tracked or new file, and is unknown outside a repository', async t => {
+  const folder = tempFolder(t, 'agentrix-code-state-'), file = path.join(folder, 'a.js');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: folder, stdio: 'ignore', windowsHide: true });
+  assert.equal(await readCodeState(folder), null);
+  git('init'); fs.writeFileSync(file, 'one'); git('add', '.'); git('commit', '-m', 'one', '--no-gpg-sign');
+  const states = [await readCodeState(folder)];
+  assert.equal(await readCodeState(folder), states[0]);
+  for (const change of [() => fs.writeFileSync(file, 'other'), () => fs.writeFileSync(file, 'longer text'),
+    () => fs.writeFileSync(path.join(folder, 'new.js'), 'x'), () => { git('add', '.'); git('commit', '-m', 'two', '--no-gpg-sign'); }]) {
+    change(); states.push(await readCodeState(folder));
+  }
+  assert.deepEqual([new Set(states).size, states.includes(null)], [5, false]);
 });

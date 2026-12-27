@@ -135,7 +135,7 @@ test('late registration covers a running check and a finished command cannot wak
 });
 
 test('a fresh replica excludes overlapping waits once', async t => {
-  const h = harness(t), id = h.start('inspector#2');
+  const journal = new Set(), h = harness(t, { journal }), id = h.start('inspector#2');
   h.start('builder');
   const early = wait(12, { startedAt: minute }), late = wait(12, { startedAt: 3 * minute });
   h.waits.set(id, [late, early]);
@@ -145,6 +145,9 @@ test('a fresh replica excludes overlapping waits once', async t => {
   await h.advance(19 * minute);
   assert.deepEqual(h.notices.map(n => n.at), [15 * minute]);
   assert.match(h.notices[0].text, /10 minutes excluding registered waits\.$/);
+  // The role itself is asked too, once; a role that builds is not.
+  assert.deepEqual(h.reminders.map(({ call, at }) => ({ call, at })), [{ call: `dispatch:${id}`, at: 15 * minute }]);
+  assert.match(h.reminders[0].text, /^\[Agentrix\] You have run for 10 minutes .* Hand back what you found now with finish_role\. List in risks each risk your brief names that you did not check, and anything else unchecked in unverified\.$/);
 });
 
 test('read failures do not imply absent waits, dead processes or unchanged output', async t => {
@@ -219,7 +222,7 @@ test('restoring an older wait file cannot reopen a closed wait or hide a later c
   await h.advance(3 * minute);
   h.waits.set(id, [record]);
   await h.advance(40 * minute);
-  assert.deepEqual([h.reminders.map(r => r.at), h.notices.map(r => r.at)], [[7 * minute], [11 * minute, 12 * minute]]);
+  assert.deepEqual([h.reminders.map(r => r.at), h.notices.map(r => r.at)], [[7 * minute, 11 * minute], [11 * minute, 12 * minute]]);
 });
 
 test('a replayed run ignores a rolled-back open wait without hiding a later command', async t => {

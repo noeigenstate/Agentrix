@@ -1,7 +1,7 @@
 const process = require('node:process');
 const path = require('node:path');
 const { physicalDirectory, sameDirectory, expandShortPath } = require('../../session-files.cjs');
-const { spawn, execFile } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
@@ -29,6 +29,9 @@ let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
+// Only the app's main process starts a Codex without a launcher of its caller's: the helper that serves a role brings its own.
+const loadOwnProcesses = () => require(path.join(__dirname, '../agents/own-processes.cjs'));
+const spawnOwned = (...args) => loadOwnProcesses().spawnOwned(...args);
 const loadRefusedCommands = () => require(path.join(__dirname, '../agents/refused-commands.cjs'));
 
 // What the owner's own session may do without asking (Settings.codexPermissions, and /permissions for one session): what
@@ -289,7 +292,7 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
   });
 }
 
-function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExecutable, launchRemote, now = Date.now, timers = globalThis,
+function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = codexExecutable, launchRemote, now = Date.now, timers = globalThis,
   renderImage, settleImage, resetAtLimit, translate = value => value, platform = process.platform, shellOf = ownerShell, accountKey,
   appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess, processGuard,
   onGuardUnavailable = reason => console.warn(`Codex thread started without the process-name stop guard: ${reason}`),
@@ -396,6 +399,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const parkState = spec.owner === 'dispatch' || spec.kind === 'ssh' ? null : loadParkState().createParkState(spec);
       const stoppingChildren = new WeakMap();
       let unstopped = null, closing = null;
+      // App-servers that left to rest: what they started ends when the conversation closes.
+      const rested = [];
       let skills = null, fallbackSkills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyPages = null;
@@ -1488,6 +1493,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try {
             requests?.cancelAll();
             currentRpc.close();
+            loadOwnProcesses().keepOwned(currentChild); rested.push(currentChild);
             await stopCurrentChild(currentChild);
             if (rpc === currentRpc) rpc = null;
             resetProcessState();
@@ -1615,6 +1621,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         rpc?.close();
         try { await endProcess(); } finally {
+          for (const gone of rested.splice(0)) void loadOwnProcesses().endOwned(gone);
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
           if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
           try { child?.dispose?.(); } finally {

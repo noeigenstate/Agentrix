@@ -58,6 +58,7 @@ test('the role result MCP exposes long_wait and stores a single versioned JSON l
   assert.equal(responses[0].result.serverInfo.name, ROLE_RESULT_SERVER);
   assert.deepEqual(responses[1].result.tools.map(tool => tool.name), ['finish_role', 'long_wait']);
   assert.deepEqual(responses[1].result.tools[0].inputSchema.required, ['answer', 'deadEnds', 'risks']);
+  assert.match(responses[1].result.tools[0].inputSchema.properties.risks.description, /A check instead lists only the risks its brief names that it left unchecked or found still broken/);
   assert.deepEqual(JSON.parse(responses[2].result.content[0].text), { saved: true, calls: 1 });
   const text = await fs.readFile(path.join(folder, 'result.json'), 'utf8');
   assert.equal(text.match(/\n/g).length, 1);

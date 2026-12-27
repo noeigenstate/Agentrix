@@ -165,6 +165,8 @@ class AgySession {
   parking = null;
   waking = null;
   stops = 0;
+  // Connections whose process left to rest: what it started ends when the conversation closes.
+  rested = [];
   listed = null;
 
   constructor(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext, limited, translate }) {
@@ -368,8 +370,10 @@ class AgySession {
 
   async park() {
     if (!this.parkable().ok) return false;
-    const { link } = this;
+    const { link, connection } = this;
     this.link = null;
+    connection.keep();
+    this.rested.push(connection);
     return this.parking = (async () => {
       try {
         await this.closeConnection();
@@ -689,7 +693,10 @@ class AgySession {
         this.events.dispose?.();
       }
       try { await this.endProcesses(); }
-      finally { if (first) this.setState('stopped'); }
+      finally {
+        for (const gone of this.rested.splice(0)) void gone.endKept();
+        if (first) this.setState('stopped');
+      }
     }).catch(error => { this.ending = null; throw error; });
   }
 }

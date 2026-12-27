@@ -1,0 +1,308 @@
+// Closing a conversation or removing its project ends the roles it dispatched, and what they started; nobody else's.
+const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+const { test, resources, removeTree } = require('./fixtures/codex-app-server-lifecycle.cjs');
+const assert = require('node:assert/strict');
+const { execFileSync, spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createCloseRoles } = require('../electron/app/close-roles.cjs');
+const { createPublicState } = require('../electron/app/public-state.cjs');
+const { createCloseGuards, createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
+const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+const { bindRoleConversation, leadRunRegistry, retireRoleConversation } = require('../electron/features/agents/lead-runs.cjs');
+const { registerRoleStarts } = require('../electron/features/resources/role-starts.cjs');
+const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const dispatch = require('../integration/dispatch.cjs');
+const { waitFor } = require('../scripts/wait.mjs');
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const SLOW = { timeout: 60000 };
+const ROLE_TEXT = '{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。';
+// The synthetic Codex, holding its turn unless ROLE_MODE says otherwise, with a program of its own that detached itself.
+const CLI = `if (!process.argv.includes('--version')) {
+  const program = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'],
+    { stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32' });
+  require('node:fs').writeFileSync(process.argv[2], String(program.pid)); program.unref();
+}
+process.env.SYNTHETIC_CODEX_MODE = process.env.ROLE_MODE || 'hold';
+require(${JSON.stringify(require.resolve('./fixtures/codex-app-server.cjs'))});`;
+
+const HELPER = `const server = require('node:net').createServer(socket => socket.end(process.argv[2]));
+server.listen(0, '127.0.0.1', () => process.send({ port: server.address().port, startedAt: Date.now() - Math.floor(process.uptime() * 1000) },
+  () => { while (process.argv[3]); }));`;
+// Ends the process and then reports what taskkill does when part of the tree was gone before it.
+const endedYetFailed = async pid => { process.kill(pid, 'SIGKILL'); throw new Error('There is no running instance of the task.'); };
+
+// The app's panes over the real lifecycle. Each pane is a native conversation whose CLI is gone once `leads` lets it go.
+function app(t, { git = true, kind = 'local', extra = {}, closing } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-close-roles-'))), repo = path.join(root, 'repo');
+  const lifetime = resources(t);
+  lifetime.defer('remove folder', () => removeTree(root));
+  const runtime = fs.mkdtempSync(path.join(root, 'runtime-')), cli = path.join(root, 'cli.cjs');
+  fs.mkdirSync(repo); fs.writeFileSync(cli, CLI);
+  if (git) execFileSync('git', ['init', '--quiet', '--template='], { cwd: repo, windowsHide: true });
+  const project = { id: 'a', kind, path: repo, name: 'x', terminals: [{ id: 'b' }] }, sessions = new Map(), logs = [], events = [], started = [];
+  const host = { fs, path, sessions, nativeSpecs: new Map(), AgentCalls, readingHistory: { close() {} }, routing: { endSession() {} }, clearTimeout,
+    store: { projects: [project], findTerminal: id => ({ project, record: { id } }), setRestore() {} }, disposeDispatchInbox() {}, broadcast() {}, quitting: false,
+    restorePlans: new Map(), startupErrors: new Map(),
+    loadTeamLocator: () => require('../electron/features/team/team-locate.cjs'), diagnosticLog: { record: entry => logs.push(entry) },
+    discardRoleEnds: id => retireRoleConversation(root, id), nativeSessions: { forget: async id => { events.push(`forget ${id}`); } }, report: assert.ifError, t: text => text, ...extra };
+  t.mock.method(console, 'warn', () => {});
+  Object.assign(host, { controlMemory: { recordControl() {}, recordControlFact: async () => true }, loadDispatch: () => dispatch });
+  Object.assign(host, createTerminalLifecycle(host), closing && { closeRoles: createCloseRoles(host, closing) });
+  const store = () => dispatch.detachedRuns(repo, true, team());
+  const team = () => git ? require('../electron/features/team/team.cjs').projectTeam(repo, true) : null;
+  function pane(id, { listed = [], shown = [], remote } = {}) {
+    const s = { projectId: 'a', terminalId: id, status: 'codex', sessionId: randomUUID(), sessionKey: randomUUID(), nativeStructured: true, agent: 'codex',
+      bootstrapFile: path.join(runtime, `${id}.json`), gate: { dispose() {} }, remoteConnection: remote, flush() {} };
+    s.calls = { local: !remote, dispose() { events.push(`board ${id}`); }, endSession() {},
+      calls: new Map(shown.map(run => [run, { key: run, dispatch: true, done: false, title: 'Shown', cwd: repo, sourceAgent: 'codex' }])) };
+    fs.writeFileSync(s.bootstrapFile, JSON.stringify({ projectId: id, projectPath: repo, sessionKey: s.sessionKey }), { mode: 0o600 });
+    if (!remote) assert.ok(bindRoleConversation(s.bootstrapFile, 'codex', `thread-${id}`).root, 'the pane keeps the lasting list of its conversation');
+    const registry = remote ? null : leadRunRegistry(s.bootstrapFile, root, new Map(), Date.now);
+    s.list = ids => registry.save(ids.map(run => ({ id: run, cwd: repo, title: 'Listed', agent: 'codex', calledAt: Date.now() })));
+    sessions.set(id, s);
+    return Promise.resolve(listed.length && s.list(listed)).then(() => s);
+  }
+  // A role started as the lead's tools start one, its helper a process of its own.
+  async function role({ bootstrap, waits = false, mode } = {}) {
+    const id = randomUUID(), brief = path.join(root, `${id}.md`), out = path.join(root, `${id}-answer.md`), pidFile = path.join(root, `${id}.pid`);
+    fs.writeFileSync(brief, 'Synthetic task');
+    const env = { ...dispatchEnvironment(), HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'),
+      ...(bootstrap && { AGENTRIX_BOOTSTRAP: bootstrap }), ...(mode && { ROLE_MODE: mode }) };
+    const helper = `const file = ${JSON.stringify(require.resolve('../integration/dispatch.cjs'))}, cli = ${JSON.stringify([cli, pidFile])};
+      require(${JSON.stringify(require.resolve('../electron/features/agents/dispatch-control.cjs'))}).runHelper(() => ({ runDetached: (receipt, deps) => require(file).runDetached(receipt,
+        { ...deps, resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [...cli, ...args] }) }) }), file, process.argv[1]);`;
+    let child;
+    const run = dispatch.startDetached(['codex', '--run-id', id, '--role', 'review', '--title', 'Synthetic', '--model', 'synthetic-model', '--effort', 'high', '--read-only',
+      '--cwd', repo, '--brief', brief, '--out', out], { env, store: store(), stdout: { write() {} },
+      launch: (_file, args, options) => { child = spawn(process.execPath, ['-e', helper, args.at(-1)], options); return child; } });
+    lifetime.defer('end helper', () => { if (alive(child.pid)) child.kill('SIGKILL'); });
+    const receipt = () => store().readNow(id);
+    await waitFor(async () => { const at = await receipt(); return waits ? at?.waiting : at?.started && fs.existsSync(pidFile); }, 'the role at work', 30000);
+    if (!waits) started.push(Number(fs.readFileSync(pidFile, 'utf8')));
+    return { id, run, receipt, helper: child.pid, program: waits ? null : started.at(-1) };
+  }
+  // A run whose helper is a bare process: it answers with its token, or hangs with its event loop blocked.
+  async function helper({ hung = false, ...fields } = {}) {
+    const id = randomUUID(), token = randomUUID();
+    const child = spawn(process.execPath, ['-e', HELPER, id, token, hung ? 'hung' : ''], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
+    lifetime.child(child);
+    const [{ port, startedAt }] = await once(child, 'message');
+    store().create({ id, argv: [], source: 'dispatch', cwd: repo, createdAt: Date.now(), helperPid: child.pid, helperStartedAt: startedAt, lease: { port, token }, ...fields });
+    return { id, pid: child.pid, receipt: () => store().readNow(id) };
+  }
+  return { lifetime, root, repo, runtime, host, project, sessions, logs, events, store, team, pane, role, helper };
+}
+const gone = role => waitFor(async () => (await role.receipt()).settled && !alive(role.helper) && !(role.program && alive(role.program)), 'the role and its program gone', 30000);
+
+test('closing a conversation ends its role and the program it started, another conversation’s role lives on, and removing the project ends that one', SLOW, async t => {
+  const f = app(t), [mine, other] = await Promise.all([f.role(), f.role()]);
+  const a = await f.pane('a', { listed: [mine.id] });
+  await f.pane('b', { shown: [other.id] });
+  assert.deepEqual([await f.host.closeRoles.running(['a']), await f.host.closeRoles.running(['a', 'b'])], [1, 2]);
+  f.host.disposeTerminal('a');
+  assert.equal(f.sessions.has('a'), false, 'the pane is gone at once');
+  await gone(mine);
+  const { ended } = await mine.receipt();
+  assert.deepEqual([ended.reason, ended.stoppedBy, alive(other.helper), alive(other.program)], ['killed', 'owner', true, true]);
+  await waitFor(() => !fs.existsSync(a.bootstrapFile), 'the pane’s files gone');
+  createPublicState(f.host).disposeProjectTerminals(f.project);
+  await gone(other);
+  assert.deepEqual([await f.host.closeRoles.running(['a', 'b']), f.logs], [0, []]);
+});
+
+test('a role still waiting for system resources ends with its conversation and never starts its CLI', SLOW, async t => {
+  const f = app(t), control = createDispatchControl({ resolveRun: auth => ({ runId: auth.runId, projectId: 'a', cwd: f.repo, allow: [], agent: 'codex', readOnly: true, local: true }) });
+  const { address } = await control.listen(), bootstrap = path.join(f.root, 'role.json');
+  f.lifetime.defer('close control', () => control.close());
+  registerRoleStarts({ control, processBudget: { acquire: (_kind, { signal, onWait }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('interrupted'), { code: 'interrupted' })), { once: true });
+    onWait({ reason: 'memory', freePercent: 5 });
+  }) } });
+  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'a', sessionKey: 'synthetic-key', controlAddress: address, controlCapability: 'synthetic' }), { mode: 0o600 });
+  const role = await f.role({ bootstrap, waits: true });
+  await f.pane('a', { listed: [role.id] });
+  assert.equal(await f.host.closeRoles.running(['a']), 1);
+  f.host.disposeTerminal('a');
+  await gone(role);
+  assert.deepEqual([(await role.receipt()).ended.reason, fs.existsSync(path.join(f.root, `${role.id}.pid`))], ['killed', false]);
+});
+
+test('a role launched but not begun, and one the lead launches as it closes, can no longer begin', async t => {
+  const lead = Promise.withResolvers(), f = app(t, { extra: { nativeSessions: { forget: () => lead.promise } } }), store = f.store(), [queued, late] = [randomUUID(), randomUUID()];
+  const create = id => store.create({ id, argv: [], source: 'dispatch', cwd: f.repo, createdAt: Date.now(), fenced: true });
+  const a = await f.pane('a', { listed: [queued] });
+  create(queued);
+  assert.equal(await f.host.closeRoles.running(['a']), 1);
+  f.host.disposeTerminal('a');
+  await a.list([late]); create(late);
+  lead.resolve();
+  for (const id of [queued, late]) {
+    await waitFor(async () => (await store.readNow(id)).settled, 'the run ended');
+    assert.deepEqual([(await store.readNow(id)).ended.reason, store.decide(id, 'begun')], ['killed', false]);
+  }
+  assert.equal(fs.existsSync(a.bootstrapFile), false);
+});
+
+test('outside Git, where a role has no inbox, closing ends its helper with all it started', SLOW, async t => {
+  const f = app(t, { git: false }), role = await f.role();
+  await f.pane('a', { shown: [role.id] });
+  f.host.disposeTerminal('a');
+  await gone(role);
+  assert.deepEqual([(await role.receipt()).ended.reason, f.logs], ['killed', []]);
+});
+
+test('a role that cannot be stopped is logged and holds nothing up, and a process that is not its helper is left alone', async t => {
+  const f = app(t, { git: false }), id = randomUUID(), other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  f.lifetime.child(other);
+  await f.pane('a', { shown: [id] });
+  f.store().create({ id, argv: [], source: 'dispatch', cwd: f.repo, createdAt: Date.now(), helperPid: other.pid, lease: { port: 1, token: randomUUID() } });
+  f.host.disposeTerminal('a');
+  assert.equal(f.sessions.has('a'), false);
+  await waitFor(() => f.logs.length, 'the failed stop logged');
+  assert.deepEqual([f.logs[0].event, f.logs[0].runId, alive(other.pid)], ['role_stop_failed', id, true]);
+});
+
+for (const git of [true, false]) {
+  test(`a helper that is gone gets its receipt though ending it reported an error, and a finish of its own stays (${git ? 'Git' : 'no Git'})`, SLOW, async t => {
+    const f = app(t, { git, closing: { stopMs: 300, endTree: endedYetFailed } }), cut = await f.helper();
+    const ended = { ...dispatch.detachedEnd(cut.id, { exitCode: 0, reason: 'exit' }), needsDecision: true }, finished = await f.helper();
+    await f.store().update(finished.id, { ended: { ...ended, id: finished.id } });
+    await f.pane('a', { listed: [cut.id, finished.id] });
+    f.host.disposeTerminal('a');
+    await waitFor(async () => (await cut.receipt()).settled && (await finished.receipt()).settled, 'both receipts', 15000);
+    const [a, b] = [await cut.receipt(), await finished.receipt()];
+    assert.deepEqual([a.ended.reason, a.exitCode, b.ended.reason, b.exitCode, b.endedAt, b.needsDecision], ['killed', 1, 'exit', 0, ended.at, true]);
+    assert.deepEqual(f.logs.filter(entry => !/did not stop in time/.test(entry.reason)), []);
+  });
+}
+
+test('outside Git, a role closed as it hands back always ends with a receipt, and what it finished stays finished', { timeout: 120000 }, async t => {
+  const f = app(t, { git: false });
+  for (let round = 0; round < 5; round++) await Promise.all([0, 20, 60, 120].map(async (offset, n) => {
+    const role = await f.role({ mode: 'normal' }), id = `p${round}${n}`;
+    await f.pane(id, { shown: [role.id] });
+    await new Promise(resolve => setTimeout(resolve, offset));
+    const before = await role.receipt();
+    f.host.disposeTerminal(id);
+    await gone(role);
+    const { ended, exitCode } = await role.receipt();
+    assert.equal(exitCode, ended.reason === 'killed' ? 1 : 0, ended.reason);
+    if (before.ended) assert.deepEqual(ended, before.ended);
+  }));
+  assert.deepEqual(f.logs, []);
+});
+
+test('a role whose stop cannot be sent, the team’s lock being held, is ended when its time is over', SLOW, async t => {
+  const f = app(t, { closing: { stopMs: 1500 } }), role = await f.role(), held = Promise.withResolvers();
+  await f.pane('a', { listed: [role.id] });
+  const lock = f.team().locked(() => held.promise);
+  f.host.disposeTerminal('a');
+  try { await waitFor(() => !alive(role.helper) && !alive(role.program), 'the role ended with the lock still held', 10000); } finally { held.resolve(); await lock; }
+  await gone(role);
+  assert.deepEqual([(await role.receipt()).ended.reason, f.logs.length], ['killed', 1]);
+});
+
+test('a hung helper is ended once its number, start time and run id prove it; without that proof it is left and logged', SLOW, async t => {
+  const f = app(t, { closing: { stopMs: 300 } }), [hung, stranger] = await Promise.all([f.helper({ hung: true }), f.helper({ hung: true, helperStartedAt: 1 })]);
+  await f.pane('a', { listed: [hung.id, stranger.id] });
+  f.host.disposeTerminal('a');
+  await waitFor(async () => (await hung.receipt()).settled && f.logs.some(entry => entry.runId === stranger.id && /identified/.test(entry.reason)), 'one ended, one logged');
+  assert.deepEqual([alive(hung.pid), (await hung.receipt()).ended.reason, alive(stranger.pid), !!(await stranger.receipt()).settled], [false, 'killed', true, false]);
+});
+
+test('a pane whose lead failed to start or restart still counts and ends the roles only its lead’s list holds, across a second failure', async t => {
+  const f = app(t), store = f.store(), ids = [randomUUID(), randomUUID()], open = randomUUID();
+  for (const id of [...ids, open]) store.create({ id, argv: [], source: 'dispatch', cwd: f.repo, createdAt: Date.now(), fenced: true });
+  await f.pane('b', { listed: [open] });
+  for (const id of ids) {
+    await f.pane('a', { listed: [id] });
+    f.host.disposeTerminal('a', { preserveNative: true, preserveCalls: true });
+  }
+  assert.deepEqual([f.sessions.has('a'), await f.host.closeRoles.running(['a'])], [false, 2]);
+  f.host.disposeTerminal('a');
+  await waitFor(async () => (await Promise.all(ids.map(id => store.readNow(id)))).every(entry => entry.settled), 'both runs ended');
+  assert.deepEqual([(await store.readNow(open)).settled, await f.host.closeRoles.running(['a'])], [undefined, 0]);
+});
+
+test('the count for the question answers in time with the roles it knows when they cannot be looked up', async t => {
+  const f = app(t, { closing: { lookMs: 50 }, extra: { loadTeamLocator: () => ({ locateTeam: () => new Promise(() => {}) }) } });
+  await f.pane('a', { listed: [randomUUID()], shown: [randomUUID()] });
+  let count;
+  void f.host.closeRoles.running(['a']).then(value => { count = value; });
+  await waitFor(() => count !== undefined, 'the count', 3000);
+  assert.equal(count, 2);
+});
+
+test('an SSH conversation’s stops reach the server before its connection closes; a silent server is not waited for past the limit, nor by a reopened pane', async t => {
+  const requests = [], ids = [randomUUID(), randomUUID()];
+  const remote = answer => ({ request(name, args) { requests.push([name, args.runId]); return answer(); } });
+  const f = app(t, { kind: 'ssh', closing: { remoteMs: 300 } }), forgot = () => f.events.filter(event => event.startsWith('forget'));
+  const answer = Promise.withResolvers();
+  await f.pane('a', { shown: ids, remote: remote(() => answer.promise) });
+  assert.equal(await f.host.closeRoles.running(['a']), 2);
+  f.host.disposeTerminal('a');
+  await waitFor(() => requests.length === 2, 'both stops sent');
+  assert.deepEqual([requests, forgot()], [ids.map(id => ['dispatch-stop', id]), []]);
+  answer.resolve({ status: 'queued' });
+  await waitFor(() => forgot().length === 1, 'the connection closed');
+  await f.pane('a', { shown: [ids[0]], remote: remote(() => new Promise(() => {})) });
+  f.host.disposeTerminal('a');
+  await waitFor(() => forgot().length === 2, 'closed without an answer');
+  await f.pane('a', { shown: [ids[0]], remote: remote(() => new Promise(() => {})) });
+  f.host.disposeTerminal('a');
+  f.host.closeRoles.release('a');
+  assert.equal(forgot().length, 3);
+});
+
+test('only an explicit close stops roles: a restart, a switch of model or CLI, a crashed lead and quitting stop none', async t => {
+  const taken = [], f = app(t);
+  f.host.closeRoles = { take: id => { taken.push(id); return null; }, keep() {}, release() {} };
+  for (const options of [{ preserveCalls: true }, { preserveNative: true, preserveCalls: true }, { preserveSwitch: true }, { preserveNative: true }]) {
+    await f.pane('a');
+    f.host.disposeTerminal('a', options);
+  }
+  await f.pane('a');
+  f.host.quitting = true;
+  f.host.disposeTerminal('a');
+  assert.deepEqual(taken, []);
+  f.host.quitting = false;
+  await f.pane('a');
+  f.host.disposeTerminal('a');
+  assert.deepEqual(taken, ['a']);
+});
+
+test('the end of a role stopped with its conversation raises no alert and wakes no lead', async t => {
+  const reached = [], f = app(t, { extra: { discardRoleEnds: id => reached.push(`discard ${id}`), forgetRoleNotices: id => reached.push(`forget ${id}`) } });
+  const s = await f.pane('a', { shown: [randomUUID()] });
+  const { onEvent } = createShellEvents({ ...f.host, acceptDispatchEvent: () => reached.push('event') });
+  f.host.disposeTerminal('a');
+  onEvent({ projectId: 'a', sessionKey: s.sessionKey, version: 1, type: 'dispatch-end' });
+  assert.deepEqual([reached, f.events.includes('board a')], [['forget a', 'discard a'], true]);
+});
+
+test('the question names the roles that stop, is asked for them alone too, and is as before without any', async () => {
+  const project = { id: 'a', name: 'x', terminals: [{ id: 'b' }] }, sessions = new Map(), asked = [], looked = [];
+  let roles = 2;
+  const { confirmTerminalClose } = createCloseGuards({ app: {}, sessions, findProject: () => project, getWindow: () => null, allowEditorClose: async () => true, setQuitting() {},
+    t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]), openRoles: async ids => { looked.push(ids); return roles; },
+    dialog: { showMessageBox: async (_window, { message, detail }) => { asked.push([message, detail]); return { response: 1 }; } } });
+  const line = ROLE_TEXT.replace('{count}', '2'), ended = '所选终端内运行中的命令会被结束。项目文件会保留。', kept = '项目文件会保留，以后可以重新添加。';
+  await confirmTerminalClose('b', '关闭');
+  await confirmTerminalClose('a', '移除', true, true);
+  sessions.set('b', { projectId: 'a', status: 'shell' });
+  await confirmTerminalClose('b', '关闭');
+  await confirmTerminalClose('b', '重启');
+  assert.deepEqual(looked, [['b'], ['a', 'b'], ['b']], 'a restart keeps its roles and does not ask about them');
+  roles = 0;
+  await confirmTerminalClose('b', '关闭');
+  sessions.clear();
+  assert.equal(await confirmTerminalClose('b', '关闭'), true);
+  assert.deepEqual(asked, [['关闭“x”的 1 个终端？', line], ['移除项目“x”？', `${kept}\n${line}`], ['关闭“x”的 1 个终端？', `${ended}\n${line}`],
+    ['重启“x”的 1 个终端？', ended], ['关闭“x”的 1 个终端？', ended]]);
+});

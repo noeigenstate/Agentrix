@@ -23,6 +23,7 @@
     "tests/agents.test.cjs",
     "tests/app-host-audit.test.cjs",
     "tests/app-shortcuts.test.cjs",
+    "tests/bench-regrade.test.cjs",
     "tests/bench-report.test.cjs",
     "tests/bench-resources.test.cjs",
     "tests/bench-run.test.cjs",
@@ -659,7 +660,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "39c7eb468b843e4f1e6d746562f286e1fd6f002863f0258cc0ba7ed2b9ee4b8e",
+      "digest": "bfbcea01233fe354a6f569c4caa98ec909cf1bb8911af1f69b8fa0f2b8e6af93",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -782,15 +783,23 @@
       "reason": "Loads the Antigravity session module for its process stop only when a usage read has to end its child, so reading usage does not load the session runtime.",
       "digest": "179c8d5c6c730c23b9da8de4a6f72c5e2821a79ed891ffbd416332d5e62c6719"
     },
+    "electron/features/agy-acp/session.cjs": {
+      "targets": [
+        "electron/features/agents/own-processes.cjs"
+      ],
+      "reason": "Loads the end of an agy's own programs only where the app starts agy itself, keeping it out of the SSH dispatch runtime.",
+      "digest": "183ae0e45e70c2325d46cbcb56ebe1dcfef5ba4727bea328da89d0edba35fd9b"
+    },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
         "electron/features/codex-app-server/park-state.cjs",
         "electron/features/codex-app-server/history-pages.cjs",
         "electron/features/codex-app-server/live-turns.cjs",
-        "electron/features/agents/refused-commands.cjs"
+        "electron/features/agents/refused-commands.cjs",
+        "electron/features/agents/own-processes.cjs"
       ],
-      "reason": "Loads desktop history paging, the record of this process's own turns and the refused commands only for non-dispatch sessions, keeping both out of the SSH dispatch runtime.",
-      "digest": "11fdcc5366f6f12e35bfc9f283e3b78d43852919626dcc38e8dade1679879fe3"
+      "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
+      "digest": "a893f43f3727492a18e31f2a68dd57d763defe16adafc1d185fe9ab234f790fa"
     }
   },
   "unresolvedImports": {

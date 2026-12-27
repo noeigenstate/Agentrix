@@ -84,6 +84,7 @@ function quitSteps(host, reportDispatchFailure) {
   run(() => eventServer?.close());
   afterNative(() => dispatchControl?.close(), reportDispatchFailure);
   afterNative(() => host.closeRemoteLinks?.());
+  afterNative(() => host.endLeaving?.());
   run(() => tray?.destroy());
   run(cleanupAskpass);
   if (runtimeDir) afterNative(() => removeRuntimeFolder(host, fs.realpathSync(app.getPath('userData')),

@@ -15,6 +15,7 @@ Tracks local team commands, registered waits and review time in the main process
 - Only an overdue wait reports process and output observations — test: `tests/role-waits.test.cjs` › "a five-minute estimate is exceeded strictly after seven and a half minutes"
 - Each unregistered command reminds the role and lead once — test: `tests/role-waits.test.cjs` › "unregistered commands remind the role at five minutes and the lead at ten"
 - A fresh seat excludes the union of registered waits — test: `tests/role-waits.test.cjs` › "a fresh replica excludes overlapping waits once"
+- A review or test role past ten working minutes is asked once to hand back, and its lead is told — test: `tests/role-waits.test.cjs` › "a fresh replica excludes overlapping waits once"
 - Closing a pane, project or app cancels in-flight reads — test: `tests/role-waits.test.cjs` › "teardown wins over a pending read"
 - Recovery respects newer steps and existing reminders — test: `tests/role-waits.test.cjs` › "replayed starts recover commands without repeating a reminder"
 

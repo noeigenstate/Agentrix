@@ -57,6 +57,15 @@ test('legacy copies inherit the source model and use their own resolved permissi
   assert.equal(validateTeam(resolve(config({ reviewer: { enabled: false } }))), null, 'a team without a reviewer is the conductor\'s choice');
 });
 
+test('copies follow their number in a project nobody saved again, and a saved order stays', () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `x-qa-${index + 1}`), roles = { qa: { enabled: true }, ...Object.fromEntries([...ids].sort().map(id => [id, copy('qa', id)])) };
+  const team = resolve(config(roles)), order = ['x-qa-10', 'x-qa-2', 'qa', ...ids.filter(id => !['x-qa-10', 'x-qa-2'].includes(id))];
+  assert.deepEqual(team.seats, ['orchestrator', 'qa', ...ids]);
+  assert.equal(team.order, undefined);
+  assert.deepEqual(resolve({ roles, order }).seats, ['orchestrator', ...order]);
+  assert.deepEqual(compactConfig(entry, cleanConfig({ roles, order }, entry, catalog).config).order, order);
+});
+
 test('stored partial seats are ignored and a saved choice stays when it equals the default', () => {
   const raw = config({ future: seat('opus'), qa: { enabled: true }, frontend: { enabled: true, effort: 'medium' }, 'game-qa': { enabled: true, ...seat('sonnet') } }, { memory: 'follow' });
   const { config: clean, ignored } = cleanConfig(raw, entry, catalog, { stored: true });

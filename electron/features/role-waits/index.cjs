@@ -162,9 +162,12 @@ async function checkTimers(entry, deps, receipt, waits, at, now) {
     });
   }
   const start = receipt.startedAt ?? entry.call.startedAt;
-  if (entry.fresh && timestamp(start) && !sendingOrSent('review')) {
+  if (entry.fresh && timestamp(start)) {
     const left = 10 * MINUTE - workingTime(start, at, waits);
-    if (left <= 0) due('review', at, 'the review role has run for 10 minutes excluding registered waits');
+    if (left <= 0) {
+      due('review:role', at, 'You have run for 10 minutes excluding registered waits. Hand back what you found now with finish_role. List in risks each risk your brief names that you did not check, and anything else unchecked in unverified', { toRole: true });
+      due('review', at, 'the review role has run for 10 minutes excluding registered waits');
+    }
     else if (!waits.some(wait => wait.endedAt === null)) next = Math.min(next, at + left);
   }
   for (const wait of waits) {

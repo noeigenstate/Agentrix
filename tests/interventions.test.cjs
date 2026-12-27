@@ -57,6 +57,11 @@ test('send persists exact text without a planner paste; stop is a separate contr
   ]);
 });
 
+test('a stop asked to end the role for good says so in its inbox', async t => {
+  const f = await fixture(t), stopped = await f.api.stopAgent('terminal', f.target.callId, { noResume: true });
+  assert.deepEqual(await f.inbox.take(), [{ id: stopped.id, type: 'stop', at: 1000, reason: 'owner', noResume: true }]);
+});
+
 test('a desktop stop can be recovered from its queue before the database worker receives the write', async t => {
   const f = await fixture(t), queued = path.join(f.team.directory, 'pending-writes'), requests = [];
   const worker = Object.assign(new EventEmitter(), { ref() {}, unref() {}, postMessage(message) { requests.push(message); } });

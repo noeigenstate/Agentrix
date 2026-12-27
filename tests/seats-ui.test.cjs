@@ -133,9 +133,10 @@ function compile(file, hooks, stubs = {}) {
       t: (text, values = {}) => (stubs.language === 'zh' ? text : en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match),
     };
     if (name === './routing-seats') return seatsLib;
-    if (name === './routing-store.ts') return original(name);
+    if (['./routing-store.ts', './seats-batch.ts', './seats-batch-models.ts'].includes(name)) return original(name);
+    if (name === './seats-batch') return original('./seats-batch.ts');
     if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
-    if (['./RoleEditor', './RoutingReview'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
+    if (['./RoleEditor', './RoutingReview', './SeatsBatch', './SeatsBatchModels'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (name === '../../shared/agent-label.ts' || name === './AgentBrandIcon.ts' || name === '../native-session/native-bridge.ts'
       || name.endsWith('/seat-rules.mjs') || name.endsWith('/role-rules.mjs')
       || name.includes('/cli-adapters/')) return original(name);
@@ -190,7 +191,7 @@ const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
   'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'RetiredTag', 'ModelPalette', 'DialogMenu',
   'PaneSwitches', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
-  'ProviderMark', 'PathText', 'ListNote',
+  'ProviderMark', 'PathText', 'ListNote', 'CustomModel',
 ]);
 const childrenOf = node => !inlineComponents.has(node.type?.name) ? node.props.children
   : inlineScope ? inlineScope(`${node.type.name}:${node.key}`, () => node.type(node.props)) : node.type(node.props);
@@ -2592,7 +2593,7 @@ test('drawn: with 10 roles the dialog stays under the title bar and 16px inside 
   const h = dialogHarness(t, seatsInfo({ project: extra, config: { roles: extra, conductor: true } }), { language: 'zh', stubs: { '../team-memory/TeamMemoryTab': { TeamMemoryTab: () => null } } });
   const markup = renderToStaticMarkup(h.render());
   assert.equal(markup.match(/data-pick="/g).length, 10);
-  const page = await drawnPage(t, markup, ['features/agents/seats-dialog.css']);
+  const page = await drawnPage(t, markup, ['features/agents/seats-dialog.css', 'features/agents/seats-batch.css']);
   for (const [width, height] of [[1024, 700], [1100, 720], [1400, 900], [1700, 1000], [1900, 1040]]) for (const zoom of [1, 1.25]) {
     await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) });
     const drawn = await page.evaluate(() => {

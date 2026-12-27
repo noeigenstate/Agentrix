@@ -485,6 +485,9 @@ function createClaudeSession(spec, emit, dependencies) {
   let remote = null;
   // The CLI process on this computer that was started last (owner-process.cjs, worker-process.cjs). It can outlive its query.
   let cli = null;
+  // CLIs that left to rest while the conversation went on: what they started ends when it closes or its model changes.
+  const rested = [];
+  const endRested = () => { for (const { cli: gone } of rested.splice(0)) void gone.endKept(); };
   // The commands last listed, with the repository's own: one of those runs even under a name Agentrix refuses.
   let knownCommands = [];
   // Whether the CLI runs as root, on the server or on this computer (query.cjs queryOptions).
@@ -1385,6 +1388,7 @@ function createClaudeSession(spec, emit, dependencies) {
     opening = run;
     try {
       if (cli && !cli.exited()) await lastCliLeft(run);
+      if (rested.some(gone => gone.routingGeneration !== routingGeneration)) endRested();
       const options = queryOptions(spec, { key, executable, version, release, turn: run.turn, abort: run.abort, spawn: spawnOf(run),
         root, providerSessionId: providerId, policy, permissions: spec.owner === 'dispatch' ? undefined : permissionsOf(),
         onRefusal: refusal => {
@@ -1727,6 +1731,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (!lost) { try { await stopBackground(); } catch (error) { failure = error; } }
       closed = true;
       if (run) cancelQuery(run, 'stop');
+      endRested();
       normalize.settleTools('interrupted');
       tellConsumed();
       for (const [id, status] of sent) if (status === 'queued' || status === 'delivered') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
@@ -1867,6 +1872,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (run.terminalCommands) commandCache.terminal = run.terminalCommands;
     if (run.initialized) lastConnection = connection();
     parked = true;
+    if (cli) { cli.keep(); rested.push({ cli, routingGeneration }); }
     const task = (async () => {
       cancelQuery(run, 'parked');
       await waitWithin(run.task.catch(() => {}), 3000, timers);

@@ -11,7 +11,7 @@ const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnos
 const { createStartGate } = require('./start-gate.cjs');
 const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadRunFile, readLeadRoles, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
-const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.cjs');
+const { createRoleBatches, runProjectCheck, readCodeState, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -304,7 +304,7 @@ function leadRunState(bootstrap, terminalId, session) {
 }
 
 function createRoleDelivery(deps) {
-  const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
+  const risks = createRiskChecks(deps, (id, cwd, failedCode) => batches.rerunTests(id, cwd, failedCode));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
   const absentWatch = new Map();
   let absentStop = null;
@@ -368,7 +368,7 @@ function createRoleDelivery(deps) {
         slowCheckCwds.add(cwd);
       }
       return result;
-    } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs, coalesceMs: deps.roleBatchCoalesceMs,
+    } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs, coalesceMs: deps.roleBatchCoalesceMs, codeState: deps.codeState ?? readCodeState,
     hasActiveRoles: (id, finishedIds) => roleRunning(deps, id, finishedIds),
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every },
@@ -594,7 +594,14 @@ function createRoleDelivery(deps) {
         continue;
       }
       let riskReceipt;
-      try { riskReceipt = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
+      try {
+        const recount = end.live === false && !remote && risks.recounted(s, project, end.event);
+        if (recount) {
+          end.event = await recount;
+          if (changed()) return forward();
+        }
+        riskReceipt = risks.observe(s, project, end.event, result);
+      } catch (error) { deps.report(error); }
       const seen = !remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false));
       if (changed()) return forward();
       if (seen) {
@@ -645,7 +652,7 @@ function createRoleDelivery(deps) {
     if (!system && project.kind === 'ssh' && !notice.saved) {
       try { saveRemoteEnd(pending.directory, notice); } catch (error) { deps.report(error); }
     }
-    const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh), notice.note].filter(Boolean));
+    const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh, notice.tests), notice.note].filter(Boolean));
     const names = fresh.map(noticeName);
     for (const name of names) inFlight.add(name);
     const clientMessageId = notice.retry ?? (system || members?.length > 1 ? deps.randomUUID() : (event ?? members[0].event).id);
@@ -840,6 +847,7 @@ function createRoleDelivery(deps) {
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.byId.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
+      if (event.type === 'turn.started' && !event.replay) batches.stopRerun(s.terminalId);
       if (settleRoleInput(inputs.get(s), event) && deps.sessions.get(s.terminalId) === s) {
         const pending = ends.get(s.terminalId);
         if (pending) pending.retryOnIdle = true;

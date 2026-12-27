@@ -41,6 +41,14 @@ The role selects relevant tests. Read-only sessions use dontAsk, leave project f
 Edits, planning, questions and MCP remain blocked for read-only sessions.
 The worker stream carries denied work with a reason code and a short action summary. Bookkeeping denials stay in the audit, and summaries omit command arguments and file contents.
 
+A dispatched role's Bash commands run with an empty standard input and one foreground command at most five minutes (`role-commands.cjs`); the owner's
+sessions keep Claude Code's own rules. The command is never changed, because Claude Code judges and names what a hook changed: on this computer the
+script it runs before each command (`CLAUDE_ENV_FILE`, a private one that runs the owner's first) empties the input and `BASH_MAX_TIMEOUT_MS` holds the
+limit, a smaller one of the owner staying; on a server, which takes no file or such variable of this computer, a SessionStart hook in the inline settings and
+the call's own `timeout` do. A command in the background keeps Claude Code's longer limit — test: `tests/claude-role-commands.test.cjs` ›
+"a command that reads input returns at once in a real shell; pipes, redirects, folders, jobs and exit codes stay"; test:
+`tests/claude-role-commands.test.cjs` › "the owner’s own sessions, lead or not, here or on a server, are unchanged".
+
 ## Owns
 - `electron/features/claude-sdk/**`
 
@@ -64,7 +72,7 @@ The worker stream carries denied work with a reason code and a short action summ
 - `electron/boundaries.cjs` and `electron/claude-billing.mjs` (`CLAUDE_BILLING`, the two Claude billing choices Settings hold: the saved key or Claude Code's own sign-in)
 - `electron/features/ssh/codex-process.cjs` and `electron/features/agents/claude-account-usage.cjs` (an SSH project's plan usage: the server's Claude Code started on the project's channel for one get_usage read, and the plan rows read as a local project's are)
 - `electron/agent-actions.cjs` (the one rule for naming a command: running tests, checking types)
-- `electron/features/agents/token-rate.cjs` (response-token and response-time meter) and `electron/features/agents/start-failure.cjs` (redacted startup diagnostics)
+- `electron/features/agents/token-rate.cjs` (response-token and response-time meter) and `electron/features/agents/start-failure.cjs` (redacted startup diagnostics); `electron/features/agents/own-processes.cjs` (what a CLI on this computer started ends with it, a parked one's with its conversation)
 - `electron/features/agents/agent-*.cjs` and `electron/features/agents/refused-commands.cjs` (command refusals and model settings observed in live root replies); `electron/agent-commands.cjs` (the project's own command and skill files, read before a command of their name is refused)
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/capabilities.mjs` (the Claude manifest's `roleServer.alwaysLoadFrom`, compared with `releasedFrom`: a plain release only); `electron/features/cli-adapters/workers.cjs` (killsByName: every session refuses a stop by program name); `electron/features/resources/role-starts.cjs` (lowerPriority: a role's Claude Code on this computer runs below the owner's programs; the owner's own conversations do not)
 

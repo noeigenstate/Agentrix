@@ -100,7 +100,8 @@ const nonblank = { ...string, minLength: 1, pattern: '\\S' };
 const risks = {
   ...list(object({ kind: { ...string, enum: ['access', 'data-loss', 'outward', 'concurrency', 'crash-recovery'] }, where: nonblank, why: nonblank })),
   description: 'Required. Your own changes, even if tested: login, permissions or security (access), irreversible deletion or migration (data-loss), '
-    + 'sending, publishing or payments (outward), concurrency, locks or atomic writes (concurrency), and crash recovery. [] for no risk or no edits.',
+    + 'sending, publishing or payments (outward), concurrency, locks or atomic writes (concurrency), and crash recovery. [] for no risk or no edits. '
+    + 'A check instead lists only the risks its brief names that it left unchecked or found still broken.',
 };
 const localFinishRole = { ...finishRole, inputSchema: object({ ...finishRole.inputSchema.properties, risks }, ['answer', 'deadEnds', 'risks']) };
 const RISKS_REQUIRED = 'Handback refused: finish_role needs risks. List your own high-risk changes as { kind, where, why } even if tested, '

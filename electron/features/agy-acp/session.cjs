@@ -1,10 +1,13 @@
-const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
 const { prepareProfile, profileHooks } = require('./profile.cjs');
+
+// Only the app's main process starts an agy without a launcher of its caller's: the helper that serves an SSH role brings its own.
+const loadOwnProcesses = () => require(path.join(__dirname, '../agents/own-processes.cjs'));
+const spawnOwned = (...args) => loadOwnProcesses().spawnOwned(...args);
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROLE_SERVER = 'agentrix_role';
@@ -97,7 +100,7 @@ function stopLocalProcess(child, options) {
 // agy answers its startup calls only once its backend has started and signed in (about five seconds for agy 1.5.21 before
 // any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Handshake,
 // open/load and startup configuration calls (backendRequest) use the shared silence deadline, not the short 8s deadline.
-function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopLocalProcess, onTreeStopFailure, launchRemote,
+function createConnection({ spawnProcess = spawnOwned, resolveExecutable = supportedExecutable, stopChild = stopLocalProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
   async function launchLocal({ profile, serverDataFolder = false, cwd, env = process.env, checkOpen }, leadBootstrap) {
     // Without --gemini-dir agy reads the owner's ~/.gemini. An SSH role (`serverDataFolder`) uses agy's own folder there, where
@@ -138,7 +141,9 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
     let stop;
     // A local stop that failed is tried again by the next close.
     const close = () => stop ??= Promise.resolve().then(stopProcess).catch(error => { if (!remote) stop = null; throw error; });
-    return { ...launched, rpc, pid: child.pid, close,
+    // After `keep` what a local agy started outlives it, until `endKept`.
+    const keep = () => loadOwnProcesses().keepOwned(child), endKept = () => loadOwnProcesses().endOwned(child);
+    return { ...launched, rpc, pid: child.pid, close, keep, endKept,
       backendRequest: (method, params) => rpc.request(method, params, { ...SILENCE_DEADLINE, silenceMs }) };
   };
 }

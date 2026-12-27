@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const { spawn, execFile } = require('node:child_process');
 const { MAX_FRAME, jsonFrames } = require('../../oversized-record.cjs');
 const codexAccountUsage = require('./codex-account-usage.cjs');
 const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
@@ -467,4 +469,100 @@ async function requestControl(bootstrap, registration, method, payload) {
   finally { client.close(); }
 }
 
-module.exports = { createDispatchControl, connectDispatchControl, requestControl };
+// Ends what a CLI that has exited left in its process group (macOS, Linux), after a moment to leave by itself: a tool server may
+// still be saving. A group keeps its number while a member runs, so without its leader it is still the CLI's; a living process of
+// that number is a stranger who got it after the group had emptied. `now` of the answer skips the moment.
+const LEAVE_MS = 500;
+function endLeftGroup(pid) {
+  const { promise: ended, resolve } = Promise.withResolvers();
+  if (process.platform === 'win32') { resolve(); return { ended, now() {} }; }
+  const now = () => {
+    clearTimeout(timer);
+    try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') try { process.kill(-pid, 'SIGKILL'); } catch { /* Nothing of it runs. */ } }
+    resolve();
+  };
+  const timer = setTimeout(now, LEAVE_MS);
+  return { ended, now };
+}
+
+// A role's helper on Windows first joins a job of its own (integration/process-job.cs): whatever ends the helper, all the role
+// started ends with it. Everything the run has to save is saved before the helper ends by itself.
+const JOIN_TIMEOUT_MS = 5000, LEFT_OPEN_MS = 3000;
+function joinOwnJob(folder) {
+  const file = path.join(folder, 'process-job.exe');
+  if (process.platform !== 'win32' || !fs.existsSync(file)) return Promise.resolve();
+  return new Promise(resolve => {
+    execFile(file, ['attach'], { windowsHide: true, timeout: JOIN_TIMEOUT_MS }, (error, _stdout, stderr) => {
+      if (error) console.error(`This role is in no job of its own, what it starts may outlive it: ${stderr.trim() || error.message}`);
+      resolve();
+    });
+  });
+}
+
+// The program of a detached run's helper process (dispatch.cjs startDetached); `load` gives that module. What stops it before its
+// run reports goes to its log with the stack and the code.
+function runHelper(load, dispatchFile, receiptFile) {
+  const report = error => console.error((error?.stack || error?.message || String(error)) + (error?.code ? ` (code ${error.code})` : ''));
+  const fail = error => { report(error); process.exit(1); };
+  process.on('uncaughtException', fail).on('unhandledRejection', fail);
+  const joined = joinOwnJob(path.dirname(dispatchFile)), { runDetached } = load();
+  joined.then(() => runDetached(receiptFile, { pinnedSeats: true })).then(code => { process.exitCode = code; })
+    .catch(error => { report(error); process.exitCode = 1; })
+    // A pipe held by a program the role left would keep the helper, and that program with it.
+    .finally(() => setTimeout(() => process.exit(), LEFT_OPEN_MS).unref());
+}
+
+// The app's main process, as it wrote itself down beside the bootstrap files. Null when nothing was written.
+const MAIN_PROCESS_FILE = 'main-process.json';
+function mainProcess(env) {
+  if (process.platform !== 'win32' || !env.AGENTRIX_BOOTSTRAP) return null;
+  try {
+    const { pid, startedAt } = JSON.parse(fs.readFileSync(path.join(path.dirname(env.AGENTRIX_BOOTSTRAP), MAIN_PROCESS_FILE), 'utf8'));
+    return Number.isSafeInteger(pid) && Number.isSafeInteger(startedAt) ? { pid, startedAt } : null;
+  } catch { return null; }
+}
+const recordMainProcess = folder => fs.writeFileSync(path.join(folder, MAIN_PROCESS_FILE),
+  JSON.stringify({ pid: process.pid, startedAt: Math.round(Date.now() - process.uptime() * 1000) }), { mode: 0o600 });
+
+// The lead's CLI and all it starts are in a job that ends with that CLI, and a role must not: its helper starts as a child of main.
+// `launch` stands in for spawn; process-job.exe waits for the helper in its place until `release`. When it cannot, spawn starts it.
+function outsideLauncher(env, folder) {
+  const main = mainProcess(env), file = path.join(folder, 'process-job.exe');
+  // A role started the plain way ends with the lead's CLI: its log says so, or its lost work has no explanation.
+  const plainly = (command, args, options, why) => {
+    const log = options.stdio?.[2];
+    try { if (Number.isInteger(log)) fs.writeSync(log, `\nStarted inside the lead's process tree (${why}): this role ends if the lead's CLI does.\n`); } catch {}
+    return spawn(command, args, options);
+  };
+  // Nothing to escape: no app started this process, or it is main itself.
+  if (process.platform !== 'win32' || !env.AGENTRIX_BOOTSTRAP || main?.pid === process.pid) return { launch: spawn, release() {} };
+  if (!main || !fs.existsSync(file)) {
+    const why = main ? 'process-job.exe is missing' : 'the main process is not on record';
+    return { launch: (...call) => plainly(...call, why), release() {} };
+  }
+  let proxy;
+  const launch = (command, args, options) => {
+    const child = new EventEmitter();
+    let unref = false, plain = null;
+    child.kill = () => { if (plain) return plain.kill(); try { return process.kill(child.pid); } catch { return false; } };
+    child.unref = () => { unref = true; for (const item of [proxy, proxy.stdin, proxy.stdout, plain]) item?.unref?.(); };
+    const started = pid => { child.pid = pid; child.emit('spawn'); };
+    proxy = spawn(file, ['under', String(main.pid), String(main.startedAt), command, ...args], { ...options, detached: false, stdio: ['pipe', 'pipe', options.stdio[2]] });
+    let failed = false;
+    const instead = () => {
+      if (failed || child.pid) return;
+      failed = true;
+      try { plain = plainly(command, args, options, 'the start under the main process failed'); } catch (error) { child.emit('error', error); return; }
+      plain.once('spawn', () => started(plain.pid)).once('error', error => child.emit('error', error)).once('exit', (...end) => child.emit('exit', ...end));
+      if (unref) plain.unref();
+    };
+    proxy.stdin?.on('error', () => {});
+    proxy.stdout?.once('data', text => started(Number(text)));
+    proxy.once('error', instead);
+    proxy.once('close', code => { if (child.pid && !plain) child.emit('exit', code, null); else instead(); });
+    return child;
+  };
+  return { launch, release: () => proxy?.stdin?.destroy() };
+}
+
+module.exports = { createDispatchControl, connectDispatchControl, requestControl, endLeftGroup, runHelper, recordMainProcess, outsideLauncher };

@@ -7,6 +7,7 @@ const { OWN_AGENTS_OFF, ownAgentsOff } = require('../agent-projection/own-agents
 const { adapterOf } = require('../cli-adapters/registry.mjs');
 const { releasedFrom } = require('../cli-adapters/capabilities.mjs');
 const { settingsFolder } = require('./settings-sweep.cjs');
+const { roleCommandEnvironment, REMOTE_ROLE_HOOKS, shorterCall } = require('./role-commands.cjs');
 const fs = require('node:fs');
 
 // These instructions describe host capabilities proved by the paired real-CLI tests.
@@ -21,10 +22,11 @@ const ownAgentRefusal = (spec, name) => OWN_AGENT_TOOLS.includes(name) && ownAge
 const ultracodeOn = spec => spec.ultracode === true && !ownAgentsOff(spec);
 const NATIVE_CONTEXT = IDENTITY_CONTEXT + '\n'
   + 'If you need the user to run a shell command themselves, suggest they type `! <command>` in the prompt; its output becomes context in this conversation.\n';
-function privateSettings(value, signal) {
+// A text of the session in a private folder of its own, which goes with the session (settings-sweep.cjs, which knows one file name).
+function privateFile(text, signal) {
   const { file, remove } = settingsFolder();
   try {
-    fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
     signal.addEventListener('abort', remove, { once: true });
     if (signal.aborted) remove();
     return file;
@@ -145,10 +147,11 @@ function turnEndHooks({ ends, alone, batch }, onTurnEnd, turn) {
 // A session on a server asks nothing of its CLI's subprocess scrub, which needs bubblewrap there: the scrub keeps this computer's
 // key from a role's tools, and a server's session is given no key of this computer (its sign-in and variables are the server's,
 // which its lead's tools see as well, and the role's Agentrix variables are left out, ROLE_HIDDEN). The server's own setting holds.
-function sessionEnvironment(spec, key, remote) {
+// A role's commands on this computer get their empty input and their time limit here (role-commands.cjs).
+function sessionEnvironment(spec, key, remote, signal) {
   const env = apiEnvironment(spec.env || process.env, key, spec.owner || 'gui');
   if (remote) delete env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB;
-  return env;
+  return spec.owner === 'dispatch' && !remote ? roleCommandEnvironment(env, text => privateFile(text, signal)) : env;
 }
 
 // Claude Code refuses bypassPermissions as root; the default mode then asks `canUseTool`, which answers as the chosen value would (ownerAsks).
@@ -174,13 +177,14 @@ function queryOptions(spec, { key, executable, version = null, release = false, 
   };
   // The effort Claude Code applied to the session's own turn, which only its hooks name (a sub-agent's hook carries its own).
   const reportEffort = input => { try { if (!input.agent_id && typeof input.effort?.level === 'string') onEffort(input.effort.level); } catch { } };
-  const settings = { fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(ultracodeOn(spec) && { ultracode: true }), ...(key && routeSettings(spec)) };
+  const settings = { fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(ultracodeOn(spec) && { ultracode: true }), ...(key && routeSettings(spec)),
+    ...(worker && remote && { hooks: REMOTE_ROLE_HOOKS }) };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
     // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
     // lives in its Agentrix memory, so nothing one project learns reaches another.
-    settings: remote ? settings : privateSettings(settings, abort.signal), ...(spawn && { spawnClaudeCodeProcess: spawn }),
-    env: sessionEnvironment(spec, key, remote),
+    settings: remote ? settings : privateFile(JSON.stringify(settings), abort.signal), ...(spawn && { spawnClaudeCodeProcess: spawn }),
+    env: sessionEnvironment(spec, key, remote, abort.signal),
     // The owner's sessions run in the mode Settings → Claude Code 权限 names (ownerMode). A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
     abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : worker ? root ? 'default' : 'bypassPermissions' : ownerMode(permissions, root),
@@ -209,7 +213,9 @@ function queryOptions(spec, { key, executable, version = null, release = false, 
       if (refusal) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal } };
       if (decision.behavior === 'defer') return {};
       if (decision.behavior === 'deny' && decision.action) onRefusal({ action: decision.action, reason: decision.reasonCode });
-      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
+      const updatedInput = worker && remote && decision.behavior === 'allow' ? shorterCall(input.tool_name, input.tool_input) : null;
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason,
+        ...(updatedInput && { updatedInput }) } };
     }] }],
     ...(roleServer && turnEndHooks(worker ? ENDS_TURN.role : ENDS_TURN.lead, onTurnEnd, turn)),
     SubagentStart: [{ hooks: [reportSubagent('start')] }],
