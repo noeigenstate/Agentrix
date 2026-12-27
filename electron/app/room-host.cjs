@@ -445,7 +445,8 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
   }
   async function readOwner(room, query) {
     const result = await read(room, 'room-records', query);
-    if (result?.available !== true) throw new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。');
+    // A check of earlier mail leaves it queued on `notReady` (room-pending.cjs refresh); a send tells the owner.
+    if (result?.available !== true) throw Object.assign(new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。'), { notReady: true });
     return result;
   }
   async function saved(projectId, terminalId, id) {

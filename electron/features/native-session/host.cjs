@@ -801,13 +801,15 @@ function createRoleDelivery(deps) {
     waiveCheck: risks.waiveCheck,
     stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
+    // While held notices go out it only joins them, for their next pass. It never returns that flush: the end being sent can be what
+    // brings the notice (risks.resume in deliver), and the flush would then wait for itself.
     deliverSystemNotice(s, project, system = {}) {
       if (typeof system.key !== 'string' || !system.key) return;
       const pending = s && ends.get(s.terminalId);
       if (pending?.flushing) {
         holdSystem(s.terminalId, { project, system });
         pending.flushAgain = true;
-        return pending.flushing;
+        return;
       }
       return send(s, { project, system });
     },

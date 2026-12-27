@@ -2,6 +2,7 @@
 // handbacks and waivers together. The signed run list proves origin at handback, before a read result can age out of it.
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { readJson, writeJson } = require('./storage.cjs');
 const { roleConversation, readLeadRolesSync, readLeadTurn, completedLeadTurn } = require('../agents/lead-runs.cjs');
 const { baseSeatId } = require('../routing/seat-rules.mjs');
@@ -11,9 +12,10 @@ const CHANNEL_ID = /^[a-f\d]{64}$/;
 const RUN_ID = /[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}/g;
 const KEPT = 256;
 const LOOK_MS = 10_000;
-// How long an ended role whose handback has not reached the lead yet still holds the reminder that will name it too.
+// How long an ended role whose handback has not reached the lead yet still holds a reminder or the warning.
 const HOLD_MS = 5 * 60_000;
 const PLACE_CHARS = 120;
+const WAKE_KEY = 'risk-notice-';
 const LEFT_ITEMS = 5;
 // Only for these can a test the lead names stand in for the check.
 const TESTABLE = new Set(['concurrency', 'crash-recovery']);
@@ -106,6 +108,7 @@ function settleChecked({ rounds, checks = [] }) {
       if (risk.missed === last.id) continue;
       risk.missed = last.id;
       for (const key of ['asked', 'checkedBy', 'checkedAt']) delete risk[key];
+      // A notice on its way was written before this check: it is not the reminder that says so.
     }
     if (!unasked(round).length) delete round.wake;
   }
@@ -124,11 +127,11 @@ function keepRisks(rounds, roundId, { risks, ...run }) {
 }
 
 // A late receipt belongs to the conversation that prepared the notice, even after a switch.
-function mark(file, ids, fields) {
+function mark(file, matches, fields) {
   const state = readJson(file, null);
   let changed = false;
   for (const round of state?.rounds ?? []) {
-    const rows = round.risks.filter(risk => ids.includes(risk.id));
+    const rows = round.risks.filter(matches);
     changed ||= rows.length > 0;
     for (const risk of rows) Object.assign(risk, fields);
     if (rows.length && fields.asked) delete round.wake;
@@ -136,13 +139,21 @@ function mark(file, ids, fields) {
   if (changed) writeJson(file, state);
 }
 
+// The lead has these risks as the notice listed them. One a check left open since needs the reminder that says so.
+const markAsked = (file, risks) => mark(file, ({ id, missed }) => risks.some(risk => risk.id === id && risk.missed === missed), { asked: true });
+
+// The host notes a notice on its risks before it records the key (`settle` in host.cjs). A recorded wake beside a risk not `asked` thus
+// left it out, or a check has failed since: the wake goes and the risk gets a reminder of its own.
 // Compat (remove after 1.7.4): the reminder and the warning were kept on the round, for its first `warnedCount` risks.
-function upgrade(round, received) {
-  const { wake, warned } = round;
-  if (!warned && !wake?.sent && !(wake && received(wake.key))) return;
-  for (const risk of round.risks.slice(0, wake?.warnedCount)) Object.assign(risk, { asked: true, ...(warned && { warned: true }) });
-  delete round.wake;
-  delete round.warned;
+function upgrade(rounds, received) {
+  for (const round of rounds) {
+    const { wake, warned } = round;
+    if (!warned && !wake?.sent && !(wake && received(wake.key))) continue;
+    const told = wake?.key?.startsWith(WAKE_KEY) ? [] : round.risks.slice(0, wake?.warnedCount);
+    for (const risk of told) Object.assign(risk, { asked: true, ...(warned && { warned: true }) });
+    delete round.wake;
+    delete round.warned;
+  }
 }
 
 function keep(map, key, value) {
@@ -165,14 +176,16 @@ function createRiskChecks(deps) {
     if (!channel || channel.id !== session.roleDeliveryId || channel.sessionKey !== session.sessionKey || channel.projectId !== session.terminalId) return;
     const file = path.join(channel.root, 'risk-checks.json');
     const state = readJson(file, { version: 1, rounds: [] }, { validate: data => data?.version === 1 && Array.isArray(data.rounds) });
-    for (const round of state.rounds) upgrade(round, key => received(session, key, 'system'));
+    upgrade(state.rounds, key => received(session, key, 'system'));
     let runs;
-    return { session, state, file, runs: () => runs ??= readLeadRolesSync(session.bootstrapFile, {
+    return { session, project, state, file, runs: () => runs ??= readLeadRolesSync(session.bootstrapFile, {
       terminalId: session.terminalId, sessionKey: session.sessionKey, projectPath: project.path,
     }) };
   }
 
   const seatsOf = project => deps.routing.seatsInfo(project.id).fresh ?? [];
+  // A run that may change files does work, whatever its seat: that needs a check and is none.
+  const isCheck = (project, run) => run.readOnly === true && (run.fresh ?? seatsOf(project).includes(run.baseSeat ?? baseSeatId(run.seat))) === true;
 
   // The working tree does not say who changed it: with any other role in the folder during the run, the change may be that role's.
   function ranAlone({ state, runs }, { id, cwd }, startedAt, endedAt) {
@@ -205,8 +218,7 @@ function createRiskChecks(deps) {
     if (!ctx) return;
     const runs = ctx.runs(), run = runs.find(item => item.id === event.id);
     if (run?.origin !== 'lead' || run.ownerMessageId) return;
-    // A run that may change files does work, whatever its seat: that needs a check and is none.
-    const checking = run.readOnly === true && (run.fresh ?? deps.routing.seatsInfo(project.id).fresh?.includes(run.baseSeat ?? baseSeatId(run.seat))) === true;
+    const checking = isCheck(project, run);
     if (!checking && !reported.length) return;
     const { state } = ctx;
     // An automatic turn after restart has no in-memory owner. The signed launches survive an interrupted turn.
@@ -232,7 +244,7 @@ function createRiskChecks(deps) {
       settleChecked(state);
       writeJson(ctx.file, state);
     }
-    return reported.length ? () => mark(ctx.file, [event.id], { sent: true }) : undefined;
+    return reported.length ? () => mark(ctx.file, risk => risk.id === event.id, { sent: true }) : undefined;
   }
 
   // The lead is not told of a clean end of a role that answers the owner, so its risks are looked for here.
@@ -253,17 +265,22 @@ function createRiskChecks(deps) {
     }
   }
 
-  // The roles that can still add to the round's reminder: its own, and a check of any round. One the lead is not told of
-  // (it answers the owner) would hold the reminder with nothing to release it. `ended`: those whose handbacks go out now.
-  function openRoles({ session, runs }, round, ended) {
-    const calls = callsOf(session.terminalId), signed = new Map(runs().map(run => [run.id, run]));
-    const strange = [...calls].filter(([id, call]) => call.dispatch && !call.done && !signed.has(id) && !call.roomOwner && !call.toOwner);
+  // The signed roles whose handback the lead does not have yet. One it is not told of (it answers the owner) would hold a reminder
+  // or the warning with nothing to release it. `ended`: those whose handbacks go out now.
+  function openRoles({ session, runs }, ended = new Set()) {
+    const calls = callsOf(session.terminalId);
     // The lead's tools can read an end before its handback gets here, so the list's word counts only for a role without a call.
-    const own = [...signed.values()].filter(run => run.origin === 'lead' && !run.toOwner && !(run.end && !calls.has(run.id)) && !ended.has(run.id)
-      && ((run.ownerRound ?? round.id) === round.id || run.fresh === true && run.readOnly) && !received(session, run.id));
-    return [...strange.map(([id, call]) => ({ id, call })), ...own.map(({ id, cwd }) => ({ id, cwd, call: calls.get(id) }))];
+    return runs().filter(run => run.origin === 'lead' && !run.toOwner && !(run.end && !calls.has(run.id)) && !ended.has(run.id)
+      && !received(session, run.id)).map(run => ({ id: run.id, cwd: run.cwd, run, call: calls.get(run.id) }));
   }
-  // A role that waits for the owner, is stuck or was given up holds nothing: its own risks get a reminder when it ends.
+  // Those the warning of a round waits for: its own, a check of any round, and a call that is not signed.
+  function roundRoles(ctx, round) {
+    const signed = new Set(ctx.runs().map(run => run.id));
+    const strange = [...callsOf(ctx.session.terminalId)].filter(([id, call]) => call.dispatch && !call.done && !signed.has(id) && !call.roomOwner && !call.toOwner);
+    return [...strange.map(([id, call]) => ({ id, call })),
+      ...openRoles(ctx).filter(({ run }) => (run.ownerRound ?? round.id) === round.id || isCheck(ctx.project, run))];
+  }
+  // A role that waits for the owner, is stuck or was given up holds nothing.
   function holds({ id, call }) {
     if (call ? call.done : receipts.get(id) === 'ended') {
       if (!endedSince.has(id)) keep(endedSince, id, now());
@@ -273,7 +290,7 @@ function createRiskChecks(deps) {
   }
   // After a restart only its receipt says whether a role still runs.
   async function readReceipts(ctx) {
-    const calls = callsOf(ctx.session.terminalId), due = ctx.state.rounds.filter(round => round.risks.some(pending)).flatMap(round => openRoles(ctx, round, new Set()));
+    const calls = callsOf(ctx.session.terminalId), due = ctx.state.rounds.filter(round => round.risks.some(pending)).flatMap(round => roundRoles(ctx, round));
     const unknown = [...due, ...ownerFacing(ctx).filter(run => !run.end)].filter(role => !calls.has(role.id));
     for (const { id, cwd } of new Map(unknown.map(role => [role.id, role])).values()) {
       const receipt = await Promise.resolve().then(() => deps.readRoleReceipt?.(cwd, id, ctx.session.bootstrapFile) ?? null).catch(() => undefined);
@@ -281,14 +298,18 @@ function createRiskChecks(deps) {
     }
   }
 
-  // The rounds the lead has every handback of and no role still works on.
-  function finishedRounds(ctx, project, ended = new Set()) {
-    const due = ctx.state.rounds.filter(round => unasked(round).length);
-    const free = due.filter(round => !openRoles(ctx, round, ended).some(holds));
-    if (free.length < due.length) watch(ctx.session.terminalId, project);
-    return free.filter(round => unasked(round).every(risk => risk.sent || ended.has(risk.id) || received(ctx.session, risk.id)));
+  // The risks to ask about now: the lead has the handback, or gets it with this notice, and no check at work can still settle them.
+  // Other roles hold none, so a check runs beside those still writing.
+  function dueRisks(ctx, ended) {
+    const told = ctx.state.rounds.flatMap(unasked).filter(risk => risk.sent || ended?.has(risk.id) || received(ctx.session, risk.id));
+    if (!told.length) return told;
+    const checks = openRoles(ctx, ended).filter(role => isCheck(ctx.project, role.run) && holds(role))
+      .map(({ run, call }) => ({ startedAt: run.startedAt ?? call?.startedAt ?? run.calledAt, runIds: namedRuns(run) }));
+    const due = told.filter(risk => !checks.some(check => check.startedAt >= risk.endedAt && check.runIds.includes(risk.id)));
+    if (due.length < told.length) watch(ctx.session.terminalId, ctx.project);
+    return due;
   }
-  // A role can stop holding a reminder without an end the lead is told of, so a held one is looked at again.
+  // A check can stop holding a reminder without an end the lead is told of, so a held one is looked at again.
   function watch(id, project) {
     if (watches.has(id)) return;
     watches.set(id, every(() => {
@@ -299,21 +320,24 @@ function createRiskChecks(deps) {
     }, LOOK_MS));
   }
 
-  // The handbacks that end a round carry its reminder. While the lead's turn runs it can start more roles: the turn's end asks.
+  // The notice of a handback carries its reminder. The turn that started the role can still start its check, so that turn's end asks;
+  // a later turn takes only the notice's own risks, as its end asks for the others. One a reminder of its own is on its way for is left to that.
   function lines(s, project, ends) {
     if (!ends.length || !hasRiskFile(s)) return [];
     try {
-      const ctx = open(s, project);
-      const risks = ctx && !readLeadTurn(s.bootstrapFile)
-        ? finishedRounds(ctx, project, new Set(ends.map(end => end.event?.id))).flatMap(unasked) : [];
+      const ctx = open(s, project), turn = readLeadTurn(s.bootstrapFile), ended = new Set(ends.map(end => end.event?.id));
+      const earlier = id => ended.has(id) && ctx.runs().find(run => run.id === id)?.leadTurn !== turn.id;
+      const waking = new Set(ctx?.state.rounds.filter(round => round.wake).flatMap(round => round.risks));
+      const risks = ctx ? dueRisks(ctx, ended).filter(risk => turn ? earlier(risk.id) : ended.has(risk.id) || !waking.has(risk)) : [];
       if (!risks.length) return [];
       const [end] = ends, { riskReceipt } = end;
-      end.riskReceipt = () => { riskReceipt?.(); mark(ctx.file, risks.map(risk => risk.id), { asked: true }); };
+      end.riskReceipt = () => { riskReceipt?.(); markAsked(ctx.file, risks); };
       return [prompt(risks, ctx.state, seatsOf(project))];
     } catch (error) { deps.report(error); return []; }
   }
 
   // A named test, or a reason without a basis, clears only the risks a test can prove; the other runs are refused one by one.
+  // Runs without a pending risk are named beside those settled.
   function waiveCheck(session, project, { runIds, reason: given }) {
     const [start, basis] = BASIS.exec(given) ?? [''], reason = given.slice(start.length).trim();
     const ctx = session?.cliActive && hasRiskFile(session) ? open(session, project) : null;
@@ -322,7 +346,7 @@ function createRiskChecks(deps) {
     for (const round of ctx?.state.rounds ?? []) {
       for (const risk of round.risks) if (selected.has(risk.id) && (pending(risk) || risk.reason === reason && risk.basis === basis)) rows.push({ round, risk });
     }
-    if (!ctx || new Set(rows.map(({ risk }) => risk.id)).size !== selected.size) return { available: false, reason: 'risk_check_not_pending' };
+    if (!rows.length) return { available: false, reason: 'risk_check_not_pending' };
     const refused = new Map();
     for (const { round, risk } of rows) {
       if ((!basis || basis === 'named-test') && pending(risk) && !testable(risk)) {
@@ -332,44 +356,47 @@ function createRiskChecks(deps) {
       Object.assign(risk, { reason, ...(basis && { basis }) });
       if (!unasked(round).length) delete round.wake;
     }
-    const waived = [...selected].filter(id => !refused.has(id));
+    const known = new Set(rows.map(({ risk }) => risk.id)), notPending = [...selected].filter(id => !known.has(id));
+    const waived = [...known].filter(id => !refused.has(id));
     if (waived.length) writeJson(ctx.file, ctx.state);
     return { available: waived.length > 0, ...(waived.length ? { runIds: waived } : { reason: 'risk_check_required' }),
-      ...(refused.size && { refused: [...refused.values()] }) };
+      ...(refused.size && { refused: [...refused.values()] }), ...(notPending.length && { notPending }) };
   }
 
-  // One notice asks for every round that is ready. The first of them keeps its key until the lead has it.
-  function wake({ session: { terminalId, roleDeliveryId }, file, state }, project, round) {
+  // One notice asks for every risk that is due. The round of the first keeps the notice's key until the lead has it. Each notice has
+  // a key of its own and keeps the runs its text listed: one that left out a risk under check must not count as that risk's reminder.
+  // It is called after a wait or a turn's end, so it takes nothing read before: a receipt can have changed the file since.
+  // Returns nothing when no risk is due any more.
+  function wake(s, project) {
+    const opened = open(s, project), [first] = opened ? dueRisks(opened) : [];
+    if (!first) return;
+    const { file, state } = opened, { terminalId, roleDeliveryId } = s, round = state.rounds.find(row => row.risks.includes(first));
     if (!round.wake) {
-      const [{ id, missed }] = unasked(round);
-      round.wake = { key: `risk-${id}${missed ? ':' + missed : ''}` };
+      round.wake = { key: WAKE_KEY + randomUUID() };
       writeJson(file, state);
     }
     const { key } = round.wake;
-    let ids = [];
-    return deps.deliverSystemNotice(deps.sessions.get(terminalId), project, {
-      key, riskReceipt: () => mark(file, ids, { asked: true }),
+    let listed = [];
+    return deps.deliverSystemNotice(s, project, {
+      key, riskReceipt: () => markAsked(file, listed),
       // A switch or reconnect can replace the session while this notice waits. Only its conversation can take it.
       get text() {
         const session = deps.sessions.get(terminalId), ctx = session?.roleDeliveryId === roleDeliveryId ? open(session, project) : null;
-        const rounds = ctx ? finishedRounds(ctx, project) : [];
-        if (!rounds.some(row => row.wake?.key === key)) return '';
-        const risks = rounds.flatMap(unasked);
-        ids = risks.map(risk => risk.id);
+        const keyed = ctx?.state.rounds.find(row => row.wake?.key === key), risks = keyed ? dueRisks(ctx) : [];
+        if (!risks.some(risk => keyed.risks.includes(risk))) return '';
+        listed = risks;
         return prompt(risks, ctx.state, seatsOf(project));
       },
     });
   }
 
   async function resume(s, project) {
-    const ready = () => (hasRiskFile(s) || hasFile(s, 'runs.json')) && !readLeadTurn(s.bootstrapFile) ? open(s, project) : null;
-    let ctx = ready();
+    const idle = () => (hasRiskFile(s) || hasFile(s, 'runs.json')) && !readLeadTurn(s.bootstrapFile);
+    const ctx = idle() ? open(s, project) : null;
     if (!ctx) return;
     await readReceipts(ctx);
     await readOwnerFacing(ctx, project);
-    ctx = ready();
-    const [round] = ctx ? finishedRounds(ctx, project) : [];
-    if (round) await wake(ctx, project, round);
+    if (idle()) await wake(s, project);
   }
 
   // Called before publication of the turn end. Do not charge the lead for a handback still in its batch or input queue.
@@ -392,17 +419,17 @@ function createRiskChecks(deps) {
       state.current = turn.ownerRound;
       writeJson(ctx.file, state);
     }
-    const [ready] = finishedRounds(ctx, project);
-    // The router finishes publishing the turn before the wake can start another one.
-    if (ready) return Promise.resolve().then(() => wake(ctx, project, ready));
-    for (const round of state.rounds) {
-      const risks = unanswered(round);
-      if (!risks.length || unasked(round).length || openRoles(ctx, round, new Set()).some(holds)) continue;
-      for (const risk of risks) risk.warned = true;
-      writeJson(ctx.file, state);
+    // The router finishes publishing the turn before the wake can start another one. That can confirm the notice of the last risk due.
+    if (dueRisks(ctx).length) return Promise.resolve().then(() => wake(s, project) ?? resume(s, project));
+    // Only the warning waits for the whole round: the lead can still have one check cover it all.
+    const unchecked = state.rounds.filter(round => !unasked(round).length && unanswered(round).length && !roundRoles(ctx, round).some(holds)).map(unanswered);
+    for (const risk of unchecked.flat()) risk.warned = true;
+    // Written before any is published: what the publication sets off can change the file.
+    if (unchecked.length) writeJson(ctx.file, state);
+    for (const [{ id }] of unchecked) {
       // A notice item is shown in the conversation, excluded from the lead's result and never sent to the provider.
       turn.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '高风险改动未经独立检查。' } },
-        { itemId: `notice:risk-${risks[0].id}` });
+        { itemId: `notice:risk-${id}` });
     }
     if (ownerFacing(ctx).length) return Promise.resolve().then(() => resume(s, project));
   }

@@ -558,7 +558,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "bda7d827cd83ecfdf4c07b27b23c7bf218e76629c4963e3a63626017f925e1d0",
+      "digest": "acc959b5d83ff1d9375cb83bb8ebae9039e767d569c540745bd241ee59e8c2a1",
       "targets": [
         "integration/dispatch.cjs"
       ],

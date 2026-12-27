@@ -439,17 +439,24 @@ test('DispatchOutbox.acknowledged caches ack stat, DetachedRuns.observe filters 
   outbox.append({ type: 'dispatch-notice', id: runId, controlFailure: null, at: Date.now() });
   const ackFile = path.join(outbox.directory, 'ack.json');
 
-  const origRead = fs.readFileSync;
+  const origRead = fs.readFileSync, origLstat = fs.lstatSync;
   let ackReads = 0;
+  // Windows can give two writes in a row the same times: here every ack.json carries those of one tick.
+  fs.lstatSync = function (target, ...rest) {
+    const stat = origLstat.call(this, target, ...rest);
+    return String(target) === ackFile ? Object.assign(stat, { mtimeNs: 1n, ctimeNs: 1n }) : stat;
+  };
   fs.readFileSync = function (target, ...rest) {
     if (String(target) === ackFile) ackReads++;
     return origRead.call(this, target, ...rest);
   };
-  t.after(() => { fs.readFileSync = origRead; });
+  t.after(() => { fs.readFileSync = origRead; fs.lstatSync = origLstat; });
 
   const writeAck = seq => {
     const frame = dispatchFrame({ type: 'dispatch-ack', id: runId }, { projectId: 'p1', sessionKey: outbox.sessionKey, seq });
-    fs.writeFileSync(ackFile, JSON.stringify(frame));
+    // A new file renamed over the old one, as main writes it (dispatch-inbox.cjs): its number tells the two apart.
+    fs.writeFileSync(ackFile + '.tmp', JSON.stringify(frame));
+    fs.renameSync(ackFile + '.tmp', ackFile);
   };
   writeAck(1);
   for (let i = 0; i < 10; i++) assert.equal(outbox.acknowledged(), 1);

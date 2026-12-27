@@ -2,7 +2,7 @@
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { test, resources, removeTree } = require('./fixtures/codex-app-server-lifecycle.cjs');
 const assert = require('node:assert/strict');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -214,6 +214,18 @@ test('a hung helper is ended once its number, start time and run id prove it; wi
   f.host.disposeTerminal('a');
   await waitFor(async () => (await hung.receipt()).settled && f.logs.some(entry => entry.runId === stranger.id && /identified/.test(entry.reason)), 'one ended, one logged');
   assert.deepEqual([alive(hung.pid), (await hung.receipt()).ended.reason, alive(stranger.pid), !!(await stranger.receipt()).settled], [false, 'killed', true, false]);
+});
+
+test('a hung helper the system did not describe in time is asked about again and ended', SLOW, async t => {
+  let asked = 0;
+  // The first question is cut off by its limit with no answer, as on a busy computer; the next is the real one.
+  const query = (file, args, options, done) => asked++ ? execFile(file, args, options, done)
+    : execFile(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...options, timeout: 50 }, done);
+  const f = app(t, { closing: { stopMs: 300, execFile: query } }), hung = await f.helper({ hung: true });
+  await f.pane('a', { listed: [hung.id] });
+  f.host.disposeTerminal('a');
+  await waitFor(async () => (await hung.receipt()).settled || f.logs.some(entry => /identified/.test(entry.reason)), 'ended or given up');
+  assert.deepEqual([alive(hung.pid), (await hung.receipt()).ended?.reason, f.logs.map(entry => /identified/.test(entry.reason))], [false, 'killed', [false]]);
 });
 
 test('a pane whose lead failed to start or restart still counts and ends the roles only its lead’s list holds, across a second failure', async t => {

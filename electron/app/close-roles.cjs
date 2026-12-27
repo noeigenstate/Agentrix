@@ -18,6 +18,8 @@ const RETRY_MS = 200;
 const LOOK_MS = 1000;
 // How long the system may take to describe a process, and how far its start time may be from the one the helper wrote down itself.
 const DESCRIBE_MS = 5000, STARTED_MS = 5000;
+// How long a hung helper the system does not describe in time is asked about again, once its role's time to stop is over.
+const IDENTIFY_MS = 60_000;
 // A run no helper has claimed yet counts as at work this long: the helper's own start window (integration/dispatch.cjs).
 const START_MS = 120_000;
 
@@ -39,14 +41,15 @@ function answersAsHelper({ helperPid, lease }) {
   });
 }
 
-// When a process started and its command line, as the system has them; null without such a process.
-function describe(pid) {
+// When a process started and its command line, as the system has them; null without such a process, undefined when it did not answer in time.
+function describe(pid, run) {
   const windows = process.platform === 'win32';
   const [file, args] = windows ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
     + `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`]]
     : ['ps', ['-ww', '-p', String(pid), '-o', 'lstart=,command=']];
   return new Promise(resolve => {
-    execFile(file, args, { windowsHide: true, encoding: 'utf8', timeout: DESCRIBE_MS, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+    run(file, args, { windowsHide: true, encoding: 'utf8', timeout: DESCRIBE_MS, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+      if (error?.killed) return resolve(undefined);
       const [, started, command] = (windows ? /^(\S+) ([^]*)/ : /^\s*(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+([^]*)/).exec(error ? '' : stdout) ?? [];
       resolve(started ? { startedAt: Date.parse(started), command } : null);
     });
@@ -54,10 +57,11 @@ function describe(pid) {
 }
 
 // A helper whose event loop is blocked answers nothing: its number, its start and the run id it was started with prove it together.
-async function hungHelper(id, { helperPid, helperStartedAt }) {
+// Undefined when the system did not say.
+async function hungHelper(id, { helperPid, helperStartedAt }, run) {
   if (!Number.isSafeInteger(helperPid) || helperPid <= 0 || !Number.isSafeInteger(helperStartedAt)) return false;
-  const found = await describe(helperPid);
-  return !!found && found.command.includes(id) && Math.abs(found.startedAt - helperStartedAt) <= STARTED_MS;
+  const found = await describe(helperPid, run);
+  return found && found.command.includes(id) && Math.abs(found.startedAt - helperStartedAt) <= STARTED_MS;
 }
 
 function endTree(pid, { hung = false } = {}) {
@@ -79,7 +83,7 @@ function handedBack({ ended, out, roleArtifacts }) {
 }
 
 // Stops one role: `local` with its helper on this computer, `remote` through its server.
-function createStops(host, { stopMs, remoteMs, endTree: end }) {
+function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) {
   function log(run, error) {
     const reason = (error?.message || String(error)) + (error?.cause ? ` (${error.cause.message})` : '');
     host.diagnosticLog?.record({ event: 'role_stop_failed', terminalId: run.terminalId, runId: run.id, reason });
@@ -119,10 +123,12 @@ function createStops(host, { stopMs, remoteMs, endTree: end }) {
       ended: host.loadDispatch().detachedEnd(run.id, { reason: 'killed', out }) }, { unlessEnded: true });
   }
 
-  // Ends the helper once it is known to be this run's. False when it is not; what ending it reported otherwise, if anything.
+  // Ends the helper once it is known to be this run's. False when it is not, undefined when that is not known yet;
+  // what ending it reported otherwise, if anything.
   async function force(run, receipt) {
     const hung = !await answersAsHelper(receipt);
-    if (hung && !await hungHelper(run.id, receipt)) return false;
+    const proved = !hung || await hungHelper(run.id, receipt, query);
+    if (!proved) return proved === undefined ? undefined : false;
     try { await end(receipt.helperPid, { hung }); return {}; } catch (error) { return { error }; }
   }
 
@@ -141,6 +147,8 @@ function createStops(host, { stopMs, remoteMs, endTree: end }) {
       // Outside Git a role has no inbox: it is ended at once, unless it is finishing by itself.
       if (!late && (at.team || handedBack(at.receipt ?? {}))) continue;
       const result = await force(run, at.receipt ?? run);
+      // No answer proves nothing about the helper: it is asked about again, and may end by itself meanwhile.
+      if (result === undefined && Date.now() < until + IDENTIFY_MS) continue;
       if (!result) {
         // It can have ended by itself meanwhile.
         if (atWork(run, at = await look(run))) throw new Error('Its helper could not be identified.', { cause: refused });
@@ -161,8 +169,8 @@ function createStops(host, { stopMs, remoteMs, endTree: end }) {
 }
 
 // host: the app shell, read on every call. Its controlMemory records each stop, as for one the owner asks for on a role's card.
-function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree } = {}) {
-  const stops = createStops(host, { stopMs, remoteMs, endTree: end }), { log } = stops;
+function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree, execFile: query = execFile } = {}) {
+  const stops = createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }), { log } = stops;
   // SSH panes whose connection still carries their roles' stops, each with what closes it.
   const closing = new Map();
   // What the lists held of the panes' sessions that went without a close: a start that failed leaves the pane no list to read.

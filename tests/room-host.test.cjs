@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 require('./fixtures/team-isolation.cjs');
 const { randomUUID } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { Worker } = require('node:worker_threads');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomEntries } = require('../electron/app/room-entries.cjs');
 const { createRoomHost, createOwnerRunRegistry, createSshRunStore } = require('../electron/app/room-host.cjs');
@@ -47,16 +49,30 @@ test('a run with no known role keeps the dispatch as before, and a run the owner
   assert.equal(dispatches().length, 1);
 });
 
+// The app's memory, whose flush also waits for its thread to be gone. A flush that runs out of time returns while the thread still
+// closes the records, and SQLite then refuses the next memory's reads.
+function closingMemory(userData) {
+  const gone = [];
+  const memory = createMainMemory({ userData, startWorker(requestSignal) {
+    const thread = new Worker(require.resolve('../electron/features/memory/ipc.cjs'), { workerData: { memoryHost: true, userData, requestSignal } });
+    gone.push(new Promise(resolve => thread.once('exit', resolve)));
+    return thread;
+  } });
+  return { ...memory, async flush(...limit) { await memory.flush(...limit); await Promise.all(gone); } };
+}
+
 function hostFixture(t, intervene, presence, remoteLaunch) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-stop-'));
   const cwd = path.join(root, 'repo');
   fs.mkdirSync(cwd);
   initMemoryTestGit(cwd);
   const project = { id: 'project', kind: 'local', path: cwd }, terminalId = 'pane', userData = path.join(root, 'profile');
-  const memories = [];
-  const openMemory = () => { const instance = createMainMemory({ userData }); memories.push(instance); return instance; };
+  const memories = [], hosts = [];
+  const openMemory = () => { const instance = closingMemory(userData); memories.push(instance); return instance; };
   const memory = openMemory();
   t.after(async () => {
+    // Hosts first: one with waiting mail would write it into the folder being removed.
+    for (const host of hosts) await host.dispose();
     for (const instance of memories) await instance.flush();
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -74,6 +90,7 @@ function hostFixture(t, intervene, presence, remoteLaunch) {
         pushed.push(...packet.entries);
         published(packet.entries[0]);
       } });
+    hosts.push(host);
     return { host, pushed };
   };
   const makeHistory = (mem = memory, publish) => createRoomHistory({ userData, memory: mem, publish, findTerminal: id => id === terminalId ? { project } : null,
@@ -834,6 +851,39 @@ for (const cutAt of ['before the owner write', 'during handoff', 'during queued 
     [[[id, '请查看', handoff ? 'unknown' : 'failed']], handoff ? [id] : []]);
   await assert.rejects(send(host, { messageId: id }), /留言编号重复/);
   if (!handoff) assert.deepEqual(inbox, [(await send(host, { resendOf: id })).messageId]);
+});
+
+const recordsFile = f => path.join(f.cwd, '.git', 'agentrix', 'memory.db');
+
+test('a flushed memory has let go of the records even when its time to finish ran out', async t => {
+  const f = hostFixture(t);
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [roomRecord(f.terminalId, { id: randomUUID(), roomId: f.terminalId,
+    segmentId: 'segment', at: 1, speaker: { kind: 'owner' }, targets: [], blocks: [{ kind: 'text', text: '请看' }] })] }, f.cwd);
+  assert.equal(fs.existsSync(recordsFile(f) + '-wal'), true);
+  await f.memory.flush(0);
+  // SQLite removes this file as the last connection closes, holding every reader off meanwhile.
+  assert.equal(fs.existsSync(recordsFile(f) + '-wal'), false);
+});
+
+test('mail checked while the records are locked stays queued without an error and goes out once they can be read', async t => {
+  const inbox = [], messageId = randomUUID(), f = hostFixture(t, (_pane, _call, text) => { inbox.push(text); return { status: 'delivered' }; }, { state: 'offline' });
+  const directory = f.history.pendingDirectory, first = f.makeHost(f.memory, assert.fail, directory).host;
+  await first.send(f.project.id, f.terminalId, { messageId, targets: [{ seat: 'backend' }], text: '请复查' });
+  first.dispose();
+  await f.memory.flush();
+  bindMember(f, 'run-b', 'backend');
+  const locked = new DatabaseSync(recordsFile(f));
+  locked.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE');
+  const { host } = f.makeHost(f.openMemory(), assert.fail, directory);
+  t.after(() => host.dispose());
+  try {
+    await host.refreshRoom(f.project.id, f.terminalId);
+    assert.deepEqual([inbox, fs.readdirSync(directory)], [[], [messageId + '.json']]);
+    await assert.rejects(host.withdraw(f.project.id, f.terminalId, messageId, { seat: 'backend' }), /项目记录暂时读不了/);
+  } finally { locked.close(); }
+  await host.refreshRoom(f.project.id, f.terminalId);
+  const { entries: [entry] } = await host.entries(f.project.id, f.terminalId);
+  assert.deepEqual([inbox.length, entry.deliveries[0].status, fs.readdirSync(directory)], [1, 'delivered', []]);
 });
 
 for (const damage of ['missing images', 'missing group', 'retry marked failed']) for (const handoff of [true, false]) {

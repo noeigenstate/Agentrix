@@ -50,7 +50,13 @@ let root, tools, count = 0;
 const errors = [];
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const left = folder => ['detached', 'orphan'].map(name => Number(fs.readFileSync(path.join(folder, name), 'utf8')));
-const gone = (pids, message) => waitFor(() => !pids.some(alive), message);
+// Numbers seen gone: Windows may have given them to another program since, so no cleanup ends them again.
+const seenGone = new Set();
+const gone = async (pids, message) => {
+  await waitFor(() => !pids.some(alive), message);
+  for (const pid of pids) seenGone.add(pid);
+};
+const endLeft = pid => { if (!seenGone.has(pid)) try { process.kill(pid, 'SIGKILL'); } catch {} };
 const place = () => { const folder = path.join(root, `scene ${++count}`); fs.mkdirSync(folder); return folder; };
 
 before(() => {
@@ -62,7 +68,7 @@ before(() => {
 });
 after(async () => {
   for (const scene of fs.readdirSync(root).filter(name => name.startsWith('scene'))) {
-    for (const name of ['detached', 'orphan', 'role']) try { process.kill(Number(fs.readFileSync(path.join(root, scene, name), 'utf8')), 'SIGKILL'); } catch {}
+    for (const name of ['detached', 'orphan', 'role']) try { endLeft(Number(fs.readFileSync(path.join(root, scene, name), 'utf8'))); } catch {}
   }
   await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
@@ -139,6 +145,7 @@ if (windows) {
     await gone(pids, 'the lead’s programs end');
     assert.equal(alive(role), true);
     process.kill(role);
+    await gone([role], 'the role ends');
   });
 
   test('a program started outside gets its arguments, folder, environment and log, and tells its exit; without main it starts as before', async () => {
@@ -174,7 +181,7 @@ function leavingClis(t) {
     { detached: process.platform === 'win32', stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } }).unref(); }`);
   const before = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
-  t.after(() => { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; for (const pid of all()) try { process.kill(pid, 'SIGKILL'); } catch {} });
+  t.after(() => { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; for (const pid of all()) endLeft(pid); });
   const all = () => fs.readdirSync(folder).filter(name => /^left-\d+$/.test(name)).map(name => Number(fs.readFileSync(path.join(folder, name), 'utf8')));
   return { first: async () => { await waitFor(() => all().length === 1, 'the CLI leaves a program'); return all()[0]; } };
 }

@@ -57,7 +57,8 @@ function gitFixture(project) {
   fs.writeFileSync(path.join(project, '.gitignore'), 'node_modules/\n');
   fs.writeFileSync(path.join(project, 'source'), 'committed');
   git(['add', '--', 'source', '.gitignore']);
-  git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--no-gpg-sign', '-m', 'fixture']);
+  // Not quiet: a commit Git refuses says why in the error, one whose process was ended from outside says nothing.
+  git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'fixture']);
   return git;
 }
 

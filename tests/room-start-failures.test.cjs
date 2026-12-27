@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { Worker } = require('node:worker_threads');
 require('./fixtures/team-isolation.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
@@ -15,6 +16,18 @@ const dispatch = require('../integration/dispatch.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'claude-opus-5-5', modelVerified: true, runId: null };
 const INTEGRATION_DIR = path.resolve(__dirname, '../integration');
+
+// The app's memory, whose flush also waits for its thread to be gone. A flush that runs out of time returns while the thread still
+// closes the records, and SQLite then refuses the next memory's reads.
+function closingMemory(userData) {
+  const gone = [];
+  const memory = createMainMemory({ userData, startWorker(requestSignal) {
+    const thread = new Worker(require.resolve('../electron/features/memory/ipc.cjs'), { workerData: { memoryHost: true, userData, requestSignal } });
+    gone.push(new Promise(resolve => thread.once('exit', resolve)));
+    return thread;
+  } });
+  return { ...memory, async flush(...limit) { await memory.flush(...limit); await Promise.all(gone); } };
+}
 
 function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, remoteConnection, report = assert.fail } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'room-start-fail-')));
@@ -33,12 +46,18 @@ function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, remot
       format: 'agentrix.bootstrap', version: 1, projectId: terminalId, projectPath: cwd, sessionKey, pipeName: 'fixture-pipe',
     }), { mode: 0o600 });
   }
-  const memories = [];
-  const openMemory = () => { const mem = createMainMemory({ userData }); memories.push(mem); return mem; };
+  // Waiting mail is tried again every five seconds. Here that never comes by itself: it comes as the folder goes, its worst moment.
+  const memories = [], hosts = [], retries = [], schedule = global.setTimeout;
+  t.mock.method(global, 'setTimeout', (fn, ms, ...args) => ms === 5000 ? { fn, unref: () => retries.push(fn) } : schedule(fn, ms, ...args));
+  const openMemory = () => { const mem = closingMemory(userData); memories.push(mem); return mem; };
   const memory = openMemory();
   t.after(async () => {
+    for (const host of hosts) await host.dispose();
     for (const mem of memories) await mem.flush();
+    const late = t.mock.method(fs.promises, 'mkdir');
+    for (const retry of retries.splice(0)) retry();
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    assert.equal(late.mock.callCount(), 0, 'no host writes mail into a folder being removed');
   });
   const roles = [
     { id: 'lead', name: '总指挥', enabled: true },
@@ -63,6 +82,7 @@ function createFixture(t, { kind = 'local', access = 'read', remoteLaunch, remot
       intervene: async () => ({ status: 'delivered' }),
       send(channel, packet) { if (channel === 'room:entries') pushed.push(...packet.entries); },
     });
+    hosts.push(host);
     return { host, pushed };
   };
   return { root, cwd, userData, runtimeDir, pendingDirectory, project, terminalId, session, seats, memory, openMemory, makeHost };
