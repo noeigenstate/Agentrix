@@ -40,8 +40,9 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /in conductor mode/);
   assert.match(conductor, /read C:\/routing\/model-routing\.md when you need them\.$/);
   assert.doesNotMatch(conductor, /read and follow/);
-  assert.match(conductor, /After any other start, post each role one group-chat line opening with @ and its name \(@Frontend\) and its task, then end the turn at once\. Elsewhere, no @ on names\./);
+  assert.match(conductor, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name \(e\.g\. @前端, @Frontend\)/);
   assert.match(conductor, /toOwner: true .*, then end the turn without a word; the role answers the owner\./);
+  assert.match(conductor, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\. Elsewhere, no @ on names\./);
   assert.match(conductor, /no changed files, retold handbacks, launches or model settings;/);
   assert.doesNotMatch(conductor, /tell the owner what you launched/);
   assert.match(conductor, /Agentrix notifies you when a role finishes or waits for input\./);
@@ -57,10 +58,11 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /In role_result, decide each needsDecision and continue or restart the role;/);
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions or undelegated product decisions/);
     assert.match(text, /, once, with options and a recommendation\./);
-    assert.match(text, /You hold commits, pushes, releases and secrets; roles never commit or push, and read-only roles change no files\./);
+    assert.match(text, /You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files\./);
     assert.match(text, /End only processes you started, by their noted process id, never by program name/);
-    assert.match(text, /Fix each blocking problem in the same round or say why not; its reviewer rechecks only that fix\. The rest goes to the owner\. In role_result/);
-    assert.match(text, /do a needsApproval yourself if allowed, else ask the owner once\./);
+    assert.match(text, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back /);
+    assert.match(text, /Return only blocking problems to the builder \(recheck optional\); list other suggestions as open items for the owner\. In role_result/);
+    assert.match(text, /do a needsApproval yourself if allowed, else ask the owner once and restart the role wider if approved/);
   }
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);
 });

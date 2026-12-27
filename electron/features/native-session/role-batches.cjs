@@ -19,7 +19,6 @@
 // another role running (hasActiveRoles), whose work may still change the files. The check stops its own process tree after
 // AUTO_CHECK_MS; a check that fails, hangs or has no script still wakes the lead.
 const { spawn, execFile } = require('node:child_process');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -34,14 +33,11 @@ const HOLD_MS = 5 * 60_000;
 // behind it (Claude Code keeps the notice for its next turn, agy queues it, Codex steers it into the running turn).
 const UNSEALED_MS = HOLD_MS;
 const PASSED_LIMIT = 512;
-// What a test run answers when it was stopped: a batch's when its pane was discarded (the batch's notices are let go unsent), a rerun's
-// also when a new turn began.
+// What a test run answers when its pane was discarded: the batch's notices are let go unsent.
 const PANE_GONE = Symbol('pane gone');
 const AUTO_CHECK_MS = 30_000;
 const TASKKILL_MS = 5000;
 const TAIL_BYTES = 600;
-const GIT_MS = 5000;
-const CHANGED_FILES = 5000;
 
 const count = list => Array.isArray(list) ? list.length : list?.count ?? 0;
 const urgent = ({ event, result }) => event.needsDecision === true || count(event.refused) > 0
@@ -63,25 +59,6 @@ async function testScript(cwd) {
   try {
     const script = JSON.parse(await fs.promises.readFile(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test;
     return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script : null;
-  } catch { return null; }
-}
-
-// The code in the repository of `cwd` as one text: its commit, and the size and time of every changed or new file. Null when unknown.
-async function readCodeState(cwd, signal) {
-  const git = args => new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, signal, timeout: GIT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
-      (error, stdout) => error ? reject(error) : resolve(stdout));
-  });
-  try {
-    const [top, head, status] = await Promise.all([git(['rev-parse', '--show-toplevel']), git(['rev-parse', 'HEAD']),
-      git(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])]);
-    const root = top.replace(/\r?\n$/, ''), hash = createHash('sha256').update(head), rows = status.split('\0').filter(Boolean);
-    if (rows.length > CHANGED_FILES) return null;
-    for (const row of rows) {
-      const stat = await fs.promises.lstat(path.join(root, row.slice(3))).catch(() => null);
-      hash.update(`${row}\0${stat ? `${stat.size}:${stat.mtimeMs}` : ''}\0`);
-    }
-    return hash.digest('hex');
   } catch { return null; }
 }
 
@@ -163,14 +140,13 @@ function runningNote(running, stuck) {
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
 // stop function. Optional runBatchCheck(cwd, members, signal) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced
-// against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional codeState(cwd, signal) names the code a
-// check ran on (readCodeState). Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
+// against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
 // replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
   // checks: the abort controllers of each pane's checks still running; buckets: shared timers by poll interval.
-  // reruns: those of them a new turn stops; lanes: the end of each folder's last test run, so that two never run there at once.
+  // lanes: the end of each folder's last test run, so that two never run there at once.
   const panes = new Map(), passed = new Map(), batchHistory = new Map(), checks = new Map(), buckets = new Map();
-  const reruns = new Map(), lanes = new Map();
+  const lanes = new Map();
   const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
   const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   // Keep this map until discard so a lookup can tell whether its pane was closed while it read the batch.
@@ -359,11 +335,11 @@ function createRoleBatches(deps, send) {
         for (const notice of notices) notice.release?.(false);
         return null;
       }
-      const last = [note, check && checkLine(check)].filter(Boolean).join('\n\n') || null, tests = check && { tests: check };
+      const last = [note, check && checkLine(check)].filter(Boolean).join('\n\n') || null;
       // Keep the batch identity on an early lone end so a rejected input can rejoin the later arrivals.
       return alone || notices.length === 1 && order.length < 2
-        ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...tests, ...(last && !index && { note: last }) })))
-        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...tests, ...(last && { note: last }),
+        ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(last && !index && { note: last }) })))
+        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...(last && { note: last }),
           release: replay => { for (const notice of notices) notice.release?.(replay); } });
     });
     // A member left running may never begin, and then only main's look ends it: the rest of the batch is watched anew.
@@ -396,35 +372,30 @@ function createRoleBatches(deps, send) {
     return runTests(terminalId, changed[0].cwd, changed);
   }
 
-  // One test run in its folder's turn. A rerun first compares the code with `failedCode`, which is known to fail.
-  function inLane(cwd, changed, signal, { rerun, failedCode }) {
+  // One test run in its folder's turn.
+  function inLane(cwd, changed, signal) {
     const folder = path.resolve(cwd), key = process.platform === 'win32' ? folder.toLowerCase() : folder, prior = lanes.get(key);
     const run = (async () => {
       if (prior) await prior;
       if (signal.aborted) return null;
-      const reading = Promise.resolve(deps.codeState?.(cwd, signal)).catch(() => null);
-      if (rerun && failedCode && await reading === failedCode) return { exitCode: 1, code: failedCode };
-      if (signal.aborted) return null;
-      const result = await deps.runBatchCheck(cwd, changed, signal);
-      return result && { ...result, cwd, code: await reading ?? null };
+      return deps.runBatchCheck(cwd, changed, signal);
     })();
     const lane = run.catch(() => {}).then(() => { if (lanes.get(key) === lane) lanes.delete(key); });
     lanes.set(key, lane);
     return run;
   }
 
-  // The project's tests in `cwd`: { cwd, code, command, exitCode, ms, tail }, or null for a run that throws or outlives its limit,
+  // The project's tests in `cwd`: { command, exitCode, ms, tail }, or null for a run that throws or outlives its limit,
   // the wait for another run in that folder included.
-  async function runTests(terminalId, cwd, changed, options = {}) {
+  async function runTests(terminalId, cwd, changed) {
     let timer;
     const limit = new Promise(resolve => { timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, null); timer.unref?.(); });
     const controller = new AbortController(), running = checks.get(terminalId) ?? checks.set(terminalId, new Set()).get(terminalId);
     const stopped = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
     running.add(controller);
-    if (options.rerun) reruns.set(terminalId, controller);
     try {
-      const result = await Promise.race([Promise.resolve().then(() => inLane(cwd, changed, controller.signal, options)), limit, stopped]);
-      // Only a discarded pane, or a new turn for a rerun, aborts the signal before the cleanup below does.
+      const result = await Promise.race([Promise.resolve().then(() => inLane(cwd, changed, controller.signal)), limit, stopped]);
+      // Only a discarded pane aborts the signal before the cleanup below does.
       if (controller.signal.aborted) return PANE_GONE;
       return result;
     } catch (error) { deps.report?.(error); return controller.signal.aborted ? PANE_GONE : null; }
@@ -432,7 +403,6 @@ function createRoleBatches(deps, send) {
       // A check that lost the race to its limit is stopped; one that ended has already let its signal go.
       clearTimeout(timer); controller.abort();
       running.delete(controller);
-      if (reruns.get(terminalId) === controller) reruns.delete(terminalId);
       if (!running.size && checks.get(terminalId) === running) checks.delete(terminalId);
     }
   }
@@ -471,14 +441,6 @@ function createRoleBatches(deps, send) {
         return letGo(entry, entry.batch, !entry.batch?.members, runningNote(running, new Map()));
       }));
     },
-    // Runs the project's tests again (risk-checks.cjs): { exitCode, code }, exitCode null without a result, or null when stopped.
-    // Code still at `failedCode` answers 1 without a run.
-    async rerunTests(terminalId, cwd, failedCode) {
-      const result = deps.runBatchCheck && cwd ? await runTests(terminalId, cwd, [], { rerun: true, failedCode }) : null;
-      return result === PANE_GONE ? null : { exitCode: result?.exitCode ?? null, code: result?.code ?? null };
-    },
-    // A new turn of the pane may change the code.
-    stopRerun(terminalId) { reruns.get(terminalId)?.abort(); },
     has(terminalId) {
       return Boolean(panes.get(terminalId)?.size);
     },
@@ -502,4 +464,4 @@ function createRoleBatches(deps, send) {
   };
 }
 
-module.exports = { createRoleBatches, runProjectCheck, readCodeState, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };
+module.exports = { createRoleBatches, runProjectCheck, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };

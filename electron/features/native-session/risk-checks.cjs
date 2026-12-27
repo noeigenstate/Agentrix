@@ -15,13 +15,13 @@ const LOOK_MS = 10_000;
 const HOLD_MS = 5 * 60_000;
 const PLACE_CHARS = 120;
 const LEFT_ITEMS = 5;
-// Only for these can an acceptance test the lead names stand in for the check.
+// Only for these can a test the lead names stand in for the check.
 const TESTABLE = new Set(['concurrency', 'crash-recovery']);
 const testable = ({ points }) => !!points?.length && points.every(({ kind }) => TESTABLE.has(kind));
 // The control channel takes run ids and a reason only, so waive_check (role-tools.cjs) sends its basis before the reason. It takes
 // the separator out of the lead's own words, so no wording of a reason reads as a basis.
-const BASIS = /^(acceptance-test|owner-declined|checked-elsewhere)\x1f/;
-const CHECK_REQUIRED = 'An acceptance test or a reason without a basis does not clear this risk: start one independent check whose brief names this run.';
+const BASIS = /^(named-test|owner-declined|checked-elsewhere)\x1f/;
+const CHECK_REQUIRED = 'A named test or a reason without a basis does not clear this risk: start one independent check whose brief names this run.';
 const pending = risk => !risk.reason && !risk.checkedBy;
 const unasked = round => round.risks.filter(risk => pending(risk) && !risk.asked);
 const unanswered = round => round.risks.filter(risk => pending(risk) && risk.asked && !risk.warned);
@@ -51,22 +51,22 @@ function shortLine({ id, missed: { why, left, more } }) {
   const list = `${left.join('; ')}${more ? `; and ${more} more` : ''}.`;
   const said = !why ? `left named risks unchecked or unresolved: ${list}`
     : `${why} and settles nothing. ${left.length ? 'It left unchecked: ' + list : 'It did not say what it left unchecked.'}`;
-  return `Check ${id} ${said} ${why ? 'Check the rest' : 'Fix what is broken and have it checked,'} or call waive_check with its basis and your reason.`;
+  return `Check ${id} ${said} ${why ? 'Check the rest or call waive_check with its basis and your reason.'
+    : 'Check only what is unchecked; a fix of what is broken needs no new check.'}`;
 }
-function prompt(risks, { checks = [], failing }, seats) {
-  const rows = risks.map(({ id, points }) =>
-    `run ${id}: ${points?.map(placeOf).join(', ') || 'high-risk change'}`);
+function prompt(risks, { checks = [] }, seats) {
+  const rows = list => list.map(({ id, points }) => `run ${id}: ${points?.map(placeOf).join(', ') || 'high-risk change'}`).join('; ');
+  const open = risks.filter(risk => risk.found?.length), due = risks.filter(risk => !open.includes(risk));
+  const said = [due.length && `this round's changes need a check. ${rows(due)}.`, open.length && `a check left risks open. ${rows(open)}.`];
   const tested = risks.filter(testable).map(risk => risk.id);
-  return [`[Agentrix] Risk check ${risks[0].id}: this round's changes need one check. ${rows.join('; ')}.`,
-    ...checks.filter(check => check.missed && risks.some(risk => risk.missed === check.id)).map(shortLine),
-    ...(failing ? [failing.unknown ? 'The result of the whole tests is unknown: their last run did not finish. Run them first.'
-      : 'The last run of the whole tests failed and none has passed since: fix that first.'] : []),
-    'Start one check of all these points and nothing else, naming every run id in its brief.',
-    seats.length ? `Only a check by these seats counts: ${seats.join(', ')}. Start it readOnly: a run that changes project files settles nothing.`
+  return [`[Agentrix] Risk check ${risks[0].id}: ${said.filter(Boolean).join(' ')}`,
+    ...checks.filter(check => check.missed && risks.some(risk => risk.missed === check.id || risk.found?.includes(check.id))).map(shortLine),
+    `Start one readOnly check ${due.length ? 'now, beside the tests' : 'only for a risk left unchecked'}. Name every run id; it settles only those.`,
+    seats.length ? `Only a check by these seats counts: ${seats.join(', ')}. One that changes files settles nothing.`
       : 'No seat of this team can make a check that counts: ask the owner to add one, or call waive_check with its basis and your reason.',
-    tested.length ? `Only for run${tested.length > 1 ? 's' : ''} ${tested.join(', ')} can waive_check with a named acceptance test replace it.`
-      : 'No acceptance test replaces it.',
-    "In the same round fix each blocking problem under its run's task_id or say why not; the same reviewer rechecks only that fix. The rest goes to the owner.",
+    tested.length ? `Only for run${tested.length > 1 ? 's' : ''} ${tested.join(', ')} can waive_check with a named test replace it.`
+      : 'No named test replaces it.',
+    "Fix only blockers, under the checked run's task_id. A fix in a checked place needs no new check: once done, waive_check the run with checked-elsewhere.",
   ].join(' ');
 }
 function hasFile(session, name) {
@@ -86,7 +86,8 @@ function leftBy({ missed }, named) {
 }
 // A check settles every run that had handed back before it started and whose id its brief names, whichever end gets here first.
 // One that stopped short settles none, and one that hands back named risks as open none of those, also when an earlier check had:
-// these runs are due for one more reminder.
+// these runs are due for one more reminder. Checks of one round run side by side: only one started after such a check ended rechecks it,
+// so one that ran beside it brings no reminder of its own unless it found something too, and `found` keeps every finding for the text.
 function settleChecked({ rounds, checks = [] }) {
   const all = rounds.flatMap(round => round.risks);
   const read = checks.map(check => {
@@ -95,14 +96,16 @@ function settleChecked({ rounds, checks = [] }) {
   });
   for (const round of rounds) {
     for (const risk of round.risks.filter(item => !item.reason)) {
-      const rows = read.filter(({ named }) => named.has(risk)), last = rows.at(-1)?.check;
-      const reopened = Math.max(-1, ...rows.filter(({ check, left }) => check.missed?.open && left.has(risk)).map(({ check }) => check.startedAt));
+      const rows = read.filter(({ named }) => named.has(risk)), short = rows.filter(({ left }) => left.has(risk)).map(({ check }) => check);
+      const open = short.filter(check => check.missed.open), reopened = Math.max(-1, ...open.map(check => check.endedAt));
       const done = rows.find(({ check, left }) => !left.has(risk) && check.startedAt > reopened)?.check;
       if (done && !risk.checkedBy) Object.assign(risk, { checkedBy: done.id, checkedAt: done.endedAt });
-      else if (!done && last && risk.missed !== last.id) {
-        risk.missed = last.id;
-        for (const key of ['asked', 'checkedBy', 'checkedAt']) delete risk[key];
-      }
+      if (done || !short.length) continue;
+      risk.found = open.filter(({ endedAt }) => !rows.some(({ check }) => !check.missed?.why && check.startedAt > endedAt)).map(check => check.id);
+      const last = short.findLast(check => check.missed.open || check.startedAt > reopened);
+      if (risk.missed === last.id) continue;
+      risk.missed = last.id;
+      for (const key of ['asked', 'checkedBy', 'checkedAt']) delete risk[key];
     }
     if (!unasked(round).length) delete round.wake;
   }
@@ -111,19 +114,20 @@ function namedRuns(run) {
   try { return [...new Set(fs.readFileSync(path.join(run.artifacts.folder, 'brief.md'), 'utf8').match(RUN_ID))]; } catch { return []; }
 }
 
-// The reviewer rechecks a fix itself, so within its round the fix asks only for a risk or a place the checked work did not have.
+// Within its round a fix asks only for a risk or a place the checked work did not have, also when the check found it still broken.
 // Only a run that continues the checked task is a fix: new work can change the same files.
-function duePoints(round, run, startedAt, risks) {
-  const checked = round.risks.filter(risk => risk.checkedAt < startedAt && run.taskId && run.taskId === risk.taskId);
+function duePoints(round, checks, run, startedAt, risks) {
+  const looked = risk => risk.checkedAt < startedAt || checks.some(({ id, endedAt }) => endedAt < startedAt && risk.found?.includes(id));
+  const checked = round.risks.filter(risk => looked(risk) && run.taskId && run.taskId === risk.taskId);
   const same = ({ kind, where }) => JSON.stringify([kind, where]), known = new Set(checked.flatMap(risk => risk.points ?? []).map(same));
   return risks.map(trimmed)
     .filter(point => !point.kind || !point.where || !known.has(same(point)));
 }
 
 // An automatic turn after a restart can put a run seen before in another round: it stays where it was first kept.
-function keepRisks(rounds, roundId, { id, taskId }, { startedAt, endedAt, risks }) {
+function keepRisks({ rounds, checks = [] }, roundId, { id, taskId }, { startedAt, endedAt, risks }) {
   if (!risks.length || rounds.some(round => round.risks.some(risk => risk.id === id))) return false;
-  const round = rounds.find(row => row.id === roundId) ?? { id: roundId, risks: [] }, points = duePoints(round, { taskId }, startedAt, risks);
+  const round = rounds.find(row => row.id === roundId) ?? { id: roundId, risks: [] }, points = duePoints(round, checks, { taskId }, startedAt, risks);
   if (!points.length) return false;
   if (!rounds.includes(round)) rounds.push(round);
   round.risks.push({ id, endedAt, points, ...(taskId && { taskId }) });
@@ -140,7 +144,6 @@ function mark(file, ids, fields) {
     for (const risk of rows) Object.assign(risk, fields);
     if (rows.length && fields.asked) delete round.wake;
   }
-  if (changed && fields.asked) delete state.failing?.told;
   if (changed) writeJson(file, state);
 }
 
@@ -159,11 +162,10 @@ function keep(map, key, value) {
   if (map.size > KEPT) map.delete(map.keys().next().value);
 }
 
-// rerunTests(terminalId, cwd, failedCode) runs the project's tests again (role-batches.cjs).
-function createRiskChecks(deps, rerunTests) {
+function createRiskChecks(deps) {
   const now = deps.now ?? Date.now, lastRounds = new Map(), watches = new Map(), looked = new Set();
   // Of roles this pane's calls do not know: null for one without a record, 'ended' for one whose handback is still to come.
-  const receipts = new Map(), endedSince = new Map(), retesting = new Map();
+  const receipts = new Map(), endedSince = new Map();
   const every = deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); });
   const received = (s, id, kind = 'finished') => deps.hasRoleNotice?.(s.terminalId, { id, kind });
   const callsOf = id => (deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id))?.calls ?? new Map();
@@ -232,7 +234,7 @@ function createRiskChecks(deps, rerunTests) {
     if (runIds.length) state.checks = [...(state.checks ?? []).filter(check => check !== prior), { id: run.id, startedAt, endedAt, runIds, ...(missed && { missed }) }];
     // The signed list does not learn the task of a run that waited past its launch without a given one; its start names it.
     const work = { id: run.id, taskId: run.taskId ?? callsOf(s.terminalId).get(run.id)?.taskId };
-    if (keepRisks(state.rounds, run.ownerRound ?? state.current, work, { startedAt, endedAt, risks: checks && !wrote ? [] : reported }) || runIds.length) {
+    if (keepRisks(state, run.ownerRound ?? state.current, work, { startedAt, endedAt, risks: checks && !wrote ? [] : reported }) || runIds.length) {
       settleChecked(state);
       writeJson(ctx.file, state);
     }
@@ -278,8 +280,7 @@ function createRiskChecks(deps, rerunTests) {
   // After a restart only its receipt says whether a role still runs.
   async function readReceipts(ctx) {
     const calls = callsOf(ctx.session.terminalId), due = ctx.state.rounds.filter(round => round.risks.some(pending)).flatMap(round => openRoles(ctx, round, new Set()));
-    const writing = ctx.state.failing ? ctx.runs() : ownerFacing(ctx);
-    const unknown = [...due, ...writing.filter(run => !run.end)].filter(role => !calls.has(role.id));
+    const unknown = [...due, ...ownerFacing(ctx).filter(run => !run.end)].filter(role => !calls.has(role.id));
     for (const { id, cwd } of new Map(unknown.map(role => [role.id, role])).values()) {
       const receipt = await Promise.resolve().then(() => deps.readRoleReceipt?.(cwd, id, ctx.session.bootstrapFile) ?? null).catch(() => undefined);
       if (receipt !== undefined) keep(receipts, id, receipt && (receipt.ended || receipt.settled || receipt.startFailed ? 'ended' : 'running'));
@@ -293,37 +294,6 @@ function createRiskChecks(deps, rerunTests) {
     if (free.length < due.length) watch(ctx.session.terminalId, project);
     return free.filter(round => unasked(round).every(risk => risk.sent || ended.has(risk.id) || received(ctx.session, risk.id)));
   }
-  // Code that fails its whole tests changes again before a check is worth its time, so its reminder waits for one more run of them.
-  // `told`: that run did not pass either, and the reminder goes and says so.
-  const askable = (ctx, project) => ctx.state.failing && !ctx.state.failing.told ? [] : finishedRounds(ctx, project);
-  function keepTests({ file, state }, { cwd, code, exitCode }, told) {
-    // A run without a result (no script any more, stopped at its limit) proves nothing either way.
-    if (exitCode === 0 ? !state.failing : exitCode == null && !(state.failing && told)) return;
-    if (exitCode === 0) delete state.failing;
-    else state.failing = { cwd, code, ...(told && { told }), ...(exitCode == null && { unknown: true }) };
-    writeJson(file, state);
-  }
-  // Any role of the pane can still change the files the tests read.
-  function working({ session, runs }) {
-    const calls = callsOf(session.terminalId);
-    return [...calls].some(([id, call]) => call.dispatch && !call.done && holds({ id, call }))
-      || runs().some(run => !run.end && !calls.has(run.id) && receipts.get(run.id) === 'running');
-  }
-  // Nobody reports a fix the lead made itself, so the failed tests run again before the reminder goes. Stopped by a new turn, they
-  // run again at its end.
-  async function retest(ctx, project) {
-    const { session: { terminalId }, file, state: { failing: { cwd, code } } } = ctx;
-    if (working(ctx)) return watch(terminalId, project);
-    const result = await rerunTests(terminalId, cwd, code), current = result && open(deps.sessions.get(terminalId), project);
-    if (current?.file !== file || current.state.failing?.cwd !== cwd || current.state.failing.code !== code) return;
-    keepTests(current, { cwd, code: result.code ?? code, exitCode: result.exitCode }, true);
-  }
-  function retestOnce(ctx, project) {
-    const id = ctx.session.terminalId;
-    if (!retesting.has(id)) retesting.set(id, retest(ctx, project).finally(() => retesting.delete(id)));
-    return retesting.get(id);
-  }
-
   // A role can stop holding a reminder without an end the lead is told of, so a held one is looked at again.
   function watch(id, project) {
     if (watches.has(id)) return;
@@ -331,18 +301,16 @@ function createRiskChecks(deps, rerunTests) {
       watches.get(id)?.();
       watches.delete(id);
       const s = deps.sessions.get(id);
-      return s && !deps.quitting ? resume(s, project, true).catch(deps.report) : undefined;
+      return s && !deps.quitting ? resume(s, project).catch(deps.report) : undefined;
     }, LOOK_MS));
   }
 
   // The handbacks that end a round carry its reminder. While the lead's turn runs it can start more roles: the turn's end asks.
-  // `tests`: how the whole tests ended that ran for these handbacks.
-  function lines(s, project, ends, tests) {
+  function lines(s, project, ends) {
     if (!ends.length || !hasRiskFile(s)) return [];
     try {
       const ctx = open(s, project);
-      if (ctx && tests) keepTests(ctx, tests);
-      const risks = ctx && !ctx.state.failing && !readLeadTurn(s.bootstrapFile)
+      const risks = ctx && !readLeadTurn(s.bootstrapFile)
         ? finishedRounds(ctx, project, new Set(ends.map(end => end.event?.id))).flatMap(unasked) : [];
       if (!risks.length) return [];
       const [end] = ends, { riskReceipt } = end;
@@ -351,7 +319,7 @@ function createRiskChecks(deps, rerunTests) {
     } catch (error) { deps.report(error); return []; }
   }
 
-  // An acceptance test, or a reason without a basis, clears only the risks a test can prove; the other runs are refused one by one.
+  // A named test, or a reason without a basis, clears only the risks a test can prove; the other runs are refused one by one.
   function waiveCheck(session, project, { runIds, reason: given }) {
     const [start, basis] = BASIS.exec(given) ?? [''], reason = given.slice(start.length).trim();
     const ctx = session?.cliActive && hasRiskFile(session) ? open(session, project) : null;
@@ -363,7 +331,7 @@ function createRiskChecks(deps, rerunTests) {
     if (!ctx || new Set(rows.map(({ risk }) => risk.id)).size !== selected.size) return { available: false, reason: 'risk_check_not_pending' };
     const refused = new Map();
     for (const { round, risk } of rows) {
-      if ((!basis || basis === 'acceptance-test') && pending(risk) && !testable(risk)) {
+      if ((!basis || basis === 'named-test') && pending(risk) && !testable(risk)) {
         refused.set(risk.id, { runId: risk.id, risks: risk.points?.map(placeOf).join(', ') || 'high-risk change', reason: CHECK_REQUIRED });
         continue;
       }
@@ -390,7 +358,7 @@ function createRiskChecks(deps, rerunTests) {
       // A switch or reconnect can replace the session while this notice waits. Only its conversation can take it.
       get text() {
         const session = deps.sessions.get(terminalId), ctx = session?.roleDeliveryId === roleDeliveryId ? open(session, project) : null;
-        const rounds = ctx ? askable(ctx, project) : [];
+        const rounds = ctx ? finishedRounds(ctx, project) : [];
         if (!rounds.some(row => row.wake?.key === key)) return '';
         const risks = rounds.flatMap(unasked);
         ids = risks.map(risk => risk.id);
@@ -399,20 +367,14 @@ function createRiskChecks(deps, rerunTests) {
     });
   }
 
-  // `testing`: failed tests can run again now. A caller others wait for leaves that to the next look.
-  async function resume(s, project, testing = false) {
+  async function resume(s, project) {
     const ready = () => (hasRiskFile(s) || hasFile(s, 'runs.json')) && !readLeadTurn(s.bootstrapFile) ? open(s, project) : null;
     let ctx = ready();
     if (!ctx) return;
     await readReceipts(ctx);
     await readOwnerFacing(ctx, project);
     ctx = ready();
-    if (ctx?.state.failing && !ctx.state.failing.told && finishedRounds(ctx, project).length) {
-      if (!testing) return watch(s.terminalId, project);
-      await retestOnce(ctx, project);
-      ctx = ready();
-    }
-    const [round] = ctx ? askable(ctx, project) : [];
+    const [round] = ctx ? finishedRounds(ctx, project) : [];
     if (round) await wake(ctx, project, round);
   }
 
@@ -436,9 +398,7 @@ function createRiskChecks(deps, rerunTests) {
       state.current = turn.ownerRound;
       writeJson(ctx.file, state);
     }
-    // The turn may have repaired what a reminder still on its way says of the tests.
-    if (state.failing?.told) keepTests(ctx, { ...state.failing, exitCode: 1 });
-    const [ready] = askable(ctx, project);
+    const [ready] = finishedRounds(ctx, project);
     // The router finishes publishing the turn before the wake can start another one.
     if (ready) return Promise.resolve().then(() => wake(ctx, project, ready));
     for (const round of state.rounds) {
@@ -450,8 +410,7 @@ function createRiskChecks(deps, rerunTests) {
       turn.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '高风险改动未经独立检查。' } },
         { itemId: `notice:risk-${risks[0].id}` });
     }
-    const failed = state.failing && finishedRounds(ctx, project).length > 0;
-    if (failed || ownerFacing(ctx).length) return Promise.resolve().then(() => resume(s, project, true));
+    if (ownerFacing(ctx).length) return Promise.resolve().then(() => resume(s, project));
   }
 
   return { observe, recounted, lines, waiveCheck, turnEnded, resume };

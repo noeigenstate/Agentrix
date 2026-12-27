@@ -1552,6 +1552,7 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   assert.doesNotMatch(text, /Boundary: Other/, 'only the boundaries of modules the worker may change');
   assert.match(text, /# Files you may change\n\n- `src\/\*\*`\n\nChange nothing else; other changes are rejected\./);
   assert.ok(text.includes(HANDING_BACK_SECTION));
+  assert.match(text, /^Hand back once your part's tests pass \(a fix's failed first\); /m);
   assert.match(text, /# Handing back\n\nCall finish_role with answer and deadEnds \(required, \[\] if none; repo-relative paths, e\.g\. src\/api\/\*\*/);
   // Findings name files; a role need not look up a line for each change, only for a defect or blocker it points at.
   assert.match(text, new RegExp('^finish_role\\.findings: only facts that affect progress, follow-up work, interfaces, data or decisions '
@@ -1582,14 +1583,29 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
-  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the owner formats ask for plain prose).
+  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when a fix is asked for a test that failed first).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['1ac34650b32c03bbade51d052963dd2ff507ca6e6d4c4713e43c5128bb8f2d08', '2abf0c3067901a57bba928dc13c327a3e1fcab4faa0a10139fc02310255d5ef3']);
+    ['d2162c8f30e4b43311b2da6e9ec4cdcc1be1788b99e58fafc182a23f68284234', '2a10d090d2caf85a9d72e8e74b2300727609a373733c6ff21026df96560571ed']);
 
   // A reviewer's own long script kept a whole round waiting.
   const limit = /Limit each command running your own script to 60 seconds\./;
   assert.match(render({ ...read, role: '审查' }).toString(), limit);
   assert.doesNotMatch(render(read).toString() + render(write).toString(), limit);
+  // The one who checks others' runs blocks every breach of the owner's words.
+  const checking = /^- Checking runs: a breach of the owner's words blocks, however rare\. Rerun no passed test; no style advice\.$/m;
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const check = briefOf({ cwd, agent, ...(agent === 'claude' ? { permission: 'dontAsk' } : { readOnly: true }), allow: [], role: '审查' }, Buffer.from('x'), { context: () => [] }, { env: {} }).toString();
+    assert.match(check, checking);
+    assert.ok([...check].length < 3400, `${agent}: a check's brief keeps the regular limit (${[...check].length})`);
+  }
+  for (const options of [read, write, { ...read, role: '审查', toOwner: true }, { ...read, role: '审查', small: true }]) assert.doesNotMatch(render(options).toString(), checking);
+  // A check that stops to ask settles nothing, so every review is told one thing only; the others still stop and ask.
+  for (const part of [{}, { small: true }, { toOwner: true }]) {
+    const review = render({ ...read, ...part, role: '审查' }).toString();
+    assert.match(review, /^- Verify claims yourself\. What the spec leaves open: findings, not needsDecision\.$/m);
+    assert.doesNotMatch(review, /hand back needsDecision/);
+    for (const options of [{ ...read, ...part }, { ...write, ...part }, { ...write, ...part, role: '审查' }]) assert.match(render(options).toString(), verifyRule);
+  }
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();

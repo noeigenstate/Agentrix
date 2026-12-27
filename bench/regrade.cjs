@@ -1,6 +1,7 @@
 // Grades finished benchmark projects again with a task's stricter acceptance, bench/tasks/<id>/strict/acceptance.test.js.
 // The rules are fixed before any project is graded: every project is graded RUNS times, each time on a fresh copy; one test is one
 // requirement, missed when it does not pass in at least MISSED_AT of them. The reference answer has to pass every test first.
+// A project already graded by the same tests keeps its verdict, so a later batch is graded without touching the earlier ones.
 // Copies are graded one at a time, so no two share a port or the processor, under random numbers matched to their runs at the end.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -14,8 +15,9 @@ const RUNS = 3, MISSED_AT = 2;
 const RULES = { runs: RUNS, missedAt: MISSED_AT, requirement: '一条测试算一条要求', atOnce: 1 };
 // grade.cjs copies the tests in as <project>/hidden/.
 const COMMAND = 'node --test --test-reporter=tap hidden/acceptance.test.js';
-const GROUPS = { solo: '单兵', team173: '1.7.3 团队', teamBeta: '试验版团队' };
-const BATCHES = [{ folder: 'v173-solo-team', team: 'team173' }, { folder: 'v174b1-team', team: 'teamBeta' }];
+const GROUPS = { solo: '单兵', team173: '1.7.3 团队', teamBeta: '试验版团队', team174: '1.7.4 团队', team174r2: '1.7.4 第二版' };
+const BATCHES = [{ folder: 'v173-solo-team', team: 'team173' }, { folder: 'v174b1-team', team: 'teamBeta' }, { folder: 'v174b2', team: 'team174' },
+  { folder: 'v174b2r2', team: 'team174r2' }];
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -42,7 +44,7 @@ function readTap(output) {
   return tests;
 }
 
-// Every run of the task the two batches name, with the group its result belongs to.
+// Every run of the task the batches name, with the group its result belongs to.
 function finishedRuns(root, id) {
   return BATCHES.flatMap(({ folder, team }) => readJson(path.join(root, '.test-output/mode-speed', folder, 'batch.json')).runs
     .filter(run => run.task === id)
@@ -93,9 +95,18 @@ function verdict(names, runs) {
   };
 }
 
+// The products of the task's last result, each with the folder of its raw output; none when other tests or rules graded them.
+function gradedBefore(file, before) {
+  if (!fs.existsSync(file)) return [];
+  const last = readJson(file), basis = ({ rules, command, testFiles }) => JSON.stringify([rules, command, testFiles]);
+  return basis(last) === basis(before) ? last.products.map(product => ({ raw: last.raw, ...product })) : [];
+}
+
 async function regradeTask(root, out, ready, log) {
-  const { before, names, reference, raw } = ready, id = before.task;
-  const sealed = new Map(finishedRuns(root, id).map(run => [crypto.randomBytes(4).toString('hex'), { ...run, hash: hashTree(run.project) }]));
+  const { before, names, reference } = ready, id = before.task, file = path.join(out, id + '.json');
+  const raw = path.relative(root, ready.raw).replaceAll('\\', '/');
+  const kept = gradedBefore(file, before), known = new Set(kept.map(product => product.dir));
+  const sealed = new Map(finishedRuns(root, id).filter(run => !known.has(run.dir)).map(run => [crypto.randomBytes(4).toString('hex'), { ...run, hash: hashTree(run.project) }]));
   const queue = [...sealed.keys()].flatMap(number => Array.from({ length: RUNS }, (_, i) => ({ number, nth: i + 1, order: crypto.randomUUID() })))
     .sort((a, b) => a.order < b.order ? -1 : 1);
   const graded = new Map([...sealed.keys()].map(number => [number, []]));
@@ -105,10 +116,10 @@ async function regradeTask(root, out, ready, log) {
   }
   const products = [...sealed].map(([number, { project, hash, ...run }]) => {
     if (hashTree(project) !== hash) throw new Error('评分期间原成品变了，结果作废：' + run.dir);
-    return { number, ...run, hash, ...verdict(names, graded.get(number)) };
+    return { raw, number, ...run, hash, ...verdict(names, graded.get(number)) };
   });
-  const result = { ...before, finishedAt: new Date().toISOString(), raw: path.relative(root, raw).replaceAll('\\', '/'), reference, tests: names, products };
-  saveJson(path.join(out, id + '.json'), result);
+  const result = { ...before, finishedAt: new Date().toISOString(), raw, reference, tests: names, products: [...kept, ...products] };
+  saveJson(file, result);
 }
 
 const row = cells => `| ${cells.join(' | ')} |`;

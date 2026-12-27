@@ -109,8 +109,8 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
   }, ['bug_id']),
   definition('sync_ci', 'Fetch GitHub Actions results for a commit using the local gh installation.', { commit_sha: str, limit: integer(1, 30) }),
 ];
-const WAIVE = definition('waive_check', 'Record why these high-risk handbacks need no check. acceptance-test, named in reason, clears only concurrency and crash-recovery.',
-  { runIds: listOf(words(36), 100, 1), basis: oneOf('acceptance-test', 'owner-declined', 'checked-elsewhere'), reason: words(1000) }, ['runIds', 'reason']);
+const WAIVE = definition('waive_check', 'Record why high-risk handbacks need no check. named-test, named in reason, clears only concurrency and crash-recovery.',
+  { runIds: listOf(words(36), 100, 1), basis: oneOf('named-test', 'owner-declined', 'checked-elsewhere'), reason: words(1000) }, ['runIds', 'reason']);
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),

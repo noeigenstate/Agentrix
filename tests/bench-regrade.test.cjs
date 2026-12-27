@@ -32,7 +32,7 @@ function fixture(t, { strict = STRICT, solution = GOOD, products }) {
   write(task + 'starter/package.json', '{"type":"module"}');
   write(task + 'solution/src/index.js', solution);
   write(task + 'strict/acceptance.test.js', strict);
-  const runs = { 'v173-solo-team': [], 'v174b1-team': [] };
+  const runs = { 'v173-solo-team': [], 'v174b1-team': [], v174b2: [], v174b2r2: [] };
   for (const [i, { batch, mode, source }] of products.entries()) {
     const dir = '.test-output/bench/run-' + i;
     write(dir + '/project/package.json', '{"type":"module"}');
@@ -75,6 +75,27 @@ test('two failures of three are a miss, one is only unstable, and a project that
   const report = fs.readFileSync(file, 'utf8');
   for (const line of ['| 90 | 3 | 单兵 | 2 | 0.50 | 1 |', '| 90 | 3 | 1.7.3 团队 | 1 | 1.00 | 0 |', '| 90 | 3 | 试验版团队 | 1 | 3.00 | 0 |',
     '| adds \\| #1 | 0/2 | 0/1 | 1/1 |', '| 单兵 | run-1 | steady | 1/3 | 否 |', '| 1.7.3 团队 | run-2 | steady | 2/3 | 是 |']) assert.ok(report.includes(line), line);
+});
+
+test('a later batch is graded as its own group and the earlier verdicts stay; changed tests grade everything again', async t => {
+  const root = fixture(t, { products: [
+    { batch: 'v173-solo-team', mode: 'team', source: GOOD.replace('n / 2', 'n') }, { batch: 'v174b2', mode: 'team', source: GOOD }] });
+  const batch = path.join(root, '.test-output/mode-speed/v174b2/batch.json'), later = fs.readFileSync(batch, 'utf8');
+  const grade = async () => {
+    const lines = [];
+    await regrade(['90'], { root, log: line => lines.push(line) });
+    return { graded: lines.length - 1, products: JSON.parse(fs.readFileSync(path.join(root, '.test-output/strict/90.json'), 'utf8')).products };
+  };
+  fs.writeFileSync(batch, '{"runs":[]}');
+  const first = await grade();
+  fs.writeFileSync(batch, later);
+  const second = await grade();
+  assert.equal(second.graded, 3);
+  assert.deepEqual(second.products[0], first.products[0]);
+  assert.deepEqual(second.products.map(({ group, missed }) => [group, missed]), [['team173', ['halves']], ['team174', []]]);
+  assert.notEqual(second.products[0].raw, second.products[1].raw);
+  fs.appendFileSync(path.join(root, 'bench/tasks/90/strict/acceptance.test.js'), '// changed\n');
+  assert.equal((await grade()).graded, 6);
 });
 
 test('a reference answer that fails a test stops everything before a project is graded', async t => {

@@ -300,6 +300,7 @@ function workerRules(rules) {
     const readOnly = isReadOnly(options);
     // A small task, or one passed through to the owner, leaves out what guides a wider piece of work.
     const short = options.small || options.toOwner;
+    const review = readOnly && options.role === '审查', checking = review && !short;
     const scope = readOnly ? rules.readOnlyScope
       : allow.length === 1 && allow[0] === '**' ? 'You may change any project file; stay inside the task.'
       : allow.length ? null : 'Change only what the task needs.';
@@ -319,19 +320,23 @@ function workerRules(rules) {
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
       `${short || options.lab ? '' : 'Run commands with the orchestrator\'s account and network. '}Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
-      'Verify claims yourself. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.',
+      // A check that hands back a needsDecision settles no run.
+      `Verify claims yourself. ${review ? 'What the spec leaves open: findings, not needsDecision.'
+        : 'On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.'}`,
       // Roles built from a lead's paraphrase, or guessed another part's exports, failed the owner's own acceptance tests.
       // The lines stay this terse because the whole section has a byte budget (tests/dispatch.test.cjs, "the reference section stays short").
       ...(short ? [] : ['Attached owner\'s message is the contract: follow its signatures, field names, error types and rules exactly; '
         + `brief names only your part. ${readOnly ? 'Read named sections with their chapter notes and any full text named.' : 'Read named sections, chapter notes and full text.'}`,
-      `${readOnly ? 'Never guess another part\'s contract: needsDecision. ' : ''}Open detail in your files: pick the conservative reading, `
-        + `note in findings, go on. ${readOnly ? '' : 'Add nothing the spec lacks. '}Test specified errors, ${readOnly ? '' : 'written names, '}invalid/inactive states, repeat calls, limits${readOnly ? ' (full fixtures)' : ''}.`]),
+      checking ? 'Checking runs: a breach of the owner\'s words blocks, however rare. Rerun no passed test; no style advice.'
+        : `${readOnly ? 'Never guess another part\'s contract: needsDecision. ' : ''}Open detail in your files: pick the conservative reading, `
+        + `note in findings, go on. ${readOnly ? '' : 'Add nothing the spec lacks. '}Test specified errors, ${readOnly ? '' : 'written names, '}`
+          + `invalid/inactive states, repeat calls, limits${readOnly ? ' (full fixtures)' : ''}.`]),
       // Fakes, a manual clock and small samples passed while the real file, timer and request failed in every round of one task.
       ...(readOnly ? [] : short ? ['Test for real the files, timers and requests you touch; list gaps in unverified.']
         : ['Test for real what you touch: files read, locked or cut mid-write; early timers; timeout+cancel+stop; '
           + 'deep/huge input; unfinished requests. List untested in unverified.']),
       // Roles that added abstractions and refactors nobody asked for cost the lead a review round each.
-      `${short || !readOnly ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
+      `${short || !readOnly || checking ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval and never work around them.',
       ...(short ? [] : ['Skip a named skill only if it is neither installed nor in the repository\'s skills/ folder.']),
       'Code and comments follow the project.',
