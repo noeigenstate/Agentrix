@@ -4503,8 +4503,8 @@
   "团队设置里可以一次添加或删除多个成员，保存前能整批撤回。": "Add or delete several members at once in the team settings, and undo the whole batch before you save.",
   "批量设模型": "Models in batches",
   "选中多个成员，一次改好模型、强度和速度，应用前能看到每个成员会怎么变。": "Select several members and set their model, effort and speed together, with a preview of what changes for each.",
-  "团队更严谨": "A more careful team",
-  "成员交回前会用真实的文件和请求自测，权限、删除、发送一类的改动一定有人复查。": "Members test with real files and requests before they hand in, and changes to permissions, deletion or sending always get a second look.",
+  "结果不再卡住": "Results never get stuck",
+  "以前偶尔一个成员的结果会挡住后面所有消息，现在不会了。": "Now and then one member's result could hold back every message after it. That no longer happens.",
   "命令不干等": "No more waiting",
   "成员运行命令时不再卡在等键盘输入上，单条命令最多跑五分钟。": "A member’s commands no longer hang waiting for keyboard input, and a single one runs for at most five minutes."
 }

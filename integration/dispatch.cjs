@@ -565,13 +565,13 @@ function readSshHandoff(filename) {
   } catch { return ''; }
 }
 
-// toOwner names the owner first.
-const handingBack = (lead, owner, check) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
+// Handback instructions; lead tasks add lead rules, toOwner names the owner first.
+const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
   + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected '
   + 'repo path for a temp script' : '') + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
   + (lead ? '\nAnswer in one or two sentences; details go in the fields.'
-    + '\nHand back once your part\'s tests pass (a fix\'s failed first); no exhaustive scripts or format-only edits after that.'
-    + (check ? '' : '\nA part another role has not written yet: do not wait or rewrite it; fake it in a few lines of your own tests and list what could not run as unverified.')
+    + '\nHand back once your part\'s tests pass; no exhaustive scripts or format-only edits after that.'
+    + '\nA part another role has not written yet: do not wait or rewrite it; fake it in a few lines of your own tests and list what could not run as unverified.'
     + '\nKeep one-off checks short; put a long check in a test file you may change.'
     + '\nNo progress messages.'
     + '\nfinish_role.findings: only facts that affect progress, follow-up work, interfaces, data or decisions (file paths; '
@@ -612,10 +612,9 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   let shared;
   try { if (options.shared) shared = fs.readFileSync(options.shared, 'utf8').trim(); } catch {}
   const lang = options.language ?? reportLanguage(brief, options.roleCard);
-  const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner, options.role === '审查'),
+  const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
-      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits; '
-      + 'a check: only the risks its brief names, in its words, that it left unchecked or found still broken.'] : [])];
+      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : [])];
   const rulesAt = fixed.push(roleDef.reportRules(lang, options.roleCard, shared)) - 1;
   if (shared !== undefined) fixed.push(shared);
   const cardIndex = options.roleCard ? fixed.push(options.roleCard) - 1 : -1;
@@ -655,7 +654,6 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (snapshots) parts.push(snapshots);
   }
   if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
-  if (options.role === roles.get('review')) parts.push('Limit each command running your own script to 60 seconds.');
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
   let prefix = fixed.join('\n\n');

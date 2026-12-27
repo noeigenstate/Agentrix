@@ -100,9 +100,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /end the turn as soon as it is done; the rest waits\s+for the wake-up and goes to the seats that are idle then\./);
     assert.match(rendered, /compare the export signatures, error types and behaviour it reports with the owner's\s+message and send back any that differ\./);
     assert.match(rendered, /Before you report, confirm every part of the owner's message was given to\s+someone and handed back\./);
-    assert.match(rendered, /Start a check `readOnly` and name every run id it covers in its brief\. Limit the brief to this change and the named\s+risks, not a rerun of every test\./);
-    assert.match(rendered, /Tests never replace a check of auth, permissions, security, irreversible deletion,\s+data migration, sending, publishing or payment\./);
-    assert.match(rendered, /A change made after the\s+check that reports risks again, a fix included, needs its own check or waiver: once you have reviewed a fix, call\s+`waive_check` with `checked-elsewhere` and why\./);
+    assert.match(rendered, /Limit a check's brief to this change and the named risks, not a rerun of\s+every test\./);
     assert.match(rendered, /run at most one command as you integrate \(the whole tests, any end-to-end check in\s+that same command\) and no other check, then report\./);
     assert.match(rendered, /it is one thing, or at most three small parts \(each about 120 lines or fewer, about 400 in all\);/);
     assert.match(rendered, /Split by size: one role per independent module or about 300 new lines\./);
@@ -192,8 +190,8 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /edit their files only\. Do not explore before dispatching unless the split needs it\./);
     assert.match(note, /Once every role has handed back with tests passing and no overlapping files, run at most one command /);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\. Run it first; no doc or usage lookups/);
-    assert.match(note, /Send one readOnly independent check only for a risk in \(3\) or when the owner asks, started as you run that command;/);
-    assert.match(note, /started as you run that command; its brief: run ids, those risks only, no full rerun\. Tests replace it only for concurrency\./);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command;/);
+    assert.match(note, /started as you run that command; its brief: this change and those risks only, no full rerun\./);
     assert.match(note, /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
     assert.match(note, /payment; concurrency, locks, atomic writes or crash recovery no test covers;/);
     assert.doesNotMatch(note, /cross-module|clearly larger/, 'a written interface alone calls for no independent check');
@@ -207,7 +205,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /Delegate multistep investigations and long commands; /);
     assert.match(note, /never wait or poll just to keep a turn open\./);
     assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
-    assert.match(note, /Return only blocking problems to the builder \(you review fixes\); list other suggestions as open items for the owner\./);
+    assert.match(note, /Return only blocking problems to the builder; list other suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {

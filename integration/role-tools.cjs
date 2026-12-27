@@ -1,5 +1,6 @@
-// The conductor's tools, served over MCP stdio to every lead session (`dispatch.cjs mcp`). A tool call runs the worker engine in this
-// process, so the model never runs it itself. Each role takes its seat's model, effort and fast setting from the routing.
+// The conductor's tools, served over MCP stdio to the lead session: the Claude SDK, Claude Code in a terminal and Codex
+// all start it as `dispatch.cjs mcp`. A tool call runs Agentrix's worker engine in this process with its output collected,
+// so the model never runs the engine itself. Each role takes its seat's model, effort and fast setting from the routing.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -58,8 +59,9 @@ const MEMORY_READS = [
     + 'When check.reusable is false, the code state was inferred. Rerun the check to confirm.',
     { command: str }, ['command'], true),
 ];
-// Team memory is only proposed: no state, layer, author or verification in the input. An SSH helper carries no project memory, so a
-// test holds this schema equal to the write gate's (electron/features/memory/entry-shape.cjs), which names what it refuses.
+// One tool writes team memory and it only proposes: the input has no state, layer, author or verification, and the entry is stored
+// as a draft. The schema is written here, as an SSH helper carries no project memory, and a test holds it equal to the shape the
+// write gate checks (electron/features/memory/entry-shape.cjs). The gate names the key or field it refuses.
 const listOf = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
 const part = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const proposalFields = lead => ({
@@ -109,8 +111,8 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
   }, ['bug_id']),
   definition('sync_ci', 'Fetch GitHub Actions results for a commit using the local gh installation.', { commit_sha: str, limit: integer(1, 30) }),
 ];
-const WAIVE = definition('waive_check', 'Record why high-risk handbacks need no check. named-test, named in reason, clears only concurrency and crash-recovery.',
-  { runIds: listOf(words(36), 100, 1), basis: oneOf('named-test', 'owner-declined', 'checked-elsewhere'), reason: words(1000) }, ['runIds', 'reason']);
+const WAIVE = definition('waive_check', 'Record why these high-risk handbacks need no further check in this owner task.',
+  { runIds: listOf(words(36), 100, 1), reason: words(1000) }, ['runIds', 'reason']);
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
@@ -129,7 +131,8 @@ const SUGGEST_SCOPE_TOOL = definition(
   ['title'],
   true,
 );
-// Claude Code lists these with their schemas from the first turn (the Agent SDK's per-tool alwaysLoad), the others behind ToolSearch.
+// Claude Code lists these with their schemas from the first turn instead of behind ToolSearch (the Agent SDK's per-tool alwaysLoad).
+// The lead's server is always loaded (claude-sdk/query.cjs), so every other tool says it stays behind ToolSearch.
 const ALWAYS_LOAD = { _meta: { 'anthropic/alwaysLoad': true } };
 const OWNER_MESSAGE = 'Attach the owner\'s words verbatim with images. In an automatic turn use the latest owner message in this conversation. '
   + 'Use brief only for this role\'s part. SSH and terminal leads must supply the task in brief.';
@@ -1174,7 +1177,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
     start_role: (args, signal) => startRole(args, null, signal),
-    // Every role after the first of its CLI waits the same 1200 ms, about the time that one takes to write the prompt cache they read.
+    // Every role after the first of its CLI waits the same 1200 ms, about the time that one takes to write the prompt cache
+    // they read; adding the wait per role made the second and third start before it and the later ones wait for nothing.
     async start_roles({ roles, shared, ownerMessage = false } = {}, signal) {
       const { items } = START_ROLES.properties.roles;
       if (!Array.isArray(roles) || !roles.length || roles.length > 20) throw new Error('roles must list 1 to 20 roles.');
@@ -1280,13 +1284,12 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }),
     ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }));
   if (!ssh) tools.waive_check = async args => {
-    const reason = String(args.reason).replaceAll('\x1f', ' '), sent = { runIds: args.runIds, reason: args.basis ? `${args.basis}\x1f${reason}` : reason };
-    if (![args, sent].every(input => validInput(input, WAIVE.inputSchema)) || !reason.trim() || !args.runIds.every(runId)) throw new Error('Invalid waive_check arguments');
+    if (!validInput(args, WAIVE.inputSchema) || !args.reason.trim() || !args.runIds.every(runId)) throw new Error('Invalid waive_check arguments');
     if (!conductor()) throw new Error('Conductor mode is off: waive_check is unavailable.');
     await loadRuns();
-    // A read run can age out of the manifest. The desktop verifies every id against its risk records.
+    // A read run can age out of the manifest. The desktop verifies every id against this conversation's risk records.
     for (const id of args.runIds) if (runs.has(id) || !channel) controlled(id);
-    return control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, 'risk.waive', sent)
+    return control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, 'risk.waive', args)
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
   // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its

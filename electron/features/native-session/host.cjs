@@ -304,7 +304,7 @@ function leadRunState(bootstrap, terminalId, session) {
 }
 
 function createRoleDelivery(deps) {
-  const risks = createRiskChecks(deps);
+  const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
   const absentWatch = new Map();
   let absentStop = null;
@@ -594,14 +594,7 @@ function createRoleDelivery(deps) {
         continue;
       }
       let riskReceipt;
-      try {
-        const recount = end.live === false && !remote && risks.recounted(s, project, end.event);
-        if (recount) {
-          end.event = await recount;
-          if (changed()) return forward();
-        }
-        riskReceipt = risks.observe(s, project, end.event, result);
-      } catch (error) { deps.report(error); }
+      try { riskReceipt = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
       const seen = !remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false));
       if (changed()) return forward();
       if (seen) {

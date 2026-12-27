@@ -111,7 +111,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
   for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, dependencies included/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
-    /start_role is the only way to get a helper/, /Send one readOnly independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
+    /start_role is the only way to get a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
     /Ask the owner only about irreversible or outward-facing actions/, /no changed files, retold handbacks/]) assert.match(launch.note, rule);
 });
 
@@ -203,7 +203,7 @@ test('a conductor with roles does a small safe task itself first and gives parts
     assert.match(rules, /Pass a task through to a named or clearly better suited role\. Use one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
     assert.equal(note.match(/atomic writes/g).length, 1, name);
-    assert.match(note, /Send one readOnly independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: run ids, those risks only/, name);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
     assert.match(note, /End only processes you started, by their noted process id, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }
@@ -226,7 +226,7 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.match(note, /Split batches only when a brief needs earlier results \(depends_on rejects running roles\)\. /, name);
     assert.match(note, /Give each shared registry, index or router one owner \(you or a role\)\. Others use export names in (shared|their briefs) and edit their files only\. /, name);
     assert.equal(/export names in shared/.test(note), name === 'native', name);
-    assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one readOnly independent check/, name);
+    assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one independent check/, name);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\./, name);
     assert.match(note, /Progress covers only news and waits\. Green tests before publication still mean releasing\. /, name);
     assert.match(note, /Final report leads with issues or owner actions, then state, scope, named link and each visible change once in plain words\. /, name);
