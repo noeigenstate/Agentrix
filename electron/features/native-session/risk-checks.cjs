@@ -52,7 +52,7 @@ function shortLine({ id, missed: { why, left, more } }) {
   const said = !why ? `left named risks unchecked or unresolved: ${list}`
     : `${why} and settles nothing. ${left.length ? 'It left unchecked: ' + list : 'It did not say what it left unchecked.'}`;
   return `Check ${id} ${said} ${why ? 'Check the rest or call waive_check with its basis and your reason.'
-    : 'Check only what is unchecked; a fix of what is broken needs no new check.'}`;
+    : 'Check what is unchecked, fix what is broken.'}`;
 }
 function prompt(risks, { checks = [] }, seats) {
   const rows = list => list.map(({ id, points }) => `run ${id}: ${points?.map(placeOf).join(', ') || 'high-risk change'}`).join('; ');
@@ -66,7 +66,7 @@ function prompt(risks, { checks = [] }, seats) {
       : 'No seat of this team can make a check that counts: ask the owner to add one, or call waive_check with its basis and your reason.',
     tested.length ? `Only for run${tested.length > 1 ? 's' : ''} ${tested.join(', ')} can waive_check with a named test replace it.`
       : 'No named test replaces it.',
-    "Fix only blockers, under the checked run's task_id. A fix in a checked place needs no new check: once done, waive_check the run with checked-elsewhere.",
+    "Fix only blockers, under the checked run's task_id. A risky fix needs its own check, or your review: waive_check both runs with checked-elsewhere and why.",
   ].join(' ');
 }
 function hasFile(session, name) {
@@ -114,23 +114,12 @@ function namedRuns(run) {
   try { return [...new Set(fs.readFileSync(path.join(run.artifacts.folder, 'brief.md'), 'utf8').match(RUN_ID))]; } catch { return []; }
 }
 
-// Within its round a fix asks only for a risk or a place the checked work did not have, also when the check found it still broken.
-// Only a run that continues the checked task is a fix: new work can change the same files.
-function duePoints(round, checks, run, startedAt, risks) {
-  const looked = risk => risk.checkedAt < startedAt || checks.some(({ id, endedAt }) => endedAt < startedAt && risk.found?.includes(id));
-  const checked = round.risks.filter(risk => looked(risk) && run.taskId && run.taskId === risk.taskId);
-  const same = ({ kind, where }) => JSON.stringify([kind, where]), known = new Set(checked.flatMap(risk => risk.points ?? []).map(same));
-  return risks.map(trimmed)
-    .filter(point => !point.kind || !point.where || !known.has(same(point)));
-}
-
 // An automatic turn after a restart can put a run seen before in another round: it stays where it was first kept.
-function keepRisks({ rounds, checks = [] }, roundId, { id, taskId }, { startedAt, endedAt, risks }) {
-  if (!risks.length || rounds.some(round => round.risks.some(risk => risk.id === id))) return false;
-  const round = rounds.find(row => row.id === roundId) ?? { id: roundId, risks: [] }, points = duePoints(round, checks, { taskId }, startedAt, risks);
-  if (!points.length) return false;
+function keepRisks(rounds, roundId, { risks, ...run }) {
+  if (!risks.length || rounds.some(round => round.risks.some(risk => risk.id === run.id))) return false;
+  const round = rounds.find(row => row.id === roundId) ?? { id: roundId, risks: [] };
   if (!rounds.includes(round)) rounds.push(round);
-  round.risks.push({ id, endedAt, points, ...(taskId && { taskId }) });
+  round.risks.push({ ...run, points: risks.map(trimmed) });
   return true;
 }
 
@@ -232,9 +221,14 @@ function createRiskChecks(deps) {
     // A check lists the named risks it left open. A role that checks no run lists those of its own change.
     const checks = state.rounds.some(round => round.risks.some(risk => named.includes(risk.id) && risk.endedAt < startedAt));
     if (runIds.length) state.checks = [...(state.checks ?? []).filter(check => check !== prior), { id: run.id, startedAt, endedAt, runIds, ...(missed && { missed }) }];
-    // The signed list does not learn the task of a run that waited past its launch without a given one; its start names it.
-    const work = { id: run.id, taskId: run.taskId ?? callsOf(s.terminalId).get(run.id)?.taskId };
-    if (keepRisks(state, run.ownerRound ?? state.current, work, { startedAt, endedAt, risks: checks && !wrote ? [] : reported }) || runIds.length) {
+    // A change that declared no risk is in no round yet. What a check of it alone finds is that run's risk: the lead knows both.
+    const endOf = item => item.endedAt ?? callsOf(s.terminalId).get(item.id)?.finishedAt ?? item.observedEndAt;
+    const changes = !checking || checks || wrote ? [] : runs.filter(item => named.includes(item.id) && item.origin === 'lead' && !item.ownerMessageId
+      && !item.readOnly && endOf(item) < startedAt);
+    const due = changes.length ? changes.map(item => ({ run: item, endedAt: endOf(item), risks: reported, sent: true }))
+      : [{ run, endedAt, risks: checks && !wrote ? [] : reported }];
+    const kept = due.filter(({ run: { id, ownerRound }, ...row }) => keepRisks(state.rounds, ownerRound ?? state.current, { id, ...row }));
+    if (kept.length || runIds.length) {
       settleChecked(state);
       writeJson(ctx.file, state);
     }

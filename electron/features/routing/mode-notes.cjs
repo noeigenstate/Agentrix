@@ -146,7 +146,7 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
   + 'Send one readOnly independent check only for a risk in (3) or when the owner asks, started as you run that command; '
   + 'its brief: run ids, those risks only, no full rerun. Tests replace it only for concurrency. '
-  + 'Return only blocking problems to the builder (recheck optional); list other suggestions as open items for the owner. '
+  + 'Return only blocking problems to the builder (you review fixes); list other suggestions as open items for the owner. '
   + 'In role_result, decide each needsDecision and continue or restart the role; do a needsApproval yourself if allowed, '
   + 'else ask the owner once and restart the role wider if approved. '
   // Roles have no channel to each other, so a builder that meets an open design question hands it back instead of guessing.

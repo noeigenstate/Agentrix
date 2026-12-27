@@ -32,7 +32,7 @@ function fixture(t, { strict = STRICT, solution = GOOD, products }) {
   write(task + 'starter/package.json', '{"type":"module"}');
   write(task + 'solution/src/index.js', solution);
   write(task + 'strict/acceptance.test.js', strict);
-  const runs = { 'v173-solo-team': [], 'v174b1-team': [], v174b2: [], v174b2r2: [] };
+  const runs = { 'v173-solo-team': [], 'v174b1-team': [], v174b2: [], v174b2r2: [], v174b2r3: [] };
   for (const [i, { batch, mode, source }] of products.entries()) {
     const dir = '.test-output/bench/run-' + i;
     write(dir + '/project/package.json', '{"type":"module"}');

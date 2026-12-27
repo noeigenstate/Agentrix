@@ -102,7 +102,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Before you report, confirm every part of the owner's message was given to\s+someone and handed back\./);
     assert.match(rendered, /Start a check `readOnly` and name every run id it covers in its brief\. Limit the brief to this change and the named\s+risks, not a rerun of every test\./);
     assert.match(rendered, /Tests never replace a check of auth, permissions, security, irreversible deletion,\s+data migration, sending, publishing or payment\./);
-    assert.match(rendered, /A fix in a place\s+already checked, under the checked run's `task_id`, needs no new check; if a notice still lists its run, call `waive_check`\s+with `checked-elsewhere`\./);
+    assert.match(rendered, /A change made after the\s+check that reports risks again, a fix included, needs its own check or waiver: once you have reviewed a fix, call\s+`waive_check` with `checked-elsewhere` and why\./);
     assert.match(rendered, /run at most one command as you integrate \(the whole tests, any end-to-end check in\s+that same command\) and no other check, then report\./);
     assert.match(rendered, /it is one thing, or at most three small parts \(each about 120 lines or fewer, about 400 in all\);/);
     assert.match(rendered, /Split by size: one role per independent module or about 300 new lines\./);
@@ -207,7 +207,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /Delegate multistep investigations and long commands; /);
     assert.match(note, /never wait or poll just to keep a turn open\./);
     assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
-    assert.match(note, /Return only blocking problems to the builder \(recheck optional\); list other suggestions as open items for the owner\./);
+    assert.match(note, /Return only blocking problems to the builder \(you review fixes\); list other suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {

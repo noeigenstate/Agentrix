@@ -310,9 +310,9 @@ These tools call the team; they are yours alone, and a role cannot call them.
 - A role names the risks of its own change in `finish_role.risks`. In a local project, a `Risk check` notice means such a
   change is neither checked nor waived: start one independent check, or call `waive_check` with the run ids and a
   concrete reason, before you report the task done. The project card and completion alert follow the turn as usual; a
-  change still unchecked after one reminder shows one warning in the conversation. A fix in a place
-  already checked, under the checked run's `task_id`, needs no new check; if a notice still lists its run, call `waive_check`
-  with `checked-elsewhere`. Any other change made after the check that reports risks again needs its own check or waiver. After a check, fix only what it found blocking: behaviour the
+  change still unchecked after one reminder shows one warning in the conversation. A change made after the
+  check that reports risks again, a fix included, needs its own check or waiver: once you have reviewed a fix, call
+  `waive_check` with `checked-elsewhere` and why. After a check, fix only what it found blocking: behaviour the
   task does not ask for goes to the owner as a suggestion, not to a builder.
 - A command expected to take over 5 minutes (render, compile, export, emulator) is registered by its role with
   `long_wait`. Meanwhile give the other roles work that does not depend on it. A `Role wait` notice only reports facts:

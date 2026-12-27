@@ -15,9 +15,9 @@ const RUNS = 3, MISSED_AT = 2;
 const RULES = { runs: RUNS, missedAt: MISSED_AT, requirement: '一条测试算一条要求', atOnce: 1 };
 // grade.cjs copies the tests in as <project>/hidden/.
 const COMMAND = 'node --test --test-reporter=tap hidden/acceptance.test.js';
-const GROUPS = { solo: '单兵', team173: '1.7.3 团队', teamBeta: '试验版团队', team174: '1.7.4 团队', team174r2: '1.7.4 第二版' };
+const GROUPS = { solo: '单兵', team173: '1.7.3 团队', teamBeta: '试验版团队', team174: '1.7.4 团队', team174r2: '1.7.4 第二版', team174rc: '1.7.4 发布候选' };
 const BATCHES = [{ folder: 'v173-solo-team', team: 'team173' }, { folder: 'v174b1-team', team: 'teamBeta' }, { folder: 'v174b2', team: 'team174' },
-  { folder: 'v174b2r2', team: 'team174r2' }];
+  { folder: 'v174b2r2', team: 'team174r2' }, { folder: 'v174b2r3', team: 'team174rc' }];
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));

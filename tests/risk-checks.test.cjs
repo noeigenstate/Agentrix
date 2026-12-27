@@ -16,7 +16,6 @@ const { createDispatchControl, requestControl } = require('../electron/features/
 const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { readRoleResultFile } = require('../integration/role-artifacts.cjs');
-const { dispatchEvent } = require('../integration/dispatch.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
@@ -31,7 +30,7 @@ const exited = (count, state = count ? 'changed' : 'ok') => ({ agent: 'claude', 
 const passing = { ran: [{ command: 'node --test', result: 'pass', note: '' }], unverified: [] };
 
 // A real lead, signed launches, result files and durable delivery folder with a scripted provider and worker.
-async function pane(t, readRoleReceipt, waits = () => false) {
+async function pane(t, readRoleReceipt) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-risk-')));
   const project = { id: 'project', kind: 'local', path: fs.mkdtempSync(path.join(directory, 'project-')) };
   let at = 10, stream, router, tools, s, file, sealing;
@@ -82,7 +81,6 @@ async function pane(t, readRoleReceipt, waits = () => false) {
         folders.set(id, roleArtifacts.folder);
         const task = args.indexOf('--task-id');
         await beforeLaunch(id);
-        if (waits()) return onEvent(dispatchEvent('detached', id));
         onTiming({ id, startedAt: ++at }); onEvent(started(id, 'claude', task > 0 ? { taskId: args[task + 1] } : {}));
       } }).tools;
     router = createRouter({ settings: { get: () => ({}) }, now, codex: {}, emit: event => { if (event.type === 'turn.started') host.roleInputEvent(s, event); if (event.itemId?.startsWith('notice:')) shown.push(event.payload.content.text); },
@@ -711,7 +709,7 @@ test('a role whose own tests of its risk pass still needs a check, a waiver that
     assert.deepEqual(reminders(h).map(text => text.includes(`${kind} (src/lock.js)`)), [true], kind);
     const waivable = /Only for run [\w-]+ can waive_check with a named test replace it\./, always = /No named test replaces it\./;
     assert.deepEqual([waivable, always].map(rule => rule.test(reminders(h)[0])), kind === 'access' ? [false, true] : [true, false], kind);
-    assert.match(reminders(h)[0], /Fix only blockers, under the checked run's task_id\. A fix in a checked place needs no new check: once done, waive_check the run with checked-elsewhere\.$/);
+    assert.match(reminders(h)[0], /Fix only blockers, under the checked run's task_id\. A risky fix needs its own check, or your review: waive_check both runs with checked-elsewhere and why\.$/);
     await h.begin();
     const { available } = await h.tools.waive_check({ runIds: [id], reason: 'tests/lock.test.js "two writers"' }); await h.end();
     assert.deepEqual([available, reminders(h).length, h.shown.length], kind === 'access' ? [false, 1, 1] : [true, 1, 0]);
@@ -737,31 +735,27 @@ test('failing or unfinished whole tests never hold the reminder: it comes with t
   }
 });
 
-test('only a fix under the checked task asks for no new check of the same risk in the same place', async t => {
-  const h = await pane(t), fields = { task_id: randomUUID() };
-  await h.begin('owner');
-  const first = await h.launch('build', true, ['src/**'], fields);
-  await h.finish(first); await h.end();
-  await h.begin(); await h.finish(await h.check(first), []);
-  await h.finish(await h.launch('build', true, ['**'], fields)); await h.end();
-  assert.equal(reminders(h).length, 1, 'the fix needs no new check');
-  await h.begin();
-  const moved = await h.launch('build', true, ['src/**'], fields);
-  await h.finish(moved, [{ ...risks[0], where: 'admin can delete any account' }]); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[1].includes(`run ${moved}: access (admin can delete any account)`)], [2, true], 'the same kind elsewhere');
-  await h.begin(); await h.tools.waive_check({ runIds: [moved], basis: 'checked-elsewhere', reason: 'Covered' });
-  const added = await h.launch('build', true, ['src/**'], fields);
-  await h.finish(added, [...risks, ...outward]); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[2].includes('outward (src/mail.js)'), reminders(h)[2].includes('access (')], [3, true, false]);
-  await h.begin(); await h.tools.waive_check({ runIds: [added], basis: 'checked-elsewhere', reason: 'Covered' });
-  const other = await h.launch('other', true, ['src/auth.js']);
-  await h.finish(other); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[3].includes(other)], [4, true], 'new work inside the checked files');
-  await h.begin(); await h.finish(await h.check(other), []); await h.end();
-  await h.begin('owner');
-  const next = await h.launch('build', true, ['src/**'], fields);
-  await h.finish(next); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[4].includes(next)], [5, true], 'a new owner task is no fix');
+test('a fix that declares a high risk is kept and asked about once, also under the checked task in the checked place', async t => {
+  const waived = basis => (h, id) => h.tools.waive_check({ runIds: [id], basis, reason: 'Settled' });
+  const cases = { 'checked and clean': [[]], 'handed back as not checked': [[{ ...outward[0], why: 'NOT CHECKED: ran out of time' }]],
+    'waived by review': [outward, waived('checked-elsewhere')], 'declined by the owner': [outward, waived('owner-declined')] };
+  for (const [name, [left, settle]] of Object.entries(cases)) {
+    const h = await pane(t), fields = { task_id: randomUUID() }, id = await risky(h, outward, fields);
+    await h.begin(); await h.finish(await h.check(id), left); await settle?.(h, id); await h.end();
+    const before = reminders(h).length;
+    await h.begin(); const fix = await h.launch('build', true, ['src/**'], fields); await h.end(); await h.finish(fix, outward);
+    await idle(h); await h.restart();
+    const open = !settle && left.length > 0, ids = open ? [id, fix] : [fix];
+    assert.deepEqual([reminders(h).length, reminders(h).at(-1).includes(`run ${fix}: outward (src/mail.js)`)], [before + 1, true], name);
+    assert.deepEqual(all(h).filter(risk => !risk.checkedBy && !risk.reason).map(risk => risk.id), ids, name);
+    if (open) {
+      await h.begin(); await h.tools.waive_check({ runIds: [id], basis: 'checked-elsewhere', reason: 'Fixed' }); await h.end();
+      assert.deepEqual(all(h).map(risk => !!risk.reason), [true, false], 'settling the checked run leaves its fix due');
+    }
+    await h.begin(); assert.equal((await h.tools.waive_check({ runIds: [fix], basis: 'checked-elsewhere', reason: 'Read the fix' })).available, true); await h.end();
+    await idle(h);
+    assert.equal(reminders(h).length, before + 1, name);
+  }
 });
 
 test('a check settles exactly the runs handed back before it started and named in its brief', async t => {
@@ -816,23 +810,6 @@ test('a check counts when the lead confirms its reminder only at the end of the 
     await h.begin(); await h.end(); await h.begin(); await h.end();
     assert.deepEqual([reminders(h).length, h.shown, h.state().rounds[0].risks[0].checkedBy], [1, [], check]);
   }
-});
-
-test('work that waits for resources past its launch keeps its task, so its fix is no new work', async t => {
-  let waiting = true;
-  const h = await pane(t, undefined, () => waiting), task = randomUUID();
-  await h.begin('owner');
-  const a = await h.launch('build', true, ['src/**']);
-  // The run's own start names the task made for it.
-  h.s.calls.calls.set(a, { dispatch: true, done: true, taskId: task });
-  await h.finish(a); await h.end(); await h.begin();
-  waiting = false;
-  await h.finish(await h.check(a), []);
-  waiting = true;
-  const fix = await h.launch('build', true, ['src/**'], { task_id: task });
-  h.s.calls.calls.set(fix, { dispatch: true, done: true, taskId: task });
-  await h.finish(fix); await h.end();
-  assert.deepEqual([reminders(h).length, h.state().rounds[0].risks.length], [1, 1]);
 });
 
 test('a risk handed back before a crash or by a role that answers the owner is listed once', async t => {
@@ -967,19 +944,30 @@ test('the reminder names the seats whose check counts and says which runs a name
   assert.match(reminders(none)[0], /No seat of this team can make a check that counts: /);
 });
 
-test('a fix of what a check found broken asks for no new check, and a waiver closes it', async t => {
+test('after a finding the lead reviews the fix and settles both runs with one waiver, without another check', async t => {
   const h = await pane(t), fields = { task_id: randomUUID() }, id = await risky(h, risks, fields);
   await h.begin(); await h.finish(await h.check(id), risks); await h.end();
   const text = reminders(h)[1];
-  assert.match(text, /: a check left risks open\. run .* Check only what is unchecked; a fix of what is broken needs no new check\. Start one readOnly check only for a risk left unchecked\./);
-  assert.doesNotMatch(text, /changes need a check|have it checked|recheck/);
-  await h.begin(); const fix = await h.launch('build', true, ['src/**'], fields); await h.end(); await h.finish(fix);
-  assert.equal(reminders(h).length, 2, 'the fix itself is not due');
-  await h.begin(); assert.equal((await h.tools.waive_check({ runIds: [id], basis: 'checked-elsewhere', reason: 'Fixed' })).available, true); await h.end();
+  assert.match(text, /: a check left risks open\. run .* Check what is unchecked, fix what is broken\. Start one readOnly check only for a risk left unchecked\./);
+  assert.doesNotMatch(text, /changes need a check|needs no new check/);
+  await h.begin(); const fix = await h.launch('build', true, ['src/**'], fields); await h.finish(fix);
+  assert.equal((await h.tools.waive_check({ runIds: [id, fix], basis: 'checked-elsewhere', reason: 'Read the fix' })).available, true); await h.end();
   await idle(h);
   assert.deepEqual([reminders(h).length, h.shown.length], [2, 0]);
-  await h.begin(); await h.finish(await h.launch('build', true, ['src/**'], fields), outward); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[2].includes('changes need a check')], [3, true], 'a new risk is due');
+});
+
+test('what a recheck finds belongs to the fix its brief names, also when that fix declared no risk', async t => {
+  for (const declared of [risks, []]) {
+    const h = await pane(t), fields = { task_id: randomUUID() }, id = await risky(h, risks, fields);
+    await h.begin(); await h.finish(await h.check(id), risks);
+    const fix = await h.launch('build', true, ['src/**'], fields); await h.finish(fix, declared);
+    h.s.calls.calls.set(fix, { dispatch: true, done: true, finishedAt: h.host.now() });
+    const recheck = await h.check(fix); await h.finish(recheck, risks); await h.finish(recheck, risks); await h.end();
+    assert.deepEqual(all(h).map(risk => [risk.id, risk.checkedBy, risk.found?.length]), [[id, undefined, 1], [fix, undefined, 1]]);
+    assert.ok(reminders(h).at(-1).includes(`run ${fix}: access (login)`) && !reminders(h).at(-1).includes(`run ${recheck}`), reminders(h).at(-1));
+    await h.begin(); await h.finish(await h.check(id, fix), []); await h.end(); await idle(h);
+    assert.deepEqual([reminders(h).length, h.shown.length, all(h).every(risk => risk.checkedBy)], [2, 0, true]);
+  }
 });
 
 const all = h => h.state().rounds.flatMap(round => round.risks);
@@ -1084,8 +1072,8 @@ test('a recheck that finds the settled risk still broken opens it again, and a f
   await h.begin(); await h.finish(await h.check(id), []);
   const fix = await h.launch('build', true, ['src/**'], fields); await h.finish(fix);
   await h.finish(await h.check(id, fix), risks); await h.end();
-  assert.deepEqual([reminders(h).length, all(h).map(risk => [risk.id, risk.checkedBy])], [2, [[id, undefined]]]);
-  await h.begin(); await h.finish(await h.check(id), []);
+  assert.deepEqual([reminders(h).length, all(h).map(risk => [risk.id, risk.checkedBy])], [2, [[id, undefined], [fix, undefined]]]);
+  await h.begin(); await h.finish(await h.check(id, fix), []);
   const own = await h.launch('inspect'); await h.finish(own, outward); await h.end();
   assert.deepEqual([reminders(h).length, reminders(h)[2].includes(`run ${own}: outward`)], [3, true]);
 });
@@ -1112,14 +1100,6 @@ test('waive_check refuses a named test or a bare reason for a risk only a check 
   await assert.rejects(h.tools.waive_check({ runIds: [access], basis: 'owner-declined', reason: 'a'.repeat(1000) }), /Invalid waive_check/);
   await h.end(); await idle(h, 1);
   assert.deepEqual([reminders(h), h.shown], [[], []]);
-});
-
-test('a fix whose place is worded another way is asked about once more', async t => {
-  const h = await pane(t), fields = { task_id: randomUUID() }, id = await risky(h, risks, fields);
-  await h.begin(); await h.finish(await h.check(id), []);
-  const fix = await h.launch('build', true, ['src/**'], fields);
-  await h.finish(fix, [{ ...risks[0], where: 'login handler' }]); await h.end();
-  assert.deepEqual([reminders(h).length, reminders(h)[1].includes(fix)], [2, true]);
 });
 
 test('two handbacks with a late receipt, or a waiver of one between them, name each pending run once', async t => {
