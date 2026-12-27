@@ -25,7 +25,7 @@ const contentsUntilClosed = (window, contents, closed) => Object.defineProperty(
 // Simulates an Electron app + BrowserWindow lifecycle:
 // - window.close() emits 'close'; if not prevented, runs beforeunload -> either 'will-prevent-unload' or destroys and emits 'closed'.
 // - app.quit() emits 'before-quit'; if not prevented, tries closing the open window (as Electron does) before exiting.
-function electronFixture({ platform = 'win32', closeToTray = false, preventUnload = false } = {}) {
+function electronFixture({ platform = 'win32', closeToTray = false, preventUnload = false, ending = null } = {}) {
   let blockUnload = preventUnload;
   let destroyed = false;
   let exited = 0;
@@ -83,7 +83,7 @@ function electronFixture({ platform = 'win32', closeToTray = false, preventUnloa
   };
   const guards = createCloseGuards({
     app, dialog, getWindow: () => window, sessions, findProject: () => ({ id: 'p1', name: 'Demo' }),
-    allowEditorClose: async () => true, t: translate, setQuitting: value => { host.quitting = value; },
+    allowEditorClose: async () => true, t: translate, setQuitting: value => { host.quitting = value; }, ending,
   });
   host.requestQuit = guards.requestQuit;
   const handles = new Map();
@@ -96,7 +96,7 @@ function electronFixture({ platform = 'win32', closeToTray = false, preventUnloa
       install(prepare) { updateInstalls++; prepare(); app.quit(); },
     },
     updateSettings() {}, openExternal() {}, getWindow: () => window, dialog, t: translate,
-    allowEditorClose: async () => true, liveTerminalCount: guards.liveTerminalCount,
+    allowEditorClose: async () => true, liveTerminalCount: guards.liveTerminalCount, endingNotes: guards.endingNotes,
     runningWork: () => [], setQuitting: value => { host.quitting = value; },
   });
   registerWindowLifecycle({
@@ -174,6 +174,39 @@ test('beforeunload blocking an update install resets quitting and installing sta
   assert.equal(f.exited, 1);
 });
 
+test('quitting names the windowed programs, roles and CLI install it ends, and asks nothing when there are none', async () => {
+  const program = (name, more) => ({ pid: 7, startedAt: 1, name, hasWindow: false, installing: false, ...more });
+  let programs = [program('node.exe')], installing = false, roles = 0;
+  const f = electronFixture({ ending: { list: async () => programs, installing: () => installing, roles: () => roles } });
+  f.setDialogResponse(0);
+  programs = [program('notepad.exe', { hasWindow: true }), program('notepad.exe', { hasWindow: true }), program('', { hasWindow: true }), program('node.exe')];
+  for (const ask of [f.host.requestQuit, f.installUpdate]) {
+    assert.equal(await ask(), false);
+    assert.match(f.dialogs.at(-1).message, /1 个终端/);
+    assert.match(f.dialogs.at(-1).detail, /：notepad、PID 7。/);
+  }
+  f.sessions.clear();
+  for (const [set, detail] of [[() => {}, /notepad/], [() => { programs = [program('node.exe', { installing: true })]; }, /正在安装或更新/],
+    [() => { programs = []; installing = true; }, /正在安装或更新/]]) {
+    set();
+    for (const ask of [f.host.requestQuit, f.installUpdate]) {
+      const before = f.dialogs.length;
+      assert.equal(await ask(), false);
+      assert.equal(f.dialogs.length, before + 1);
+      assert.match(f.dialogs.at(-1).detail, detail);
+      assert.doesNotMatch(f.dialogs.at(-1).message, /0 个终端/);
+    }
+  }
+  installing = false; roles = 2;
+  assert.equal(await f.host.requestQuit(), false);
+  assert.match(f.dialogs.at(-1).detail, /2 个角色正在做任务/);
+  roles = 0;
+  const asked = f.dialogs.length;
+  assert.equal(await f.host.requestQuit(), true);
+  await until(() => f.exited === 1);
+  assert.deepEqual([f.dialogs.length, f.exited], [asked, 1]);
+});
+
 test('macOS Dock quit prevented by beforeunload keeps terminals alive and prompts again on the next Dock quit', async () => {
   const f = electronFixture({ platform: 'darwin', preventUnload: true });
   f.app.quit();
@@ -206,6 +239,7 @@ function mainStubs(env) {
       loadMainWindow: asyncNoop, registerLaunchRequests: () => ({ openInitial: noop, takeLaunchProject: () => null }),
     },
     './app/process-lifecycle.cjs': {
+      createProcessJob: () => ({ attach: () => false }),
       registerQuit: h => { env.quitHost = h; return registerQuit(h); },
       cleanStaleRuntimeFolders: noop, startNativeWithWarnings: asyncNoop,
     },

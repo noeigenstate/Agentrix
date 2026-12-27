@@ -6,8 +6,16 @@ if (!app.requestSingleInstanceLock()) {
   return app.quit();
 }
 
+const path = require('node:path');
+const { createProcessJob, registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings } = require('./app/process-lifecycle.cjs');
+const root = path.join(__dirname, '..');
+const integrationDir = app.isPackaged ? path.join(process.resourcesPath, 'integration') : path.join(root, 'integration');
+// Before anything here starts a process: one started earlier could outlive the app.
+const processJob = createProcessJob({ integrationDir, shell });
+const processesEndWithApp = processJob.attach();
+
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
-const { registerApplicationIpc } = require('./app/application-ipc.cjs');
+const { registerApplicationIpc, runningWork } = require('./app/application-ipc.cjs');
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
@@ -17,7 +25,6 @@ const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
 const { openMainWindow, loadMainWindow, registerLaunchRequests } = require('./app/window-startup.cjs');
 const { createProjectPreviews, autoProjectImages } = require('./app/project-previews.cjs');
-const { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings } = require('./app/process-lifecycle.cjs');
 const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
 const { registerWindowContents, registerWindowLifecycle, setShortcutRecording } = require('./app/window-events.cjs');
@@ -95,7 +102,6 @@ const { setThumbnailer, isGeneratedImage, setGeneratedPreview, setConversationTr
 const { saveDialogOptions, saveTarget } = require('./image-save.cjs');
 const { registerVoiceIpc } = require('./features/voice/ipc.cjs');
 const { createIpcAdapter } = require('./shared/ipc.cjs');
-const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { execFile, execFileSync } = require('node:child_process');
@@ -138,8 +144,6 @@ const { codexLocator, codexExecutable, codexAccounts, projectAccounts } = create
   get routing() { return routing; },
 });
 const claudeAccounts = createClaudeAccountService({ ClaudeAccountUsage, adapterOf, electronNet, claudeSchedule });
-const root = path.join(__dirname, '..');
-const integrationDir = app.isPackaged ? path.join(process.resourcesPath, 'integration') : path.join(root, 'integration');
 const devUrl = !app.isPackaged ? process.env.AGENTRIX_DEV_URL : null;
 initializeDevProfile();
 const dashboard = new DashboardRecords(app.getPath('userData'));
@@ -248,8 +252,13 @@ const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCl
   get agents() { return agents; }, get claudeRuntime() { return claudeRuntime; },
 });
 const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
-const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuards({ app, dialog, getWindow: () => window,
-  sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; } });
+const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = createCloseGuards({ app, dialog, getWindow: () => window,
+  sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; },
+  ending: processesEndWithApp ? {
+    list: processJob.list,
+    installing: () => !!agents.installing || Object.values(cliUpdates.state()).some(cli => cli.updating),
+    roles: () => runningWork(host).reduce((sum, project) => sum + project.roles, 0),
+  } : null });
 // The modules carved out of main read the app shell through `host` on every call, the way main's own functions read
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
@@ -595,6 +604,7 @@ app.whenReady()
       updater: isInstalledBuild(app.isPackaged, process.execPath) ? require('electron-updater').autoUpdater : null,
       channel: store.settings.updateChannel, betaAgreement: store.settings.betaAgreement,
       version: app.getVersion(), distribution: distributionOf({ isPackaged: app.isPackaged, platform: process.platform, installed }), onChange: updateListener(),
+      startOutside: processJob.startOutside,
     });
     registerAppProtocols({ protocol, root, electronNet, previewResources, t });
     const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
@@ -604,9 +614,9 @@ app.whenReady()
     listen('native:warm', terminalId => { if (validNativeId(terminalId)) void nativeSessions?.warm?.(terminalId); });
     registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
-      registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
+      registerAgentsIpc, agents, shell, openOutside: processJob.openOutside, sessions, findProject, dashboard, interventions,
       registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
-      allowEditorClose, liveTerminalCount, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
+      allowEditorClose, liveTerminalCount, endingNotes, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
       publicState: () => { stateBroadcaster.reset(); return publicState(); },
@@ -648,7 +658,7 @@ app.whenReady()
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
       install.commands && install.page.startsWith('https://') ? [install.page] : []));
     if (installPages.size) window.webContents.setWindowOpenHandler(({ url }) => {
-      if (installPages.has(url)) void shell.openExternal(url).catch(report);
+      if (installPages.has(url)) void processJob.openOutside(url).catch(report);
       return { action: 'deny' };
     });
     await loadMainWindow(windowStartup);

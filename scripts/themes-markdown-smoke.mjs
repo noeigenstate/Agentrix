@@ -50,7 +50,12 @@ async function launch() {
   app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: null });
-  await app.evaluate(({ dialog, shell }) => { dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? 2 : 1 }); globalThis.openedMarkdownLinks = []; shell.openExternal = async url => { globalThis.openedMarkdownLinks.push(url); }; });
+  await app.evaluate(({ dialog, shell }, preload) => {
+    dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? 2 : 1 });
+    globalThis.openedMarkdownLinks = [];
+    shell.openExternal = async url => { globalThis.openedMarkdownLinks.push(url); };
+    process.mainModule.require(preload)(target => globalThis.openedMarkdownLinks.push(target));
+  }, path.join(root, 'scripts/smoke-open-preload.cjs'));
   await page.waitForSelector('.project-panel');
 }
 try {

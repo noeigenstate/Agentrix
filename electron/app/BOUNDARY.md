@@ -7,6 +7,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 ## Owns
 - `electron/app/terminal-lifecycle.cjs`
 - `electron/app/process-lifecycle.cjs`
+- `electron/app/process-job.cjs`
 - `electron/app/application-ipc.cjs`
 - `electron/app/public-state.cjs`
 - `electron/app/session-presentation.cjs`
@@ -21,9 +22,9 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
-- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, `restartPane` by pane type and CLI adapter capability, and `restoreTerminals` after CLI discovery. An SSH pane always starts, restores and restarts as its terminal, a restart keeping its conversation in the restore record; one that is not the owner's own split is then handed to the host's `enterSshView` (SSH runtime). Also exports `createCloseGuards` for terminal close and application quit confirmation.
+- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, `restartPane` by pane type and CLI adapter capability, and `restoreTerminals` after CLI discovery. An SSH pane always starts, restores and restarts as its terminal, a restart keeping its conversation in the restore record; one that is not the owner's own split is then handed to the host's `enterSshView` (SSH runtime). Also exports `createCloseGuards` for terminal close and application quit confirmation; its `endingNotes` name what else ends with the app (windowed programs, a CLI install) for the quit and the update restart questions.
 
-- `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead.
+- `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead. It also exports `createProcessJob` (`electron/app/process-job.cjs`): on Windows, `attach` puts main in a job that ends every process it started once main is gone; `openOutside` (web address or full path) and `startOutside` (the update installer) start what must outlive the app; `list` gives the processes that would end. On macOS and Linux, or after a failed attach, everything opens and quits as before.
 
 - `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks
 - `createPublicState` (`electron/app/public-state.cjs`) — project and terminal lookups, ordering and the public workspace snapshot
@@ -41,7 +42,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 ## May import
 - `electron/features/routing/store.cjs` (remote guide payload)
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility)
-- `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability)
+- `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability, and the CLIs' install commands for the process job)
 - `electron/project-svg.cjs` (project image ink normalization)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs` (main-process translation)
@@ -53,7 +54,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/conversation.cjs` (remote transcript records for the legacy archive)
 
 ## Invariants
-- Terminal cleanup does not throw when its runtime folder was removed from outside — test: `tests/main-terminal-cleanup.test.cjs` › "a runtime folder removed from outside does not make terminal cleanup throw in main"
+- Terminal cleanup does not throw when its runtime folder was removed from outside — test: `tests/main-terminal-cleanup.test.cjs` › "a runtime folder removed from outside does not make terminal cleanup throw in main". On Windows no process started by the app, Codex roles included, outlives its main process, however it ends; only what was opened or started outside does — test: `tests/process-job-windows.test.cjs` › "the job alone ends a program whose main process is not Node". Main joins the job right after the instance lock, before anything starts a process; a failed attach is logged and the app starts and quits as before — test: `tests/process-job.test.cjs` › "a failed attach is logged, never thrown, and everything opens as before". Quitting asks when a terminal, a role, a windowed program or a CLI install would end, and names it; with none it quits at once, and a process list that fails or takes over 3 s never holds the quit — test: `tests/quit-prevent-unload.test.cjs` › "quitting names the windowed programs, roles and CLI install it ends, and asks nothing when there are none"
 - Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look as well as the Claude Code one". Only the lock holder seeds the development profile and starts room recovery — test: `tests/main-startup-first-looks.test.cjs` › "only the instance holding the profile lock seeds development settings and starts room recovery". The page loads before any project's Git branch is read: starting Git holds main, which serves the page. The branches follow half a second after the load, one project at a time — test: `tests/smooth-start.test.cjs` › "the page loads before any project’s Git branch is read, and the branches follow one at a time"
 - A lead switch's handoff first takes the owner round finished in the old conversation, even during warmup. The file includes only proved owner messages of this pane and session and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "the handoff pairs only this pane and session and includes the owner turn finished during warmup"; test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a native session"
 - Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"

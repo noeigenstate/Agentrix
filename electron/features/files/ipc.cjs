@@ -147,11 +147,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, previewResources
   handle('project:save-file', saveFile);
 }
 
-function registerFileLinks({ handle, findProject, remoteFor, shell }) {
-  async function openPath(filename) {
-    const error = await shell.openPath(filename);
-    if (error) throw new Error(error);
-  }
+function registerFileLinks({ handle, findProject, remoteFor, shell, openOutside }) {
   // What a link in a project names, opening nothing: a web address, or a file or folder of the project (an SSH project's
   // on that computer) with its full path there (absolute).
   async function locateLink(id, target) {
@@ -180,7 +176,7 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
   }
   async function openProjectLink(id, target) {
     const { absolute, ...link } = await locateLink(id, target);
-    if (link.kind === 'external') { await shell.openExternal(link.url); return { kind: 'external' }; }
+    if (link.kind === 'external') { await openOutside(link.url); return { kind: 'external' }; }
     return link;
   }
   handle('project:open-link', openProjectLink);
@@ -191,13 +187,13 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
     if (project.kind === 'ssh') throw new Error('远程视频请使用内置播放器，或先下载到本机再用系统播放器打开。');
     const resolved = await resolveProjectPath(project, relativePath);
     if (!VIDEO_TYPES[path.extname(resolved).toLowerCase()] || !(await fs.promises.stat(resolved)).isFile()) throw new Error('请选择一个视频文件。');
-    await openPath(resolved);
+    await openOutside(resolved);
   }
   handle('project:open-video', openVideo);
   async function revealProject(id) {
     const project = findProject(id);
     if (project.kind === 'ssh') return { kind: 'directory', path: '' };
-    await openPath(project.path);
+    await openOutside(project.path);
     return { kind: 'external' };
   }
   handle('project:reveal', revealProject);
@@ -205,7 +201,7 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
   async function revealEntry(id, relativePath) {
     const project = findProject(id);
     if (project.kind === 'ssh') throw new Error('远程项目的文件在服务器上，本机没有它的位置。');
-    if (!relativePath) { await openPath(project.path); return; }
+    if (!relativePath) { await openOutside(project.path); return; }
     shell.showItemInFolder(await resolveProjectPath(project, relativePath));
   }
   handle('project:reveal-entry', revealEntry);
@@ -215,7 +211,7 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
     const project = findProject(id);
     if (project.kind === 'ssh') throw new Error('远程项目的文件在服务器上，本机没有它的位置。');
     const entry = await resolveRevealPath(project, target);
-    if (entry.directory) await openPath(entry.path);
+    if (entry.directory) await openOutside(entry.path);
     else shell.showItemInFolder(entry.path);
   });
 }

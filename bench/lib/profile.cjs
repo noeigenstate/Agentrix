@@ -5,8 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { agentOfModel } = require('../../electron/features/cli-adapters/workers.cjs');
+const { adapterOf } = require('../../electron/features/cli-adapters/registry.cjs');
 
-const LEAD_MODEL = 'claude-opus-5-5';
 // The seat the app enables in a team even when the template leaves it out; with the lead's model option it is added.
 const WRITER_SEAT = 'developer';
 const SEAT_KEYS = ['model', 'effort', 'fast', 'ultracode'];
@@ -30,6 +30,13 @@ function readJson(file, fallback) {
   }
 }
 
+// The real profile's team and model settings, which must hold a team template.
+function readRouting(source) {
+  const file = path.join(source, 'routing-settings.json'), settings = readJson(file);
+  if (!settings?.routing?.template) throw new Error('真实配置里没有团队模板：' + file);
+  return settings;
+}
+
 // A seat set to the orchestrator's seat: its model, effort, speed and ultracode, a key the lead leaves unset unset too.
 function leadSeat(seat, lead) {
   const next = { ...seat };
@@ -37,12 +44,19 @@ function leadSeat(seat, lead) {
   return next;
 }
 
-// The orchestrator's seat of a run: the template's, on the run's model (Claude Opus 5.5 unless a solo run names another),
-// with the effort and speed the run names, else the template's. Ultracode is kept only on the default lead's CLI, and set
-// when the run names it (--own-agents on a Claude lead).
-function orchestratorSeat(seat = {}, { model = LEAD_MODEL, effort, fast, ultracode } = {}) {
+// The orchestrator the real settings give a new project now: its CLI, model, effort and speed. Solo and team both run on it.
+function leadOf(settings) {
+  const seat = settings.routing.template.roles?.orchestrator ?? {}, model = seat.model ?? settings.seatDefaultModels?.orchestrator;
+  if (!model) throw new Error('真实配置里没有写总指挥的模型');
+  return { agent: agentOfModel(model), model, ...Object.fromEntries(['effort', 'fast'].filter(key => seat[key] !== undefined).map(key => [key, seat[key]])) };
+}
+const templateLead = source => leadOf(readRouting(source));
+
+// The orchestrator's seat of a run: the template's, on the run's model, with the effort and speed the run names, else the
+// template's. Ultracode is kept only on a Claude lead, and set when the run names it (--own-agents on a Claude lead).
+function orchestratorSeat(seat, { model, effort, fast, ultracode }) {
   const next = { ...seat, model, ...(effort !== undefined && { effort }), ...(fast !== undefined && { fast }) };
-  if (agentOfModel(model) !== agentOfModel(LEAD_MODEL)) delete next.ultracode;
+  if (!adapterOf(agentOfModel(model))?.manifest.models.ultracodeLead) delete next.ultracode;
   if (ultracode) next.ultracode = true;
   return next;
 }
@@ -84,11 +98,10 @@ function leadMismatch(lead, wanted) {
 }
 
 // Writes the profile before the app starts: the template decides the mode of every project added afterwards.
-// lead is the orchestrator a solo run asks for ({ model, effort, fast, ultracode }); without it the lead is Claude Opus 5.5.
+// lead is the orchestrator the run asks for ({ model, effort, fast, ultracode }), by default the real template's.
 function prepareProfile(source, profile, conductor, { sameModel = false, lead, developers = 1 } = {}) {
-  const routing = readJson(path.join(source, 'routing-settings.json'));
-  if (!routing?.routing?.template) throw new Error('真实配置里没有团队模板：' + path.join(source, 'routing-settings.json'));
-  const template = benchTemplate(routing.routing.template, conductor, { sameModel, lead, developers });
+  const routing = readRouting(source);
+  const template = benchTemplate(routing.routing.template, conductor, { sameModel, lead: lead ?? leadOf(routing), developers });
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const options = { routing: { template, local: {}, trust: {} }, ...(routing.seatDefaultModels && { seatDefaultModels: routing.seatDefaultModels }) };
   fs.writeFileSync(path.join(profile, 'routing-settings.json'), JSON.stringify(options), { mode: 0o600 });
@@ -100,4 +113,4 @@ function prepareProfile(source, profile, conductor, { sameModel = false, lead, d
   return { template, settings: Object.fromEntries(RUN_SETTINGS.map(key => [key, settings[key] ?? '默认'])) };
 }
 
-module.exports = { realProfileDir, prepareProfile, benchTemplate, LEAD_MODEL, seatsOffLead, leadMismatch };
+module.exports = { realProfileDir, prepareProfile, templateLead, seatsOffLead, leadMismatch };

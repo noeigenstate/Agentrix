@@ -333,6 +333,10 @@
   "所选终端内的 {agents} 和其他运行中的命令会被结束。项目文件会保留。": "{agents} and other commands running in these terminals will be stopped. Project files are kept.",
   "所选终端内运行中的命令会被结束。项目文件会保留。": "Commands running in these terminals will be stopped. Project files are kept.",
   "退出并关闭 {count} 个终端？": "Quit and close all terminals ({count})?",
+  "退出 Agentrix？": "Quit Agentrix?",
+  "{count} 个角色正在做任务，退出会终止它们，做了一半的改动会留在文件里。": "Roles working on tasks: {count}. Quitting stops their work and leaves half-finished changes in the files.",
+  "这些从 Agentrix 里启动的窗口程序会一起关闭：{names}。": "These windowed programs started inside Agentrix will close too: {names}.",
+  "正在安装或更新命令行工具，继续会中断它，之后可能要重新安装。": "A command-line tool is being installed or updated. Continuing interrupts it, and it may need to be installed again.",
   "运行中的任务会被结束。若要让任务继续，请最小化窗口或关闭到系统托盘。": "Running tasks will be stopped. To keep them running, minimize the window or close it to the tray.",
   "继续运行": "Keep running",
   "重启会关闭 {count} 个终端": "Restarting closes all terminals ({count})",
@@ -4415,5 +4419,11 @@
   "卡住也能恢复": "Recovers when stuck",
   "某个对话的进程卡住时，不再拖住对话和退出，接着发消息就能继续。": "A stuck process no longer holds up its conversation or quitting; send another message to go on.",
   "看回答也更省": "Lighter replies",
-  "长对话里看回答逐字出现，窗口的处理器占用少了约两成；离开的项目里，终端两分钟后就归还显存。": "Watching a reply arrive in a long conversation takes about a fifth less processor time, and terminals of a project you left give their graphics memory back after two minutes."
+  "长对话里看回答逐字出现，窗口的处理器占用少了约两成；离开的项目里，终端两分钟后就归还显存。": "Watching a reply arrive in a long conversation takes about a fifth less processor time, and terminals of a project you left give their graphics memory back after two minutes.",
+  "退出不留尾巴": "Nothing left behind",
+  "在 Windows 上退出 Agentrix 后，它启动的命令、成员和后台服务会一起结束，软件意外关闭时也一样。": "On Windows, the commands, members and background services Agentrix started end with it, also when it closes unexpectedly.",
+  "退出前先问你": "Asks before quitting",
+  "还有成员在工作、从终端打开的窗口程序没关，或正在安装命令行工具时，退出和更新前会列出来，由你决定。": "When members are at work, window programs opened from a terminal are still open, or a command-line tool is being installed, quitting and updating list them first and leave the choice to you.",
+  "中断会写明": "Interruptions are shown",
+  "成员不再在退出后继续运行，重新打开时，没做完的任务会标明是退出时中断的。": "Members no longer go on after you quit; when you open Agentrix again, unfinished tasks are marked as interrupted by the quit."
 }

@@ -8,9 +8,11 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { loadTask, isDirectory } = require('./lib/task.cjs');
 const { createProject, saveDiff, copyTree, moveProject } = require('./lib/project.cjs');
-const { realProfileDir, prepareProfile, LEAD_MODEL } = require('./lib/profile.cjs');
+const { realProfileDir, prepareProfile, templateLead } = require('./lib/profile.cjs');
 const { agentOfModel, workerIds } = require('../electron/features/cli-adapters/workers.cjs');
 const app = require('./lib/app.cjs');
+const { programOf, ownFolders, programText } = require('./lib/program.cjs');
+const { Resources } = require('./lib/resources.cjs');
 const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
 const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
 const { grade, selfTest } = require('./lib/grade.cjs');
@@ -22,48 +24,50 @@ const MODES = { team: true, solo: false };
 // What the builder seats run on, as results.json's seatModels says: the template's own seats, or the orchestrator's model,
 // effort and speed (--same-model), a run named team-same so its numbers never mix with the template team's.
 const SEAT_MODELS = { template: 'template', sameModel: 'same-as-lead' };
-// The model a solo run's lead takes on each CLI when --solo-model is not given; the default solo lead is Claude Opus 5.5.
-const SOLO_MODELS = { claude: LEAD_MODEL, codex: 'gpt-6.2-sol', agy: 'gemini-4-neon' };
+// The model a solo run's lead takes on each CLI when --solo-model is not given and the real orchestrator runs on another CLI.
+const SOLO_MODELS = { claude: 'claude-opus-5-6', codex: 'gpt-6.2-sol', agy: 'gemini-4-neon' };
 const SOLO_EFFORTS = ['low', 'medium', 'high'];
 const SOLO_FLAGS = ['solo-model', 'effort', 'fast', 'no-fast'];
 // --developers: how many developer seats the team has in all, the copies added as the app's "dispatch the same role" does;
 // such a run is named team-wide so its numbers never mix with the template team's.
 const DEVELOPERS = { min: 2, max: 6 };
 const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
-  + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
+  + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]';
 // How long a run that sent its prompt waits for the lead's session to write its mode file, which the own-agents check reads.
 const SESSION_WAIT_MS = 60 * 1000;
 
 // The orchestrator a solo run asks for: the CLI, its model and the effort and speed it names (else the template's).
-// Without --solo-agent it is the default lead, and the run stays the plain solo run.
-function soloLead(values) {
+// Without --solo-agent it is the real template's orchestrator (`real`), as in a team run, and the run stays the plain solo run.
+function soloLead(values, real) {
   const agent = values['solo-agent'];
   if (agent === undefined) {
     const given = SOLO_FLAGS.filter(flag => values[flag] !== undefined);
     if (given.length) throw new Error('--' + given.join('、--') + ' 要和 --solo-agent 一起用\n用法：' + help);
-    return { agent: agentOfModel(LEAD_MODEL), model: LEAD_MODEL };
+    return real;
   }
   if (!workerIds().includes(agent)) throw new Error('--solo-agent 只能是 ' + workerIds().join('、') + '\n用法：' + help);
-  const model = values['solo-model'] ?? SOLO_MODELS[agent];
+  const model = values['solo-model'] ?? (agent === real.agent ? real.model : SOLO_MODELS[agent]);
   if (!model || agentOfModel(model) !== agent) throw new Error('--solo-model ' + model + ' 不归 ' + agent + ' 运行\n用法：' + help);
   const { effort } = values;
   if (effort !== undefined && !SOLO_EFFORTS.includes(effort)) throw new Error('--effort 只能是 ' + SOLO_EFFORTS.join('、') + '\n用法：' + help);
   if (values.fast && values['no-fast']) throw new Error('--fast 和 --no-fast 只能选一个\n用法：' + help);
   const fast = values.fast ? true : values['no-fast'] ? false : undefined;
+  if (model === real.model && effort === undefined && fast === undefined) return real;
   return { agent, model, ...(effort !== undefined && { effort }), ...(fast !== undefined && { fast }) };
 }
 
-// A solo run on the default lead keeps the name solo; any other lead is named by its CLI (solo-codex), so its numbers
-// never mix with the default solo's.
-const soloMode = lead => Object.keys(lead).length === 2 && lead.model === LEAD_MODEL ? 'solo' : 'solo-' + lead.agent;
+// A solo run on the real template's orchestrator keeps the name solo; any other lead is named by its CLI (solo-codex), so
+// its numbers never mix with the plain solo's.
+const soloMode = (lead, real) => lead === real ? 'solo' : 'solo-' + lead.agent;
 // A solo run with --own-agents is named multi-<CLI> (multi-claude), so its numbers mix with neither solo nor solo-<CLI>.
 const ownAgentsMode = lead => 'multi-' + lead.agent;
 
-function options(argv) {
+function options(argv, readLead = templateLead) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
     developers: { type: 'string' }, 'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
-    'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, help: { type: 'boolean' } } });
+    'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, app: { type: 'string' },
+    help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const [task, mode] = positionals, sameModel = !!values['same-model'];
   if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
@@ -75,11 +79,12 @@ function options(argv) {
   }
   const solo = ['solo-agent', ...SOLO_FLAGS, 'own-agents'].filter(flag => values[flag] !== undefined);
   if (MODES[mode] && solo.length) throw new Error('--' + solo.join('、--') + ' 只用于 solo\n用法：' + help);
-  const ownAgents = !!values['own-agents'], lead = ownAgents ? ownAgentsLead(soloLead(values)) : soloLead(values);
-  const name = sameModel ? 'team-same' : developers > 1 ? 'team-wide' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead);
+  const sourceProfile = path.resolve(values['source-profile'] ?? realProfileDir()), real = readLead(sourceProfile);
+  const ownAgents = !!values['own-agents'], asked = soloLead(values, real), lead = ownAgents ? ownAgentsLead(asked) : asked;
+  const name = sameModel ? 'team-same' : developers > 1 ? 'team-wide' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead, real);
   return { task, mode: name, conductor: MODES[mode], sameModel, ...(developers > 1 && { developers }), ...(ownAgents && { ownAgents }),
     seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, lead, dryRun: !!values['dry-run'],
-    tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
+    tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile, ...(values.app && { app: path.resolve(values.app) }) };
 }
 
 const WORK_ROOT = path.join(os.tmpdir(), 'agentrix-bench');
@@ -142,7 +147,8 @@ async function roomCards(page, projectId) {
 
 // The window part of a run: up to the open conversation in a dry run; otherwise the prompt, the wait and the lead's record.
 async function windowRun(ctx, results) {
-  const { page } = ctx.session = await app.launchApp(ctx.profile, ctx.resultsDir);
+  const { page } = ctx.session = await app.launchApp(ctx.program, ctx.profile, ctx.resultsDir);
+  await ctx.resources?.setMain(ctx.session.app);
   const ids = await app.addProject(ctx.session.app, page, ctx.project.dir);
   results.team = await app.checkTeam(page, ids, { conductor: ctx.conductor, projectDir: ctx.project.dir, sameModel: ctx.sameModel, lead: ctx.lead });
   if (!ctx.conductor) results.soloLead = soloRecord(ctx.lead.agent, results.team.lead, ctx.ownAgents);
@@ -157,17 +163,46 @@ async function windowRun(ctx, results) {
     return;
   }
   results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.ownAgents ? ownAgentsPrompt(ctx.task.prompt) : ctx.task.prompt);
+  ctx.resources?.phase('work', results.sentAt);
   if (ctx.ownAgents) await checkStartedSession(ctx, ids, results);
   ctx.stage('等待完成');
   // The task's grade.json may give a longer wait (runTimeoutSec) for a long task; otherwise 60 minutes.
   const limitMs = ctx.task.grade.runTimeoutSec * 1000;
   console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 ' + Math.round(limitMs / 60000) + ' 分钟）…');
-  const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs });
+  const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs,
+    onLook: seen => { if (ctx.resources) ctx.resources.rolesRunning = seen.activeCalls; } });
+  ctx.resources?.phase('settle', end.finishedAt ?? Date.now());
   Object.assign(results, endRecord(end, results.sentAt));
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
   ctx.leadTurns = await recorded(page);
   results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
   results.roomCards = await roomCards(page, ids.projectId);
+}
+
+// Starts the recording of the run's processes, before the app starts. A run it cannot start for goes on without it and says so.
+const startResources = (ctx, results) => Resources.start({ file: path.join(ctx.resultsDir, 'resources.json'), own: ownFolders(ctx.program) }).catch(error => {
+  results.resources = { error: error.message };
+  console.error('这次运行没有资源记录：' + error.message);
+  return null;
+});
+
+// Quits the app the way the owner does, records what outlived it, ends that by process number and writes resources.json.
+async function closeWindow(ctx, results) {
+  const { session, resources } = ctx;
+  try {
+    if (!session || !resources?.record.main) return;
+    await resources.quit(session);
+    const cleared = await resources.clear();
+    results.resources = { ...await resources.finish(results.sentAt), cleared, ...(resources.quitError && { quitError: resources.quitError }) };
+    const { left } = resources.afterQuit.checks.at(-1);
+    if (left.length) console.error('退出 30 秒后还有 ' + left.length + ' 个进程，已按进程号结束：' + left.map(item => item.name + ' ' + item.pid).join('、'));
+  } catch (error) {
+    results.resources = { error: error.message };
+    console.error('资源记录没有写完：' + error.message);
+  } finally {
+    resources?.stop();
+    if (session && !results.resources?.file) await app.closeApp(session.app).catch(error => console.error(error.message));
+  }
 }
 
 // What the wait's end puts in results.json: a failed run keeps its reason and has no time, so it never counts as done.
@@ -277,14 +312,15 @@ function trackRun(results, save) {
 async function main() {
   const opts = options(process.argv.slice(2));
   if (opts.help) { console.log(help); return; }
-  const task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
-  const results = { task: task.id, mode: opts.mode, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
-    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null,
+  const program = programOf(opts.app), task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
+  const results = { task: task.id, mode: opts.mode, app: program, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
+    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null, lead: opts.lead,
     ...(opts.ownAgents && { ownAgents: { ask: OWN_AGENTS_ASK, checks: [], usage: null } }) };
   const save = () => fs.writeFileSync(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
   const tracked = trackRun(results, save);
-  const ctx = { ...opts, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
+  const ctx = { ...opts, program, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
   console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
+  console.log('[' + opts.mode + '] 测的软件：' + programText(program));
   try {
     ctx.stage('准备项目');
     ctx.project = createProject(task, path.join(run.dir, 'project'));
@@ -292,14 +328,15 @@ async function main() {
     const prepared = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor, { sameModel: opts.sameModel, lead: opts.lead, developers: opts.developers });
     results.runSettings = prepared.settings;
     if (!opts.conductor) results.soloLead = soloRecord(opts.lead.agent, prepared.template.roles.orchestrator, opts.ownAgents);
-    app.buildRenderer();
+    if (!program.packaged) app.buildRenderer();
     ctx.stage('等 GUI 锁');
     await withBenchLock(run.id, async () => {
       ctx.stage('启动窗口');
+      ctx.resources = await startResources(ctx, results);
       try { await windowRun(ctx, results); } catch (error) {
         if (ctx.session) results.screenshot = await app.screenshot(ctx.session.page, path.join(run.results, 'error.png'));
         throw error;
-      } finally { if (ctx.session) await app.closeApp(ctx.session.app).catch(error => console.error(error.message)); }
+      } finally { await closeWindow(ctx, results); }
     });
     ctx.stage('评分');
     if (opts.dryRun) {

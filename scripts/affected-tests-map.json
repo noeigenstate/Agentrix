@@ -23,6 +23,8 @@
     "tests/agents.test.cjs",
     "tests/app-host-audit.test.cjs",
     "tests/app-shortcuts.test.cjs",
+    "tests/bench-report.test.cjs",
+    "tests/bench-resources.test.cjs",
     "tests/bench-run.test.cjs",
     "tests/boundaries.test.cjs",
     "tests/ci-preflight.test.cjs",

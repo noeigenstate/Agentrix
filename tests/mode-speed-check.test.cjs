@@ -198,3 +198,66 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
   const group = report.readGroup(out, { root: cli.ROOT });
   has(report.compareTable(group, group), ['| 05 | ' + name('multi-codex') + ' | 11 | 11 |']);
 });
+
+test('a batch cut off part way goes on where it stopped: measured runs stay, the cut-off one is dropped, an errored one runs again', async t => {
+  const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch');
+  write(runner, `const fs = require('node:fs'), path = require('node:path');
+const [task, mode] = process.argv.slice(2), run = path.join(${JSON.stringify(dir)}, 'new-' + task + mode + Math.random());
+fs.mkdirSync(run);
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task, mode, status: 'done', startedAt: 2, elapsedMs: 1000 }));
+console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
+  const before = [['01', 'solo', 1, 'done'], ['01', 'team', 1, 'timeout'], ['01', 'team', 2, 'error'], ['01', 'solo', 2, 'running']];
+  for (const [task, mode, round, status] of before) write(path.join(dir, mode + round, 'results.json'), { task, mode, status, startedAt: 1 });
+  write(path.join(out, 'batch.json'), { format: 'mode-speed-batch', runs: before.map(([task, mode, round]) => ({ task, mode, round, dir: path.join(dir, mode + round) })) });
+  const args = ['01', '--repeat', '2', '--tasks', dir, '--out', out, '--resume'];
+  write(path.join(dir, '01', 'prompt.md'), '题目');
+  await cli.runBatch(cli.options(args), { runner });
+  const { runs } = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  assert.deepEqual(runs.map(run => run.mode + run.round), ['solo1', 'team1', 'team2', 'team2', 'solo2']);
+  assert.throws(() => cli.options(['01', '--tasks', dir, '--resume']), /--resume 要和 --out/);
+  await assert.rejects(cli.runBatch(cli.options([...args.slice(0, 6), path.join(dir, 'none'), '--resume']), { runner }), /没有可以续跑的批次/);
+});
+
+test('--app reaches every run and the batch record, and a batch gone on with, summed up or compared over other software says so', async t => {
+  const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch'), exe = path.join(dir, 'Agentrix.exe'), packed = path.join(dir, 'packed');
+  write(path.join(packed, 'package.json'), { version: '0.1.2' });
+  write(exe, '');
+  await require('@electron/asar').createPackage(packed, path.join(dir, 'resources', 'app.asar'));
+  write(path.join(dir, '01', 'prompt.md'), '题目');
+  write(runner, `const fs = require('node:fs'), path = require('node:path');
+const { programOf } = require(${JSON.stringify(path.join(__dirname, '..', 'bench', 'lib', 'program.cjs'))});
+const args = process.argv.slice(2), at = args.indexOf('--app'), run = path.join(${JSON.stringify(dir)}, 'run-' + Math.random());
+fs.mkdirSync(run);
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task: args[0], mode: args[1], status: 'done', app: programOf(at < 0 ? null : args[at + 1]) }));
+console.log('[' + args[1] + '] 做题目录 w，结果目录 ' + run);`);
+  const said = t.mock.method(console, 'error', () => {}), warnings = () => said.mock.calls.map(call => call.arguments[0]).filter(text => /不是同一个软件/.test(text));
+  const batch = (...args) => cli.runBatch(cli.options(['01', '--tasks', dir, '--out', out, ...args]), { runner });
+  const packaged = { version: '0.1.2', path: exe, packaged: true }, first = await batch('--mode', 'solo', '--app', exe);
+  has(first.summary, ['## 测的软件', '- Agentrix 0.1.2，安装包 ' + exe + '（1 次运行）']);
+  assert.ok(!first.summary.includes('不是同一个软件'));
+  await batch('--mode', 'solo', '--app', exe, '--resume');
+  assert.deepEqual(warnings(), []);
+  const mixed = await batch('--resume'), record = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  assert.equal(warnings().length, 1);
+  has(warnings()[0], ['已有的 1 次测的是 Agentrix 0.1.2，安装包 ' + exe]);
+  assert.deepEqual([record.runs.map(run => run.mode + run.app.packaged), record.runs[0].app, record.app.packaged], [['solotrue', 'teamfalse'], packaged, false]);
+  has(mixed.summary, ['- 注意：这些运行测的不是同一个软件', '安装包 ' + exe + '（1 次运行）', '源代码 ' + cli.ROOT + '（1 次运行）']);
+  const group = report.readGroup(out, { root: cli.ROOT });
+  has(report.compareTable({ label: 'A', runs: [group.runs[0]] }, { label: 'B', runs: [group.runs[1]] }), ['- 注意：这些运行测的不是同一个软件']);
+  await assert.rejects(batch('--app', path.join(dir, 'none.exe')), /--app 要是打包好的/);
+});
+
+test('the summary has the resource columns, 未取到 for a run without resources.json, and says whether the orchestrators match', t => {
+  const dir = folder(t), group = (cpu, memMB, n) => ({ n, cpu, memMB }), system = { cpu: 5, memUsedMB: 9000 };
+  write(path.join(dir, 'a', 'results.json'), oldResult('01', 'solo', 1));
+  write(path.join(dir, 'b', 'results.json'), oldResult('01', 'team', 2));
+  const sample = (t0, cpu, memMB, n) => ({ t: t0, rolesRunning: 0, system, groups: { main: group(cpu, memMB, n), cli: group(10, 100, 1), driver: group(900, 9000, 9) } });
+  write(path.join(dir, 'b', 'resources.json'), { version: 1, samples: [sample(-10, 500, 100, 1), sample(10, 40, 300.4, 2), sample(20, 140, 200, 3)],
+    phases: [{ name: 'open', from: -20, to: 0 }, { name: 'work', from: 0, to: 30 }], seen: { total: 12, byGroup: {} }, afterQuit: { exitMs: 1240, checks: [{ afterMs: 30000, left: [{}] }] } });
+  const summary = report.summaryMarkdown(report.readGroup(dir));
+  has(summary, ['| 输出 token | CPU 平均（核） | 内存最高（MB） | 同时最多进程 | 共出现过进程 | 退出用时（秒） | 退出 30 秒后残留 |',
+    '| 1800 | 280 | 1 | 400 | 4 | 12 | 1.2 | 1 |', '| 1000 | 200 | 未取到 | 未取到 | 未取到 | 未取到 | 未取到 | 未取到 |',
+    '- 总指挥两边相同：orchestrator claude-opus-5-5（medium）']);
+  write(path.join(dir, 'a', 'results.json'), oldResult('01', 'solo', 1, { team: { ...TEAM, lead: { ...TEAM.lead, effort: 'high' } } }));
+  has(report.summaryMarkdown(report.readGroup(dir)), ['- 注意：总指挥两边不完全相同。']);
+});

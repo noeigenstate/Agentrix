@@ -1,13 +1,13 @@
-// Drives one isolated Agentrix window from this checkout: builds the renderer, starts Electron with the run's own profile,
-// adds the project, checks its mode, and types the task into the orchestrator's conversation.
+// Drives one isolated Agentrix window, of this checkout (its renderer built first) or of a packaged program (--app): starts it
+// with the run's own profile, adds the project, checks its mode, and types the task into the orchestrator's conversation.
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
-const { LEAD_MODEL, seatsOffLead, leadMismatch } = require('./profile.cjs');
+const { seatsOffLead, leadMismatch } = require('./profile.cjs');
 const { driverEnv } = require('./driver.cjs');
+const { root, appPathOf } = require('./program.cjs');
 
-const root = path.resolve(__dirname, '..', '..');
 const scripts = name => import(require('node:url').pathToFileURL(path.join(root, 'scripts', name)).href);
 
 // `npx vite build` into dist/, which the app loads through agentrix://app/.
@@ -16,16 +16,23 @@ function buildRenderer() {
   if (result.status !== 0) throw new Error('npx vite build 失败（退出码 ' + result.status + '）');
 }
 
+// A packaged program starts its own main file, so it is given the watch on this driver (electron-entry.cjs) once it runs.
+const watchFromInside = (app, watch) => app.evaluate(({ app: self }, { file, pid, note }) => {
+  process.mainModule.require(file).watchDriver({ pid, note, quit: () => self.quit(), exit: code => self.exit(code) });
+}, { file: path.join(__dirname, 'driver.cjs'), pid: Number(watch.BENCH_DRIVER_PID), note: watch.BENCH_DRIVER_NOTE });
+
 // The window watches this driver and quits when it is gone; the note about it goes into the run's results folder.
-async function launchApp(profile, resultsDir) {
+async function launchApp(program, profile, resultsDir) {
   const { isolatedEnv } = await scripts('real-roles-check.mjs');
-  const env = { ...isolatedEnv(process.env, profile, null), ...driverEnv(resultsDir) };
-  const entry = path.join(__dirname, 'electron-entry.cjs');
-  const app = await electron.launch({ executablePath: require('electron'), cwd: root, args: [entry], env, timeout: 60000 });
-  const [userData, appPath] = await app.evaluate(({ app }) => [app.getPath('userData'), app.getAppPath()]);
-  if (path.relative(profile, userData) !== '' || path.relative(root, appPath) !== '') {
+  const watch = driverEnv(resultsDir), env = { ...isolatedEnv(process.env, profile, null), ...watch };
+  const start = program.packaged ? { executablePath: program.path, cwd: profile, args: [] }
+    : { executablePath: require('electron'), cwd: root, args: [path.join(__dirname, 'electron-entry.cjs')] };
+  const app = await electron.launch({ ...start, env, timeout: 60000 });
+  if (program.packaged) await watchFromInside(app, watch);
+  const [userData, appPath, version] = await app.evaluate(({ app }) => [app.getPath('userData'), app.getAppPath(), app.getVersion()]);
+  if (path.relative(profile, userData) !== '' || path.relative(appPathOf(program), appPath) !== '' || version !== program.version) {
     await app.close().catch(() => {});
-    throw new Error('应用没有按预期启动：数据目录 ' + userData + '，应用目录 ' + appPath);
+    throw new Error('应用没有按预期启动：数据目录 ' + userData + '，应用目录 ' + appPath + '，版本 ' + version);
   }
   const page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -59,9 +66,9 @@ async function addProject(app, page, dir) {
 
 // The project's team as the app resolved it: the mode, its trust and the seats. Mode and lead model must match the run's.
 // A new project has no team file of its own (state 'absent'): its team is the profile's template; a file in it must be trusted.
-// lead is the orchestrator the run asked for: its model always, and the effort and speed a solo run names; with sameModel
+// lead is the orchestrator the run asked for: its model always, and the effort and speed when it names them; with sameModel
 // every other enabled seat must run on the lead's model, effort and speed.
-async function checkTeam(page, ids, { conductor, projectDir, sameModel = false, lead: wanted = { model: LEAD_MODEL } }) {
+async function checkTeam(page, ids, { conductor, projectDir, sameModel = false, lead: wanted }) {
   const { ipc, waitUntil } = await scripts('real-roles-check-room.mjs');
   const seats = await waitUntil(async () => {
     const value = await ipc(page, 'refreshRouting', ids.projectId, ids.terminalId, 'manual');

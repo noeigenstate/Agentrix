@@ -8,7 +8,7 @@ const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAge
 const TERMINAL_EXIT_TIMEOUT_MS = 5000;
 const HISTORY_LENGTH = 1024 * 1024;
 const RESTARTING = new WeakMap();
-function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
+function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
   const ended = live => {
@@ -32,6 +32,17 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     return result.response === 1 && selected().every(item => chosen.includes(item));
   }
 
+  // What ends with the app besides its terminals and roles, a sentence each. `ending` is given only where every process does.
+  async function endingNotes() {
+    if (!ending) return [];
+    const programs = await ending.list();
+    const names = new Set(programs.filter(program => program.hasWindow).map(({ name, pid }) => name.replace(/\.exe$/i, '') || `PID ${pid}`));
+    return [
+      names.size && t('这些从 Agentrix 里启动的窗口程序会一起关闭：{names}。', { names: [...names].join(t('、')) }),
+      (ending.installing() || programs.some(program => program.installing)) && t('正在安装或更新命令行工具，继续会中断它，之后可能要重新安装。'),
+    ].filter(Boolean);
+  }
+
   let quitRequest;
   function requestQuit() {
     if (quitRequest) return quitRequest;
@@ -42,11 +53,12 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
 
   async function confirmQuit(clearPending) {
     if (!await allowEditorClose()) return false;
-    const count = liveTerminalCount();
-    if (count) {
+    const notes = await endingNotes(), count = liveTerminalCount(), roles = ending?.roles();
+    if (roles) notes.unshift(t('{count} 个角色正在做任务，退出会终止它们，做了一半的改动会留在文件里。', { count: roles }));
+    if (count || notes.length) {
       const result = await dialog.showMessageBox(getWindow(), {
-        type: 'question', message: t('退出并关闭 {count} 个终端？', { count }),
-        detail: t('运行中的任务会被结束。若要让任务继续，请最小化窗口或关闭到系统托盘。'),
+        type: 'question', message: count ? t('退出并关闭 {count} 个终端？', { count }) : t('退出 Agentrix？'),
+        detail: [...notes, t('运行中的任务会被结束。若要让任务继续，请最小化窗口或关闭到系统托盘。')].join('\n'),
         buttons: [t('继续运行'), t('退出应用')], defaultId: 0, cancelId: 0,
       });
       if (result.response !== 1) return false;
@@ -62,7 +74,7 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     app.quit();
     return true;
   }
-  return { confirmTerminalClose, requestQuit, liveTerminalCount };
+  return { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes };
 }
 
 // The panes a startup restore opens, in the order it opens them.

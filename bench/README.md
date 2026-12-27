@@ -1,26 +1,27 @@
 # 团队与单兵对比测试
 
-`bench/run.cjs` 让同一道题分别由“指挥家模式（团队合作）”和“单兵（指挥家模式关闭）”各做一次，记录用时、模型用量、做题方自己的 `npm test` 结果和隐藏测试结果。题目在 `bench/tasks/<题号>/`，说明见 `bench/tasks/README.md`。题 `11`、`12` 是多任务题：一条消息里交代几件互不相关的任务，各在项目的一个子目录里，用法和其它题完全相同（如 `node bench/run.cjs 11 solo`、`node scripts/mode-speed-check.mjs 11 12 --mode vendors`）。
+`bench/run.cjs` 让同一道题分别由“指挥家模式（团队合作）”和“单兵（指挥家模式关闭）”各做一次，记录用时、模型用量、做题方自己的 `npm test` 结果、隐藏测试结果，以及全程的系统资源和退出后的残留进程。题目在 `bench/tasks/<题号>/`，说明见 `bench/tasks/README.md`。题 `11`、`12` 是多任务题：一条消息里交代几件互不相关的任务，各在项目的一个子目录里，用法和其它题完全相同（如 `node bench/run.cjs 11 solo`、`node scripts/mode-speed-check.mjs 11 12 --mode vendors`）。
 
 ## 用法
 
 ```sh
 node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
-  [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
+  [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]
 ```
 
 - `team`：模板里打开指挥家模式；`solo`：关闭。建项目之前定好，之后不再切换。
-- `--same-model`：只用于 `team`。把团队里除总指挥外的**所有席位**（开发、产品、架构、设计、审查、测试、运维、研究等）改成和总指挥相同的模型、推理档位、快速档和 ultracode（现在是 `claude-opus-5-5`、中等推理、不开快速），CLI 由模型决定，所以也和总指挥相同。用来把“框架本身的开销”和“各席位选了哪个模型”分开量。
+- 总指挥：两种方式都用真实配置的团队模板里现在的总指挥模型、强度和快速档（`routing-settings.json` 的 `routing.template.roles.orchestrator`；没写模型时用 `seatDefaultModels.orchestrator`），每次运行开始时读一次，记在 `results.json` 的 `lead`；启动后核对应用算出的与它一致，不一致就报错退出。某个项目自己的 `.agentrix/routing.json` 不影响对比。整批跑完之前别改这份模板，否则前后的运行不是同一个总指挥（汇总会写出“两边不完全相同”）。
+- `--same-model`：只用于 `team`。把团队里除总指挥外的**所有席位**（开发、产品、架构、设计、审查、测试、运维、研究等）改成和总指挥相同的模型、推理档位、快速档和 ultracode，CLI 由模型决定，所以也和总指挥相同。用来把“框架本身的开销”和“各席位选了哪个模型”分开量。
   - 模板里写了的席位全部改（只改这四项，`enabled`、名称等其它字段照旧）；`developer` 即使模板没写也加上，其余没写的不加；应用若启用了模板没写的席位，启动后的核对会把它查出来并报错。
   - 只改这次运行的隔离配置 `profile/routing-settings.json`，真实配置照旧只读。启动后核对应用算出的每个启用席位的模型、档位、快速档和总指挥一致，不一致就报错退出。
   - 这次运行叫 `team-same`：运行编号和两个目录名带 `team-same`（如 `20261211-101618-05-team-same-ab12`），`results.json` 的 `mode` 为 `team-same`、`seatModels` 为 `same-as-lead`（不带此选项为 `template`），终端摘要以 `[team-same]` 开头。
   - 后台批量脚本 `.test-output/bench-base/run-list.sh` 按空格拆开每一项，所以直接写 `"05 team --same-model"`。
 - `--developers <2-6>`：只用于不带 `--same-model` 的 `team`。团队里一共有这么多个开发席位：在隔离配置的模板里补上和界面“派遣同角色”一样的副本（`x-developer-<n>`，名称“开发 2”起，模型跟开发席位），每个席位仍然同一时间只做一个任务。这次运行叫 `team-wide`，`results.json` 的 `mode` 为 `team-wide`，汇总里写“团队（4 个开发席位）”，不和普通团队的数字混在一起；`scripts/mode-speed-check.mjs --mode team-wide` 固定用 4 个。
 - `--solo-agent <claude|codex|agy>`：只用于 `solo`，选单兵总指挥用哪个 CLI，分别跑 Claude 单兵、Codex（GPT）单兵和 Antigravity（Gemini）单兵；流程、隔离配置和隐藏评分与默认单兵完全相同。
-  - `--solo-model`：总指挥的模型，必须归这个 CLI 运行；不写时 `claude` 为 `claude-opus-5-5`、`codex` 为 `gpt-6.2-sol`、`agy` 为 `gemini-4-neon`。
+  - `--solo-model`：总指挥的模型，必须归这个 CLI 运行；不写时，和真实模板总指挥同一个 CLI 就用它的模型；否则 `claude` 为 `claude-opus-5-6`、`codex` 为 `gpt-6.2-sol`、`agy` 为 `gemini-4-neon`。
   - `--effort <low|medium|high>`、`--fast` / `--no-fast`：总指挥的推理档位和快速档；不写时用模板里总指挥的。换到 Claude 以外的 CLI 时去掉模板总指挥的 ultracode（只有 Claude 总指挥支持）。
   - 启动后核对应用算出的总指挥的模型、CLI，以及写了的档位和快速档与要求一致，不一致就报错退出。
-  - 运行名：总指挥就是默认的 Claude Opus 5.5、没写档位和快速档时仍叫 `solo`（不写 `--solo-agent` 也一样，与以前完全相同）；否则叫 `solo-<CLI>`（如 `solo-codex`），不和默认单兵的数字混在一起。
+  - 运行名：总指挥就是真实模板里的那个、没写档位和快速档时仍叫 `solo`（不写 `--solo-agent` 也一样）；否则叫 `solo-<CLI>`（如 `solo-codex`），不和默认单兵的数字混在一起。
   - 单兵运行的 `results.json` 记 `soloLead`（`agent`、`model`、`effort`、`fast`，先记要求的，启动后改为应用算出的），终端摘要写 `单兵 <CLI> <模型> <档位> <快速/非快速>`。
 - `--own-agents`：只用于 `solo`，可与 `--solo-agent`、`--solo-model`、`--effort` 同用。指挥家模式照旧关闭，总指挥是该 CLI 的原生会话，用它自带的子代理（多代理）做题，用来和团队、单兵对比。
   - Claude 总指挥的席位把 `ultracode` 设为 `true`；Codex 和 Antigravity 不改配置（指挥家模式关闭时应用不禁用原生总指挥的自带子代理）。
@@ -31,6 +32,7 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--o
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
 - `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Agentrix 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
+- `--app <Agentrix.exe>`：测一个打包好的 Agentrix（旁边要有 `resources/app.asar`），不构建也不加载本仓库的界面和主进程，所以跑的过程中改源代码不影响结果。不写时照旧测本仓库的源代码。隔离配置、资源记录、残留检查都一样；程序所在文件夹只读，不往里写。每次运行的 `results.json` 在 `app` 里记版本、程序路径和是不是安装包，启动后核对应用报的版本、数据目录和加载位置，不一致就报错退出。
 
 成功时退出码为 0（正式运行为 `done`，试运行为 `dry-run-ok`），否则为 1。终端最后打印一行摘要和 `results.json` 的位置。
 
@@ -38,7 +40,7 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--o
 
 ```sh
 node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|vendors] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
-  [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]
+  [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--dry-run]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 ```
@@ -47,17 +49,20 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - 汇总和对比把 `multi-claude`、`multi-codex`、`multi-agy` 各当成一种并列的独立模式，各算中位数。
 - 汇总和对比把 `team-same` 当成和单兵、团队并列的第三种模式（表里写“团队（开发席位同总指挥模型）”，排在团队之后），单独算中位数，不和普通团队的数字混在一起。
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
+- 中途停下再续跑：批次可以随时停（按进程号结束 `mode-speed-check.mjs` 那一个 node 进程；Windows 上正在跑的 `bench/run.cjs` 和应用随之结束，实测 2 秒内退干净）。之后用同一条命令加 `--resume`（`--out` 指向同一个汇总目录）接着跑：已有结果的（`done`、`timeout`）不重跑；被打断的那次从列表去掉并重跑；`error` 的留在列表里，另外再跑一次。续跑时写的题号和次数可以和上次不同，已有的结果都留在同一份汇总里。
+- `--app` 传给每一次运行；`batch.json` 的 `app` 记这次批次测的软件，`runs[].app` 记每次运行的。续跑时已有结果测的是别的版本或别的程序，终端会先写出“注意”再继续；`summary.md` 的“测的软件”一节和 `--compare` 也会指出来。
+- `summary.md` 的资源列（来自各次运行的 `resources.json`，算 Agentrix 和它启动的所有进程，不含测试脚本）：做题期间平均占用几个核心、专用内存最高值、同时最多进程数、共出现过多少进程、退出用时、退出 30 秒后还剩几个进程。没有这份记录的旧结果写“未取到”，照常汇总。表前一行写明单兵和团队的总指挥是否相同。
 - `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行不计；正在跑或驱动被外部结束的运行列为 `running`，不进中位数）。
 - `--compare` 按题号和模式并排两组的用时中位数、变化、隐藏测试全过的次数、角色运行和输出 token 的中位数；两组各是上面任一种结果目录。
 
 一次运行的步骤：
 
 1. 建两个同名目录：做题目录 `<系统临时目录>/agentrix-bench/<运行编号>/` 和结果目录 `<本仓库>/.test-output/bench/<运行编号>/`（见下文“目录与答案隔离”）。把 `starter/` 复制到做题目录的 `project/`，`git init` 并提交初始状态（这个提交是之后比较改动的基准）。
-2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Agentrix。
-3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是 Claude Opus 5.5。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
+2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Agentrix；带 `--app` 时不构建，直接启动那个程序。
+3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是这次运行要的那个。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
 4. 在总指挥的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后不再发任何消息。
 5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起超过时限仍未完成记为 `timeout`（时限为题目 `grade.json` 的 `runTimeoutSec`，没写时 60 分钟），这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
-6. 退出应用后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。多任务题（`11`、`12`）的 `npm test` 和评分命令各是一个小脚本，依次进每个子目录跑该部分自己的测试，再打印一行合计，所以 `npmTest` 和 `grade` 的条数是各部分之和；有一个部分读不到条数时不打印合计，条数记为未知。
+6. 像主人那样退出应用（见下文“资源记录”），在主进程消失后约 1、5、30 秒各查一次残留，再按进程号清掉残留；然后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。多任务题（`11`、`12`）的 `npm test` 和评分命令各是一个小脚本，依次进每个子目录跑该部分自己的测试，再打印一行合计，所以 `npmTest` 和 `grade` 的条数是各部分之和；有一个部分读不到条数时不打印合计，条数记为未知。
 7. 把 `project/` 移进结果目录（`<结果目录>/project/`，见下文“目录与答案隔离”），`profile/` 留在做题目录。出错或超时也照样移。
 8. 检查 `agentrix-bench/` 下各次运行里是否还有 `project/` 或旧版留下的 `solution-check/`（记入 `workLeftovers` 并在终端警告），写出 `results.json`，打印一行摘要。
 
@@ -66,18 +71,18 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 驱动进程（`node bench/run.cjs` 本身）可能被外部直接结束、来不及收尾，例如做题的模型执行了 `taskkill /F /IM node.exe`，这会结束本机所有 `node.exe`。为了不让这样一次运行拖住下一次（`bench/lib/driver.cjs`）：
 
 - 锁里写明运行编号和驱动的进程号（`bench <运行编号> pid <进程号> <时间>`）。等锁时每 5 秒看一次，持锁的对比驱动已不在就立刻清掉锁并在终端说明；其它持锁者、旧版不带进程号的锁、进程号被系统复用的情况仍按 `gui-lock.mjs` 的规则（20 分钟没刷新才算遗留）。
-- 应用每 5 秒检查一次驱动进程，驱动不在了就在结果目录写 `driver-lost.json`（进程号、发现时间、原因）并像正常收尾那样退出（连同总指挥和角色），30 秒没退完就强制退出。
+- 应用每 5 秒检查一次驱动进程，驱动不在了就在结果目录写 `driver-lost.json`（进程号、发现时间、原因）并像正常收尾那样退出（连同总指挥和角色），30 秒没退完就强制退出。带 `--app` 时这个检查在程序启动后立刻装进去（`bench/lib/driver.cjs`）；驱动恰好在启动的那一两秒里被结束时，窗口不会自己退出。
 - `results.json` 从一开始就写出，`stage` 记着进行到哪一步（准备项目、等 GUI 锁、启动窗口、等待完成、评分、结束）。进程没打印摘要就退出时，终端打印退出码和停在哪一步；被强制结束时来不及打印，看结果目录里的 `results.json` 和 `driver-lost.json`。
 
 ## 隔离与真实配置
 
 - 应用只用这次运行自己的 `profile/`，启动后核对应用的数据目录确实是它，否则立即退出。不会关闭、重启或输入到正在使用的 Agentrix。
 - 从真实配置只**读取**、从不写回，复制的只有：
-  - `routing-settings.json` 里的团队模板 `routing.template` 和 `seatDefaultModels`（总指挥的模型改为 `claude-opus-5-5`，强度和快速档保持原样；`conductor` 按方式设置）。项目信任记录等其他内容不复制。
+  - `routing-settings.json` 里的团队模板 `routing.template` 和 `seatDefaultModels`（总指挥的模型、强度和快速档保持原样，除非 `--solo-agent` 指定了别的；`conductor` 按方式设置）。项目信任记录等其他内容不复制。
   - `seat-models.json`（各 CLI 的模型目录），让两种方式用同样的模型清单。
   - `workspace.json` 里决定模型如何无人值守运行的四项：`claudePermissions`、`codexPermissions`、`agyPermissions`、`claudeBackgroundTasks`。其余设置用固定的安静值（不弹引导、不发通知）。
 - 不读取、不复制任何登录凭据文件（例如 `native-session/credentials.json`）。Claude Code、Codex 和 Antigravity 各自使用本机已有的登录。
-- 启动入口是 `bench/lib/electron-entry.cjs`，不是仓库文件夹。原因：Playwright 会把自己的参数放在前面，应用检查启动参数时会把仓库文件夹当成“要打开的项目”，于是把本仓库加成项目并在里面启动总指挥。用一个文件当入口就不会被当成项目；这个文件做的事和 Electron 默认加载一个应用文件夹时一样（从 `package.json` 取名称、版本和应用目录）。仓库其他 `scripts/*` 冒烟测试传的是文件夹，也会把仓库加成项目，这一点它们没有处理。
+- 测源代码时，启动入口是 `bench/lib/electron-entry.cjs`，不是仓库文件夹。原因：Playwright 会把自己的参数放在前面，应用检查启动参数时会把仓库文件夹当成“要打开的项目”，于是把本仓库加成项目并在里面启动总指挥。用一个文件当入口就不会被当成项目；这个文件做的事和 Electron 默认加载一个应用文件夹时一样（从 `package.json` 取名称、版本和应用目录）。仓库其他 `scripts/*` 冒烟测试传的是文件夹，也会把仓库加成项目，这一点它们没有处理。
 
 ## 目录与答案隔离
 
@@ -107,6 +112,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | 文件 | 内容 |
 | --- | --- |
 | `results.json` | 全部记录项，见下节 |
+| `resources.json` | 全程的系统资源和退出后的残留，见“资源记录”；只在 Windows 上有 |
 | `changes.diff` | 相对初始提交的全部改动（含新文件、二进制；不含 Agentrix 写的 `.agentrix/`），在跑测试之前保存，供盲审 |
 | `npm-test-output.txt` | 做题方项目里 `npm test` 的完整输出 |
 | `grade-output.txt` | 评分命令的完整输出 |
@@ -128,9 +134,12 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `status` | `done`、`timeout`、`error`、`dry-run-ok`、`dry-run-failed`；驱动被外部结束时停在 `running` |
 | `stage` | 进行到的步骤，正常结束为 `结束` |
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
+| `app` | 测的软件：`version` 版本，`path` 程序路径（源代码时为仓库目录），`packaged` 是不是安装包；此字段加入之前的运行没有它 |
 | `seatModels` | 席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，除总指挥外所有席位和总指挥相同；早于全席位对齐的 `team-same` 运行只对齐了开发席位）；此字段加入之前的运行没有它，按 `mode` 区分 |
 | `soloLead` | 仅单兵：总指挥用的 CLI（`agent`）、模型、推理档位和快速档；此字段加入之前的单兵运行没有它，总指挥是 Claude Opus 5.5 |
 | `ownAgents` | 仅 `multi-<CLI>`：追加的那句话（`ask`）、自带子代理是否被应用禁用的每次核对（`checks`：依据、是否禁用、会话模式文件）、自带子代理用量（`usage`，见上文 `--own-agents`）；这时 `soloLead` 还记 `ultracode` |
+| `lead` | 这次运行要的总指挥：CLI、模型、强度、快速档，默认取自真实配置的团队模板，单兵和团队相同；此字段加入之前的运行没有它，总指挥是 Claude Opus 5.5 |
+| `resources` | `resources.json` 的路径（`file`）、没跟到的进程数（`missed`，正常为 0）、采样进程自己的占用（`sampler`：平均 CPU，单个核心为 100；最高内存 MB）、最后一次检查剩下几个进程（`left`）、清掉和没清掉的（`cleared`）；没采成时只有 `error` |
 | `team` | 应用对这个项目算出的团队：`refreshRouting` 返回的模式、总指挥和各角色的模型、强度、快速档。两种方式配置的角色相同，单兵时总指挥不能调用它们 |
 | `runSettings` | 从真实配置复制的四项运行权限设置 |
 | `usage.orchestrator` | 总指挥自己的对话，见下 |
@@ -166,6 +175,19 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - **模型家族**：按模型名判断（含 `claude`/`opus`/`sonnet`/`haiku`/`fable` 为 Claude，含 `gemini` 为 Gemini，`gpt`/`codex` 为 GPT），模型名看不出时按 CLI 判断（`claude` 为 Claude，`agy` 即 Antigravity 为 Gemini，`codex` 为 GPT）。
 - **“没有角色在运行”**：应用状态里这个项目窗格的角色列表（`agentUsage.calls`）没有启动中、准备中或运行中的项，并且记忆数据库 `runs` 表里没有未结束的运行。
 - **通过和失败条数**（`npmTest` 和 `grade` 相同）：测试输出里测试运行器自己的汇总行。支持 `node --test`（`ℹ pass N` / `ℹ fail N`，或 TAP 的 `# pass N` / `# fail N`）、pytest 的最后一行、Jest/Vitest 的 `Tests:` 行；都没有时为未知。
+
+## 资源记录
+
+`bench/lib/resources.cjs` 从应用启动前采到退出 30 秒后，默认每 2 秒一次，写成 `resources.json`；看进程的是一个常驻的 PowerShell 进程，里面运行 `bench/lib/resource-sampler.cs`。
+
+- **不漏进程**：驱动启动应用前先被放进一个 Windows 作业对象（job object），此后它启动的每个后代一出现，系统就通知采样进程，所以只活几毫秒的命令也计数，父进程先退出的后代也跟得住。作业对象不限制、不结束里面的任何进程。收尾时用系统自己的计数核对，差额记为 `results.json` 的 `resources.missed`。进程用“进程号 + 启动时间”认。通过系统服务启动的进程（计划任务、WMI）不是后代，跟不到。
+- **口径**：`cpu` 是两次采样之间的处理器时间，单个核心为 100，含期间已结束的进程；`memMB` 是专用工作集，即任务管理器“详细信息”的“内存（专用工作集）”；`gpuMB` 是专用 GPU 内存。`system.cpu` 是整机 0-100，`system.memUsedMB` 是使用中的物理内存，都包括本机其它程序。任务管理器“进程”页的 CPU 以整机为 100，要和 `cpu` 比就把它乘以核心数。
+- **分组**：`window` 渲染进程，`graphics` 显卡进程，`main` 主进程，`helpers` Electron 其它进程和 Agentrix 自己的脚本（测源代码时是本仓库 `integration/`、`electron/` 下的，带 `--app` 时是程序旁边 `resources/integration/` 和 `app.asar` 里的），`cli` 三家 CLI 的程序，`commands` 其余后代，`driver` 测试脚本、启动应用的外壳和采样进程（不计入 `seen` 和残留）。
+- **时间**：`t` 和 `phases` 以发出题目为 0，试运行以开始采样为 0。阶段：`open` 到发出题目，`work` 到做完，`settle` 是确认做完的 60 秒，`quit` 到主进程消失；之后的采样不属于任何阶段。
+- **退出**：调用窗口的 `agentrix.quit()`，和关闭按钮、托盘、设置里的退出走同一个请求（`requestQuit`）；应用问“退出并关闭终端？”时自动答“退出应用”。`exitMs` 从提出请求算到主进程消失；60 秒还没消失就写 `null`，照样查残留，再按进程号结束。
+- **残留**：`left` 列出仍活着的后代。命令行去掉密钥、个人目录、用户名和电脑名，最长 300 字。查完后逐个核对启动时间再按进程号结束。
+- 采样没能启动或中途断了，运行照常完成，只是没有 `resources.json`，原因在 `results.json` 的 `resources.error`。
+- 采样自己的占用：题 01 正式运行里平均占单个核心的 0.16%（16 核整机的 0.01%），内存 29 MB；它算在 `driver` 里，每次运行的实测值在 `results.json` 的 `resources.sampler`。2026-12-26 用 Windows 性能计数器同时读数核对：同一批进程的专用工作集相差不超过 1 MB（稳定时），专用 GPU 内存一致。
 
 ## 已知限制
 

@@ -44,12 +44,13 @@ const errors = [];
 try {
   app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
-  await app.evaluate(({ shell, dialog }) => {
+  await app.evaluate(({ shell, dialog }, preload) => {
     globalThis.navigationOpened = []; globalThis.editorCloseReply = 2;
     shell.openPath = async target => { globalThis.navigationOpened.push(target); return ''; };
     shell.openExternal = async target => { globalThis.navigationOpened.push(target); };
+    process.mainModule.require(preload)(target => globalThis.navigationOpened.push(target));
     dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? globalThis.editorCloseReply : 1 });
-  });
+  }, path.join(root, 'scripts/smoke-open-preload.cjs'));
   await page.waitForSelector('.project-panel');
   await waitFor(async () => (await state()).projects.find(project => project.id === local.id).shellReady, 'ordinary shell restores while legacy-finished terminals remain stopped');
   const migrated = (await state()).projects.find(project => project.id === legacy.id);

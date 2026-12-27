@@ -4,9 +4,9 @@ const { restartPane } = require('./terminal-lifecycle.cjs');
 
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, registerRoutingIpc, routing, dialog, store,
-    registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
+    registerAgentsIpc, agents, shell, openOutside, sessions, findProject, dashboard, interventions,
     registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
-    allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
+    allowEditorClose, liveTerminalCount, endingNotes, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
     send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc, registerWindowIpc, requestQuit } = host;
   const decisions = ownerDecisionsOf(sessions);
   decisions?.bindHost(host);
@@ -28,7 +28,7 @@ function registerApplicationIpc(host) {
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
-  registerAgentsIpc({ handle, agents, openExternal: url => shell.openExternal(url), getSession: id => sessions.get(id), findProject,
+  registerAgentsIpc({ handle, agents, openExternal: openOutside, getSession: id => sessions.get(id), findProject,
     gradeDelivery: (grade, project, session) => {
       dashboard.grade(grade, project, session);
       host.recordGrade?.(grade, project, session);
@@ -39,10 +39,10 @@ function registerApplicationIpc(host) {
   registerSshIpc({ handle, getSSHInfo, sshAuth, addSSH: input => store.addSSH(input), hasSession: id => sessions.has(id), getSession: id => sessions.get(id),
     startTerminal, setStartupError: (id, message) => startupErrors.set(id, message), broadcast });
   host.updatesIpc = registerUpdatesIpc({ handle, updateManager, updateSettings: patch => { updateStoreSettings(patch); broadcast(); },
-    openExternal: url => shell.openExternal(url), getWindow: () => host.window, dialog, t,
-    allowEditorClose, liveTerminalCount, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; } });
+    openExternal: openOutside, getWindow: () => host.window, dialog, t,
+    allowEditorClose, liveTerminalCount, endingNotes, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; } });
   registerAppWorkspace(host, handle);
-  host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell,
+  host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, openOutside,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
   registerGitIpc({ handle, findProject, projectGit,
     setBranch: (id, branch) => { setBranch(id, branch); if (branch) host.syncProjectCommits?.(store.findTerminal(id)?.project); },

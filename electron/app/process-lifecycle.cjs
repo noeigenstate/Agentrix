@@ -1,3 +1,5 @@
+const { createProcessJob } = require('./process-job.cjs');
+
 const RUNTIME_FOLDER = /^runtime-[a-zA-Z0-9]+$/;
 const QUIT_TIMEOUT = 5000, MEMORY_FLUSH_MS = 1500;
 
@@ -194,4 +196,4 @@ function registerQuit(host) {
   });
 }
 
-module.exports = { registerQuit, closeWindowForQuit, cleanStaleRuntimeFolders, startNativeWithWarnings };
+module.exports = { createProcessJob, registerQuit, closeWindowForQuit, cleanStaleRuntimeFolders, startNativeWithWarnings };

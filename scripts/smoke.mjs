@@ -72,19 +72,20 @@ try {
   console.log(`Desktop test process: ${application.process().pid}; screenshots: ${output}`);
   application.process().stderr.on('data', data => { const text = data.toString(); if (/Uncaught|Error:|failed to load/i.test(text)) errors.push(text); });
   const page = await application.firstWindow();
-  await application.evaluate(({ ipcMain, shell, dialog, BrowserWindow }) => {
+  await application.evaluate(({ ipcMain, shell, dialog, BrowserWindow }, preload) => {
     BrowserWindow.getAllWindows()[0].webContents.setBackgroundThrottling(false);
     globalThis.terminalTestInputs = [];
     globalThis.openedLinks = [];
     globalThis.addDialogCount = 0;
     shell.openExternal = async url => { globalThis.openedLinks.push(url); };
+    process.mainModule.require(preload)(target => globalThis.openedLinks.push(target));
     dialog.showOpenDialog = async () => { globalThis.addDialogCount++; return { canceled: true, filePaths: [] }; };
     dialog.showMessageBox = async () => ({ response: 1 });
     ipcMain.on('terminal:write', (_event, id, data) => {
       globalThis.terminalTestInputs.push({ id, data });
       if (globalThis.terminalTestInputs.length > 40) globalThis.terminalTestInputs.shift();
     });
-  });
+  }, path.join(root, 'scripts/smoke-open-preload.cjs'));
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForSelector('.project-panel', { timeout: 20000 });
   assert.equal(await page.locator('.project-panel').count(), 6);

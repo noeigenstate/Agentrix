@@ -154,7 +154,7 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    assets: for a beta, only the Windows installer, its `.blockmap`, `latest.yml` and checksums, marked as a prerelease.
    The beta release body names it as a Windows test build and omits macOS/Linux installation instructions. Outside the beta flow, to
    rehearse the release without
-   publishing, dispatch the workflow on the release commit with `release_dry_run=true`: it runs the reuse check, the
+   publishing, dispatch the workflow on the release commit with `release_dry_run=true` and `full_matrix=true`: it runs the reuse check, the
    download, the sha256 and version checks and the notes, prints what it would publish and creates or edits nothing.
    Dispatch it only after the preflight run on that commit has finished, and never on a tag whose run is still
    building: a run on the same ref cancels the one in progress (main and tag pushes are different refs).

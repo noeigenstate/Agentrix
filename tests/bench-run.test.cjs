@@ -62,9 +62,12 @@ test('the window quits once its driver is gone, notes why in the results folder,
 
 // bench/run.cjs's command line and bench/lib/profile.cjs's isolated profile: --same-model puts every seat on the
 // orchestrator's model, effort and speed in the copy only, --solo-agent picks the solo lead, and nothing changes without them.
-const { options, summary } = require('../bench/run.cjs');
-const { prepareProfile, seatsOffLead, leadMismatch, LEAD_MODEL } = require('../bench/lib/profile.cjs');
-const DEFAULT_LEAD = { agent: 'claude', model: LEAD_MODEL };
+const { options: parsed, summary } = require('../bench/run.cjs');
+const { prepareProfile, templateLead, seatsOffLead, leadMismatch } = require('../bench/lib/profile.cjs');
+// The orchestrator of the stand-in real template below, which solo and team runs take unless the command line names another.
+const LEAD_MODEL = 'claude-fable-5-2';
+const DEFAULT_LEAD = { agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false };
+const options = args => parsed(args, () => DEFAULT_LEAD);
 
 test('--same-model runs a team named team-same, recorded as same-as-lead; without it the run is the template team', () => {
   const base = { task: '05', conductor: true, dryRun: false, lead: DEFAULT_LEAD, tasks: path.resolve(__dirname, '..', 'bench', 'tasks'),
@@ -76,6 +79,25 @@ test('--same-model runs a team named team-same, recorded as same-as-lead; withou
   assert.equal(options(['05', 'solo', '--source-profile', 'real']).mode, 'solo');
   assert.throws(() => options(['05', 'solo', '--same-model']), /--same-model 只用于 team/);
   assert.throws(() => options(['05', 'team-same']), /用法/);
+});
+
+// bench/lib/program.cjs: --app names a packaged program, whose version is read from its own files; without it a run uses this checkout.
+const { programOf, appPathOf, programText } = require('../bench/lib/program.cjs');
+
+test('--app takes a packaged program and its version; without it the run is of this checkout, and what is not one is refused', async t => {
+  const dir = folder(t), file = path.join(dir, 'Agentrix.exe'), packed = path.join(dir, 'packed');
+  assert.equal(options(['05', 'team', '--source-profile', 'real', '--app', file]).app, file);
+  assert.equal('app' in options(['05', 'team', '--source-profile', 'real']), false);
+  const { version } = require('../package.json'), root = path.resolve(__dirname, '..');
+  assert.deepEqual([programOf(), appPathOf(programOf())], [{ version, path: root, packaged: false }, root]);
+  assert.throws(() => programOf(file), /--app 要是打包好的/);
+  fs.writeFileSync(file, '');
+  assert.throws(() => programOf(file), /resources\/app\.asar/);
+  fs.mkdirSync(packed);
+  fs.writeFileSync(path.join(packed, 'package.json'), JSON.stringify({ version: '0.1.2' }));
+  await require('@electron/asar').createPackage(packed, path.join(dir, 'resources', 'app.asar'));
+  assert.deepEqual([programOf(file), appPathOf(programOf(file))], [{ version: '0.1.2', path: file, packaged: true }, path.join(dir, 'resources', 'app.asar')]);
+  assert.equal(programText(programOf(file)), 'Agentrix 0.1.2，安装包 ' + file);
 });
 
 test('--solo-agent picks the solo lead\'s CLI, model, effort and speed; the default lead keeps the plain solo run', () => {
@@ -125,6 +147,18 @@ test('--same-model sets every seat of the copied template to the lead\'s model, 
   assert.equal(fs.readFileSync(real.file, 'utf8'), real.text, 'the real profile is only read');
 });
 
+test('solo and team run on the orchestrator the real template names now: its model, effort and speed', t => {
+  const real = realProfile(t, TEMPLATE);
+  assert.deepEqual(templateLead(real.source), DEFAULT_LEAD);
+  const [solo, team] = ['solo', 'team'].map(mode => parsed(['05', mode, '--source-profile', real.source]));
+  assert.deepEqual([solo.lead, team.lead, solo.mode], [DEFAULT_LEAD, DEFAULT_LEAD, 'solo']);
+  const other = realProfile(t, { roles: { orchestrator: { model: 'gpt-6.2-sol', effort: 'high' } } });
+  assert.deepEqual(parsed(['05', 'solo', '--source-profile', other.source]).lead, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' });
+  const unnamed = realProfile(t, { roles: {} });
+  assert.throws(() => templateLead(unnamed.source), /没有写总指挥的模型/);
+  assert.throws(() => templateLead(path.join(real.source, 'missing')), /读不了/);
+});
+
 test('without --same-model the copied template keeps every seat as the real one has it', t => {
   const real = realProfile(t, TEMPLATE);
   const { template } = prepareProfile(real.source, real.profile, true);
@@ -147,7 +181,7 @@ test('--developers runs a team named team-wide with that many developer seats, t
 });
 
 test('a template without a developer seat gains one on the lead\'s model, and a seat it leaves out stays out', t => {
-  const real = realProfile(t, { roles: { orchestrator: { effort: 'high' }, qa: { enabled: true } } });
+  const real = realProfile(t, { roles: { orchestrator: { model: LEAD_MODEL, effort: 'high' }, qa: { enabled: true } } });
   const { roles } = prepareProfile(real.source, real.profile, true, { sameModel: true }).template;
   assert.deepEqual(roles, { orchestrator: { effort: 'high', model: LEAD_MODEL }, qa: { enabled: true, model: LEAD_MODEL, effort: 'high' },
     developer: { model: LEAD_MODEL, effort: 'high' } });
@@ -157,7 +191,7 @@ test('every seat the app resolved is checked against the lead, the non-builder s
   const lead = { seat: 'orchestrator', agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false };
   const same = { seat: 'developer', agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false };
   assert.deepEqual(seatsOffLead(lead, [same, { ...same, seat: 'reviewer' }]), []);
-  const others = [{ seat: 'qa', model: 'sonnet', effort: 'high' }, { ...same, seat: 'product', model: 'claude-fable-5-2' },
+  const others = [{ seat: 'qa', model: 'sonnet', effort: 'high' }, { ...same, seat: 'product', model: 'claude-opus-5-5' },
     { ...same, seat: 'architect', effort: 'high' }, { ...same, seat: 'devops', fast: true }, { seat: 'researcher', model: LEAD_MODEL }];
   assert.deepEqual(seatsOffLead(lead, [same, ...others]).map(role => role.seat), ['qa', 'product', 'architect', 'devops', 'researcher']);
 });
@@ -181,8 +215,8 @@ test('the lead the app resolved must be the run\'s: model and CLI always, effort
   assert.deepEqual(leadMismatch(app, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: true }), []);
   assert.deepEqual(leadMismatch(app, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: false }),
     ['effort medium，应为 high', 'fast true，应为 false']);
-  assert.deepEqual(leadMismatch({ ...app, model: LEAD_MODEL }, DEFAULT_LEAD), ['CLI codex，应为 claude']);
-  assert.deepEqual(leadMismatch({ model: 'claude-fable-5-2' }, { model: LEAD_MODEL }), ['model claude-fable-5-2，应为 ' + LEAD_MODEL]);
+  assert.deepEqual(leadMismatch({ ...app, model: LEAD_MODEL }, { ...DEFAULT_LEAD, fast: true }), ['CLI codex，应为 claude']);
+  assert.deepEqual(leadMismatch({ model: 'claude-opus-5-5' }, { model: LEAD_MODEL }), ['model claude-opus-5-5，应为 ' + LEAD_MODEL]);
   assert.deepEqual(leadMismatch({ model: LEAD_MODEL }, { model: LEAD_MODEL }), []);
 });
 
@@ -285,7 +319,7 @@ test('--own-agents names the run multi-<CLI>, turns ultracode on for a Claude le
   assert.deepEqual([solo('--solo-agent', 'codex').mode, solo('--solo-agent', 'codex').lead], ['multi-codex', { agent: 'codex', model: 'gpt-6.2-sol' }]);
   assert.deepEqual([solo('--solo-agent', 'agy', '--effort', 'high').mode, solo('--solo-agent', 'agy', '--effort', 'high').lead],
     ['multi-agy', { agent: 'agy', model: 'gemini-4-neon', effort: 'high' }]);
-  assert.equal(solo('--solo-agent', 'claude', '--solo-model', 'claude-fable-5-2').mode, 'multi-claude');
+  assert.equal(solo('--solo-agent', 'claude', '--solo-model', 'claude-opus-5-5').mode, 'multi-claude');
   assert.equal('ownAgents' in options(['05', 'solo', '--source-profile', 'real']), false);
   assert.throws(() => options(['05', 'team', '--own-agents']), /--own-agents 只用于 solo/);
   assert.throws(() => solo('--effort', 'high'), /要和 --solo-agent 一起用/);
@@ -296,8 +330,8 @@ test('the own-agents lead\'s copied seat has ultracode on, and the app\'s lead w
   const claude = prepareProfile(real.source, real.profile, false, { lead: { ...DEFAULT_LEAD, ultracode: true } }).template;
   assert.deepEqual(claude.roles, { ...TEMPLATE.roles, orchestrator: { model: LEAD_MODEL, effort: 'medium', fast: false, ultracode: true } });
   assert.equal(prepareProfile(real.source, real.profile, false, { lead: { agent: 'codex', model: 'gpt-6.2-sol' } }).template.roles.orchestrator.ultracode, undefined);
-  assert.deepEqual(leadMismatch({ agent: 'claude', model: LEAD_MODEL }, { ...DEFAULT_LEAD, ultracode: true }), ['ultracode false，应为 true']);
-  assert.deepEqual(leadMismatch({ agent: 'claude', model: LEAD_MODEL, ultracode: true }, { ...DEFAULT_LEAD, ultracode: true }), []);
+  assert.deepEqual(leadMismatch(DEFAULT_LEAD, { ...DEFAULT_LEAD, ultracode: true }), ['ultracode false，应为 true']);
+  assert.deepEqual(leadMismatch({ ...DEFAULT_LEAD, ultracode: true }, { ...DEFAULT_LEAD, ultracode: true }), []);
 });
 
 test('the prompt gets the one fixed sentence, and the check reads the mode file the app wrote for the lead\'s session', t => {
@@ -326,5 +360,5 @@ test('own sub-agent usage is counted for Claude from its dashboard records and i
   const results = { mode: 'multi-claude', task: '05', status: 'done', elapsedMs: 61000, resultsFile: 'r.json', npmTest: { passed: 3, failed: 0 },
     grade: { passed: 9, failed: 0 }, soloLead: { agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false, ultracode: true },
     ownAgents: { ask: OWN_AGENTS_ASK, usage: { runs: 2 } } };
-  assert.match(summary(results), /^\[multi-claude\] 05 done · 自带多代理 claude claude-opus-5-5 medium 非快速 ultracode · 自带子代理 2 次 · 用时 1:01/);
+  assert.match(summary(results), /^\[multi-claude\] 05 done · 自带多代理 claude claude-fable-5-2 medium 非快速 ultracode · 自带子代理 2 次 · 用时 1:01/);
 });

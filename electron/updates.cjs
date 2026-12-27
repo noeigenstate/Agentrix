@@ -49,11 +49,12 @@ function distributionOf({ isPackaged, platform, installed }) {
 }
 
 class UpdateManager {
-  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, onChange = () => {},
+  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, onChange = () => {}, startOutside = null,
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS, intervalMs = DEFAULT_CHECK_INTERVAL_MS }) {
     assertUpdateChannel(channel);
     this.updater = updater;
     this.onChange = onChange;
+    this.startOutside = startOutside;
     this.initialDelayMs = initialDelayMs;
     this.intervalMs = intervalMs;
     this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0, error: null };
@@ -265,7 +266,8 @@ class UpdateManager {
     updater.spawnLog = (...args) => {
       spawns++;
       let pending;
-      try { pending = Promise.resolve(origSpawn.apply(updater, args)); }
+      // The installer must outlive the app it replaces.
+      try { pending = Promise.resolve(this.startOutside ? this.startOutside(...args) : origSpawn.apply(updater, args)); }
       catch (error) { pending = Promise.reject(error); }
       pending.then(() => {
         spawns--;

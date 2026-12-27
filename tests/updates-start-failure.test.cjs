@@ -85,7 +85,7 @@ function createFakeAppShell({ platform = 'win32', preventUnload = false } = {}) 
   };
 }
 
-function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path', terminals = 1, dialogResponse = 1, admin = false, preventUnload = false } = {}) {
+function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path', terminals = 1, dialogResponse = 1, admin = false, preventUnload = false, startOutside } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-update-start-'));
   const previousResourcesPath = process.resourcesPath;
   process.resourcesPath = dir;
@@ -107,7 +107,7 @@ function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path
   updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' }, cancellationToken: new CancellationToken() });
   updater.downloadUpdate = async () => { updater.emit('update-downloaded', { version: '1.1.0', downloadedFile: installer }); return [installer]; };
   const manager = new UpdateManager({
-    updater, version: '1.0.0', distribution: 'installed',
+    updater, version: '1.0.0', distribution: 'installed', startOutside,
     onChange: state => controller?.onStateChange(state),
   });
   t.after(() => manager.dispose());
@@ -174,6 +174,22 @@ test('refused installer start (EPERM) keeps the app open, reports why and allows
   await exited;
   assert.equal(f.exited, 1);
   assert.deepEqual(f.disposed, ['p1']);
+});
+
+test('the installer and its elevation start outside the app, and a refused start keeps the app open', async t => {
+  const outside = [], refuse = code => async file => { outside.push(path.basename(file)); throw Object.assign(new Error('refused'), code && { code }); };
+  let start = refuse();
+  const f = appHostFixture(t, { startOutside: (...args) => start(...args) });
+  await f.invoke('updates:check');
+  assert.match((await f.invoke('updates:install')).error, /无法启动更新安装程序/);
+  assert.equal(f.exited, 0);
+  start = file => file.endsWith('elevate.exe') ? (outside.push('elevate.exe'), Promise.resolve(true)) : refuse('EACCES')(file);
+  await f.invoke('updates:check');
+  const exited = once(f.app, 'test-exited');
+  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
+  await exited;
+  assert.deepEqual(outside, [path.basename(f.installer), path.basename(f.installer), 'elevate.exe']);
+  assert.deepEqual(f.spawns, []);
 });
 
 test('EACCES elevation fallback holds quit until elevate.exe fails or starts', async t => {

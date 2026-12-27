@@ -2,6 +2,9 @@
 
 The dispatch helper that every command-line Codex or Claude worker is started through — it builds the real command, confirms the worker started, and reports its routing, rate and end — and the main-process gate that accepts its events for the activity pane. Claude --fast reaches its CLI as a JSON settings argv element. Claude aliases accept their own family at the bundled CLAUDE_ALIAS_FLOOR (currently major 5, minor 5) or newer, ignoring date and context/speed suffixes; older versions remain mismatches. A release bump changes the one floor constant in routingVerdict; no caller option or environment variable sets it.
 
+`process-job.exe` (`integration/process-job.cs`, built by `scripts/build-ssh-askpass.cjs`) is the Windows helper of `electron/app/process-job.cjs`: it puts main in a kill-on-close job, lists the job, and opens or starts
+programs outside it. It runs per command and exits; helpers and roles started from main end with main there, and reconnecting to a live role after a restart remains for macOS and Linux.
+
 The helper pins the run's model, effort and fast settings.
 Model, effort and fast setting shown as running come from worker records; an effort Claude does not report stays the requested one, unverified.
 Scoped builds on idle seats can register alongside overlapping runs. Removed roundtable commands fail before launch, and the legacy skip flag is ignored.

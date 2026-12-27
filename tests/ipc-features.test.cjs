@@ -153,7 +153,7 @@ test('open file location shows a local item selected in its folder, opens the ro
   const h = handlers(), shown = [], opened = [];
   let project = { id: 'p', kind: 'local', path: root };
   require('../electron/features/files/ipc.cjs').registerFilesIpc({ ...h, findProject: () => project,
-    shell: { showItemInFolder: target => shown.push(target), openPath: async target => { opened.push(target); return ''; } } });
+    shell: { showItemInFolder: target => shown.push(target) }, openOutside: async target => { opened.push(target); } });
   const reveal = h.handles.get('project:reveal-entry');
   await reveal('p', 'docs/a.md'); await reveal('p', 'docs'); await reveal('p', '');
   // The native realpath, as the handler's: it also spells out a short 8.3 temp folder (C:\Users\RUNNER~1 on CI).
@@ -185,7 +185,7 @@ test('a folder link of a local project names the folder by its place in the proj
   fs.symlinkSync(docs, path.join(root, 'linked'), 'junction'); fs.symlinkSync(path.join(directory, 'outside'), path.join(root, 'escape'), 'junction');
   const h = handlers(), opened = [];
   require('../electron/features/files/ipc.cjs').registerFilesIpc({ ...h, findProject: () => ({ id: 'p', kind: 'local', path: root }),
-    shell: { openPath: async target => { opened.push(target); return ''; } } });
+    openOutside: async target => { opened.push(target); } });
   const open = h.handles.get('project:open-link');
   for (const target of ['docs/中文 dir', './docs/中文 dir/', docs, pathToFileURL(docs).href, 'linked']) assert.deepEqual(await open('p', target), { kind: 'directory', path: 'docs/中文 dir' }, target);
   for (const target of ['.', root]) assert.deepEqual(await open('p', target), { kind: 'directory', path: '' }, target);
@@ -193,6 +193,8 @@ test('a folder link of a local project names the folder by its place in the proj
   for (const target of ['../outside', path.join(directory, 'outside')]) await assert.rejects(open('p', target), /无效的项目文件路径/, target);
   await assert.rejects(open('p', 'escape'), /项目目录之外/);
   assert.deepEqual(opened, []);
+  assert.deepEqual(await open('p', 'www.example.com/a'), { kind: 'external' });
+  assert.deepEqual(opened, ['https://www.example.com/a']);
 });
 
 test('reading path reveal selects existing files, opens folders, permits outside results and reports errors without opening files', async t => {
@@ -204,7 +206,8 @@ test('reading path reveal selects existing files, opens folders, permits outside
   const h = handlers(), shown = [], opened = [];
   let project = { id: 'p', kind: 'local', path: root }, openError = '';
   require('../electron/features/files/ipc.cjs').registerFilesIpc({ ...h, findProject: () => project,
-    shell: { showItemInFolder: target => shown.push(target), openPath: async target => { opened.push(target); return openError; } },
+    shell: { showItemInFolder: target => shown.push(target) },
+    openOutside: async target => { opened.push(target); if (openError) throw new Error(openError); },
     remoteFor: () => { throw new Error('must not contact SSH'); },
   });
   const reveal = h.handles.get('project:reveal-path');
@@ -214,7 +217,7 @@ test('reading path reveal selects existing files, opens folders, permits outside
   await reveal('p', file.replaceAll(path.sep, path.sep === '/' ? '\\' : '/'));
   await reveal('p', 'docs'); await reveal('p', '.');
   assert.deepEqual(shown, [file, file, outside, file]);
-  assert.deepEqual(opened, [path.dirname(file), root], 'openPath is used only for directories');
+  assert.deepEqual(opened, [path.dirname(file), root], 'only directories are opened');
   for (const target of ['missing.txt:1:2', 'docs/absent', 'docs/中文 file.md/child']) await assert.rejects(reveal('p', target), /未找到此路径/);
   for (const target of [undefined, null, {}, [], 42, '', ' ', 'x'.repeat(4097), 'bad\0path', 'line\nfile', 'javascript:alert(1)', 'https://example.com/a.txt', 'powershell:bad']) await assert.rejects(reveal('p', target), /无效/);
   for (const id of [undefined, null, {}, 42, '', 'x'.repeat(257), 'bad\0id']) await assert.rejects(reveal(id, 'docs'), /无效的项目/);

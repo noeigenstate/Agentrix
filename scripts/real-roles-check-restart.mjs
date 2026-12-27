@@ -1,5 +1,5 @@
-// The scenes of real-roles-check.mjs that close and reopen the isolated app or change its mode: a role that lives through the restart,
-// one whose process is ended while the app is closed, the lead reading an earlier result by run id, and @ a role without conductor mode.
+// The scenes of real-roles-check.mjs that close and reopen the isolated app or change its mode: a role at work when the
+// app closes (on Windows it ends with the app; elsewhere it lives on), the lead reading an earlier result by run id, and @ a role without conductor mode.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -41,25 +41,36 @@ async function slowRunAcrossRestart(ctx, rec, seat, name, file, seconds, between
   return sent?.runId ?? null;
 }
 
+// On Windows every process ends with the app, so the result read after the restart is a run finished before it.
+async function finishedRun(ctx) {
+  const text = '在 f.txt 里写一行 hello，然后用一句话回复我。';
+  await ownerSay(ctx, text, { to: ['开发'] });
+  const sent = delivery(await ownerEntry(ctx.room, text), 'developer');
+  return { id: sent?.runId ?? null, title: '关掉应用前开发完成并交回' };
+}
+
 async function restartScene(ctx, rec) {
-  const alive = await slowRunAcrossRestart(ctx, rec, 'developer', '开发', 'f.txt', 60);
-  const kept = await runEnded(ctx.room, alive, 300000);
-  rec.check('重开后还活着的开发继续并交回', kept && !kept.failure, kept && { state: kept.state, failure: kept.failure });
+  const endsWithApp = process.platform === 'win32';
+  const first = endsWithApp ? await finishedRun(ctx)
+    : { id: await slowRunAcrossRestart(ctx, rec, 'developer', '开发', 'f.txt', 60), title: '重开后还活着的开发继续并交回' };
+  const kept = await runEnded(ctx.room, first.id, 300000);
+  rec.check(first.title, kept && !kept.failure, kept && { state: kept.state, failure: kept.failure });
   rec.check('开发写了 f.txt', await fileHas(ctx, 'f.txt', 'hello'));
-  await rec.step('重开后等开发结束', { state: { run: kept } });
+  await rec.step('等开发结束', { state: { run: kept } });
 
   let killed = [];
   const cut = await slowRunAcrossRestart(ctx, rec, 'backend', '后端', 'g.txt', 150, runId => {
     killed = runId ? runProcesses(runId, ctx.project) : [];
     endProcesses(killed);
   });
-  rec.check('关闭期间找到并结束了后端的进程', killed.length > 0, killed);
+  if (endsWithApp) rec.check('关闭应用后后端的进程一个不剩', killed.length === 0, killed);
+  else rec.check('关闭期间找到并结束了后端的进程', killed.length > 0, killed);
   const lost = await runEnded(ctx.room, cut, 180000);
   rec.check('项目记录：后端这次是应用重启时中断', lost?.failure?.reason === 'restart-interrupted', lost && { state: lost.state, failure: lost.failure });
   rec.check('界面显示“应用重启时中断”', await waitUntil(async () => (await visibleText(ctx.page)).includes('应用重启时中断'), { timeout: 30000 }));
   await rec.step('重开后看后端这次运行', { state: { run: lost } });
 
-  const ask = `请用 role_result 读运行 ${alive} 的结果，用一句话告诉我它做了什么。`;
+  const ask = `请用 role_result 读运行 ${first.id} 的结果，用一句话告诉我它做了什么。`;
   const at = await ownerSay(ctx, ask);
   const snap = await leadIdle(ctx.room, at, 300000), messages = leadMessages(snap);
   const tool = messages.find(m => (m.at ?? 0) >= at && /role_result/.test(m.text));
@@ -84,7 +95,7 @@ async function nativeMention(ctx, rec) {
 }
 
 export const restartScenes = [
-  { id: 's6', title: '角色干活时关掉再打开应用', expect: '活着的角色继续并交回；进程被结束的显示“应用重启时中断”；总指挥按运行号读到之前的结果',
+  { id: 's6', title: '角色干活时关掉再打开应用', expect: 'Windows 上角色随应用一起结束，其他系统上活着的角色继续并交回；被结束的显示“应用重启时中断”；总指挥按运行号读到之前的结果',
     run: restartScene },
   { id: 's7', title: '不开指挥模式时 @ 角色', expect: '角色能被叫起来并回答', run: nativeMention },
 ];
