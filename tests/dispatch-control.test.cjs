@@ -367,7 +367,9 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
     await (await import('../scripts/gui-codex-env.mjs')).windowsCodexStandIn(vendor);
   }
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-key' && team.live().some(x => x.id === auth.runId)
-    ? { runId: auth.runId, projectId: 'p', cwd: repo, worktree: repo, allow: [], readOnly: false } : null });
+    ? { runId: auth.runId, projectId: 'p', cwd: repo, worktree: repo, allow: [], readOnly: false } : null,
+  // A real helper answers here, however long a busy computer takes; the test's own limit ends a lost answer.
+  pushMs: 2 ** 31 - 1 });
   const { address } = await control.listen();
   lifetime.defer('close control', () => control.close());
   fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: address + '-unused', controlAddress: address, controlCapability: 'synthetic-capability', projectId: 'p', sessionKey: 'synthetic-key' }));

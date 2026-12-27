@@ -36,7 +36,9 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     fs.appendFileSync(path.join(fixture.root, 'rpc-methods'), request.method + '\\n');
     if (request.method === 'turn/start') {turnRequest=request; resolve(p.input.map(x=>x.text||'').join('\\n'));return;}
     if (request.method === 'turn/steer') {
-      fs.writeFileSync(path.join(fixture.root, 'steer.json'), JSON.stringify(p.input));
+      // Renamed into place, so the test never reads half of it.
+      fs.writeFileSync(path.join(fixture.root, 'steer.tmp'), JSON.stringify(p.input));
+      fs.renameSync(path.join(fixture.root, 'steer.tmp'), path.join(fixture.root, 'steer.json'));
       return rpc({id:request.id,error:{code:-32602,message:'Turn ended'}});
     }
     if (request.method === 'turn/interrupt') rpc({method:'turn/completed',params:{threadId:fixture.session,turn:{id:'fixture-turn',status:'interrupted'}}});
@@ -136,7 +138,7 @@ async function fixture(t, { descendant = false, badSession = false, outsideScope
   const id = /\[dispatch\] started ([\w-]+)/.exec(stdout)[1], notifications = [];
   const target = { terminalId:'terminal',callId:'dispatch:'+id,route:'dispatch',runId:id,cwd:repo,projectPath:repo,title:'Synthetic worker',parentSessionId:'planner',confirmed:true,done:false,local:true };
   const api = createInterventions({resolve:()=>target,facts,sendParentPrompt:(_,text)=>{notifications.push(text);}});
-  const captures = () => fs.existsSync(path.join(root, 'captures')) ? fs.readFileSync(path.join(root, 'captures'), 'utf8').trim().split('\n').map(JSON.parse) : [];
+  const captures = () => fs.existsSync(path.join(root, 'captures')) ? fs.readFileSync(path.join(root, 'captures'), 'utf8').split('\n').slice(0, -1).map(JSON.parse) : [];
   return { root, repo, team, id, api, facts, target, notifications, result, events, children, completedAtExit, release, captures, stdout: () => stdout, out, session };
 }
 
