@@ -724,7 +724,7 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "ee5c463fbd2d118e3898b1e11a59c7a21910a3ab6e4a11cfa66e67dac39070ad",
+      "digest": "0316ec61fc548ec57501592a613a51cc940b5bdba56c5531eb8f4c96da773bfc",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs",

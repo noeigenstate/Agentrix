@@ -1431,6 +1431,35 @@ test('eventSink timeout yields to the check phase so a same-tick pipe ENOENT is 
   }
 });
 
+// The app closes its side as soon as it has read the event, so the sender's own closing can fail after the event has arrived.
+test('an event the app has taken is not called undelivered when closing the pipe fails afterwards', async t => {
+  const { Duplex } = require('node:stream');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-outbox-closed-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const bootstrap = path.join(root, 'bootstrap.json');
+  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: 'agentrix-closed-pipe', projectId: 'project', sessionKey: 'secret-for-test' }));
+  const broken = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+  for (const [label, writeError, expected] of [['taken, then closed', null, []], ['never taken', broken(), [['events_undelivered', 'EPIPE']]]]) {
+    let taken = '';
+    const closed = Promise.withResolvers();
+    const { eventSink } = loadWithStubs(require.resolve('../integration/dispatch-outbox.cjs'), (name, local) => {
+      if (name !== 'node:net') return local(name);
+      return { ...local(name), connect() {
+        const socket = new Duplex({ read() {}, final: done => done(broken()),
+          write(chunk, _encoding, done) { if (!writeError) taken += chunk; done(writeError); } });
+        socket.setTimeout = () => socket;
+        process.nextTick(() => { socket.once('close', closed.resolve); socket.emit('connect'); });
+        return socket;
+      } };
+    });
+    const notices = [];
+    eventSink(bootstrap, (code, detail) => { notices.push([code, detail]); })({ type: 'dispatch-rate', id: randomUUID(), outputTokens: 1, activeMs: 10 });
+    await closed.promise;
+    assert.deepEqual(notices, expected, label);
+    assert.equal(taken.endsWith('\n'), !writeError, label);
+  }
+});
+
 test('headers are read as reports and missing or backwards timing never invents a rate', () => {
   const output = new WorkerOutput('codex');
   for (const line of ['model: actual', 'reasoning effort: high', 'service tier: standard', `session id: ${session}`]) output.line(line);

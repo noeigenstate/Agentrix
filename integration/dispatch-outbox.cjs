@@ -123,8 +123,12 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS, local =
     socket.setTimeout(wakeTimeout, () => setImmediate(() => { if (!socket.destroyed) { failure ??= 'timeout'; socket.destroy(); } }));
     socket.on('error', error => { failure ??= error.code || 'socket_error'; socket.destroy(); });
     socket.once('close', () => { if (!written) undelivered(failure || 'closed'); sending = false; drain(); });
-    socket.once('connect', () => socket.end(JSON.stringify({ ...event, projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey }) + '\n',
-      error => { if (!error) written = true; }));
+    // The app closes its side once it has read the event, so only the write tells whether it arrived; closing may fail afterwards.
+    socket.once('connect', () => {
+      socket.write(JSON.stringify({ ...event, projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey }) + '\n',
+        error => { if (!error) written = true; });
+      socket.end();
+    });
   }
   const send = (event, retried = false) => {
     try {

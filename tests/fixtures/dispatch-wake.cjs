@@ -11,11 +11,11 @@ function captureDispatchWakes(address, file) {
     if (args[0] !== address) return connect(...args);
     const socket = new EventEmitter();
     socket.setTimeout = () => {};
-    socket.end = (frame, written) => {
+    socket.write = (frame, written) => {
       fs.appendFileSync(file, JSON.stringify([JSON.parse(frame), Date.now()]) + '\n');
       written();
-      socket.emit('close');
     };
+    socket.end = () => { socket.emit('close'); };
     queueMicrotask(() => socket.emit('connect'));
     return socket;
   });
