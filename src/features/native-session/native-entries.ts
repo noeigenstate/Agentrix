@@ -18,7 +18,12 @@ type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?:
 // "<who> 对 <whom>：<words>" line per message, perhaps "另有 N 条，请查项目记录。". It is for the lead, so a record that kept it with the owner's words (a resumed
 // Claude transcript) shows the owner's words alone.
 const ROOM_NOTE = /(?:^|\n\n)你不在场时的对话(?:\n(?:[^\n]* 对 [^\n]*：[^\n]*|另有 \d+ 条，请查项目记录。))+$/;
-export const ownerWords = (text: string) => text.replace(ROOM_NOTE, '');
+// What main tells the lead of a new mode or team goes with the owner's next message too, before the room's note (electron/features/routing/mode-notes.cjs),
+// one line each; the words of earlier releases are read as well, as in native-session/router.cjs.
+const LEAD_NOTES = new RegExp("(?:(?:^|\\n\\n)Agentrix: (?:the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
+  + "Agentrix runs this session in (?:native|conductor) mode[:,] |(?:the owner changed (?:this team's roles|model routing)|this is your team as it stands now)\\. "
+  + 'These seats replace (?:the ones|any) you were told before, including the table in the routing guide: )[^\\r\\n]+)+$');
+export const ownerWords = (text: string) => text.replace(ROOM_NOTE, '').replace(LEAD_NOTES, '');
 const userText = (item: NativeItem) => ownerWords(messageText(item));
 // A message main sent the agent on its own (a wake-up or self-check after a role or a CI run ended): never the owner's words, so no bubble, no pending
 // card and no line of the ↑↓ history. It stays an entry marked internal, as in a terminal conversation, because it may begin a round of its own (opensRound).

@@ -768,6 +768,22 @@ test('the room’s note to the lead never shows in the owner’s own bubble', ()
   assert.equal(ownerWords(alike), alike, 'a line that is not the note’s stays');
 });
 
+// The same record keeps what main told the lead of a new team or mode with the owner's next message (routing/mode-notes.cjs).
+test('a team or mode note to the lead shows neither in the owner’s bubble nor in the ↑ history', () => {
+  const { nativeEntries, ownerWords, sentTexts } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const { modeNote, routingChangeNote } = require('../electron/features/routing/mode-notes.cjs');
+  const roles = [{ id: 'frontend', name: '前端', enabled: true, definition: { description: 'Build the UI.', access: { mode: 'scoped' } } }], room = '你不在场时的对话\n你 对 后端：查一下接口';
+  const team = routingChangeNote(roles), rules = routingChangeNote(roles, { rules: true, guidePath: 'C:/guide.md', ownerWords: true });
+  const notes = [team, rules, routingChangeNote([]), modeNote(true, 'C:/guide.md', false, true, roles, true), modeNote(false), `${modeNote(false)}\n\n${team}`, `${rules}\n\n${room}`];
+  const said = notes.map((_, n) => `删除旧对话 ${n}\n\n第二段`);
+  const { model } = applyEvents(emptyModel(), notes.map((note, n) => ev('item.upsert', { kind: 'user-message', status: 'completed',
+    content: { text: `${said[n]}\n\n${note}`, clientMessageId: `c${n}` } }, { itemId: `u${n}` })));
+  const entries = nativeEntries(model);
+  assert.deepEqual(entries.map(entry => entry.text), said);
+  assert.deepEqual(sentTexts(entries, []).toSorted(), said);
+  for (const own of ["看这句：\n\nAgentrix: the owner changed this team's roles. 这是什么意思？", `${team}\n\n这段是什么？`]) assert.equal(ownerWords(own), own, 'the owner’s own words about a note stay');
+});
+
 test('events become the reading view’s entries: your message and pictures, the reply, steps with their output and state, no plan or diff, and nothing made up', () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [
