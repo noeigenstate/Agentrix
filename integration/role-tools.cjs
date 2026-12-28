@@ -23,7 +23,7 @@ const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtim
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { readHelperLogTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
-const { projectTeam, roomToolCatalog, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
+const { projectTeam, coordinationTeam, roomToolCatalog, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
 const PROTOCOL = '2025-06-18';
 const RECENT_END_MS = 10 * 60 * 1000;
@@ -641,13 +641,18 @@ function startError(events) {
   return new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
 }
 
+function requireType(type, fields) {
+  for (const [name, value] of Object.entries(fields)) {
+    if (value !== undefined && typeof value !== type) throw new Error(`${name} must be a ${type}.`);
+  }
+}
+
 function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title }) {
   if (worktree !== undefined && readOnly) throw new Error('A read-only role cannot create a worktree.');
   if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
     throw new Error('from must be a non-empty branch or commit and requires worktree.');
   }
-  if (typeof small !== 'boolean') throw new Error('small must be a boolean.');
-  if (typeof autoAllowTests !== 'boolean') throw new Error('autoAllowTests must be a boolean.');
+  requireType('boolean', { small, autoAllowTests });
   if (small) validateSmallScope(readOnly, allow);
   if (!readOnly && !allow.length) throw new Error('A role that changes files needs allow: the file globs it may change.');
   const bad = !readOnly && /[!?+@*]\([^)\n]*\)?|\?|\{[^}\n]*,[^}\n]*\}/.exec(allow.join('\n'));
@@ -803,18 +808,19 @@ function summarize(run) {
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
   ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl, projectFacts = readProjectFacts }) {
+  const bootstrap = env.AGENTRIX_BOOTSTRAP;
   let runs = new Map();
-  const localLead = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
+  const localLead = !ssh && bootstrap && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
     ? require(path.join(runtime, 'features/agents/lead-runs.cjs')) : null;
-  let registry = localLead?.leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now);
-  let channel = localLead?.roleConversation(env.AGENTRIX_BOOTSTRAP, cwd);
+  let registry = localLead?.leadRunRegistry(bootstrap, tempRoot, runs, now);
+  let channel = localLead?.roleConversation(bootstrap, cwd);
   function bindConversation() {
-    const next = localLead?.roleConversation(env.AGENTRIX_BOOTSTRAP, cwd);
+    const next = localLead?.roleConversation(bootstrap, cwd);
     if (channel && channel.sessionKey !== next?.sessionKey) throw new Error('This lead conversation has changed.');
     if (!next || next.id === channel?.id) return;
     if (channel) runs = new Map();
     channel = next;
-    registry = localLead.leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now);
+    registry = localLead.leadRunRegistry(bootstrap, tempRoot, runs, now);
   }
   async function loadRuns() {
     bindConversation();
@@ -863,11 +869,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return { events, timing };
   };
   const conductor = () => {
-    if (!env.AGENTRIX_BOOTSTRAP || env.AGENTRIX_RUN_ID || Number(env.AGENTRIX_DISPATCH_DEPTH) > 0) return false;
-    try { return readSessionMode(fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.mode.env', 'utf8')) === 'conductor'; }
+    if (!bootstrap || env.AGENTRIX_RUN_ID || Number(env.AGENTRIX_DISPATCH_DEPTH) > 0) return false;
+    try { return readSessionMode(fs.readFileSync(bootstrap + '.mode.env', 'utf8')) === 'conductor'; }
     catch (error) {
       if (error.code !== 'ENOENT') return false;
-      try { return fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.mode', 'utf8').trim() === 'conductor'; } catch { return false; }
+      try { return fs.readFileSync(bootstrap + '.mode', 'utf8').trim() === 'conductor'; } catch { return false; }
     }
   };
   const allRuns = () => [...runs.values()], openRuns = () => allRuns().filter(run => !run.end);
@@ -939,12 +945,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return { seat: claim.seat, ...(replica > 1 && { baseSeat, replica }) };
   }
   function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
-    if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
-    if (typeof wakeAlone !== 'boolean') throw new Error('wakeAlone must be a boolean.');
-    if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
-    if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
+    requireType('boolean', { ownerMessage, wakeAlone });
+    requireType('string', { shared });
+    if (ownerMessage) requireType('string', { brief });
     if (ownerSections !== undefined && !validInput(ownerSections, strings)) throw new Error('ownerSections must list headings.');
-    const turn = ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null;
+    const turn = localLead?.readLeadTurn(bootstrap) ?? null;
     // A role that answers the owner takes its task from the owner's turn; in a turn Agentrix started the lead says what to answer.
     if (toOwner === true && ownerMessage && turn?.state === 'automatic') throw new Error('toOwner: Agentrix, not the owner, started this turn.' + WRITE_BRIEF);
     const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
@@ -1088,7 +1093,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     bindConversation();
     const launchRuns = runs, launchRegistry = registry, calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
-    const liveSeats = liveSeatMap(env.AGENTRIX_BOOTSTRAP), enabled = Object.keys(liveSeats ?? {});
+    const liveSeats = liveSeatMap(bootstrap), enabled = Object.keys(liveSeats ?? {});
     const choice = teamSeat(liveSeats, seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
     const permissionNotice = readOnlyNotice(choice.access);
     if (permissionNotice) [readOnly, allow] = [true, []];
@@ -1176,9 +1181,9 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async start_roles({ roles, shared, ownerMessage = false } = {}, signal) {
       const { items } = START_ROLES.properties.roles;
       if (!Array.isArray(roles) || !roles.length || roles.length > 20) throw new Error('roles must list 1 to 20 roles.');
-      if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
+      requireType('string', { shared });
       bindConversation();
-      const preface = roundPreface(ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null, shared);
+      const preface = roundPreface(localLead?.readLeadTurn(bootstrap) ?? null, shared);
       const seen = new Set(), stagger = agent => seen.has(agent) ? 1200 : (seen.add(agent), 0);
       const results = await Promise.allSettled(roles.map(role => validInput(withoutEffort(role ?? {}), items)
         ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }, signal) : Promise.reject(new Error('Invalid role fields.'))));
@@ -1266,7 +1271,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (localLead) await loadRuns();
       const run = controlled(id);
       if (run.end) return describe(run);
-      const { events } = await call(['stop', id, '--reason', 'lead', '--cwd', run.cwd]);
+      // A removed or emptied folder leads to no team; the lead's does when its team holds the run.
+      const { team, git } = coordinationTeam(run.cwd, { env }), lead = !team && !git && coordinationTeam(cwd, { env }).team;
+      const folder = lead && fs.existsSync(path.join(lead.directory, 'detached', id + '.json')) ? cwd : run.cwd;
+      const { events } = await call(['stop', id, '--reason', 'lead', '--cwd', folder]);
       const stop = events.at(-1);
       await refresh([run], stop?.code === 'stop_closed' ? 1 : 0);
       if (stop?.type === 'dispatch.ended' && run.end) return describe(run);
@@ -1283,10 +1291,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     await loadRuns();
     // A read run can age out of the manifest. The desktop verifies every id against this conversation's risk records.
     for (const id of args.runIds) if (runs.has(id) || !channel) controlled(id);
-    return control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, 'risk.waive', args)
+    return control(bootstrap, { cwd, leadControl: true }, 'risk.waive', args)
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
-  if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, env.AGENTRIX_BOOTSTRAP, cwd);
+  if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, bootstrap, cwd);
   // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
   // start, so a lead started in native mode can call roles once the owner switches it.
   return { tools, list: () => ssh ? TOOLS.filter(tool => tool.name !== WAIVE.name) : TOOLS };

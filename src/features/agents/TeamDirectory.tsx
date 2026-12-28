@@ -231,7 +231,7 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
     <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在群聊里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
       onClick={pick(() => { const request = windowRequest(projectId, member, menu.opener); markSeen(projectId, member); openMemberWindow(request); })}><Eye size={16} />{t('看它在做什么')}</button>
-    <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
+    <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId, seat: member.seat }))}><GearSix size={16} />{t('配置它的模型')}</button>
   </div>;
 }
 

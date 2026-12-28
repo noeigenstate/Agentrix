@@ -56,11 +56,11 @@ function app(t, { git = true, kind = 'local', extra = {}, closing } = {}) {
   Object.assign(host, createTerminalLifecycle(host), closing && { closeRoles: createCloseRoles(host, closing) });
   const store = () => dispatch.detachedRuns(repo, true, team());
   const team = () => git ? require('../electron/features/team/team.cjs').projectTeam(repo, true) : null;
-  function pane(id, { listed = [], shown = [], remote } = {}) {
+  function pane(id, { listed = [], shown = [], remote, cwd = repo } = {}) {
     const s = { projectId: 'a', terminalId: id, status: 'codex', sessionId: randomUUID(), sessionKey: randomUUID(), nativeStructured: true, agent: 'codex',
       bootstrapFile: path.join(runtime, `${id}.json`), gate: { dispose() {} }, remoteConnection: remote, flush() {} };
     s.calls = { local: !remote, dispose() { events.push(`board ${id}`); }, endSession() {},
-      calls: new Map(shown.map(run => [run, { key: run, dispatch: true, done: false, title: 'Shown', cwd: repo, sourceAgent: 'codex' }])) };
+      calls: new Map(shown.map(run => [run, { key: run, dispatch: true, done: false, title: 'Shown', cwd, sourceAgent: 'codex' }])) };
     fs.writeFileSync(s.bootstrapFile, JSON.stringify({ projectId: id, projectPath: repo, sessionKey: s.sessionKey }), { mode: 0o600 });
     if (!remote) assert.ok(bindRoleConversation(s.bootstrapFile, 'codex', `thread-${id}`).root, 'the pane keeps the lasting list of its conversation');
     const registry = remote ? null : leadRunRegistry(s.bootstrapFile, root, new Map(), Date.now);
@@ -215,6 +215,23 @@ test('a hung helper is ended once its number, start time and run id prove it; wi
   await waitFor(async () => (await hung.receipt()).settled && f.logs.some(entry => entry.runId === stranger.id && /identified/.test(entry.reason)), 'one ended, one logged');
   assert.deepEqual([alive(hung.pid), (await hung.receipt()).ended.reason, alive(stranger.pid), !!(await stranger.receipt()).settled], [false, 'killed', true, false]);
 });
+
+for (const left of ['removed', 'emptied']) {
+  test(`a role whose worktree was ${left} is looked up in its project’s team: only the one at work counts, and closing ends it`, SLOW, async t => {
+    const f = app(t, { closing: { stopMs: 300 } }), tree = path.join(f.root, 'tree');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: f.repo, windowsHide: true, stdio: 'pipe' });
+    git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'fixture'); git('worktree', 'add', '--quiet', tree);
+    const [role, finished] = await Promise.all([f.helper({ cwd: tree }), f.helper({ cwd: tree })]);
+    await f.store().update(finished.id, { settled: true, exitCode: 0, endedAt: Date.now(), ended: dispatch.detachedEnd(finished.id, { exitCode: 0, reason: 'exit' }) });
+    await f.pane('a', { shown: [role.id, finished.id], cwd: tree });
+    await removeTree(tree);
+    if (left === 'emptied') fs.mkdirSync(tree);
+    assert.equal(await f.host.closeRoles.running(['a']), 1);
+    f.host.disposeTerminal('a');
+    await waitFor(async () => (await role.receipt()).settled && !alive(role.pid), 'the role ended');
+    assert.deepEqual([(await role.receipt()).ended.reason, (await finished.receipt()).ended.reason], ['killed', 'exit']);
+  });
+}
 
 test('a hung helper the system did not describe in time is asked about again and ended', SLOW, async t => {
   let asked = 0;

@@ -510,6 +510,24 @@ test('the team is a list of tiles beside one details column, which goes under th
   assert.equal(css.declarations.filter(({ property }) => property === 'animation').length, 3);
 });
 
+// What a sheet gives a selector in a window of this size: its rules in order, those in a width or height query only where the query holds.
+function inWindow(css, width, height) {
+  const size = { width, height }, holds = query => query.replace('@media ', '').split(' and ').every(part => {
+    const [, side, sign, limit] = part.match(/^\((width|height) (<|>=) (\d+)px\)$/) ?? [];
+    return side && (sign === '<' ? size[side] < limit : size[side] >= limit);
+  });
+  return selector => Object.assign({}, ...css.blocks.filter(block => block.selectors.includes(selector) && block.context.every(holds)).map(block => block.properties));
+}
+
+test('the details go under the list only in a window both narrow and high; a low one keeps them side by side, so the list keeps its height', () => {
+  const css = readCss('src/features/agents/seats-dialog.css');
+  const beside = ['row', 'none', '320px'], under = ['column', '0 1 60%', '100%'];
+  for (const [width, height, layout] of [[820, 560, beside], [859, 859, beside], [859, 860, under], [820, 1100, under], [860, 860, beside], [1200, 560, beside]]) {
+    const rule = inWindow(css, width, height), side = { ...rule('.seats-side'), ...rule('.seats-work > :is(.seats-side, .seats-role-scrim)') };
+    assert.deepEqual([rule('.seats-work')['flex-direction'] ?? 'row', side.flex, side.width], layout, `${width} by ${height}`);
+  }
+});
+
 test('the details say the English name beside a Chinese one, the access, then the duty whole; the English UI says no second name', t => {
   const details = (language, id) => openMenu(dialogHarness(t, seatsInfo(), { language }), id), duty = box => textOf(byAttr(box, 'className', 'seats-side-duty'));
   const lead = details('zh', 'orchestrator');
@@ -1949,6 +1967,25 @@ test('the app seats host opens only when main supplies routing info', async t =>
   t.mock.timers.tick(1);
   assert.equal(h.render(), null);
   assertRule(readCss('src/features/agents/seats-dialog.css'), 'body:has(.seats-overlay) .notice-toast', { 'z-index': '401' }, 'a late notice shows above a reopened dialog');
+});
+
+test('settings opened for a member show that member; an unknown or removed one, or none, shows the Orchestrator', async t => {
+  const window = new EventTarget(), HTMLElement = globalThis.HTMLElement;
+  window.agentrix = { routingSeats: async () => seatsInfo() };
+  globalThis.window = window; globalThis.document = { activeElement: null }; globalThis.HTMLElement = class {};
+  t.after(() => { globalThis.HTMLElement = HTMLElement; });
+  const host = mount(t, 'SeatsHost.tsx', 'SeatsHost', { onError: assert.fail });
+  host.render();
+  window.dispatchEvent(new CustomEvent('agentrix:open-seats', { detail: { projectId: 'p1', seat: 'qa' } })); await settle();
+  const { seat } = find(host.render(), node => node.props.info).props;
+  assert.equal(seat, 'qa'); host.unmount();
+  const shown = (seat, patch) => {
+    const h = dialogHarness(t, seatsInfo({ config: { conductor: true, roles: {} }, ...patch }), { dialog: { seat } });
+    h.render(); return models(h.render()).props['data-details'];
+  };
+  assert.equal(shown(seat), 'qa');
+  const removed = team.roles.map(role => shipped(role)).filter(role => role.id !== 'qa');
+  assert.deepEqual([shown('nobody'), shown('qa', { roles: removed }), shown(undefined)], Array(3).fill('orchestrator'));
 });
 
 test('the activity key is a read-only summary with a row for each role, its model and setting', async t => {

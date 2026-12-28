@@ -4,6 +4,7 @@ import {
 import { ArrowClockwise, ArrowUp, Clipboard, Copy, DownloadSimple, FileArrowUp, FolderSimple, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, FileProgress, Project, Result, TransferConflictMode } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
+import { addPage } from './explorer-poll.ts';
 import { currentLanguage, t } from '../../shared/i18n';
 import { commandShortcut } from '../../shared/platform';
 import { showModalHeld } from '../../shared/held-turns.ts';
@@ -54,7 +55,7 @@ function useRemoteListing(projectId: string, path: string, revision: number) {
       if (asked !== request.current) return;
       if (!response.ok) throw new Error(response.error);
       const page = response.value;
-      setListing(previous => offset && previous ? { ...page, entries: [...previous.entries, ...page.entries] } : page);
+      setListing(previous => offset && previous ? { ...page, entries: addPage(previous.entries, page.entries) } : page);
     } catch (err) { if (asked === request.current) setError(message(err)); }
     finally { if (asked === request.current) setLoading(false); }
   };

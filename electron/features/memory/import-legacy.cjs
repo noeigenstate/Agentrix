@@ -90,14 +90,17 @@ async function detachedRows(teamDir, summary, files) {
   if (!teamDir) return [];
   const dir = path.join(teamDir, 'detached'), rows = [];
   for (const entry of files ?? detachedFiles(await directoryOf(dir))) {
+    let text;
+    try { text = await fs.readFile(path.join(dir, entry.name), 'utf8'); } catch (error) {
+      if (error.code !== 'ENOENT') summary.unread.push(entry.name);
+      continue;
+    }
     try {
-      const row = JSON.parse(await fs.readFile(path.join(dir, entry.name), 'utf8'));
+      const row = JSON.parse(text);
       if (!object(row) || row.id !== path.basename(entry.name, '.json') || !Array.isArray(row.argv)
         || (row.format != null && (row.format !== 'agentrix.detached-run' || row.version !== 2))) throw new Error('Invalid detached run');
       rows.push(row);
-    } catch (error) {
-      if (error.code !== 'ENOENT') summary.malformed++;
-    }
+    } catch { summary.malformed++; }
   }
   return rows;
 }
@@ -192,6 +195,15 @@ function legacyRunEvent(db, task, run, from = null) {
   }, { duplicate: true });
 }
 
+const EMPTY = new Set([null, undefined, '', 'unknown', 'unreported', '[]']);
+// A row made from a journal line alone holds 0 for a flag it never knew. Its end is recorded with the task's status, not here.
+function fillUnknown(db, table, stored, row) {
+  const values = Object.fromEntries(Object.entries(row).filter(([field, value]) => field !== 'ended_at' && !EMPTY.has(value)
+    && (EMPTY.has(stored[field]) || ['read_only', 'small'].includes(field) && value > stored[field])));
+  updateRow(db, table, stored.id, values);
+  return { ...stored, ...values };
+}
+
 function completeImportedRun(db, existing, task, run, receipt, ended, teamDir) {
   const live = existing.origin_source === 'live';
   if (live && (existing.ended_at != null || !ended)) return existing;
@@ -201,6 +213,10 @@ function completeImportedRun(db, existing, task, run, receipt, ended, teamDir) {
   if (existing.agent === 'unknown' && run.agent !== 'unknown') {
     updateRow(db, 'runs', existing.id, { agent: run.agent });
     existing = { ...existing, agent: run.agent };
+  }
+  if (receipt && existing.origin_source === 'legacy_journal') {
+    existing = fillUnknown(db, 'runs', existing, run);
+    fillUnknown(db, 'tasks', getRow(db, 'tasks', existing.task_id), task);
   }
   if (existing.ended_at != null || run.ended_at == null) return existing;
   const finishFields = ['ended_at', 'end_reason', 'end_detail', 'stopped_by', 'exit_code', 'active_ms', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_output_tokens'];
@@ -236,7 +252,8 @@ function importRuns(db, journal, receipts, summary, now, teamDir) {
   const detached = new Map();
   for (const receipt of receipts) {
     const ended = detachedEnd(receipt, now);
-    if (!ended && receipt.format === 'agentrix.detached-run' && !ends.has(receipt.id)) continue;
+    if (!ended && receipt.format === 'agentrix.detached-run' && !ends.has(receipt.id)
+      && getRow(db, 'runs', receipt.id)?.origin_source !== 'legacy_journal') continue;
     detached.set(receipt.id, { receipt, ended });
   }
   summary.detached_matched = [...detached.keys()].filter(id => ends.has(id)).length;
@@ -569,11 +586,11 @@ function mark(db, key, value, at) {
     .run(key, json(value), at);
 }
 
-async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
+async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec, watermark = true } = {}) {
   const start = performance.now(), now = Date.now();
   const summary = {
     tasks: 0, runs: 0, bugs: 0, timeline: 0, changes: 0, change_files: 0, checks: 0, git_commits: 0,
-    detached_matched: 0, skipped: 0, malformed: 0, unprojected: 0, run_facts: 0, files: [], took_ms: 0,
+    detached_matched: 0, skipped: 0, malformed: 0, unread: [], unprojected: 0, run_facts: 0, files: [], took_ms: 0,
   };
   if (isUnavailable(db)) return { ...summary, available: false, reason: db?.reason ?? 'memory_db_unavailable' };
   if (!teamDir && !archiveFile && !repoRoot) return summary;
@@ -590,7 +607,7 @@ async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, arch
       importGit(db, summary, git, indexed);
     });
     if (git.head) mark(db, 'legacy.git_head', git.head, now);
-    mark(db, 'legacy.watermark', {
+    if (watermark) mark(db, 'legacy.watermark', {
       journal: sources.filter(file => file.kind === 'journal').reduce((count, file) => count + (file.rows?.length ?? 0), 0),
       memory: sources.filter(file => file.kind === 'memory').reduce((count, file) => count + (file.rows?.length ?? 0), 0),
       detached: receipts.length, rounds: rounds.length,

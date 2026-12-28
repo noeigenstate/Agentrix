@@ -12,7 +12,7 @@ import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import { onFirstWorkspace, onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
 import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import { tellBox } from './composer-state.ts';
-import { dropCopy, dropOthers, keepCopy, readCopy } from './draft-keep.ts';
+import { dropCopy, dropOthers, keepCopy, readCopy, readTyped } from './draft-keep.ts';
 import { resolveSwitch, takeHandoff, useNativeEntry, type NativeEntry } from './native-store.ts';
 
 // ── The drafts of a terminal ──
@@ -46,6 +46,8 @@ const sends = new Map<string, readonly Sent[]>();
 const leaving = new Map<string, string>();
 // The terminals whose copy of a page before was looked for, and those it was found for, until main's copy came as well (restoreDrafts).
 const looked = new Set<string>(), recalled = new Set<string>();
+// The drafts of a terminal as a start of the app found them, the words typed before it alone (recallTyped): once anything of them changed, they are the owner's.
+const typedBack = new Map<string, TerminalDrafts>();
 // How often the drafts of a terminal changed, going on across a reload. Main's copies take their versions from it, so of main's and the window's the one with the
 // higher count is the newer.
 const revisions = new Map<string, number>();
@@ -56,7 +58,7 @@ const receipts = new Map<string, NativeEntry['model']['receipts'] | undefined>()
 const tell = () => listeners.forEach(listener => listener());
 // Listened to from the start: nothing is kept here before it, so nothing outlives its terminal, whatever was kept first.
 onWorkspaceGone(({ terminalIds }) => {
-  for (const id of terminalIds) { for (const kept of [held, cards, sends, leaving, looked, recalled, revisions, receipts]) kept.delete(id); dropCopy(id); }
+  for (const id of terminalIds) { for (const kept of [held, cards, sends, leaving, looked, recalled, typedBack, revisions, receipts]) kept.delete(id); dropCopy(id); }
   tell();
 });
 onFirstWorkspace(dropOthers);
@@ -370,12 +372,20 @@ function copyOf(terminalId: string): KeptCopy {
 function recall(terminalId: string) {
   if (looked.has(terminalId)) return;
   looked.add(terminalId);
-  const copy = held.has(terminalId) || terminalGone(terminalId) ? null : readCopy<KeptCopy>(terminalId);
-  if (!copy) return;
+  if (held.has(terminalId) || terminalGone(terminalId)) return;
+  const copy = readCopy<KeptCopy>(terminalId);
+  if (!copy) { recallTyped(terminalId); return; }
   const back = copy.sends.map(({ ways, answered, ...send }): Sent => ({ ...send, terminalId, showing: showingOf(terminalId), ways: new Map(ways), answered: new Set(answered), cut: true }));
   const draft = ({ from, ...rest }: KeptDraft): Draft => numbered(from ? { ...rest, from: { send: back[from.send], ways: from.ways } } : rest);
   const drafts = { ...NONE, box: draft(copy.box), unsent: copy.unsent.map(draft), hidden: new Set(copy.hidden), again: new Map(copy.again) };
   sends.set(terminalId, back.filter(({ left }) => !left)); held.set(terminalId, { ...drafts, rooms: roomsOf(drafts) }); revisions.set(terminalId, copy.revision); recalled.add(terminalId);
+}
+// The app was started again: the words and quote typed and not sent before are all there is.
+function recallTyped(terminalId: string) {
+  const typed = readTyped(terminalId);
+  if (!typed) return;
+  const { revision, ...words } = typed, drafts = { ...NONE, box: { ...blankDraft(), ...words } };
+  held.set(terminalId, drafts); typedBack.set(terminalId, drafts); revisions.set(terminalId, revision);
 }
 
 // ── The copy main takes ──
@@ -419,8 +429,11 @@ export function forMain(terminalId: string, { box, unsent }: TerminalDrafts, ref
 // Main's copy, for a window that holds nothing for the terminal: its members go by their seats until the team is read (needsTeam). A draft that still is a message
 // of the room's stands as that message's: for whoever main's words, those here already included, leave it to.
 export function restoreDrafts(terminalId: string, { version = 0, text, images, undelivered, rooms = [] }: HandoffDraft) {
-  const newer = version > revisionOf(terminalId);
-  reachRevision(terminalId, version);
+  const newer = version > revisionOf(terminalId), typed = typedBack.get(terminalId);
+  reachRevision(terminalId, version); typedBack.delete(terminalId);
+  // Main's copy goes before the words an earlier start left, as long as those are untouched and not the newer ones.
+  const before = typed && typed === held.get(terminalId) ? typed.box : null;
+  if (before) held.delete(terminalId);
   if (held.has(terminalId)) { if (recalled.delete(terminalId)) joinCopies(terminalId, rooms.find(({ box }) => box)?.text ?? text, newer, undelivered, rooms); return; }
   keep(terminalId, ({ box }) => ({ box: { ...box, text, images } }));
   setAside(terminalId, undelivered.map(asDraft));
@@ -430,6 +443,7 @@ export function restoreDrafts(terminalId: string, { version = 0, text, images, u
     if (room.box) keep(terminalId, () => ({ box: draft })); else setAside(terminalId, [draft]);
     if (draft.from) catchUp(draft.from.send);
   }
+  if (before && !newer) keep(terminalId, () => ({ box: before }));
   recognise();
 }
 // Loaded again during a switch, the window has its own copy. Only words typed in the box may have come to main alone, as all else is in the window's at once; a box

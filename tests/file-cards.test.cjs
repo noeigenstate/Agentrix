@@ -45,6 +45,22 @@ test('an HTML page is pictured once per version of the file, one page at a time,
   assert.equal(captures, 2, 'a changed file is pictured again');
 });
 
+test('a document is read in the encoding its first bytes name, as the editor reads it', async () => {
+  const { project, previews } = fixture(), words = '# 标题\n\n内容';
+  const card = createFileCards({ previews, capture: async () => null });
+  const ssh = { id: 's', kind: 'ssh', path: '/srv/app' };
+  const files = { plain: Buffer.from(words), 'utf8-mark': Buffer.from('\uFEFF' + words), 'utf16-le': Buffer.from('\uFEFF' + words, 'utf16le'),
+    'utf16-be': Buffer.from('\uFEFF' + words, 'utf16le').swap16() };
+  for (const [name, bytes] of Object.entries(files)) {
+    fs.writeFileSync(path.join(project.path, name + '.md'), bytes);
+    assert.equal((await card(project, name + '.md')).excerpt, words, name);
+    const remote = { ready: Promise.resolve(), info: { root: '/srv/app' }, request: async (op, { offset, length }) =>
+      op === 'read' || op === 'readOutside' ? bytes.subarray(offset, offset + length).toString('base64') : { file: true, size: bytes.length, modifiedAt: 1 } };
+    const remoteCard = createFileCards({ previews: { ...previews, remote: () => remote }, capture: async () => null });
+    assert.equal((await remoteCard(ssh, name + '.md')).excerpt, words, name + ' on a server');
+  }
+});
+
 test('missing files and unsupported kinds get no card', async () => {
   const { project, previews } = fixture();
   const card = createFileCards({ previews, capture: async () => null });

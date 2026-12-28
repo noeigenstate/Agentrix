@@ -4559,5 +4559,12 @@
   "模型设置已改": "Model settings changed",
   "说明已改": "Description changed",
   "团队更快更省": "Faster, cheaper team",
-  "每处有风险的改动只查一次，修好后用测试证明，不再反复检查；会丢数据的问题再少见也会修。": "Each risky change is checked once and its repair proved by a test instead of repeated checks; a loss of data is always repaired, however rare."
+  "每处有风险的改动只查一次，修好后用测试证明，不再反复检查；会丢数据的问题再少见也会修。": "Each risky change is checked once and its repair proved by a test instead of repeated checks; a loss of data is always repaired, however rare.",
+  "草稿不会丢": "Drafts stay",
+  "写了一半的消息，关闭或更新软件后还在；按 ↑ 找回的历史里也只有你自己写的话。": "A half-written message is still there after you close or update the app, and the ↑ history shows only your own words.",
+  "对话再长，回复边写边显示时也更顺，占用的处理器明显更少。": "Replies appear more smoothly while they are written, even in very long conversations, and use much less processor time.",
+  "收进托盘更省电": "Quiet in the tray",
+  "在 Windows 上把窗口收进托盘后，软件几乎不再占用处理器，任务照常进行。": "On Windows, a window closed to the tray uses almost no processor time, while work goes on.",
+  "更改跟着文件走": "Changes follow the file",
+  "打开的更改页会随文件自动更新；重命名的文件夹保持展开，文件列表不再重复。": "An open changes view updates with its file; a renamed folder stays open, and files are no longer listed twice."
 }

@@ -54,7 +54,7 @@ function renderer() {
     const { type, props } = node;
     if (type?.$$typeof === REACT_LAZY) throw new Error('React.lazy is replaced in these tests');
     if (typeof type === 'function') {
-      const key = `${where}:${type.name}`;
+      const key = `${where}:${type.name}${node.key == null ? '' : `#${node.key}`}`;
       seen.add(key);
       if (!instances.has(key)) instances.set(key, { slots: [] });
       const outer = [current, cursor];
@@ -543,8 +543,24 @@ test('Esc or the close button returns focus to what opened the window, only this
   assert.equal(focused, 1, 'focus goes to the composer, not back to the card');
 });
 
-test('on the overview a small card’s run line opens its member’s window for its own project, and closing it gives focus back to the line', async t => {
-  const ui = renderer(), env = environment(t), reads = [];
+test('a terminal added or removed leaves the member window on the task it shows; asked for again it opens anew, and another project closes it', async t => {
+  const items = [task('a', 'frontend', { startedAt: NOW - 90_000 }), task('b', 'frontend')];
+  const win = await open(t, { items, runs: { a: view('a', []), b: view('b', []) } }), one = win.state.project;
+  const two = { ...one, terminals: [...one.terminals, { id: 't2', title: '终端 2', agent: 'claude', cliActive: false, prompts: [], agentUsage: { calls: [] } }] };
+  const show = async next => { win.state.project = next; await win.redraw(); };
+  win.ui.find(node => node.props.role === 'tab' && !node.props['aria-selected']).props.onClick(); await win.redraw();
+  for (const [how, next] of [['added', two], ['removed', one]]) {
+    await show(next);
+    assert.deepEqual(win.tasks(), [['Task b', false], ['Task a', true]], `a terminal ${how}`);
+  }
+  win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend' }); await win.redraw();
+  assert.deepEqual(win.tasks(), [['Task b', true], ['Task a', false]], 'a new request is a new window, on the newest task');
+  for (const next of [{ ...one, id: 'q' }, one]) { await show(next); assert.equal(win.dialog(), undefined, `project ${next.id} shown`); }
+});
+
+// The member window over the overview's cards; its bridge records the runs read.
+async function overview(t, projects) {
+  const ui = renderer(), env = environment(t), reads = [], state = { projects };
   env.window.agentrix = { routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {}, onRunSteps: () => () => {},
     runView: (projectId, id) => { reads.push([projectId, id]); return Promise.resolve(view(id, [step('read', 'learn')])); },
     room: { onEntries: () => () => {}, entries: () => Promise.resolve({ ok: true, value: [] }) } };
@@ -552,9 +568,32 @@ test('on the overview a small card’s run line opens its member’s window for 
   const source = memberSource(ui.hooks);
   source('shared/i18n.ts').applyLanguage('zh');
   const { OverviewMemberWindow } = source('features/agents/AgentSidebar.tsx'), { openMemberWindow } = source('features/agents/member-window.ts');
-  ui.mount(() => React.createElement(OverviewMemberWindow, { projects: [project([task('a', 'frontend')])] }));
+  ui.mount(() => React.createElement(OverviewMemberWindow, { projects: state.projects }));
   await ui.settle();
-  const dialog = () => ui.find(node => node.props.role === 'dialog'), shown = async () => { ui.draw(); await ui.settle(); };
+  return { ui, env, reads, state, openMemberWindow, dialog: () => ui.find(node => node.props.role === 'dialog'), shown: async () => { ui.draw(); await ui.settle(); } };
+}
+
+test('on the overview another project added or removed leaves the member window open; its own project’s removal closes it for good', async t => {
+  const own = project([task('a', 'frontend')]), other = { ...own, id: 'q', name: 'Other' };
+  const { state, openMemberWindow, dialog, shown } = await overview(t, [own]);
+  let focused = 0;
+  const line = { focus() { focused++; }, isConnected: true }, ask = () => openMemberWindow({ projectId: 'p', seat: 'frontend', runId: 'a', trigger: line });
+  ask(); await shown();
+  for (const projects of [[own, other], [own]]) {
+    state.projects = projects; await shown();
+    assert.ok(dialog(), `${projects.length} projects`);
+  }
+  dialog().props.onKeyDown({ key: 'Escape', preventDefault() {} }); await shown();
+  assert.deepEqual([dialog(), focused], [undefined, 1], 'Esc still gives focus back to the run line');
+  ask(); await shown();
+  for (const projects of [[other], [own, other]]) {
+    state.projects = projects; await shown();
+    assert.equal(dialog(), undefined, projects.map(({ id }) => id).join());
+  }
+});
+
+test('on the overview a small card’s run line opens its member’s window for its own project, and closing it gives focus back to the line', async t => {
+  const { ui, env, reads, openMemberWindow, dialog, shown } = await overview(t, [project([task('a', 'frontend')])]);
   let focused = 0;
   const line = { focus() { focused++; }, isConnected: true };
   openMemberWindow({ projectId: 'other', seat: 'frontend', trigger: line });
@@ -889,6 +928,15 @@ test('drawn: at any width 经过 stays one line with the step in progress whole,
     assert.ok(down.slice(0, Math.max(0, first - 1)).every(Boolean), `${width}px: only one step is partly cut, those before it down to their least (${shown})`);
   }
   assert.ok(cutOf(drawn.out[0].widths).every(value => !value) && cutOf(drawn.out.at(-1).widths)[3], 'the widths cover everything shown and most steps left out');
+});
+
+test('配置它的模型 in a member’s menu asks for the team settings with that member', async t => {
+  const win = await open(t, { items: [], seat: null, panel: true });
+  const card = win.ui.byClass('team-member').find(node => win.ui.text(node).includes('前端'));
+  card.props.onContextMenu({ preventDefault() {}, clientX: 1, clientY: 1, currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }), querySelector: () => null } });
+  await win.redraw();
+  win.ui.find(node => node.props.role === 'menuitem' && win.ui.text(node).includes('配置它的模型')).props.onClick();
+  assert.deepEqual(win.events.at(-1).detail, { projectId: 'p', terminalId: 't1', seat: 'frontend' });
 });
 
 test('the member window whose code came in while idle is mounted itself, not through the lazy stand-in React holds back', async t => {

@@ -79,3 +79,67 @@ for (const [how, leave] of [
     later.binding.dispose(); watcher.dispose();
   });
 }
+
+// A watched scope on a mocked clock. `started` counts the fallback reads, each of which starts an app-server.
+function polled(t, attach, answer = async () => ({ resets: null, resetQuery: { state: 'unavailable' }, limits: [{ minutes: 300, percent: 30, resetsAt: null }] })) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = { started: 0, percent: () => f.value.limits?.[0].percent };
+  f.service = new CodexAccountUsage({ scope: async () => null, read: () => { f.started++; return answer(); } });
+  t.after(() => f.service.dispose());
+  attach(f.service);
+  f.watcher = f.service.watch(options, value => { f.value = value; });
+  f.entry = f.service.entries.get(f.watcher.key);
+  f.pass = async ms => { t.mock.timers.tick(ms); await f.entry.readPromise; };
+  return f;
+}
+const conversation = (kind = 'subscription', failures = 0) => ({ readAccount: async () => ({ kind, observedAt: Date.now() }), readLimits: async () => {
+  if (failures-- > 0) throw new Error('busy');
+  return { limitsById: { codex: { primary: { usedPercent: 10, windowDurationMins: 300 } } }, observedAtMs: Date.now() };
+} });
+const signedOut = service => service.attachRuntime(options, conversation('api'));
+
+for (const [name, attach, started] of [
+  ['one signed in with an API key', signedOut, 13],
+  ['an older one left after the newest closed', service => { service.attachRuntime(options, conversation()); service.attachRuntime(options, conversation()).dispose(); }, 13],
+  ['one that answers itself', service => service.attachRuntime(options, conversation()), 0],
+]) {
+  test(`an idle hour with ${name} starts ${started} app-servers`, async t => {
+    const f = polled(t, attach);
+    await f.entry.readPromise;
+    for (let seconds = 0; seconds < 3600; seconds += 5) await f.pass(5000);
+    assert.equal(f.started, started);
+  });
+}
+
+test('a conversation that failed to answer once is asked again after 30 seconds', async t => {
+  const f = polled(t, service => service.attachRuntime(options, conversation('subscription', 1)));
+  await f.entry.readPromise;
+  await f.pass(29999);
+  assert.deepEqual([f.started, f.percent()], [1, 30]);
+  await f.pass(1);
+  assert.deepEqual([f.started, f.percent()], [1, 10]);
+});
+
+test('a new conversation brings the 30-second reads back', async t => {
+  const f = polled(t, signedOut), asked = [], start = Date.now(), newer = conversation();
+  await f.entry.readPromise;
+  await f.pass(10000);
+  f.service.attachRuntime(options, { ...newer, readLimits: () => { asked.push(Date.now() - start); return newer.readLimits(); } });
+  for (let seconds = 10; seconds < 90; seconds += 5) await f.pass(5000);
+  assert.deepEqual([f.started, asked], [1, [30000, 60000, 90000]]);
+});
+
+for (const [what, close] of [['the watcher', f => f.watcher.dispose()], ['the service', f => f.service.dispose()]]) {
+  test(`closing ${what} during a read leaves no timer`, async t => {
+    const reading = Promise.withResolvers(), answer = Promise.withResolvers();
+    const f = polled(t, signedOut, () => { reading.resolve(); return answer.promise; });
+    await reading.promise;
+    close(f);
+    answer.resolve({ resets: null, resetQuery: { state: 'unavailable' } });
+    await f.entry.readPromise;
+    signedOut(f.service);
+    assert.equal(f.entry.timer, null);
+    await f.pass(3600000);
+    assert.equal(f.started, 1);
+  });
+}

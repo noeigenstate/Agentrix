@@ -821,6 +821,8 @@ function updateBug(db, context, actor, input) {
 const terminalReply = "kind='orchestrator_reply' AND provenance IN ('native_event','transcript_backfill')"
   + " AND (id GLOB 'terminal:*:reply' OR id GLOB 'native:*:reply')";
 const legacyRound = "kind='legacy_round' AND provenance='legacy_import' AND json_valid(metadata_json)";
+// Every text that starts with a prefix ending in a colon lies between these two, so an index can find it.
+const prefixRange = prefix => [prefix, prefix.slice(0, -1) + ';'];
 const missingTerminalAgent = /^terminal(?:-in)?:(undefined|unknown):/;
 const providerAgent = value => typeof value === 'string' && /^[a-z][\w-]*$/i.test(value) && !['null', 'undefined', 'unknown'].includes(value) ? value : null;
 const onlyAgent = values => {
@@ -876,9 +878,12 @@ function archivedRound(db, row, peers, agent) {
     && (!agent || !providerAgent(old.speaker_agent) || agent === old.speaker_agent);
   if (direct.some(old => compatible(old) && roundMetadata(old).part === 'reply')) return direct.filter(compatible);
   if (!row.provider_session_id) return [];
+  // SQLite would read every row of the conversation on each reply. The key names the agent and the session, and its index holds archived rounds alone.
+  const [index, range, keys] = agent ? ['INDEXED BY idx_timeline_archive_key', "AND json_extract(metadata_json,'$.key')>? AND json_extract(metadata_json,'$.key')<?",
+    prefixRange(`${agent}:${row.provider_session_id}:`)] : ['', '', []];
   const candidates = rowStatement(db, `SELECT id, speaker_agent, occurred_at, json_extract(metadata_json,'$.key') AS key,
     json_extract(metadata_json,'$.part') AS part, json_extract(metadata_json,'$.possiblyTruncatedAt4000') AS possiblyTruncatedAt4000
-    FROM timeline WHERE provider_session_id=? AND ${legacyRound}`).all(row.provider_session_id)
+    FROM timeline ${index} WHERE provider_session_id=? AND ${legacyRound} ${range}`).all(row.provider_session_id, ...keys)
     .filter(compatible).filter(old => {
       const parts = gatheredKey(old.key);
       return parts && parts[2] === row.provider_session_id && (!agent || parts[1] === agent);
@@ -1038,8 +1043,9 @@ function inputPatch(previous, next, { alias = false, final = previous } = {}) {
 }
 
 const terminalInputPrefix = row => `terminal-in:${row.speaker_agent}:${row.provider_session_id}:`;
-const claudeQueueBackfill = "speaker_agent='claude' AND id GLOB 'terminal-in:claude:*' AND kind IN ('session_input','owner_ask','system_notice')"
-  + " AND provider_session_id IS NOT NULL AND task_id IS NULL AND run_id IS NULL AND body<>''";
+// The unary pluses keep SQLite off the kind and task indexes, which hold most of the timeline: every use names the inputs by ID.
+const claudeQueueBackfill = "speaker_agent='claude' AND +kind IN ('session_input','owner_ask','system_notice')"
+  + " AND provider_session_id IS NOT NULL AND +task_id IS NULL AND run_id IS NULL AND body<>''";
 
 function claudeQueueObservation(row) {
   if (!inputObservation(row) || !row.provider_session_id || row.task_id || row.run_id || row.supersedes_id || !row.body) return null;
@@ -1074,8 +1080,10 @@ function sameClaudeQueueInput(enqueue, delivery) {
 
 function reconcileClaudeBackfills(db, observed) {
   const select = `SELECT * FROM timeline WHERE ${claudeQueueBackfill}`;
-  const rows = observed ? rowStatement(db, select + ' AND provider_session_id=? AND body=?').all(observed.provider_session_id, observed.body)
-    : rowStatement(db, select).all();
+  // The IDs of a session's inputs share a prefix, so its replies are not read.
+  const rows = observed ? rowStatement(db, select + ' AND +provider_session_id=? AND body=? AND id>? AND id<?')
+    .all(observed.provider_session_id, observed.body, ...prefixRange(terminalInputPrefix(observed)))
+    : rowStatement(db, select + " AND id GLOB 'terminal-in:claude:*'").all();
   const groups = new Map();
   for (const row of rows) {
     const input = claudeQueueObservation(row);

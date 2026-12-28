@@ -142,7 +142,7 @@ export function resultActions(result: LatestResult, { canSend }: { canSend: bool
     case 'picture': return [action('enlarge'), action('save'), action('continue')];
     case 'code': return [action('open', !result.written.length), action('continue')];
     case 'text': return [action('ask'), action('copy')];
-    case 'failed': return [action('retry', !canSend || !result.request), action('continue')];
+    case 'failed': return [action('retry', !canSend || !result.request && !result.asks.some(ask => ask.images?.length)), action('continue')];
   }
 }
 

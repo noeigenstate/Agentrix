@@ -409,6 +409,9 @@ async function readRuntimeAttempt(binding, signal, timeoutMs) {
   finally { clearTimeout(timer); signal.removeEventListener('abort', stop); if (binding.abort === attempt) binding.abort = null; }
 }
 
+// The pause between background reads while no open conversation can answer: each of those starts a whole app-server.
+const STARTED_READ_INTERVAL = 300000;
+
 class CodexAccountUsage {
   #projects = new Map();
   #projectQueue = [];
@@ -474,15 +477,18 @@ class CodexAccountUsage {
     const scope = this.scopeFor(options);
     if (scope.reason) return { dispose() {} };
     // The newest conversation started with the current sign-in. Once it leaves, an older one may still hold another
-    // account, so none of them answers until a new conversation attaches.
+    // account, so none of them answers again (`silent`); a new conversation does.
     const binding = { read: runtime.readLimits, readAccount: typeof runtime.readAccount === 'function' ? runtime.readAccount : null, runtime, abort: null };
     let group = this.runtimes.get(scope.key);
     if (!group) this.runtimes.set(scope.key, group = new Set());
     group.add(binding);
+    const entry = this.entries.get(scope.key);
+    if (entry?.timer && entry.unanswerable) this.schedule(entry, entry.nextReadAt);
     return { dispose: () => {
       const newest = [...group].at(-1) === binding;
       group.delete(binding);
-      if (newest && this.runtimes.get(scope.key) === group) this.runtimes.delete(scope.key);
+      if (newest) for (const older of group) older.silent = true;
+      if (!group.size && this.runtimes.get(scope.key) === group) this.runtimes.delete(scope.key);
       binding.abort?.abort();
     } };
   }
@@ -628,7 +634,7 @@ class CodexAccountUsage {
     clearTimeout(entry.timer); entry.timer = null;
     const generation = ++entry.generation;
     const abort = entry.abort = new AbortController();
-    entry.pending = true; entry.queued = false; entry.lastAttemptAt = now;
+    entry.pending = true; entry.queued = entry.unanswerable = false; entry.lastAttemptAt = now;
     this.#publish(entry, loading());
     entry.readPromise = Promise.resolve().then(async () => {
       const reason = await this.scope(entry.options);
@@ -636,15 +642,18 @@ class CodexAccountUsage {
       if (reason) return unavailable(reason);
       entry.lastReadAt = Date.now();
       const { key } = this.scopeFor(entry.options), group = this.runtimes.get(key);
-      let signedOut = null;
+      let signedOut = null, unanswerable = !!group;
       for (const binding of group ? [...group].reverse() : []) {
-        if (this.runtimes.get(key) !== group || binding.runtime?.parked) break;
-        if (!group.has(binding)) continue;
+        if (binding.runtime?.parked) break;
+        if (!group.has(binding) || binding.silent) continue;
         const attempt = await readRuntimeAttempt(binding, abort.signal, this.runtimeTimeout);
         if (abort.signal.aborted) return null;
         if (attempt?.value) return attempt.value;
         if (attempt?.signedOut?.observedAt != null) signedOut ??= attempt.signedOut;
+        // One that only failed this time is asked again at the usual pace.
+        if (!attempt?.signedOut) unanswerable = false;
       }
+      entry.unanswerable = unanswerable;
       const fallback = await this.read({ ...entry.options, signal: abort.signal });
       return fallback && !fallback.connection && fallback.resetQuery?.state !== 'ready' && !fallback.limits?.length && signedOut
         ? { ...fallback, connection: signedOut } : fallback;
@@ -662,7 +671,7 @@ class CodexAccountUsage {
       entry.nextReadAt = Date.now() + delay;
       this.#publish(entry, value);
       if (entry.queued) this.refresh(entry, true);
-      else if (entry.listeners.size) this.schedule(entry, entry.nextReadAt);
+      else if (entry.listeners.size) this.schedule(entry, entry.unanswerable ? Date.now() + Math.max(delay, STARTED_READ_INTERVAL) : entry.nextReadAt);
     });
   }
   dispose() {

@@ -341,20 +341,23 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const beginEditing = () => { if (text === null) return; setEditing(true); setMode('source'); setSaveMessage(''); requestAnimationFrame(() => editor.current?.focus()); };
 
   useEffect(() => { setImageError(false); setVideoError(false); }, [previewUrl]);
+  useEffect(() => { setDiff(null); }, [key]);
   useEffect(() => {
-    let active = true; setDiff(null);
+    let active = true;
     // Paged large files number each page from 1, which Git's line numbers would not match.
-    if (!editing || !textPage || paged) return;
+    if (!editing || !textPage || paged) { setDiff(null); return; }
     // An untracked file is compared with nothing, so all of it is new; a file with unresolved conflicts shows
     // its conflict regions instead.
-    (async () => {
+    const read = async () => {
       const status = await window.agentrix.gitStatus(projectId);
-      if (!active || !status.ok || !status.value.repository) return;
+      if (!active || !status.ok || !status.value.repository) return null;
       const file = status.value.files.find(item => item.path === filePath);
-      if (file?.conflict) return;
+      if (file?.conflict) return null;
       const result = await window.agentrix.gitDiff(projectId, filePath, { untracked: file?.untracked === true });
-      if (active && result.ok && result.value.repository && !result.value.binary) setDiff(result.value);
-    })().catch(() => {});
+      return result.ok && result.value.repository && !result.value.binary ? result.value : null;
+    };
+    // The marks shown stay until the new ones are in: gone meanwhile, they blinked at every automatic save.
+    void read().catch(() => null).then(found => { if (active) setDiff(found); });
     return () => { active = false; };
   }, [projectId, filePath, editing, paged, loaded]);
   useEffect(() => { if (textPage) setPageInput(String(textPage.index + 1)); }, [textPage?.index]);

@@ -247,10 +247,11 @@ function storeDeadEnds(db, context, run, items) {
   const refused = [];
   for (const item of Array.isArray(items) ? items.slice(0, 10) : []) {
     const shown = item && typeof item === 'object' ? item : {};
-    const input = { kind: 'dead_end', title: oneLine(shown.tried ?? '').slice(0, 160).join(''), tried: shown.tried, failed_because: shown.failedBecause,
+    const tried = oneLine(shown.tried ?? '');
+    const input = { kind: 'dead_end', title: tried.slice(0, 160).join(''), tried: shown.tried, failed_because: shown.failedBecause,
       constraint: shown.constraint, paths: shown.paths, anchors: [{ type: 'run', ref: run.id }, ...(shown.check ? [{ type: 'check', ref: shown.check }] : [])] };
     try {
-      proposeEntry(db, { id: deadEndId(run.task_id, { tried: input.title, paths: shown.paths }), at: context.at },
+      proposeEntry(db, { id: deadEndId(run.task_id, { tried: tried.join(''), paths: shown.paths }), at: context.at },
         { kind: 'role', run_id: run.id, task_id: run.task_id, root: run.cwd }, input);
     } catch (error) {
       if (error.code !== 'memory.invalid_input') throw error;

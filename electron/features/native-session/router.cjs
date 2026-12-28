@@ -169,7 +169,8 @@ function markInternalItem(record, event) {
       }
     }
   }
-  if (!internal && isInternalEnvelope(content.text)) internal = true;
+  // Agentrix sends no pictures itself: a message with some is the owner's, though its only words are a note main added to it.
+  if (!internal && !content.images?.length && content.imagesOmitted !== true && isInternalEnvelope(content.text)) internal = true;
   if (!internal) return event;
   if (matchedId) record.pendingInternals?.delete(matchedId);
   if (itemId) boundMap(record.internalItems ||= new Map(), itemId, matchedId);

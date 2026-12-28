@@ -99,18 +99,37 @@ function keepInked(painted: Painted, marks: Mark[]) {
 
 // A new block is taken as in view until the observer has looked, so its words never show plain first.
 const watched = new WeakMap<Element, Painted>();
+// The browser works out the place of all it watches in every frame that moves anything. So a reply of more boxes than FEW is watched as one element, and
+// its boxes only while it is in view itself (near): a long conversation then costs a frame no more than a short one.
+type Whole = { boxes: Map<Element, Painted>; near: boolean };
+const wholes = new WeakMap<Element, Whole>(), FEW = 2;
 let watcher: IntersectionObserver | undefined;
 const watch = () => watcher ??= new IntersectionObserver(entries => {
-  for (const { target, isIntersecting, boundingClientRect } of entries) {
-    const painted = watched.get(target);
-    // A card behind an opened one keeps its elements: they cost nothing there, and are there as it comes back.
-    if (!painted || painted.shown === isIntersecting || !isIntersecting && painted.inked.length && !boundingClientRect.width) continue;
-    painted.shown = isIntersecting;
-    // Elements out of view go as their reply is drawn next, in the layout that takes anyway.
-    if (isIntersecting || !painted.growing || !painted.inked.length) settle(painted);
-    if (tall.has(target)) lookSoon();
+  for (const entry of entries) {
+    const whole = wholes.get(entry.target), painted = watched.get(entry.target);
+    if (whole) seeWhole(whole, entry); else if (painted) see(entry.target, painted, entry.isIntersecting, entry.boundingClientRect);
   }
 }, { scrollMargin: REACH } as IntersectionObserverInit);
+// place: of the box, or of the reply it is in.
+function see(box: Element, painted: Painted, isShown: boolean, place: DOMRectReadOnly) {
+  // A card behind an opened one keeps its elements: they cost nothing there, and are there as it comes back.
+  if (painted.shown === isShown || !isShown && painted.inked.length && !place.width) return;
+  painted.shown = isShown;
+  // Elements out of view go as their reply is drawn next, in the layout that takes anyway.
+  if (isShown || !painted.growing || !painted.inked.length) settle(painted);
+  if (tall.has(box)) lookSoon();
+}
+// Its boxes are told by the part of the reply that is in view, as the observer would tell them a frame later: a jump shows no plain code.
+function seeWhole(whole: Whole, { isIntersecting, intersectionRect, boundingClientRect }: IntersectionObserverEntry) {
+  // A card behind an opened one stays near: what is written there meanwhile has its colors as it comes back.
+  if (whole.near === isIntersecting || !isIntersecting && !boundingClientRect.width) return;
+  whole.near = isIntersecting;
+  for (const [box, painted] of whole.boxes) {
+    if (isIntersecting) watch().observe(box); else watch().unobserve(box);
+    const place = isIntersecting ? box.getBoundingClientRect() : boundingClientRect;
+    see(box, painted, isIntersecting && place.bottom > intersectionRect.top && place.top < intersectionRect.bottom, place);
+  }
+}
 
 // The code blocks on the page. Their colors change over in the commit that opens, closes or covers their card, before its first frame.
 const blocks = new Map<Element, Painted>();
@@ -242,7 +261,8 @@ function countMarks(box: Element) {
 /** The painter of one reply: plain before a node of it is changed, paint after each layout of it (what reads as before keeps its marks), look when its blocks are folded or opened, clear when it
     leaves the page. */
 export function replyPainter() {
-  const painted = new Map<Element, Painted>();
+  const painted = new Map<Element, Painted>(), whole: Whole = { boxes: painted, near: true };
+  let watchedReply: Element | null = null;
   const drop = (box: Element, own: Painted) => {
     setTall(box, own, false); own.shown = false; settle(own); unfollow(box);
     watcher?.unobserve(box); watched.delete(box); painted.delete(box);
@@ -250,8 +270,9 @@ export function replyPainter() {
   const paintedAt = (box: Element) => {
     let own = painted.get(box);
     if (own) return own;
-    own = { marks: [], shown: true, near: ALL, rows: 1, head: 0, written: false, growing: false, small: false, inked: [], cuts: new Map() };
-    painted.set(box, own); watched.set(box, own); watch().observe(box);
+    own = { marks: [], shown: whole.near, near: ALL, rows: 1, head: 0, written: false, growing: false, small: false, inked: [], cuts: new Map() };
+    painted.set(box, own); watched.set(box, own);
+    if (whole.near) watch().observe(box);
     return own;
   };
   return {
@@ -272,6 +293,7 @@ export function replyPainter() {
         if (marks.length) { found.add(box); repaint(paintedAt(box), marks); }
       }
       for (const [box, own] of painted) if (!found.has(box)) drop(box, own);
+      if (!watchedReply && painted.size > FEW) { watchedReply = reply; wholes.set(reply, whole); watch().observe(reply); }
     },
     /** Takes the elements of the colors out of a node's code, before that is compared or changed: the next paint colors it again. */
     plain(node: ChildNode) {
@@ -282,6 +304,10 @@ export function replyPainter() {
       }
     },
     look() { if (tall.size) lookSoon(); },
-    clear() { for (const [box, own] of painted) drop(box, own); },
+    clear() {
+      for (const [box, own] of painted) drop(box, own);
+      if (watchedReply) { watcher?.unobserve(watchedReply); wholes.delete(watchedReply); }
+      watchedReply = null; whole.near = true;
+    },
   };
 }

@@ -8,6 +8,7 @@ export const FOLLOW_MS = 2000, FOLLOW_SSH_MS = 10_000;
 // comes back. While it is behind or hidden there is no timer at all.
 export function checkInFront(check: () => Promise<number>) {
   let timer: ReturnType<typeof setTimeout> | undefined, running = false, again = false, live = true;
+  const page = window;
   const run = async () => {
     clearTimeout(timer);
     if (!live || !inFront()) return;
@@ -18,9 +19,9 @@ export function checkInFront(check: () => Promise<number>) {
     if (live && inFront()) timer = setTimeout(run, again ? 0 : wait);
   };
   // visibilitychange bubbles from the document to the window.
-  window.addEventListener('focus', run); window.addEventListener('visibilitychange', run);
+  page.addEventListener?.('focus', run); page.addEventListener?.('visibilitychange', run);
   void run();
-  return () => { live = false; clearTimeout(timer); window.removeEventListener('focus', run); window.removeEventListener('visibilitychange', run); };
+  return () => { live = false; clearTimeout(timer); page.removeEventListener?.('focus', run); page.removeEventListener?.('visibilitychange', run); };
 }
 
 export const releasePreview = (result: Result<FilePreview>) => {

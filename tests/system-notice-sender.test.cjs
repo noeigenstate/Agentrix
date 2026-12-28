@@ -109,7 +109,8 @@ test('a native lead is not told about a result it already read, nor about a run 
   assert.deepEqual(h.sent, [], 'a new conversation does not hear a run of the previous one');
 });
 
-function replayRouter(t, agent, texts) {
+// Each message is its text, or its whole content.
+function replayRouter(t, agent, messages) {
   const provider = { create(spec, emit) {
     const stream = createEventStream(spec, emit, () => 200);
     let state = 'stopped';
@@ -117,7 +118,8 @@ function replayRouter(t, agent, texts) {
       async resume() {
         stream.provider('restarted');
         stream.turn('replay-turn');
-        texts.forEach((text, index) => stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text } },
+        messages.forEach((message, index) => stream.publish('item.upsert', { kind: 'user-message', status: 'completed',
+          content: typeof message === 'string' ? { text: message } : message },
           { itemId: `r:${index}`, replay: true }));
         stream.turn(null);
         state = 'idle';
@@ -158,6 +160,17 @@ test('a replayed team change reads as the system’s in its current words and th
   await router.start('t', { agent: 'claude', resume: true });
   const users = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
   assert.deepEqual(users.map(event => event.payload.content.internal === true), [true, true, true, false]);
+});
+
+test('a replayed owner message of pictures alone stays the owner’s though it carries the mode note', async t => {
+  const text = "Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. Agentrix runs this session in conductor mode: follow the guide.";
+  const messages = [{ text, images: ['data:image/png;base64,iVBORw0KGgo='] }, { text, images: [], imagesOmitted: true }, { text }];
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const router = replayRouter(t, agent, messages);
+    await router.start('t', { agent, resume: true });
+    const users = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
+    assert.deepEqual(users.map(event => event.payload.content.internal === true), [false, false, true], agent);
+  }
 });
 
 test('old stored notices, single or merged inside Claude Code’s paste block, read back as the system’s', () => {

@@ -118,7 +118,8 @@ export function GitPanel({ projectId, hidden, status, error, loading, revision, 
   return <div className="git-panel" hidden={hidden} aria-label={t('Git 历史与更改')}>
     <div className="git-toolbar"><span>{t('源代码管理')}</span>
       <button className="icon-button" aria-label={t('刷新 Git 状态和历史')} onClick={onRefresh}><ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button></div>
-    {error ? <p className="git-error" role="status">{error}</p> : !status ? <p className="git-empty">{t('正在读取 Git 状态…')}</p> : !status.repository ? <p className="git-empty">{t('此项目不是 Git 工作区')}</p> : <>
+    {error && <p className="git-error" role="status">{error}</p>}
+    {!status ? !error && <p className="git-empty">{t('正在读取 Git 状态…')}</p> : !status.repository ? <p className="git-empty">{t('此项目不是 Git 工作区')}</p> : <>
       <div className="git-branch" title={status.upstream ? t('上游：{branch}', { branch: status.upstream }) : t('未设置上游分支')}>
         <GitBranch size={16} /><strong>{status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch}</strong>
         {status.ahead !== null && <span>↑{status.ahead} ↓{status.behind}</span>}</div>

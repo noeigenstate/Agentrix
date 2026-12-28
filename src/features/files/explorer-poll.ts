@@ -7,8 +7,11 @@ export const nextPoll = (quiet: number) => quiet < QUIET_TICKS ? POLL_MS : Math.
 // What a folder's listing shows, compared between reads: a file Git ignores still changes it, so its change brings the 3 s pace back as well.
 export const listingKey = (entries: readonly FileEntry[]) => JSON.stringify(entries.map(({ path, kind, size, mtimeMs }) => [path, kind, size, mtimeMs]));
 
+// A folder's next page added to those listed. One that grew since they were read gives a file listed already once more.
+export const addPage = (listed: readonly FileEntry[], page: readonly FileEntry[]) => [...new Map([...listed, ...page].map(entry => [entry.path, entry])).values()];
+
 // Seen and used: behind others the page may still count as visible (always on macOS and Linux, on Windows until it is covered whole), but it never has the focus.
-export const inFront = () => isSeen() && document.hasFocus();
+export const inFront = () => isSeen() && !!globalThis.document?.hasFocus();
 
 // The explorer's reading of its folders and Git status while the window is in front: one at once, then none while it is hidden or another window has
 // the focus, and one at once when it comes back. `restart` is a change the last read found or the owner's own file action: the wait is 3 s again.

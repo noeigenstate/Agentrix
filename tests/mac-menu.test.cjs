@@ -193,7 +193,8 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`${platform} close hid
   const order = [];
   let fullscreen = true;
   const window = Object.assign(new EventEmitter(), {
-    webContents: new EventEmitter(), isDestroyed: () => false, isFullScreen: () => fullscreen, hide: () => order.push('hide'),
+    webContents: Object.assign(new EventEmitter(), { setBackgroundThrottling() {} }), isDestroyed: () => false, isFullScreen: () => fullscreen,
+    hide: () => order.push('hide'),
     setFullScreen: value => { order.push(`fullscreen:${value}`); fullscreen = value; window.emit('leave-full-screen'); },
   });
   registerWindowLifecycle({ window, platform, getSettings: () => ({ closeToTray: true }), isQuitting: () => false, hasTray: () => true,

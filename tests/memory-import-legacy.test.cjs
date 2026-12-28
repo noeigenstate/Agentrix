@@ -226,6 +226,22 @@ test('legacy import resumes a detached run when its finish evidence arrives late
   } finally { db.close(); }
 });
 
+test('a receipt read after its journal line is gone describes the run, settled or not, and ends one whose line had no time', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:'), journal = path.join(teamDir, 'journal.jsonl');
+  const receipt = { format: 'agentrix.detached-run', version: 2, argv: ['--seat', 'fixture-seat'], createdAt: 10, startedAt: 10 };
+  const save = row => fs.writeFileSync(path.join(teamDir, 'detached', row.id + '.json'), JSON.stringify({ ...receipt, ...row }));
+  try {
+    writeRows(journal, [{ type: 'end', id: 'unsettled', time: 30, reason: 'exit' }, { type: 'end', id: 'untimed', reason: 'exit' }]);
+    await importLegacyProject(db, { teamDir });
+    fs.rmSync(journal);
+    save({ id: 'unsettled' });
+    save({ id: 'untimed', settled: true, endedAt: 40, endReason: 'exit' });
+    for (let i = 0; i < 2; i++) await importLegacyProject(db, { teamDir });
+    assert.deepEqual(db.prepare('SELECT id,seat,started_at,ended_at FROM runs ORDER BY id').all().map(Object.values),
+      [['unsettled', 'fixture-seat', 10, 30], ['untimed', 'fixture-seat', 10, 40]]);
+  } finally { db.close(); }
+});
+
 test('a finished detached receipt closes an already recorded live run on its original task', async t => {
   const { teamDir } = location(t);
   using db = openMemoryDb(':memory:');

@@ -16,11 +16,11 @@ import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, 
 type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?: boolean };
 // The room's note main adds after the owner's next message to the lead (electron/app/room-host.cjs claimNote): "你不在场时的对话" and one
 // "<who> 对 <whom>：<words>" line per message, perhaps "另有 N 条，请查项目记录。". It is for the lead, so a record that kept it with the owner's words (a resumed
-// Claude transcript) shows the owner's words alone.
-const ROOM_NOTE = /(?:^|\n\n)你不在场时的对话(?:\n(?:[^\n]* 对 [^\n]*：[^\n]*|另有 \d+ 条，请查项目记录。))+$/;
+// Claude transcript) shows the owner's words alone. Codex keeps the note as a part of its own, which its replay joins to the words with one line break.
+const ROOM_NOTE = /(?:^|\n\n?)你不在场时的对话(?:\n(?:[^\n]* 对 [^\n]*：[^\n]*|另有 \d+ 条，请查项目记录。))+$/;
 // What main tells the lead of a new mode or team goes with the owner's next message too, before the room's note (electron/features/routing/mode-notes.cjs),
 // one line each; the words of earlier releases are read as well, as in native-session/router.cjs.
-const LEAD_NOTES = new RegExp("(?:(?:^|\\n\\n)Agentrix: (?:the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
+const LEAD_NOTES = new RegExp("(?:(?:^|\\n\\n?)Agentrix: (?:the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
   + "Agentrix runs this session in (?:native|conductor) mode[:,] |(?:the owner changed (?:this team's roles|model routing)|this is your team as it stands now)\\. "
   + 'These seats replace (?:the ones|any) you were told before, including the table in the routing guide: )[^\\r\\n]+)+$');
 export const ownerWords = (text: string) => text.replace(ROOM_NOTE, '').replace(LEAD_NOTES, '');
@@ -286,11 +286,12 @@ export function requestImages(entries: readonly ConversationEntry[]): string[] {
 export const runningStep = (entries: readonly ConversationEntry[]) => entries.filter(entry => entry.tool && !entry.tool.done).at(-1)?.tool ?? null;
 
 // What the owner has sent in this conversation, oldest first, for ↑ in the message box: the messages of the conversation (the history replayed after a
-// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote it carried, as the reading view keeps what was typed. The last 50.
+// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote it carried,
+// as the reading view keeps what was typed (a "> " line that names nobody is words they wrote). The last 50.
 export const SENT_KEPT = 50;
 // What the owner typed for an entry: a message, or the command of a "!" line (its card is the item shell:<id> main publishes), written with its "!" as it was typed.
 const said = (entry: ConversationEntry) => entry.role === 'user' ? entry.internal ? '' : entry.text ?? ''
   : entry.role === 'tool' && entry.id.startsWith('shell:') && entry.tool?.target ? `!${entry.tool.target}` : '';
 export const sentTexts = (entries: readonly ConversationEntry[], pending: readonly PendingPrompt[]): string[] =>
   [...entries.map(said), ...pending.map(prompt => prompt.text)]
-    .map(text => splitQuote(text).rest.trim()).filter(Boolean).slice(-SENT_KEPT);
+    .map(text => { const { who, rest } = splitQuote(text); return (who ? rest : text).trim(); }).filter(Boolean).slice(-SENT_KEPT);

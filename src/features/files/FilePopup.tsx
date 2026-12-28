@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactM
 import { ArrowUp, CaretLeft, CaretRight, File, FileText, FilmStrip, Folder, Globe, Image as ImageIcon, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FilePreview as Preview } from '../../shared/types';
 import { TextContent, typedPage } from './FilePreview';
+import { addPage } from './explorer-poll.ts';
 import { closePopup, openLinkInPopup, showPopup, type PopupTarget } from './file-popup';
 import { t } from '../../shared/i18n';
 import { readyView } from '../../shared/ready-view';
@@ -29,9 +30,7 @@ function readFolder(projectId: string, path: string, show: (value: Shown) => voi
       show(listing ? { kind: 'folder', listing, loadMore: read, error: result.error } : { kind: 'error', message: result.error });
       return;
     }
-    const entries = new Map(listing?.entries.map(entry => [entry.path, entry]));
-    for (const entry of result.value.entries) entries.set(entry.path, entry);
-    listing = { ...result.value, entries: [...entries.values()] };
+    listing = { ...result.value, entries: addPage(listing?.entries ?? [], result.value.entries) };
     show({ kind: 'folder', listing, loadMore: read });
   };
   void read();

@@ -4,7 +4,8 @@ import type { SeatsInfo } from './types';
 
 export const OPEN_SEATS = 'agentrix:open-seats';
 export type SeatsTarget = { projectId?: string; terminalId?: string };
-export type SeatsRequest = SeatsTarget & { info?: SeatsInfo };
+// seat: the member the settings open on.
+export type SeatsRequest = SeatsTarget & { info?: SeatsInfo; seat?: string };
 
 export const isRoutingCommand = (words: string) => /^\/(?:model|effort|fast)(?:\s|$)/.test(words.trim());
 

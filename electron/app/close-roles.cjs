@@ -90,11 +90,20 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
     console.warn('Role not stopped with its conversation:', run.id, reason);
   }
 
-  async function look(run) {
-    const location = await host.loadTeamLocator().locateTeam(run.cwd, { details: true });
+  async function lookFrom(run, cwd) {
+    const location = await host.loadTeamLocator().locateTeam(cwd, { details: true });
     if (!['found', 'outside_git'].includes(location?.status)) throw new Error(`The role's folder cannot be read (${location?.status}).`);
-    const store = host.loadDispatch().detachedRuns(run.cwd, false, location.team);
-    return { team: location.team, store, receipt: await store.readNow(run.id) };
+    const store = host.loadDispatch().detachedRuns(cwd, false, location.team);
+    return { cwd, team: location.team, store, receipt: await store.readNow(run.id) };
+  }
+  // A worktree or subfolder removed under its role no longer leads to the project's team, whose folder still holds the receipt.
+  async function look(run, project) {
+    const own = await lookFrom(run, run.cwd).catch(error => ({ error }));
+    if (own.receipt) return own;
+    const shared = await lookFrom(run, project?.path).catch(() => null);
+    if (shared?.receipt) return shared;
+    if (own.error) throw own.error;
+    return own;
   }
   function atWork(run, { receipt }) {
     if (!receipt) return host.AgentCalls.alive(run.helperPid) === true;
@@ -102,9 +111,9 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
     return receipt.helperPid ? host.AgentCalls.alive(receipt.helperPid) !== false : Date.now() - receipt.createdAt < START_MS;
   }
 
-  function ask(run, project, stopRemote) {
+  function ask(run, project, stopRemote, cwd = run.cwd) {
     const target = { terminalId: run.terminalId, callId: `dispatch:${run.id}`, runId: run.id, parentSessionId: run.terminalId, confirmed: true, done: false,
-      route: 'dispatch', local: run.local, title: run.title || run.id, cwd: run.cwd, projectPath: run.cwd, agent: run.agent };
+      route: 'dispatch', local: run.local, title: run.title || run.id, cwd, projectPath: cwd, agent: run.agent };
     return createInterventions({ resolve: () => target, stopRemote, pushControl: (id, control) => host.dispatchControl?.pushControl(id, control),
       facts: { recordControl: (_terminal, cwd, fact) => host.controlMemory.recordControlFact(project, cwd, fact) },
       onControl: (_target, receipt, stopping) => host.controlMemory.recordControl(project, target, receipt, stopping),
@@ -134,15 +143,15 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
 
   async function local(run, project) {
     const until = Date.now() + stopMs;
-    let at = await look(run), asking = null, refused, forced;
+    let at = await look(run, project), asking = null, refused, forced;
     if (!atWork(run, at)) return;
     // A run its helper has not begun is ended by its receipt: that helper can no longer begin it.
     if (at.receipt?.fenced && !at.store.decided(run.id) && at.store.decide(run.id, 'settled')) return void await settle(run, at.store);
-    for (; atWork(run, at); await delay(RETRY_MS), at = await look(run).catch(() => at)) {
+    for (; atWork(run, at); await delay(RETRY_MS), at = await look(run, project).catch(() => at)) {
       if (forced && Date.now() < forced.at + GONE_MS) continue;
       if (forced) throw new Error('Its helper is still running.', { cause: forced.error });
       // Never waited for: the team's lock can keep it longer than the role has. An inbox opens just after the role begins.
-      if (at.team) asking ??= ask(run, project).catch(error => { if (error.code !== 'worker_unavailable') refused = error; else if (!error.closing) asking = null; });
+      if (at.team) asking ??= ask(run, project, undefined, at.cwd).catch(error => { if (error.code !== 'worker_unavailable') refused = error; else if (!error.closing) asking = null; });
       const late = Date.now() >= until;
       // Outside Git a role has no inbox: it is ended at once, unless it is finishing by itself.
       if (!late && (at.team || handedBack(at.receipt ?? {}))) continue;
@@ -151,7 +160,7 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
       if (result === undefined && Date.now() < until + IDENTIFY_MS) continue;
       if (!result) {
         // It can have ended by itself meanwhile.
-        if (atWork(run, at = await look(run))) throw new Error('Its helper could not be identified.', { cause: refused });
+        if (atWork(run, at = await look(run, project))) throw new Error('Its helper could not be identified.', { cause: refused });
         break;
       }
       forced = { at: Date.now(), ...result };
@@ -165,7 +174,7 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
     if (receipt.status !== 'queued' && receipt.reason !== 'worker_ended_before_read') log(run, receipt.reason || receipt.status);
   }
   const all = (roles, stop) => Promise.all([...roles.values()].map(run => stop(run).catch(error => log(run, error))));
-  return { log, isAtWork: async run => atWork(run, await look(run)), local, remote, all };
+  return { log, isAtWork: async (run, project) => atWork(run, await look(run, project)), local, remote, all };
 }
 
 // host: the app shell, read on every call. Its controlMemory records each stop, as for one the owner asks for on a role's card.
@@ -202,7 +211,7 @@ function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs
   // How many roles closing these panes would stop. One that cannot be looked up in time counts.
   async function running(ids) {
     const found = await Promise.all(ids.flatMap(id => [...rolesOf(id).values()])
-      .map(async run => !run.local || (await within(stops.isAtWork(run).catch(() => true), lookMs) ?? true)));
+      .map(async run => !run.local || (await within(stops.isAtWork(run, host.store.findTerminal(run.terminalId)?.project).catch(() => true), lookMs) ?? true)));
     return found.filter(Boolean).length;
   }
 

@@ -174,12 +174,14 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
     ask: () => onContinue(), retry: onRetry,
   };
   const why = (id: ResultAction) => id === 'retry' ? t('等当前回复结束后才能重试') : '';
-  const actions = resultActions(result, { canSend });
+  const actions = resultActions(result, { canSend }), beside = new Set(actions.map(({ id }) => t(ACTIONS[id].label)));
+  // Items that all stand beside it as buttons make no menu.
+  const itemsOf = (copy: Copy) => { const items = menuItems(result, copy, onShowTerminal); return items.every(({ label }) => beside.has(label)) ? [] : items; };
   return <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
     if (id === 'copy') return <CopyAnswer key={id} text={result.reply} onError={onError} />;
     const label = t(ACTIONS[id].label);
     return <button key={id} type="button" className="result-button" disabled={disabled} title={disabled ? why(id) || label : label} aria-label={label} onClick={run[id]}>{ACTIONS[id].icon}<span>{label}</span></button>;
-  })}<ResultMenu itemsOf={copy => menuItems(result, copy, onShowTerminal)} onError={onError} /></div>;
+  })}<ResultMenu itemsOf={itemsOf} onError={onError} /></div>;
 }
 
 type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;

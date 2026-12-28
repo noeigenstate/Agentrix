@@ -52,7 +52,9 @@ export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {
   });
   const settle = (resume: boolean) => act(resume ? 'restart' : 'stop', () => settleStuck({ projectId, row: stuck.row, runId: stuck.stuck.runId, resume }));
   // While an action runs the dialog stays: its answer closes it or says why not, and Esc or the close button would leave that answer to no one.
-  return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  // The browser closes it all the same at a second Esc: it opens again, and closed at any other time the parent is told.
+  return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) close(); }}
+    onClose={() => { if (busy) dialog.current?.showModal(); else onClose(); }}>
     <div className="dialog-content">
       <div className="dialog-heading"><h2 id={titleId}>{t('{name} 卡住了', { name: member.name })}</h2>
         <button type="button" className="icon-button" aria-label={t('关闭')} disabled={!!busy} onClick={close}><X size={16} /></button></div>

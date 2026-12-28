@@ -17,6 +17,8 @@ const runReads = { 'run-view': 'runView', 'run-state': 'runState' };
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
 const LEGACY_IMPORT_VERSION = 3;
+// The starts of the app that try a receipt again that the import could not read.
+const RECEIPT_RETRIES = 5;
 const REPLAY_INTERVAL = 1000;
 const IDLE_CHECK_MS = 60_000;
 const ROOM_INDEX_DELAY_MS = 10_000;
@@ -829,16 +831,32 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
 }
 
 function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, listDetachedFiles, cleanupLegacyFiles }, backups) {
-  const jobs = new Map();
+  const jobs = new Map(), tried = new Set();
+  const recall = (db, key) => db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+  const remember = (db, key, value) => db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+    .run(key, value, Date.now());
+  // `unread` counts the retries of each receipt by file name. A retry is counted first, so one whose import fails ends too.
+  async function retryReceipts(db, teamDir, key, unread) {
+    const due = Object.keys(unread).filter(name => unread[name] < RECEIPT_RETRIES);
+    if (!due.length) return;
+    for (const name of due) unread[name]++;
+    remember(db, key, JSON.stringify(unread));
+    const result = await importLegacyProject(db, { teamDir, teamFiles: [], detachedFiles: due.map(name => ({ name })), watermark: false });
+    const read = result.available === false ? [] : due.filter(name => !result.unread.includes(name));
+    if (!read.length) return;
+    for (const name of read) delete unread[name];
+    remember(db, key, JSON.stringify(unread));
+    backups.markDirty(db.dbPath);
+  }
   const sources = (scope, location) => ({
     archiveFile: path.join(userData, 'memory', createHash('sha1').update(scope.remote || process.platform !== 'win32' ? scope.folder : scope.folder.toLowerCase())
       .digest('hex').slice(0, 20) + '.jsonl'),
     teamDir: scope.remote ? null : location.teamDir ?? location.dir,
     archiveRoot: scope.remote ? null : location.gitRoot ?? scope.cwd,
   });
-  function refresh(db, scope, location, opening) {
+  function refresh(db, scope, location, opening, reading = false) {
     const legacy = sources(scope, location);
-    const key = 'desktop.legacy:' + path.basename(legacy.archiveFile);
+    const key = 'desktop.legacy:' + path.basename(legacy.archiveFile), unreadKey = key.replace(':', '-unread:');
     const jobKey = JSON.stringify([db.dbPath, key]);
     if (!jobs.has(jobKey)) {
       const imported = (async () => {
@@ -850,14 +868,20 @@ function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, l
         const fileStamp = info && [info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String);
         const archiveStamp = [LEGACY_IMPORT_VERSION, legacy.archiveRoot, fileStamp];
         const stamp = JSON.stringify([...archiveStamp, teamFiles, detachedFiles]);
-        const previous = db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
-        if ((!teamFiles.length && matchesLegacySources(previous, archiveStamp, detachedFiles)) || (!opening && previous === stamp)) return;
+        const previous = recall(db, key), unread = JSON.parse(recall(db, unreadKey) ?? '{}');
+        if ((!teamFiles.length && matchesLegacySources(previous, archiveStamp, detachedFiles)) || (!opening && previous === stamp)) {
+          if (reading || tried.has(jobKey)) return;
+          tried.add(jobKey);
+          return await retryReceipts(db, legacy.teamDir, unreadKey, unread);
+        }
         const result = await importLegacyProject(db, { ...legacy, teamFiles, detachedFiles });
         if (result?.available === false) return;
-        if (!result.files.some(file => ['read_failed', 'changed'].includes(file.reason))) {
-          db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-            .run(key, stamp, Date.now());
+        // The import is done without a receipt another program held: only that receipt is tried again, at the next start.
+        tried.add(jobKey);
+        if (result.unread?.length || Object.keys(unread).length) {
+          remember(db, unreadKey, JSON.stringify(Object.fromEntries(result.unread.map(name => [name, unread[name] ?? 0]))));
         }
+        if (!result.files.some(file => ['read_failed', 'changed'].includes(file.reason))) remember(db, key, stamp);
         backups.markDirty(db.dbPath);
         return result.files;
       })().catch(() => {});
@@ -1330,7 +1354,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       const now = Date.now();
       try { roleRunLive(db, placeOf(db.dbPath), now, liveDeps, now - process.uptime() * 1000); } catch {}
     }
-    const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening) : null;
+    const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening, !!readRun) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
       if (result.available && (data.entries?.length || data.change || Array.isArray(data.facts) && data.facts.length > result.dropped)) {

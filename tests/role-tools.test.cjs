@@ -1379,6 +1379,53 @@ test('stop_role reads the actual result when the worker is closing its inbox', a
   assert.deepEqual(await inbox.take(false), []);
 });
 
+test('stop_role reaches a role whose folder is gone through the lead\'s team, only when that team holds the run', async t => {
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  const { RunInbox } = require('../electron/features/team/inbox.cjs');
+  const remove = (git, work) => git(['worktree', 'remove', '--force', work]);
+  const empty = (_git, work) => { fs.rmSync(work, { recursive: true, force: true }); fs.mkdirSync(work); };
+  for (const [name, { owner = 'lead', lose, from = 'member', refused = false }] of Object.entries({
+    'removed worktree': { lose: remove, from: 'lead' },
+    'emptied worktree': { lose: empty, from: 'lead' },
+    'removed worktree of another repository': { owner: 'other', lose: remove, refused: true },
+    'worktree that is there': {},
+    'worktree of another repository that is there': { owner: 'other' },
+  })) {
+    await t.test(name, async t => {
+      const { env, folder } = session(t, 'conductor');
+      const lead = path.join(folder, 'lead'), member = path.join(folder, 'member'), repository = path.join(folder, owner);
+      const gits = Object.fromEntries([...new Set(['lead', owner])].map(repo => {
+        fs.mkdirSync(path.join(folder, repo));
+        return [repo, gitFixture(path.join(folder, repo))];
+      }));
+      gits[owner](['worktree', 'add', '--quiet', '-b', 'member', member]);
+      const work = async (repo, id, cwd) => {
+        const team = projectTeam(repo, true), inbox = new RunInbox(team, id);
+        team.register({ title: 'Work', role: 'review', agent: 'codex', model: 'gpt-6.2-sol', cwd, allow: [], readOnly: true }, id);
+        await inbox.open();
+        return inbox;
+      };
+      const id = randomUUID(), bystander = await work(lead, randomUUID(), lead), inbox = await work(repository, id, member), stops = [];
+      const { tools } = createRoleTools({ env, cwd: lead, tempRoot: folder, engine: async (args, context) => {
+        if (args[0] === 'stop') stops.push(args);
+        if (!args.includes('--detach')) return run(args, { ...context, env: {}, stdout: null });
+        const store = detachedRuns(member, true), started = startEvent(id, 'codex');
+        await context.beforeLaunch(id, null, store);
+        store.create({ id, cwd: member, createdAt: Date.now(), admitted: true, started });
+        context.onEvent(started);
+      } });
+      await tools.start_role({ seat: 'reviewer', title: 'Work', brief: 'Inspect', readOnly: true, cwd: member });
+      lose?.(gits[owner], member);
+      const { state, stop } = await tools.stop_role({ id });
+      assert.equal(state, 'running');
+      assert.match(stop, refused ? /Team commands require a git repository/ : /stop queued/);
+      assert.deepEqual(stops, [['stop', id, '--reason', 'lead', '--cwd', path.join(folder, from)]]);
+      assert.deepEqual((await inbox.take(false)).map(control => control.type), refused ? [] : ['stop']);
+      assert.deepEqual(await bystander.take(false), []);
+    });
+  }
+});
+
 test('role_result of a run whose start failed gives its helper exit and log tail, from its failed start or its folder\'s helper.log', async t => {
   const { env, folder } = session(t, 'conductor');
   const { dispatchEvent } = require('../integration/dispatch.cjs'), secret = 'sk-ant-api03-' + 'Z'.repeat(24);

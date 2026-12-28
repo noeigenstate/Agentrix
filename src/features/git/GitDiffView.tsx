@@ -1,21 +1,30 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, ChatsCircle, X, type Icon } from '@phosphor-icons/react';
 import type { GitDiff, GitHunk } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { useSlow } from '../../shared/useSlow';
+import { nextPoll } from '../files/explorer-poll.ts';
+import { checkInFront, FOLLOW_MS } from '../files/file-follow.ts';
 import { fileDiff, newFileModes, type GitDiffMode } from './git-diff';
 import { gitMark } from './git-status';
 import { shownText, wordMarks, type Span } from './word-marks.ts';
 
-type Shown = { diff: GitDiff; mode: GitDiffMode };
+type Shown = { diff: GitDiff; mode: GitDiffMode; missing?: boolean };
 // A diff is drawn this many lines at a time across its hunks, so a huge file never mounts all its rows at once.
 const LINE_PAGE = 2000;
+// Whether the file is gone from disk, so there is nothing to open. Lines added outside the index are on disk; a deletion, a staged change and no change at all
+// do not say. A disk that cannot be asked counts as having the file.
+async function isMissing(projectId: string, filePath: string, { diff, mode }: Shown) {
+  if (mode !== 'staged' && diff.added) return false;
+  const found = await window.agentrix.fileState?.(projectId, filePath, '').catch(() => null);
+  return !!found?.ok && found.value.state === 'missing';
+}
 async function readChanges(projectId: string, filePath: string, mode: GitDiffMode, opening: boolean) {
   const read = (actual: GitDiffMode) => window.agentrix.gitDiff(projectId, filePath, { staged: actual === 'staged', untracked: actual === 'untracked' });
   // Main reads a file as new only while git lists it as untracked, so one that opens with changes needs no status. After a step the status goes first.
   if (mode === 'untracked' && opening) {
     const result = await read(mode), diff = result.ok ? fileDiff(result.value, filePath) : null;
-    if (diff?.patch) return { ok: true as const, value: { diff, mode } };
+    if (diff?.patch) return { ok: true as const, value: { diff, mode } as Shown };
   }
   const status = mode === 'untracked' ? await window.agentrix.gitStatus(projectId) : null;
   // A list that cannot be read (too long for the main process) says no more of this file than a cut-off one.
@@ -29,7 +38,7 @@ async function readChanges(projectId: string, filePath: string, mode: GitDiffMod
     value = { diff, mode: diff.patch || status ? actual : mode };
     if (diff.patch) break;
   }
-  return { ok: true as const, value };
+  return { ok: true as const, value: value && { ...value, missing: await isMissing(projectId, filePath, value) } };
 }
 
 // One changed file from the Git sidebar, shown as git shows it: the lines that went away in red, the lines
@@ -60,6 +69,21 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   const staged = current === 'staged', untracked = current === 'untracked';
   // Until the next read is in, the hunks drawn are those of the state before it.
   const waiting = !!pending || loading;
+  // The file goes on changing under an open view (a role at work, a step taken elsewhere): it is read again while the window is in front, more slowly while
+  // nothing changes or where reading is slow, as the explorer reads the Git status. A step, its question included, keeps the hunks it was taken on.
+  const held = useRef({ shown, waiting }); held.current = { shown, waiting };
+  useEffect(() => {
+    let quiet = 0;
+    return checkInFront(async () => {
+      const base = held.current;
+      if (base.waiting || !base.shown) return FOLLOW_MS;
+      const started = Date.now(), result = await readChanges(projectId, filePath, mode, true), next = result.ok ? result.value : null;
+      const changed = !!next && (next.mode !== base.shown.mode || next.diff.patch !== base.shown.diff.patch || !!next.missing !== !!base.shown.missing);
+      quiet = changed ? 0 : quiet + 1;
+      if (changed && !held.current.waiting && held.current.shown === base.shown) setShown(next);
+      return Math.max(nextPoll(quiet), Math.min(60_000, 10 * (Date.now() - started)));
+    });
+  }, [projectId, filePath, mode]);
 
   // Applies one hunk's patch (or the whole file's) and shows what is left.
   const apply = useCallback(async (patch: string, options: { reverse?: boolean; cached?: boolean }) => {
@@ -94,7 +118,8 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   let body;
   if (loading && !diff && (slow || !error)) body = <div className="file-preview-message">{slow && <><SpinnerGap size={20} className="loading-spinner" />{t('正在读取更改…')}</>}</div>;
   else if (error) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{error}</p><button className="button secondary small" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></div>;
-  else if (diff?.binary) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{t('二进制文件，无法按行显示更改。')}</p><button className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button></div>;
+  else if (diff?.binary) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{t('二进制文件，无法按行显示更改。')}</p>
+    {!shown?.missing && <button className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button>}</div>;
   else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
@@ -114,7 +139,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
         {!staged && <button className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
           onClick={() => void revert('revert:all', diff.patch, hunks.length)}><StepIcon busy={pending === 'revert:all'} icon={ArrowCounterClockwise} />{t('全部还原')}</button>}
       </>}
-      <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>
+      {!shown?.missing && <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>}
       <button className="icon-button" disabled={!!pending} title={t('刷新更改')} aria-label={t('刷新更改')} onClick={() => setRevision(value => value + 1)}>
         <ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
     </div></div>

@@ -221,6 +221,87 @@ test('desktop startup imports a finished detached receipt even if its archive an
   });
 });
 
+// A project with one receipt another program holds. Each `start` is a new start of the app over the same database.
+function lockedReceipt(t, journal = []) {
+  const cwd = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-locked-receipt-'));
+  initMemoryTestGit(cwd);
+  const { dir, dbPath } = resolveDbPath(cwd, { create: true }), scope = { cwd, folder: cwd, remote: false };
+  const modules = ['db', 'write', 'query', 'backup', 'import-legacy', 'legacy-files', 'legacy-cleanup'].map(name => require(`../electron/features/memory/${name}.cjs`));
+  const held = [], openHeld = (...args) => { held.push(openMemoryDb(...args)); return held.at(-1); };
+  const imports = [], dirty = [], state = { locked: true, reads: 0 }, all = Object.assign({}, ...modules);
+  const deps = { ...all, storage: { ...modules[0], openMemoryDb: openHeld },
+    importLegacyProject: (db, sources) => { imports.push(sources.archiveFile ? 'all' : sources.detachedFiles.map(file => file.name)); return all.importLegacyProject(db, sources); },
+    createBackupScheduler: options => {
+      const backups = all.createBackupScheduler(options);
+      return { ...backups, markDirty: id => { dirty.push(id); return backups.markDirty(id); } };
+    } };
+  let operate;
+  const stop = async () => { await operate?.('flush', 4000); for (const db of held.splice(0)) if (db.isOpen) db.close(); };
+  t.after(async () => { await stop(); await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 3 }); });
+  fs.mkdirSync(path.join(dir, 'detached'));
+  const receipt = { id: 'locked-run', argv: ['--seat', 'fixture-seat', '--title', 'Receipt title', '--role', 'test', '--cwd', cwd, '--allow', 'src/**', '--read-only'],
+    createdAt: 10, startedAt: 10, endedAt: 40, endReason: 'error', exitCode: 0 };
+  fs.writeFileSync(path.join(dir, 'detached', 'locked-run.json'), JSON.stringify(receipt));
+  if (journal.length) fs.writeFileSync(path.join(dir, 'journal.jsonl'), journal.map(row => JSON.stringify(row) + '\n').join(''));
+  const { readFile } = fs.promises;
+  t.mock.method(fs.promises, 'readFile', (file, ...rest) => {
+    if (!String(file).endsWith('locked-run.json')) return readFile.call(fs.promises, file, ...rest);
+    state.reads++;
+    return state.locked ? Promise.reject(Object.assign(new Error('EBUSY'), { code: 'EBUSY' })) : readFile.call(fs.promises, file, ...rest);
+  });
+  return {
+    cwd, dir, imports, dirty, state,
+    async start() { await stop(); operate = createMemoryOperations(path.join(cwd, 'app'), deps, () => {}, { idleMs: 0 }); },
+    opened: () => operate('handoff', {}, scope),
+    async read() { await operate('run-facts', { runId: 'locked-run' }, scope); await operate('worker-sessions', { agent: 'claude' }, scope); },
+    query(sql) { using db = openMemoryDb(dbPath, { readOnly: true }); return db.prepare(sql).all().map(row => ({ ...row })); },
+  };
+}
+
+test('a locked detached receipt leaves the import done and is tried alone at the next start of the app, never on a read', async t => {
+  const project = lockedReceipt(t), { imports, dirty, state } = project;
+  await project.start();
+  await project.opened();
+  for (let i = 0; i < 2; i++) { await project.opened(); await project.read(); }
+  assert.deepEqual([imports, state.reads, dirty.length], [['all'], 1, 1]);
+  assert.equal(project.query("SELECT 1 FROM meta WHERE key LIKE 'desktop.legacy:%'").length, 1);
+  assert.deepEqual(project.query('SELECT id FROM runs'), []);
+  const watermark = project.query("SELECT value,updated_at FROM meta WHERE key='legacy.watermark'");
+  state.locked = false;
+  await project.start();
+  await project.read();
+  assert.equal(state.reads, 1);
+  for (let i = 0; i < 2; i++) { await project.opened(); await project.read(); }
+  await project.start();
+  await project.opened();
+  assert.deepEqual([imports, state.reads, dirty.length], [['all', ['locked-run.json']], 2, 2]);
+  assert.deepEqual(project.query('SELECT id,seat,ended_at FROM runs'), [{ id: 'locked-run', seat: 'fixture-seat', ended_at: 40 }]);
+  assert.equal(project.query('SELECT id FROM task_events').length, 1);
+  assert.deepEqual(project.query("SELECT value,updated_at FROM meta WHERE key='legacy.watermark'"), watermark);
+});
+
+test('a detached receipt that never becomes readable is given up after five more starts', async t => {
+  const project = lockedReceipt(t);
+  for (let i = 0; i < 8; i++) { await project.start(); await project.opened(); await project.opened(); }
+  assert.deepEqual([project.imports.length, project.state.reads, project.dirty.length], [6, 6, 1]);
+});
+
+test('a receipt read after its journal line fills what the run did not know and changes nothing else', async t => {
+  const project = lockedReceipt(t, [{ type: 'end', id: 'locked-run', time: 30, reason: 'exit', session: null, model: 'journal-model' }]);
+  const run = () => project.query('SELECT * FROM runs')[0], task = () => project.query('SELECT * FROM tasks')[0];
+  await project.start();
+  await project.opened();
+  const before = { run: run(), task: task() };
+  assert.deepEqual([before.run.seat, before.run.cwd, before.run.exit_code, before.task.title], ['unknown', null, null, 'unknown']);
+  project.state.locked = false;
+  await project.start();
+  await project.opened();
+  const known = { seat: 'fixture-seat', role_type: 'test', allow_globs_json: '["src/**"]', read_only: 1 };
+  assert.deepEqual(run(), { ...before.run, ...known, cwd: project.cwd, exit_code: 0, started_at: 10 });
+  assert.deepEqual(task(), { ...before.task, ...known, title: 'Receipt title', created_at: 10 });
+  assert.equal(project.query('SELECT id FROM task_events').length, 1);
+});
+
 test('replayed transcript replies with different turn IDs are saved once at the same occurrence time', async () => {
   await withMemory(async (memory, project, _warnings, open) => {
     const { dbPath } = resolveDbPath(project.path, { create: true });

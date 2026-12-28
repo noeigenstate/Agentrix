@@ -266,6 +266,26 @@ test('the store reads the appearance and the default summary on start and follow
   assert.deepEqual(bridge.calls.at(-1), ['summary', { projectId: 'p2', range: '7d' }], 'new records re-read the current query');
 });
 
+test('a chosen project that was removed gives way to all projects, keeping the range; one still listed and a failed read keep the filter', async () => {
+  let projects = fixture().projects, fail = false;
+  const asked = [], bridge = stubBridge({ summary: async query => {
+    asked.push(query);
+    return fail ? { ok: false, error: 'boom' } : { ok: true, value: { ...(query.projectId ? emptySummary() : fixture()), projects, query } };
+  } });
+  const store = newStore(bridge), shown = [];
+  store.start(); store.setQuery({ projectId: 'p2', range: '7d' }); await settle();
+  assert.deepEqual(store.getState().query, { projectId: 'p2', range: '7d' }, 'listed without a task: the filter stays');
+  fail = true; bridge.fireChanged(); await settle();
+  assert.deepEqual(store.getState().query, { projectId: 'p2', range: '7d' }, 'a failed read says nothing of the project');
+  fail = false; projects = projects.slice(0, 1); asked.length = 0;
+  store.subscribe(() => shown.push(store.getState().summary));
+  bridge.fireChanged(); await settle();
+  assert.deepEqual(asked, [{ projectId: 'p2', range: '7d' }, { projectId: null, range: '7d' }], 'asked once more, for all projects');
+  const { query, summary, loading } = store.getState();
+  assert.deepEqual([query, summary.query, summary.models.length, loading], [asked[1], asked[1], 3, false]);
+  assert.ok(shown.every(each => each.query.projectId !== 'p2' || each.projects.length === 2), 'the removed project’s empty answer is never shown');
+});
+
 test('a read in flight is loading and a failed read stops loading', async () => {
   const pending = [], bridge = stubBridge({ summary: query => new Promise(resolve => pending.push(() => resolve({ ok: true, value: { ...fixture(), query } }))) });
   const store = newStore(bridge);

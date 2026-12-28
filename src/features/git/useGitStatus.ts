@@ -28,9 +28,15 @@ export function useGitStatus(projectId: string, enabled: boolean, revision: numb
         // a remote host), automatic refreshes rest ten times as long as it took; the refresh button still acts at once.
         const took = Date.now() - started;
         // A poll that found nothing new keeps the object held, so nothing worked out from it is worked out again.
-        setHeld(held => held.projectId === projectId && sameStatus(held.status, result.value) ? held : { projectId, status: result.value, error: '' });
+        setHeld(held => held.projectId === projectId && sameStatus(held.status, result.value) ? held.error ? { ...held, error: '' } : held : { projectId, status: result.value, error: '' });
         retryAt = took > 300 ? Date.now() + Math.min(60000, took * 10) : 0;
-      } catch (error) { if (active) { retryAt = Date.now() + 15000; setHeld({ projectId, status: null, error: String(error instanceof Error ? error.message : error) }); } }
+      } catch (error) {
+        // The status read before stays, with the failure beside it.
+        if (active) {
+          retryAt = Date.now() + 15000;
+          setHeld(held => ({ projectId, status: held.projectId === projectId ? held.status : null, error: String(error instanceof Error ? error.message : error) }));
+        }
+      }
       finally { running = false; if (active) { setLoading(false); if (queued) { const force = forceQueued; queued = false; forceQueued = false; void refresh(force); } } }
     };
     refreshRef.current = force => { void refresh(force); };

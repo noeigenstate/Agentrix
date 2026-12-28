@@ -21,9 +21,14 @@ export function createDashboardStore(bridge: DashboardBridge) {
     set({ loading: true });
     const result = await bridge.summary(state.query)
       .catch((error: unknown): Result<DashboardSummary> => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    // The project chosen was removed and has no records: its name is gone from the list, so all projects are asked for.
+    const { projectId } = state.query;
+    if (mine === generation && result.ok && projectId && !result.value.projects.some(project => project.id === projectId)) { setQuery({ projectId: null }); return; }
     // What did not change keeps its object, so only the charts with new numbers are drawn again.
     if (mine === generation) set(result.ok ? { summary: keepUnchanged(state.summary, result.value), error: null, loading: false } : { error: result.error, loading: false });
   }
+
+  function setQuery(patch: Partial<DashboardQuery>) { set({ query: { ...state.query, ...patch } }); void load(); }
 
   return {
     getState: () => state,
@@ -35,7 +40,7 @@ export function createDashboardStore(bridge: DashboardBridge) {
       void load();
     },
     stop() { stops.forEach(stop => stop()); stops = []; generation++; },
-    setQuery(patch: Partial<DashboardQuery>) { set({ query: { ...state.query, ...patch } }); void load(); },
+    setQuery,
   };
 }
 

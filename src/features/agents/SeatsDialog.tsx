@@ -72,6 +72,8 @@ function MenuHeader({ title, close }: { title: string; close: () => void }) {
 
 type SeatsDialogProps = {
   info: SeatsInfo; projectId?: string; terminalId?: string;
+  // The member shown first; one the team does not have shows the Orchestrator, as without it.
+  seat?: string;
   onClose: () => void;
   onError: (message: string) => void;
   onSaved?: () => void;
@@ -514,8 +516,8 @@ function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }
 const ITEMS = ':is([role="menuitemradio"], [role="menuitem"]):not(:disabled)';
 
 // The role menu of a ⋯, and the member whose details show beside the list.
-function useMenu({ setNowOpen, dialog }: ReturnType<typeof usePanels>, renamed: Renamed) {
-  const [menu, setMenu] = useState<Menu | null>(null), [chosen, setChosen] = useState<SlotId | null>(null);
+function useMenu({ setNowOpen, dialog }: ReturnType<typeof usePanels>, renamed: Renamed, seat?: string) {
+  const [menu, setMenu] = useState<Menu | null>(null), [chosen, setChosen] = useState<SlotId | null>(seat ?? null);
   const [custom, setCustom] = useState<CustomText | null>(null), [modelFolds, setModelFolds] = useState<Record<string, boolean>>({}), [, redraw] = useState(0);
   useRenamed(renamed, now => { setMenu(open => open && { ...open, slot: now(open.slot) }); setChosen(slot => slot && now(slot)); });
   const menuBox = useRef<HTMLDivElement>(null), opener = useRef<HTMLElement | null>(null), detailsBox = useRef<HTMLElement>(null);
@@ -863,7 +865,7 @@ function useDialogState(props: SeatsDialogProps) {
   const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved };
   const switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
-  const panels = usePanels(draft), popup = useMenu(panels, draft.renamed);
+  const panels = usePanels(draft), popup = useMenu(panels, draft.renamed, props.seat);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
   useEffect(() => {
     if (!review.visible) return;

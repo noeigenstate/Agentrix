@@ -20,7 +20,7 @@ import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, markedWords, memberLabel, MentionPalette, missedWords, MentionTargets,
   OwnerDecisionLine, pastedPicture,
-  PendingPromptEntries, QuoteChip, quoteExcerpt,
+  ownWords, PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
 import type { LeadReceipts } from '../room/RoomLive';
@@ -59,6 +59,8 @@ const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ d
 const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: memo(module.RoomLiveSource) })));
 
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
+// A line and the same line cut ever shorter at an ellipsis, down to its first character, for a box that may not leave it out (useFittingHint).
+const endedShort = (line: string) => [line, ...[...line].slice(1).map((_, cut, { length }) => `${[...line].slice(0, length - cut).join('').replace(/[\s，,、]+$/, '')}…`)];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 // A stop the owner asked for, by the round it was for, and how long it waits for main's answer before it can be asked again.
 type StopAsk = { round: string; answered?: true };
@@ -138,12 +140,18 @@ const cardsOf = (terminalId: string, { prompts, lost }: NativePending) => prompt
   .map(prompt => ({ clientMessageId: prompt.id, text: prompt.text, images: prompt.images }));
 
 // The lead's messages that went to members as well, each with the members' receipts on its bubble, by the id this window sent it under.
-const NO_RECEIPTS: LeadReceipts = new Map();
+// A message whose receipts are the same is the same object again, so a streamed piece of the answer draws no such bubble anew.
+const NO_RECEIPTS: LeadReceipts = new Map(), withReceipt = new WeakMap<ConversationEntry, ConversationEntry & { deliveries: unknown }>();
 function withMembers(model: NativeModel, entries: ConversationEntry[], receipts: LeadReceipts): ConversationEntry[] {
   if (!receipts.size) return entries;
   return entries.map(entry => {
     const id = entry.role === 'user' ? model.items[entry.id]?.content.clientMessageId : undefined, deliveries = typeof id === 'string' ? receipts.get(id) : undefined;
-    return deliveries ? { ...entry, ...deliveries.withLead?.shown?.(entry.text ?? ''), deliveries } : entry;
+    if (!deliveries) return entry;
+    const held = withReceipt.get(entry);
+    if (held?.deliveries === deliveries) return held;
+    const made = { ...entry, ...deliveries.withLead?.shown?.(entry.text ?? ''), deliveries };
+    withReceipt.set(entry, made);
+    return made;
   });
 }
 
@@ -416,8 +424,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const denial = useDenial(model.error, lastAsked(model, entries, pending));
   const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   // A switch under way says at the box what it does (stopping the session, then where it goes).
-  const shownHints = open ? hints() : [locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
-  // An open box too narrow for every hint shows none, never a word cut in two; why a shut one is shut is always there.
+  const shownHints = open ? hints() : endedShort(locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint);
+  // An open box too narrow for every hint shows none, never a word cut in two; why a shut one is shut is always there, as much of it as fits.
   const hint = useFittingHint(input, shownHints) || (open ? '' : shownHints[0]), hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
@@ -773,7 +781,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   [entries, settled, stopped, failed, unknown, why, facts]);
   // The handlers the conversation calls keep one identity and run the newest closure, so a key typed in the box gives the conversation nothing new.
   // Only the owner's click on a message's 引用 gets to quoteMessage.
-  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
+  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(ownWords(words)); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !textNow()) edit(prefill); input.current?.focus(); });
   const retry = useSteady((request: string) => void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) })), resendPrompt = useSteady(resend);
   const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));

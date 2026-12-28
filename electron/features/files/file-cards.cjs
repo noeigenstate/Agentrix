@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { TextDecoder } = require('node:util');
 const { VIDEO_TYPES } = require('../../project-files.cjs');
 const { inside, previewLocation, localPath, projectFile, networkPath, checked, failure, OUTSIDE, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { cardKind, isImageFile } = require('./file-kind.cjs');
@@ -19,15 +20,19 @@ async function remoteImageBytes(size, read) {
   for (let offset = 0; offset < size; offset += REMOTE_CHUNK) parts.push(Buffer.from(await read(offset, Math.min(REMOTE_CHUNK, size - offset)), 'base64'));
   return Buffer.concat(parts);
 }
-// Text read from the start of a file, without the half of a character its last bytes may cut.
-const utf8 = buffer => buffer.toString('utf8').replace(/�+$/, '');
+// Text read from the start of a file, in the encoding its byte order mark names as the editor reads it (project-files.cjs), without the mark
+// and the half of a character its last bytes may cut. Windows PowerShell's `>` writes UTF-16.
+function textOf(buffer) {
+  const encoding = buffer[0] === 0xff && buffer[1] === 0xfe ? 'utf-16le' : buffer[0] === 0xfe && buffer[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(encoding).decode(buffer).replace(/�+$/, '');
+}
 
 async function readExcerpt(file, size, limit) {
   const handle = await fs.open(file, 'r');
   try {
     const length = Math.min(limit, size);
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, 0);
-    return utf8(buffer.subarray(0, bytesRead));
+    return textOf(buffer.subarray(0, bytesRead));
   } finally { await handle.close(); }
 }
 
@@ -52,7 +57,7 @@ async function outsideDocument(previews, project, file, limit) {
       chunks.push(bytes);
       offset += bytes.length;
     } while (offset < Math.min(first.size, limit));
-    return { text: utf8(Buffer.concat(chunks)), size: first.size };
+    return { text: textOf(Buffer.concat(chunks)), size: first.size };
   }
   if (!path.isAbsolute(file)) throw new Error('只能预览 Markdown 文件。');
   localPath(file);
@@ -130,7 +135,7 @@ function createFileCards({ previews, capture, shrink = () => null, shrinkBytes =
     });
     if (!stat?.file) throw new Error(kind === 'image' ? '找不到这张图片。' : '这个文件没有预览卡片。');
     const read = (offset, length) => connection.request('read', { path: relative, offset, length });
-    if (kind === 'markdown') return { kind, path: relative, excerpt: utf8(Buffer.from(await read(0, Math.min(EXCERPT, stat.size)), 'base64')) };
+    if (kind === 'markdown') return { kind, path: relative, excerpt: textOf(Buffer.from(await read(0, Math.min(EXCERPT, stat.size)), 'base64')) };
     const key = `${project.id}|${relative}|${stat.modifiedAt}|${stat.size}`;
     if (kind === 'video') return { kind, path: relative, url: videoUrl(`video|${key}`, project, relative, VIDEO_TYPES[path.extname(relative).toLowerCase()]) };
     if (kind === 'html') return { kind, path: relative, picture: await picture(key, project, relative) };

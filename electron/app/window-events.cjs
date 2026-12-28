@@ -151,7 +151,12 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
     else if (platform === 'darwin' && window.isFullScreen()) {
       window.once('leave-full-screen', () => { if (!window.isDestroyed()) window.hide(); });
       window.setFullScreen(false);
-    } else window.hide();
+    } else {
+      // Allowed only by the hide event, the pause comes too late: Chromium hides the page first, and a page kept awake ignores that and goes on ticking.
+      // Elsewhere that event asks once more, which would draw the hidden page.
+      if (windows) throttle(true);
+      window.hide();
+    }
   });
 }
 

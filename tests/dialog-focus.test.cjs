@@ -21,9 +21,10 @@ function stuckDialog(t) {
     './useRunView.ts': { useRunView: () => ({ view: null }) } }, { useRef: () => ({ current: dialog }) });
   const stuck = { row: { terminalId: 't1', item: { id: 'a', title: 'Task' } }, stuck: { since: NOW - 60_000, reason: 'silent', runId: 'r' } };
   const onClose = () => { assert.equal(dialog.open, false, 'the card is not inert by then'); card.focus(); };
-  const tree = elements(view.render('StuckDialog', { projectId: 'p', member: { seat: 'qa', name: 'QA' }, stuck, now: NOW, onClose }).result);
+  const draw = () => elements(view.render('StuckDialog', { projectId: 'p', member: { seat: 'qa', name: 'QA' }, stuck, now: NOW, onClose }).result);
+  const tree = draw();
   const held = () => { for (let frame = 0; frame < 4; frame++) { const due = frames; frames = []; due.forEach(run => run()); } return 'turnsHeld' in shell.dataset; };
-  return { view, tree, body, document, card, given, opened, held };
+  return { view, tree, draw, dialog, body, document, card, given, opened, held };
 }
 
 test('the stuck dialog holds the turns out of sight before it makes the window inert, and lets them go once it is gone', t => {
@@ -39,4 +40,25 @@ test('closed by its button the card takes the focus once; gone on its own, as wh
   const gone = stuckDialog(t);
   gone.document.activeElement = gone.body; gone.view.dispose();
   assert.deepEqual([gone.given, gone.document.activeElement === gone.card], [['card'], true]);
+});
+
+test('closed by the browser at a second Esc, the dialog opens again while an action runs and shows its answer; with none running the card is told', async t => {
+  const { draw, dialog, opened, given } = stuckDialog(t), answers = [];
+  stubGlobals(t, { window: { agentrix: { waitStuckRole: () => new Promise(resolve => answers.push(resolve)) } } });
+  const wait = () => draw().find(node => node.type === 'button' && node.props.children === '再等等').props.onClick();
+  // No cancel event comes before this close, so nothing could hold it back.
+  const browserCloses = () => { const [shown] = draw(); dialog.close(); shown.props.onClose?.(); };
+  const refused = wait();
+  browserCloses();
+  assert.deepEqual([dialog.open, opened, given], [true, [true, true], []], 'open again, and the card not told');
+  answers[0]({ ok: false, error: 'refused' }); await refused;
+  assert.equal(draw().find(node => node.props.role === 'alert').props.children, 'refused');
+  const taken = wait();
+  browserCloses();
+  answers[1]({ ok: true }); await taken;
+  assert.deepEqual([dialog.open, given], [false, ['card']], 'a good answer closes the dialog opened again');
+
+  const rest = stuckDialog(t), [shown] = rest.draw();
+  rest.dialog.close(); shown.props.onClose?.();
+  assert.deepEqual([rest.dialog.open, rest.opened, rest.given], [false, [true], ['card']], 'with no action running it stays closed');
 });

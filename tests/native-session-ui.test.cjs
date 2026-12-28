@@ -782,6 +782,10 @@ test('a team or mode note to the lead shows neither in the owner’s bubble nor 
   assert.deepEqual(entries.map(entry => entry.text), said);
   assert.deepEqual(sentTexts(entries, []).toSorted(), said);
   for (const own of ["看这句：\n\nAgentrix: the owner changed this team's roles. 这是什么意思？", `${team}\n\n这段是什么？`]) assert.equal(ownerWords(own), own, 'the owner’s own words about a note stay');
+  // Codex keeps the note as a part of its own, and its replay joins the parts with one line break.
+  const { itemPayload } = require('../electron/features/codex-app-server/events.cjs');
+  const replayed = (...parts) => itemPayload({ type: 'userMessage', id: 'u1', content: parts.map(text => ({ type: 'text', text })) }, true).content.text;
+  assert.deepEqual([team, room, `${team}\n\n${room}`].map(note => ownerWords(replayed('修一下', note))), ['修一下', '修一下', '修一下'], 'a reopened Codex conversation');
 });
 
 test('events become the reading view’s entries: your message and pictures, the reply, steps with their output and state, no plan or diff, and nothing made up', () => {
@@ -1070,7 +1074,8 @@ function sessionView(events, bridge, base = {}) {
   const readingFile = file => harness.load(`src/features/reading/${file}`);
   Object.defineProperties(parts, {
     missedWords: { get: () => load('features/reading/PendingPromptEntries.tsx').missedWords },
-    splitQuote: { value: load('features/reading/message-quote.ts').splitQuote }, isCommandDraft: { get: () => readingFile('useCommandPalette.ts').isCommandDraft },
+    splitQuote: { value: load('features/reading/message-quote.ts').splitQuote }, ownWords: { value: load('features/reading/message-quote.ts').ownWords },
+    isCommandDraft: { get: () => readingFile('useCommandPalette.ts').isCommandDraft },
     useComposerHistory: { get: () => readingFile('useComposerHistory.ts').useComposerHistory }, useCommandPalette: { get: () => readingFile('useCommandPalette.ts').useCommandPalette },
     useMentions: { get: () => readingFile('useMentions.ts').useMentions }, MentionPalette: { get: () => harness.load('src/features/reading/MentionPalette.tsx').MentionPalette },
     commandList: { get: () => readingFile('CommandList.tsx').commandList }, composerAria: { get: () => readingFile('CommandList.tsx').composerAria },
@@ -1084,7 +1089,7 @@ function sessionView(events, bridge, base = {}) {
     useLeadSpeaker: (projectId, agent, model) => ({ name: '总指挥', detail: model, mark: { agent, model } }) };
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', {
     './routing-command.ts': routingCommand,
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill, currentLanguage: () => 'zh' }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill, currentLanguage: () => 'zh' }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[fit.index] },
     './action-text': { actionText: tool => `${tool.kind}:${tool.target}` }, './ConversationFeed': feed, './feed-parts': parts,
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },
@@ -1431,6 +1436,22 @@ test('a refused message this window has no send of is a card, drawn as not deliv
   } finally { view.done(); }
 });
 
+test('引用 on a message that is only "> " lines quotes those lines', () => {
+  const view = sessionView(idle, {});
+  try {
+    view.decorations().quote.pick('你', '> npm ERR! 404');
+    assert.deepEqual(view.find(node => node.type === view.parts.QuoteChip)?.props.quote, { who: '你', excerpt: 'npm ERR! 404' });
+  } finally { view.done(); }
+});
+
+test('a failed round asked with pictures alone can be sent again', () => {
+  const { latestResult, resultActions } = load('features/reading/result-round.ts');
+  const round = ask => [{ id: 'u1', role: 'user', at: 1, ...ask }, { id: 'a1', role: 'assistant', at: 2, text: 'half' }];
+  const retry = ask => resultActions(latestResult(round(ask), { idle: true, interrupted: true }), { canSend: true })[0];
+  assert.deepEqual(retry({ text: '', images: ['data:image/png;base64,AAAA'] }), { id: 'retry', disabled: false });
+  assert.deepEqual(retry({ text: '' }), { id: 'retry', disabled: true }, 'nothing to send');
+});
+
 test('a quoted message waits above the box and goes before the words of the next message only, as in the reading view; a refused send keeps it with them', async () => {
   const sends = [], answers = [{ ok: false, error: 'busy' }, { ok: true, value: {} }];
   const view = sessionView(idle, { send: async (...args) => { sends.push(args); return answers.shift(); } });
@@ -1653,6 +1674,12 @@ test('a failed session whose conversation is known offers 重新连接此对话 
       assert.deepEqual([cut(other), !!fresh(other), other.box().props.placeholder], [undefined, true, '会话已结束，不能再发消息'], name);
     } finally { other.done(); }
   }
+  // Too narrow for the line, the box shows as much of it as fits, never a character cut in two.
+  for (const [index, line] of [[1, '会话已结束，不能再发消…'], [6, '会话已结束…'], [11, '会…']]) {
+    fit.index = index;
+    const narrow = sessionView(ev => [ev('session.state', { state: 'stopped', reason: null })], {});
+    try { assert.equal(narrow.box().props.placeholder, line); } finally { fit.index = 0; narrow.done(); }
+  }
   const odd = sessionView(ev => [ev('session.state', { state: 'mystery' }, known)], {});
   try { assert.deepEqual([cut(odd), fresh(odd)], [undefined, undefined], 'a state the window does not know ends nothing'); } finally { odd.done(); }
 });
@@ -1738,7 +1765,8 @@ const options = view => elements(listbox(view)).filter(node => node.props?.role 
 const optionNames = view => options(view).map(node => elements(node).find(child => child.type === 'code').props.children);
 
 test('↑ at the start of the box takes the message sent before, ↓ at the end the one after, and past the newest the draft that was not sent; the history replayed after a switch is in it', () => {
-  const view = sessionView(ev => [...idle(ev), userMessage(ev, 'c1', 'first', { replay: true }), userMessage(ev, 'c2', '> quoted\n\nsecond', { replay: true }), userMessage(ev, 'c3', 'third')], {});
+  const view = sessionView(ev => [...idle(ev), userMessage(ev, 'c1', 'first', { replay: true }),
+    userMessage(ev, 'c2', '> **Claude Code**：\n> quoted\n\nsecond', { replay: true }), userMessage(ev, 'c3', 'third')], {});
   try {
     view.type('my draft');
     const body = () => view.box().props.value, caret = caretAt(0), press = (key, init) => keyIn(view, key, { currentTarget: caret, ...init });
@@ -1766,6 +1794,8 @@ test('what was sent here but is not echoed yet, and only the last 50, are in the
   const { sentTexts } = load('features/native-session/native-entries.ts'), many = Array.from({ length: 60 }, (_, index) => ({ role: 'user', text: `m${index}` }));
   assert.deepEqual(sentTexts(many, [{ text: 'pending' }]).slice(-2), ['m59', 'pending']); assert.equal(sentTexts(many, []).length, 50);
   assert.deepEqual(sentTexts([{ role: 'user', text: '' }, { role: 'assistant', text: 'reply' }, { role: 'user', text: ' hi ' }], []), ['hi'], 'pictures alone and replies are no words to bring back');
+  assert.deepEqual(sentTexts([{ role: 'user', text: '> npm ERR! 404\n这是什么意思' }], [{ text: '> only this' }]), ['> npm ERR! 404\n这是什么意思', '> only this'],
+    'a "> " line that names nobody is words the owner typed');
   const view = sessionView(idle, { send: async () => ({ ok: true, value: {} }) });
   try {
     view.type('sent now'); view.press(); await settle(); view.type('');
@@ -2178,8 +2208,8 @@ test('the native view writes to no terminal, never expands a project, and reache
   const files = fs.readdirSync(path.join(src, 'features/native-session')).filter(file => /\.tsx?$/.test(file));
   const forbidden = ['writeTerminal', 'startTerminal', 'closeTerminal',
     'readClipboard', 'onExpand', 'expandProject', 'console', 'localStorage', 'sessionStorage'];
-  // The copy of unsent drafts that outlives a reload is the one thing kept in the page's storage, and only that file writes it.
-  const allowed = file => file === 'draft-keep.ts' ? ['sessionStorage'] : [];
+  // The copies of unsent drafts that outlive a reload and a restart are the one thing kept in the page's storage, and only that file writes them.
+  const allowed = file => file === 'draft-keep.ts' ? ['sessionStorage', 'localStorage'] : [];
   for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden.filter(name => !allowed(file).includes(name))), [], file);
   const windowBridge = node => ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
     && node.expression.text === 'window' && node.name.text === 'agentrix';
@@ -3626,6 +3656,9 @@ test('the lead’s bubble of a message to an offline member as well carries the 
   view.show([...idle(view.ev), view.ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'old', clientMessageId: bubble.id } }, { itemId: 'u1' })]);
   const echoed = view.feed().entries.find(entry => entry.role === 'user');
   assert.deepEqual([echoed.deliveries.map(({ status }) => status), typeof echoed.deliveries.withLead.onWithdraw], [['withdrawn'], 'function'], 'in the conversation, main’s newest word');
+  const asked = () => view.feed().entries.find(entry => entry.role === 'user');
+  view.fold([view.ev('item.delta', { channel: 'text', text: 'On it' }, { itemId: 'a1' })]);
+  assert.equal(asked(), echoed, 'a streamed piece of the answer leaves the message as it is, so its bubble is not drawn again');
 });
 
 test('a role’s last word finds its send whenever it comes, before main’s answer too; one main cannot tell of stands as unknown, and its bubble says so with no 重新发送', async t => {
@@ -5306,4 +5339,92 @@ test('closing the microphone ends the wait for its last samples at once, and a f
   const silent = connected(), failed = assert.rejects(silent.stopRecording(), /麦克风没有响应/);
   t.mock.timers.tick(2000); await failed;
   assert.equal(silent.flushed, null);
+});
+
+// ---- the words typed, across a restart of the app ---------------------------------------------------------------------------------------
+function pageStorage(limit = Infinity) {
+  const held = new Map();
+  return { held, setLimit: value => { limit = value; }, getItem: key => held.get(key) ?? null, removeItem: key => { held.delete(key); },
+    setItem(key, value) { if (value.length > limit) throw new DOMException('full', 'QuotaExceededError'); held.set(key, value); } };
+}
+// The real draft store as a newly started app has it: a sessionStorage of its own, and the localStorage of before.
+function startApp(t, localStorage, sessionStorage = pageStorage(), id = 't1') {
+  const window = Object.assign(new EventTarget(), { localStorage, sessionStorage });
+  stubGlobals(t, { window });
+  const hooks = { ...React, useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}] };
+  const loadPage = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => undefined, takeHandoff: () => null } },
+    /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+  const drafts = loadPage('src/features/native-session/draft-handoff.ts'), { workspaceShown } = loadPage('src/shared/workspace-gone.ts');
+  drafts.useHandoff(id, null, null);
+  return { drafts, leave: () => window.dispatchEvent(new Event('pagehide')), box: () => drafts.draftsOf(id).box,
+    shown: (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(each => ({ id: each })) }]) };
+}
+const typedPicture = 'data:image/png;base64,AAAA', typedQuote = { who: '前端', excerpt: 'the plan' };
+
+test('after a restart of the app the box has its words and quote back, and nothing else: no picture, no unsent message, no member', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const disk = pageStorage(), { drafts } = startApp(t, disk);
+  drafts.setAside('t1', [{ ...drafts.blankDraft(), text: 'unsent' }]);
+  drafts.writeBox('t1', { quote: typedQuote, images: [typedPicture] });
+  drafts.writeBox('t1', { text: 'half a sentence' });
+  assert.doesNotMatch([...disk.held.values()].join(), /half/, 'no key writes');
+  t.mock.timers.tick(400);
+  for (let start = 0; start < 2; start++) {
+    const next = startApp(t, disk), { text, quote, images, targets, missing, nobody } = next.box();
+    assert.deepEqual([text, quote, images, targets, missing, nobody], ['half a sentence', typedQuote, [], [], 1, undefined]);
+    assert.equal(next.drafts.draftsOf('t1').unsent.length, 0);
+  }
+  assert.doesNotMatch([...disk.held.values()].join(), /unsent|data:image/);
+  startApp(t, disk).drafts.writeBox('t1', { targets: [{ seat: 'backend', name: '后端' }] });
+  const { targets, nobody } = startApp(t, disk).box();
+  assert.deepEqual([targets, nobody], [[], true], 'words for a member never go to the lead by themselves');
+});
+
+test('words sent, deleted or of a terminal that is gone are not there after a restart, nor a message that came back from a send', t => {
+  const typed = () => {
+    const disk = pageStorage(), app = startApp(t, disk);
+    app.shown('t1', 't2'); app.drafts.writeBox('t1', { text: 'words' }); app.leave();
+    assert.equal(startApp(t, disk).box().text, 'words');
+    return { disk, ...app };
+  };
+  const send = ({ drafts }) => { const { box } = drafts.draftsOf('t1'); drafts.emptyBox('t1'); return drafts.sendOut('t1', 'rs1', box); };
+  const ways = {
+    sent: send, deleted: ({ drafts }) => drafts.writeBox('t1', { text: '' }), closed: ({ shown }) => shown('t2'),
+    'gone before the start': ({ disk }) => startApp(t, disk, undefined, 't2').shown('t2'),
+    'taken back': app => { app.drafts.answerSend(send(app), '', 'unknown'); app.drafts.takeUnsent('t1', app.drafts.draftsOf('t1').unsent[0].id); assert.equal(app.box().text, 'words'); },
+  };
+  for (const [name, end] of Object.entries(ways)) { const app = typed(); end(app); assert.equal(app.disk.held.size, 0, name); assert.equal(startApp(t, app.disk).box().text, '', name); }
+});
+
+test('after a restart an older copy never takes the place of newer words', t => {
+  const disk = pageStorage(), page = pageStorage(), first = startApp(t, disk, page), copy = (version, text) => ({ version, text, images: [], undelivered: [] });
+  first.drafts.writeBox('t1', { text: 'older' }); first.leave();
+  const older = pageStorage(); disk.held.forEach((value, key) => older.held.set(key, value));
+  first.drafts.writeBox('t1', { text: 'newer' }); first.leave();
+  assert.equal(startApp(t, older, page).box().text, 'newer', 'the page’s own copy goes first');
+  for (const [version, text] of [[1, 'newer'], [99, 'main’s']]) {
+    const app = startApp(t, disk); app.drafts.restoreDrafts('t1', copy(version, 'main’s'));
+    assert.equal(app.box().text, text);
+  }
+  const app = startApp(t, disk); app.drafts.writeBox('t1', { text: 'typed since' }); app.drafts.restoreDrafts('t1', copy(99, 'main’s'));
+  assert.equal(app.box().text, 'typed since');
+  app.drafts.writeBox('t1', { text: 'x'.repeat(100_001) }); app.leave();
+  assert.equal(startApp(t, disk).box().text, '', 'words too long to keep leave no older ones');
+});
+
+test('lasting storage that is full, missing or unreadable changes nothing, and it keeps 20 terminals', t => {
+  const full = pageStorage(), first = startApp(t, full);
+  first.drafts.writeBox('t1', { text: 'words' }); first.leave(); full.setLimit(0);
+  first.drafts.writeBox('t1', { text: 'more words' }); first.leave();
+  assert.deepEqual([first.box().text, full.held.size], ['more words', 0]);
+  const broken = pageStorage(); broken.held.set('agentrix:typed', '{');
+  for (const disk of [undefined, broken]) {
+    const page = pageStorage(), app = startApp(t, disk, page);
+    app.drafts.writeBox('t1', { text: 'words' }); app.leave();
+    assert.deepEqual([app.box().text, startApp(t, disk, page).box().text], ['words', 'words']);
+  }
+  const disk = pageStorage(), { drafts, leave } = startApp(t, disk, undefined);
+  for (let index = 0; index <= 20; index++) drafts.writeBox(`n${index}`, { text: `words ${index}` });
+  leave();
+  assert.deepEqual(['n0', 'n1', 'n20'].map(id => startApp(t, disk, undefined, id).box().text), ['', 'words 1', 'words 20']);
 });

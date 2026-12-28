@@ -25,7 +25,7 @@ export { useStickToBottom } from './useStickToBottom';
 export { blocks, useVisibleTail } from './useVisibleTail';
 export type { PendingPrompt } from './pending-prompts';
 export { QuoteChip } from './ReadingQuote';
-export { quoteExcerpt, splitQuote, withQuote, type MessageQuote } from './message-quote';
+export { ownWords, quoteExcerpt, splitQuote, withQuote, type MessageQuote } from './message-quote';
 export { useComposerHistory } from './useComposerHistory';
 export { isCommandDraft, useCommandPalette } from './useCommandPalette';
 export { commandList, composerAria } from './CommandList';

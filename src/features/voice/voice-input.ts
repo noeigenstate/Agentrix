@@ -25,7 +25,9 @@ const listeners = new Set<() => void>();
 const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...patch }; listeners.forEach(listener => listener()); };
 
 const capture = new MicrophoneCapture();
-type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions; cancelled?: boolean; drop?: () => void };
+// from: what had the focus as the dictation was asked for, or as its button ended it.
+type Target = { id: string; from: Element | null; sessionId: string; composer: Composer | null; onError: (message: string) => void;
+  options: VoiceTranscribeOptions; cancelled?: boolean; drop?: () => void };
 let target: Target | null = null;
 // The recording that was ended and whose words are not in yet, from its last samples to the end of its recognition: it can still be cancelled.
 let stopping: Target | null = null;
@@ -188,7 +190,10 @@ function microphoneMessage(error: unknown) {
   return t(String((error as Error)?.message || error));
 }
 
-function focusTerminal(id: string) {
+// The owner may have gone on to another field meanwhile, which then keeps the focus.
+function focusTerminal({ id, from }: Target) {
+  const at = document.activeElement;
+  if (at && at !== document.body && at !== from) return;
   document.querySelector<HTMLTextAreaElement>(`[data-terminal-id="${CSS.escape(id)}"] .xterm-helper-textarea`)?.focus();
 }
 
@@ -260,7 +265,7 @@ async function finish() {
     if (composer) { put(current.id, composer, heard.value); return; }
     const pasted = await window.agentrix.pasteTerminal(current.id, heard.value.text, current.sessionId);
     if (!pasted.ok) throw new Error(pasted.error);
-    focusTerminal(current.id);
+    focusTerminal(current);
   } catch (error) { if (currentComposer()) current.onError(microphoneMessage(error)); }
   finally { stopping = null; if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
 }
@@ -271,10 +276,15 @@ let looking: { dropped: boolean } | null = null;
 
 // Click once to start talking. Click again, press Enter or press Ctrl+T to insert the recognised text into this
 // terminal's input for review; the owner sends it.
-export async function toggleDictation(id: string, sessionId: string | null, onError: (message: string) => void, label = ''): Promise<void> {
+export async function toggleDictation(id: string, sessionId: string | null, onError: (message: string) => void, label = '',
+  from = document.activeElement): Promise<void> {
   if (looking) return;
   if (snapshot.busy) return onError(t('正在识别上一段语音，请稍候。'));
-  if (snapshot.recording) return snapshot.recording === id ? finish() : onError(t('另一个终端正在录音，请先结束那一段。'));
+  if (snapshot.recording) {
+    if (snapshot.recording !== id) return onError(t('另一个终端正在录音，请先结束那一段。'));
+    if (target) target.from = from;
+    return finish();
+  }
   const composer = composers.get(id) ?? null;
   if (composer && !composer.available()) return;
   if (!sessionId && !composers.has(id)) return onError(t('请先启动终端，再使用语音输入。'));
@@ -283,7 +293,7 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     const request = looking = { dropped: false };
     try { await watchMicrophone(); } finally { looking = null; }
     // It was cancelled, or the box it was for went, meanwhile.
-    return !request.dropped && (composers.get(id) ?? null) === composer ? toggleDictation(id, sessionId, onError, label) : undefined;
+    return !request.dropped && (composers.get(id) ?? null) === composer ? toggleDictation(id, sessionId, onError, label, from) : undefined;
   }
   if (snapshot.microphone === false) { void refreshMicrophone(); return onError(t('未检测到麦克风，请连接后重试。')); }
   if (!snapshot.model?.ready) {
@@ -293,7 +303,7 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
   }
   // Recording counts from the keypress or click, so an Escape while the microphone is still opening cancels it.
   const element = document.querySelector(`[data-terminal-id="${CSS.escape(id)}"], [data-voice-target="${CSS.escape(id)}"]`);
-  const pending: Target = { id, sessionId: composer?.sessionId ?? sessionId ?? '', composer, onError, options: voiceContext(element) };
+  const pending: Target = { id, from, sessionId: composer?.sessionId ?? sessionId ?? '', composer, onError, options: voiceContext(element) };
   target = pending; measuredLevel = 0; set({ recording: id, opening: true, label: label || null, draft: '' });
   // The recognizer is released after a few idle minutes; load it again while the user is speaking.
   void window.agentrix.warmVoice();

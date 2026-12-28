@@ -29,6 +29,19 @@ test('on macOS and Linux the focus changes nothing, and each show and hide asks 
   for (const platform of ['darwin', 'linux']) assert.deepEqual(throttling(platform)('show', 'blur', 'focus', 'minimize', 'hide', 'show'), [false, true, true, false], platform);
 });
 
+test('on Windows a close to the tray allows the pause before the window hides: Chromium tells the page only then, and one kept awake misses it', () => {
+  const calls = [], webContents = Object.assign(new EventEmitter(), { setBackgroundThrottling: value => calls.push(value) });
+  const window = Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false, show() {}, flashFrame() {},
+    hide() { calls.push('hide'); for (const event of ['hide', 'blur']) window.emit(event); } });
+  registerWindowLifecycle({ window, platform: 'win32', getSettings: () => ({ closeToTray: true }), hasTray: () => true, isQuitting: () => false,
+    clearAttention() {}, updateIndicators() {}, send() {} });
+  for (let time = 1; time <= 2; time++) {
+    for (const event of ['show', 'focus']) window.emit(event);
+    window.emit('close', { preventDefault() {} });
+    assert.deepEqual(calls.splice(0), [false, true, 'hide'], `close ${time}`);
+  }
+});
+
 test('only on Windows are the timers of a covered page kept at their pace', () => {
   const made = platform => createMainWindow({ BrowserWindow: class { constructor(options) { this.options = options; } }, t: text => text, windowBackgroundColor: () => '', root: '', process: { platform } })
     .options.webPreferences;

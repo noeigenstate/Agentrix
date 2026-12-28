@@ -58,3 +58,41 @@ test('the grouped passes give every failed check the verdict a scan of all later
   }
   assert.ok(found.pass > 20 && found.none > 0, JSON.stringify(found));
 });
+
+// Counts the timeline rows that lookups read, whatever index leads to them: the counter is a condition of every lookup.
+function countTimelineReads(t, db) {
+  const seen = { rows: 0 }, prepare = db.prepare.bind(db);
+  db.function('counted', { varargs: true }, () => { seen.rows++; return 1; });
+  t.mock.method(db, 'prepare', sql => prepare(sql.replace(/(FROM timeline(?: INDEXED BY \w+)?\s+WHERE )/, '$1counted(seq) AND ')));
+  return seen;
+}
+
+test('saving a round reads no more stored rows in a long conversation than in a short one', t => {
+  const db = openMemoryDb(':memory:');
+  t.after(() => db.close());
+  const seen = countTimelineReads(t, db), writer = createMemoryWriter(db, { spoolDir: null }), session = '11111111-1111-4111-8111-111111111111';
+  const shapes = {
+    native: { input: n => `native-in:claude:${session}:${n}`, reply: n => `native:claude:${session}:t${n}:reply`, from: { provenance: 'native_event' },
+      ask: { kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send' } },
+    terminal: { input: n => `terminal-in:claude:${session}:${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`, reply: n => `terminal:claude:${session}:u${n}:reply`,
+      from: { provenance: 'transcript_backfill' }, ask: { kind: 'session_input', speaker_kind: 'unknown', provenance: 'transcript_backfill' } },
+  };
+  const save = ({ input, reply, from, ask }, n) => {
+    const row = { speaker_agent: 'claude', provider_session_id: session, turn_id: reply(n).split(':')[3] }, before = seen.rows;
+    writer.appendTimeline({ ...row, ...ask, id: input(n), body: 'question ' + n, occurred_at: NOW + n * 1000 });
+    const asked = seen.rows - before;
+    writer.appendTimeline({ ...row, ...from, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', id: reply(n), body: 'answer ' + n, occurred_at: NOW + n * 1000 + 500 });
+    return { asked, replied: seen.rows - before - asked };
+  };
+  const early = {}, late = {};
+  for (let n = 0; n < 200; n++) for (const [name, shape] of Object.entries(shapes)) {
+    const reads = save(shape, n);
+    if (n === 10) early[name] = reads;
+    late[name] = reads;
+  }
+  assert.ok(early.native.replied > 0, 'the lookups are counted');
+  assert.deepEqual(late.native, early.native);
+  assert.equal(late.terminal.replied, early.terminal.replied);
+  // A terminal input is compared with the session's earlier inputs, which are short, and never with the 400 replies.
+  assert.ok(late.terminal.asked <= 200 + early.terminal.asked, `${late.terminal.asked} rows`);
+});

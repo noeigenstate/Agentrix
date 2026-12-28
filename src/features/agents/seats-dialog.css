@@ -438,9 +438,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-toolbar { border-radius: 0 0 15px 15px; }
 /* The editor's bars run from edge to edge, so each has the editor's colour itself, on a layer of its own. */
 .seats-role-editor :is(header, footer) { position: relative; background: var(--bg-sidebar); }
-/* A window too narrow for both puts the right column under the list. */
-@media (width < 860px) {
-  .seats-work { flex-direction: column; }
+/* A window too narrow for both puts the right column under the list, unless it is too low to show members over it: there they stay side by side. */
+@media (width < 860px) { .seats-work { flex-direction: column; } }
+@media (height < 860px) { .seats-work { flex-direction: row; } }
+@media (width < 860px) and (height >= 860px) {
   .seats-work > :is(.seats-side, .seats-role-scrim) { flex: 0 1 60%; width: 100%; border-left: 0; border-top: 1px solid var(--hairline); }
   .seats-role-editor { border-inline-start: 0; }
   /* Few rows are left for the models: the settings share one line. */

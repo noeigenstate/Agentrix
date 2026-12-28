@@ -10,7 +10,7 @@ import { fileIcon, folderIcon } from './file-icons';
 import { isCache, isQuiet } from './entry-noise';
 import { moveInMenu, useExplorerFileActions } from './ExplorerFileActions';
 import { useTreeReveal } from './tree-reveal.ts';
-import { foregroundPoll, listingKey } from './explorer-poll.ts';
+import { addPage, foregroundPoll, listingKey } from './explorer-poll.ts';
 import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
 import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
@@ -132,7 +132,7 @@ function useListing({ projectId, entry, revision, enabled, onListingChanged }: N
           if (!active) return;
           if (!response.ok) throw new Error(response.error);
           result = response.value;
-          next = [...next, ...result.entries]; count++;
+          next = addPage(next, result.entries); count++;
           if (result.nextOffset !== null && result.nextOffset <= at) throw new Error(t('目录分页未前进，请刷新重试。'));
           at = result.nextOffset;
         }
@@ -333,7 +333,12 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   const files = useExplorerFileActions(project, directory => {
     reread();
     if (directory !== undefined) expand([directory]);
-  }, onSelectFile, onFilesRemoved, onPathRenamed);
+  }, onSelectFile, onFilesRemoved, (from, to) => {
+    onPathRenamed(from, to);
+    // An open folder stays open under its new name, and so do the folders open in it.
+    opened.current = opened.current.map(path => path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path);
+    onExpandedChange(opened.current);
+  });
   useFarRows(files.tree);
   useEffect(() => { if (changeRevision) { reread(); setGitRevision(value => value + 1); } }, [changeRevision]);
   // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.

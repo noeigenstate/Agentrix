@@ -274,6 +274,16 @@ test('the dead ends of a handback are stored once as drafts of the task of the r
   assert.equal(db.prepare('SELECT count(*) AS n FROM team_entries WHERE author_run=?').get(legacy.runId).n, 0);
 });
 
+test('dead ends of one handback that differ only after the length of a title are all stored', t => {
+  const { memory } = fixture(t), role = startRole({ memory }, { title: 'Compare settings', allow: ['src/**'] });
+  const ends = ['cache on', 'cache off', 'CACHE  off'].map(end => ({ tried: 'Ran the flow '.padEnd(170, 'x') + ' with the ' + end, failedBecause: 'Too slow', constraint: 'Keep it',
+    paths: ['src/a.js'] }));
+  handBack(memory, role, 'exit', { dead_ends: ends });
+  const stored = memory.db.prepare('SELECT title,fields_json FROM team_entries ORDER BY rowid').all();
+  assert.deepEqual(stored.map(row => JSON.parse(row.fields_json).tried), ends.slice(0, 2).map(end => end.tried));
+  assert.ok(stored.every(row => row.title.length === 160));
+});
+
 test('finish_role and team memory apply identical path validation to deadEnds.paths', async t => {
   const f = fixture(t), { memory } = f, { db } = memory;
   const role = startRole(f, { title: 'Validate dead end paths', allow: ['src/**'] });

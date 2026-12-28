@@ -36,13 +36,13 @@ const showRoomAlways = () => Promise.resolve(true);
 // terminals (one per line); the overview has none.
 function useMemberWindow(projectIds: string, calls: { projectId: string; terminalIds: string } | null = null) {
   const [request, setRequest] = useState<(MemberWindowRequest & { serial: number; Window: ReturnType<typeof memberWindow.now> }) | null>(null);
+  const serial = useRef(0);
   useCodeAhead();
   const callProject = calls?.projectId ?? null, callTerminals = calls?.terminalIds ?? '';
   useEffect(() => {
-    let serial = 0;
     const show = (detail: MemberWindowRequest) => {
       const trigger = detail.trigger ?? (typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null);
-      setRequest({ ...detail, trigger, serial: ++serial, Window: memberWindow.now() });
+      setRequest({ ...detail, trigger, serial: ++serial.current, Window: memberWindow.now() });
     };
     const projects = new Set(projectIds.split('\n')), mine = new Set(callTerminals.split('\n'));
     const listen = (event: Event) => {
@@ -53,8 +53,10 @@ function useMemberWindow(projectIds: string, calls: { projectId: string; termina
       if (mine.has(row.terminalId)) show({ projectId: callProject, seat: memberSeat(row, info, t), runId: runIdOf(row), trigger });
     });
     window.addEventListener(MEMBER_WINDOW, listen);
-    return () => { window.removeEventListener(MEMBER_WINDOW, listen); stopCalls(); setRequest(null); };
+    return () => { window.removeEventListener(MEMBER_WINDOW, listen); stopCalls(); };
   }, [projectIds, callProject, callTerminals]);
+  // It goes with its own project only: a terminal or another project that comes or goes leaves it open.
+  useEffect(() => setRequest(open => open && projectIds.split('\n').includes(open.projectId) ? open : null), [projectIds]);
   const close = (refocus: boolean) => {
     if (refocus && request?.trigger?.isConnected !== false) request?.trigger?.focus?.();
     setRequest(null);
