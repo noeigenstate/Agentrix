@@ -8,7 +8,7 @@ The application shell supplies the signed worker events, project memory and send
 
 ## Interface
 - `createRoomHistory` (`electron/app/room-history.cjs`) — prior conversation segments, bounded snapshots and paged history
-- `createRoomHost` (`electron/app/room-host.cjs`) — roster, message delivery, live entries and the lead's next-input note; SSH projects use shell-injected remote launch, writer-check, receipt, image-upload and broker-stash callbacks without importing `remote-connection.cjs`
+- `createRoomHost` (`electron/app/room-host.cjs`) — roster, message delivery, live entries and the lead's next-input note; `teamOrigin` and `teamChange` show a change the lead made to the team as one entry (`team:<changeId>`) that keeps its id, time and conversation while its state changes, and `teamHolds` says whether that conversation is the pane's present one; SSH projects use shell-injected remote launch, writer-check, receipt, image-upload and broker-stash callbacks without importing `remote-connection.cjs`
 
 ## May import
 - `electron/features/memory/room-records.cjs` (room entries, delivery proofs and detached handback records)

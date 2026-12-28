@@ -691,7 +691,8 @@ function createDispatchIntake(deps) {
         readDispatchWaiting: async call => {
           if (project.kind === 'ssh' || call?.done || call?.reviewed || !UUID_RE.test(call?.key)) return null;
           try {
-            const result = await deps.readRunView?.(project, call.key, call.cwd || project.path);
+            // The whole run answers only an app shell without the narrow read.
+            const result = await deps.readRunState?.(project, call.key, call.cwd || project.path);
             return result?.view?.state === 'waiting' ? 'owner' : null;
           } catch { return null; }
         },

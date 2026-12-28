@@ -1,0 +1,15 @@
+/* A change the lead made to the team: the quiet pill of a woken colleague (.room-wake, room-live.css). Its words wrap whole, its buttons go under them where
+   both do not fit, as the longer English does. room-live.css comes later in the page, so what changes a rule of it names both classes. */
+.room-wake.room-team { max-width: 100%; box-sizing: border-box; padding-right: var(--space-3); }
+.room-team-words { min-width: 0; text-wrap: pretty; border-radius: var(--radius-control); }
+.room-team-words:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.room-team-answers { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+.room-team .room-wake-open:disabled { color: var(--text-3); text-decoration: none; cursor: default; }
+/* Waiting for the owner: the wash and rule of a paragraph that calls them (owner-ask.css). */
+.room-wake.room-team.is-asking { row-gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: rgb(from var(--warning) r g b / .1);
+  box-shadow: inset 3px 0 0 var(--warning); color: var(--text-1); }
+.room-wake-mark.room-team-asks { color: var(--warning); }
+/* A row of its own as wide as the line already is: a refusal never widens it, nor does the gap before it, which the margin takes back. */
+.room-team-error { width: 0; min-width: 100%; margin-right: calc(-1 * var(--space-2)); color: var(--danger); }
+/* A small card shows the one that waits, as it does a request of the agent. */
+.project-panel:not(.is-focused) .room-live.is-team.is-asking { display: flex; }

@@ -6,9 +6,9 @@ import { Select } from '../../shared/Select';
 import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { aliasTarget, modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import {
-  checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS, validCustomRoleId,
+  checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS,
 } from '../../../electron/features/routing/role-rules.mjs';
-import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameSeat, seatOf, unreadSpeed } from './routing-seats';
+import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameRoleConfig, sameSeat, seatOf, unreadSpeed } from './routing-seats';
 import { escapeRoutingText, routingError } from './RoutingReview';
 import {
   ACCESS_TIERS, accessLabel, charCount, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
@@ -35,13 +35,6 @@ export function fitNotes(catalog: SeatModel[], before: Seat | undefined, after: 
   return notes;
 }
 export const roleName = (role: TeamRole) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
-export function sameRoleConfig(a?: RoleConfig, b?: RoleConfig) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  const keys = Object.keys(a) as (keyof RoleConfig)[];
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key)
-    && (key === 'definition' ? JSON.stringify(a[key]) === JSON.stringify(b[key]) : a[key] === b[key]));
-}
 
 export const blankDefinition = (): RoleDefinition => ({ description: '', access: 'read' });
 
@@ -147,32 +140,38 @@ function conflictingRole(candidate: TeamRole, others: TeamRole[]) {
 }
 
 type FieldProps = { id: string; label: string; hint: string; counter?: string; error?: string; children: ReactNode };
-// One field: its name, a light line on how to write it, the control, and the plain-words problem once it shows.
+// One field: its name, the control, a light line on how to write it, and the plain-words problem once it shows.
 function Field({ id, label, hint, counter, error, children }: FieldProps) {
   return <div className="seats-role-field" data-role-field={id}>
     <label htmlFor={'role-' + id} id={'role-label-' + id}>{label}</label>
     {counter && <span className="seats-role-counter">{counter}</span>}
-    <p className="seats-role-hint" id={'role-hint-' + id}>{hint}</p>
     {children}
     {error && <p id={'role-error-' + id} className="seats-role-error" data-role-error={id}>{error}</p>}
+    <p className="seats-role-hint" id={'role-hint-' + id}>{hint}</p>
   </div>;
 }
 const described = (id: string, error?: string) => ({
   id: 'role-' + id, 'aria-invalid': !!error || undefined, 'aria-describedby': ['role-hint-' + id, error && 'role-error-' + id].filter(Boolean).join(' '),
 });
 
-// The three tiers as a radio list drawn as rows: the picked row is filled and its dot solid, so it reads without colour.
+// The three tiers side by side, with what the picked one allows below them.
 function AccessChoice({ access, locked, change }: { access: RoleDefinition['access']; locked: boolean; change: (access: RoleDefinition['access']) => void }) {
   return <fieldset className="seats-role-access" data-role-field="access">
     <legend>{t('权限')}</legend>
-    {ACCESS_TIERS.map(tier => <label key={tier.id} className="seats-role-access-option">
+    <div className="seats-segments">{ACCESS_TIERS.map(tier => <label key={tier.id} className="seats-btn seats-role-access-option">
       <input type="radio" name="role-access" value={tier.id} checked={access === tier.id} disabled={locked} data-role-access={tier.id}
-        aria-describedby={'role-access-' + tier.id} onChange={() => change(tier.id)} />
-      <span className="seats-role-access-dot" aria-hidden="true" />
-      <span className="seats-role-access-name">{t(tier.label)}</span>
-      <span className="seats-role-hint" id={'role-access-' + tier.id}>{t(tier.detail)}</span>
-    </label>)}
+        aria-describedby={'role-access-' + tier.id} onChange={() => change(tier.id)} />{t(tier.label)}</label>)}</div>
+    {ACCESS_TIERS.map(tier => <p key={tier.id} className="seats-role-hint" id={'role-access-' + tier.id} hidden={access !== tier.id}>{t(tier.detail)}</p>)}
   </fieldset>;
+}
+
+type SegmentsProps = { label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void };
+// One choice of a few, all in view.
+function Segments({ label, value, options, onChange }: SegmentsProps) {
+  return <div className="seats-picker-efforts" role="group" aria-label={label}><span>{label}</span>
+    {options.map(option => <button key={option.value} type="button" className="seats-btn is-small" data-segment={option.value} aria-pressed={option.value === value}
+      onClick={() => onChange(option.value)}>{option.label}</button>)}
+  </div>;
 }
 
 // One quiet line that opens the rules Agentrix adds to every role; they are read-only here.
@@ -218,7 +217,7 @@ function RoleModel({ catalog, seat, inherited, kept, told, update }: RoleModelPr
     <div className="seats-role-model">
       <Select label={t('模型')} value={shown ?? ''} options={options} onChange={choose} />
       {seat && selected && <>
-        <Select label={t('强度')} value={seat.effort} onChange={effort => change({ ...seat, effort })}
+        <Segments label={t('强度')} value={seat.effort} onChange={effort => change({ ...seat, effort })}
           options={[...efforts, ...(missing ? [seat.effort] : [])].map(effort => ({ value: effort, label: effortWord(effort, t) }))} />
         <RoleFast seat={seat} row={selected} update={next => change(next)} />
       </>}
@@ -229,29 +228,31 @@ function RoleModel({ catalog, seat, inherited, kept, told, update }: RoleModelPr
   </>;
 }
 
-// A model with ultrafast picks off, fast or ultrafast from a list; any other keeps the one fast check box.
+// A model with ultrafast picks off, fast or ultrafast; any other has the one fast switch, with why it cannot be turned on.
 // A saved speed that is none is listed as it reads until the owner picks another.
 function RoleFast({ seat, row, update }: { seat: Seat; row: SeatModel; update: (seat: Seat) => void }) {
   const tiers = fastTiers(row), value = fastValue(seat.fast), unread = unreadSpeed(seat.fast) ? [{ value: String(seat.fast), label: String(seat.fast) }] : [];
   if (tiers.length > 2 || unread.length) {
-    return <Select label={t('快速')} value={String(seat.fast ?? false)}
+    return <Segments label={t('快速')} value={String(seat.fast ?? false)}
       options={[...tiers.map(tier => ({ value: String(tier), label: fastWord(tier, t, t('关')) })), ...unread]}
       onChange={next => update({ ...seat, fast: tiers.find(tier => String(tier) === next) ?? false })} />;
   }
-  return <label className="seats-check">
-    <input type="checkbox" checked={isFast(value)} disabled={!row.fast && !isFast(value)} onChange={event => update({ ...seat, fast: event.target.checked })} />{t('快速')}
-  </label>;
+  return <div className="seats-switch-row">
+    <button type="button" className="seats-switch" role="switch" aria-checked={isFast(value)} data-role-fast disabled={!row.fast && !isFast(value)}
+      onClick={() => update({ ...seat, fast: !isFast(value) })}>{t('快速')}<i aria-hidden="true" /></button>
+    {!row.fast && <span className="seats-role-hint">{t(FAST_REASONS[row.fastReason ?? 'unsupported'])}</span>}
+  </div>;
 }
 
 type EditorProps = {
   id: string; initial: RoleConfig; existing?: TeamRole; roles: TeamRole[]; taken: string[];
-  catalog: SeatModel[]; models: SeatMap; idLocked?: boolean; close: () => void; save: (id: string, value: RoleConfig) => void;
+  catalog: SeatModel[]; models: SeatMap; close: () => void; save: (id: string, value: RoleConfig) => void;
   // What the dialog says about model lists that could not be read.
   listNotes?: ReactNode;
 };
 type Shown = 'name' | 'description';
 type Form = {
-  id: string; value: RoleConfig & { definition: RoleDefinition }; start: RoleConfig; editedId: boolean; source: string; tried: number; advanced: boolean;
+  id: string; value: RoleConfig & { definition: RoleDefinition }; start: RoleConfig; source: string; tried: number;
   touched: Shown[];
   // What the last picked model changed beside itself.
   told?: string[];
@@ -262,21 +263,19 @@ function startForm({ id, initial, roles, existing }: EditorProps): Form {
   const parent = roles.find(role => role.id === initial.from);
   const value = { ...initial, definition: definitionOf(initial, parent && roleDefinition(parent)) };
   const source = !existing && parent ? parent.id : '';
-  return { id, value, start: initial.definition ? initial : value, editedId: false, source, tried: 0, advanced: false, touched: [] };
+  return { id, value, start: initial.definition ? initial : value, source, tried: 0, touched: [] };
 }
 
-function useChecks(form: Form, { existing, roles, taken, id }: EditorProps) {
+function useChecks(form: Form, { existing, roles }: EditorProps) {
   const { id: roleId, value } = form, definition = value.definition;
   const name = normalizeRoleText('name', value.name) ?? '';
   const candidate: TeamRole = { id: roleId, name, duty: '', detail: '', outputs: '', source: 'custom', locked: [],
     kind: definition.access === 'read' ? 'member' : 'author', enabled: value.enabled !== false, fresh: false };
   const others = roles.filter(role => role.id !== existing?.id);
   const description = descriptionIssue(definition.description, value.name ?? '', definition.access);
-  const errors: Partial<Record<Shown | 'id', string>> = { name: nameIssue(value.name ?? ''), description: description && descriptionWords(description) };
+  const errors: Partial<Record<Shown, string>> = { name: nameIssue(value.name ?? ''), description: description && descriptionWords(description) };
   const collision = !errors.name && conflictingRole(candidate, others);
   if (collision) errors.name = t('名称与角色「{role}」重复。', { role: roleName(collision) });
-  if (!validCustomRoleId(roleId)) errors.id = t('角色 ID 要以 x- 开头，后面用小写字母、数字或连字符，共 4–24 个字符。');
-  else if (roleId !== existing?.id && roleId !== id && taken.includes(roleId)) errors.id = t('这个 ID 已被别的角色使用，换一个。');
   const invalid = Object.values(errors).some(Boolean);
   const team = invalid ? null : checkTeamRules([...others, candidate]);
   return { errors, invalid, team };
@@ -308,7 +307,7 @@ function copiedForm(previous: Form, source: TeamRole | undefined, id: string, pr
 }
 
 function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null>) {
-  const { existing, idLocked, roles, taken, save } = props, kept = useRef<Seat[]>([]);
+  const { existing, roles, taken, save } = props, kept = useRef<Seat[]>([]);
   const [form, setForm] = useState(() => startForm(props));
   const locked = !!existing && existing.source !== 'custom';
   const { errors, invalid, team } = useChecks(form, props);
@@ -318,7 +317,7 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
   const copyFrom = (sourceId: string) => setForm(previous => {
     const source = sources.find(role => role.id === sourceId), prior = sources.find(role => role.id === previous.source);
     const base = source?.source === 'custom' ? source.from ?? 'role' : source?.id ?? 'role';
-    return copiedForm(previous, source, !source || idLocked || previous.editedId ? previous.id : nextRoleId(base, taken), prior, props);
+    return copiedForm(previous, source, source ? nextRoleId(base, taken) : previous.id, prior, props);
   });
   useEffect(() => {
     if (form.tried) fieldset.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -327,7 +326,7 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
   const blocker = locked ? undefined : saveBlocker(form.value, changed, existing);
   const submit = () => {
     if (locked || blocker) return;
-    if (invalid || team) { setForm(previous => ({ ...previous, tried: previous.tried + 1, advanced: previous.advanced || !!errors.id })); return; }
+    if (invalid || team) { setForm(previous => ({ ...previous, tried: previous.tried + 1 })); return; }
     const { duty, outputs, ultracode, ...rest } = form.value;
     save(form.id, { ...rest, name: normalizeRoleText('name', rest.name) ?? '', definition: normalizeDefinition(rest.definition) });
   };
@@ -365,7 +364,7 @@ function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<H
 }
 
 function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; props: EditorProps }) {
-  const { value } = editor.form, { catalog, models, idLocked } = props;
+  const { value } = editor.form, { catalog, models } = props;
   const seat = seatOf(value, false, catalog);
   const updateSeat = (next: Seat | undefined, told?: string[]) => {
     const { model, effort, fast, ultracode, ...rest } = value;
@@ -378,28 +377,9 @@ function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; 
     </div>
     <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} kept={editor.kept} told={editor.form.told} update={updateSeat} />
     {props.listNotes}
-    <div className="seats-role-model">
-      <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled
-        onChange={event => editor.setValue({ ...value, enabled: event.target.checked })} />{t('启用')}</label>
-    </div>
-    <Advanced editor={editor} idLocked={idLocked} />
+    <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled
+      onChange={event => editor.setValue({ ...value, enabled: event.target.checked })} />{t('启用')}</label>
   </section>;
-}
-
-function Advanced({ editor, idLocked }: { editor: ReturnType<typeof useEditor>; idLocked?: boolean }) {
-  const { form, setForm, errors } = editor, open = form.advanced;
-  return <div className="seats-role-advanced">
-    <button type="button" className="seats-btn is-small" aria-expanded={open} aria-controls="role-advanced" data-role-advanced
-      onClick={() => setForm(previous => ({ ...previous, advanced: !open }))}>
-      {open ? <CaretDown size={14} aria-hidden="true" /> : <CaretRight size={14} aria-hidden="true" />}{t('高级')}</button>
-    {open && <div id="role-advanced">
-      <Field id="id" label={t('角色 ID')} error={errors.id}
-        hint={t(idLocked ? '已保存的角色不能改 ID。' : '自动生成，用来在配置文件和派发记录里认出这个角色，一般不用改。')}>
-        <input {...described('id', errors.id)} value={form.id} readOnly={idLocked} data-role-id
-          onChange={event => setForm(previous => ({ ...previous, id: event.target.value, editedId: true }))} />
-      </Field>
-    </div>}
-  </div>;
 }
 
 function EditorFooter({ editor, discard, keep, requestClose, prompt, close }: {
@@ -430,6 +410,7 @@ export function RoleEditor(props: EditorProps) {
   const touch = (field: Shown) => () => editor.setForm(previous => previous.touched.includes(field) ? previous : { ...previous, touched: [...previous.touched, field] });
   const shownName = locked && existing ? roleName(existing) : value.name ?? '';
   const copyOptions = [{ value: '', label: t('不复制，从空白开始') }, ...editor.sources.map(role => ({ value: role.id, label: roleName(role) }))];
+  // A press beside the editor lands on the scrim, which covers the window unseen: it closes the editor or asks first.
   return <div className="seats-role-scrim" onMouseDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); requestClose(); } }}>
     <div className="seats-role-editor" ref={fieldset} role="dialog" aria-modal="true" aria-labelledby="role-editor-title" onKeyDown={keys}>
       <header inert={discard}>
@@ -444,16 +425,16 @@ export function RoleEditor(props: EditorProps) {
           <input {...described('name', errors.name)} value={shownName} readOnly={locked} data-role-text="name" placeholder={t('例如：发布说明')}
             onChange={event => editor.setValue({ ...value, name: event.target.value }, 'name')} onBlur={touch('name')} />
         </Field>
+        {!locked && <RunSettings editor={editor} props={props} />}
         <Field id="description" label={t('这个角色是干什么的')} counter={String(charCount(definition.description))} error={errors.description}
           hint={t('用自己的话写：它负责什么、大概怎么做、交出什么、哪些事不归它管。几句话就够。')}>
           {locked && <p className="seats-role-hint" data-role-locked>{t('内置角色的内容不能直接改；要改就复制一份自己的。')}</p>}
-          <textarea {...described('description', errors.description)} value={definition.description} readOnly={locked} aria-required="true" rows={12}
+          <textarea {...described('description', errors.description)} value={definition.description} readOnly={locked} aria-required="true" rows={locked ? 12 : 6}
             data-role-text="description" placeholder={t('例如：负责界面实现。按设计稿改组件和样式，改完自己点一遍确认能用；不碰后端接口。')}
             onChange={event => setDefinition({ description: event.target.value }, 'description')} onBlur={touch('description')} />
         </Field>
         <AccessChoice access={definition.access} locked={locked} change={access => setDefinition({ access })} />
         <SharedRules />
-        {!locked && <RunSettings editor={editor} props={props} />}
         {!locked && form.tried > 0 && team && <p role="status" className="seats-role-error">{routingError(team)}</p>}
       </div>
       <EditorFooter editor={editor} close={props.close} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />

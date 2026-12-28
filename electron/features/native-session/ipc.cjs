@@ -80,7 +80,17 @@ function registerIpc({ handle, listen, router, settings, claude, remoteModels })
     assert(exact(patch, ['permissions']) && (patch.permissions === undefined || CODEX_PERMISSIONS.includes(patch.permissions)));
     return router.runOptions(terminalId, runtimeSessionId, patch);
   });
-  handle('native:new-conversation', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.newConversation(terminalId, runtimeSessionId); });
+  // options: none for a first request, or { stopMembers } once the owner said to stop the members at work.
+  handle('native:new-conversation', async (terminalId, runtimeSessionId, options) => {
+    binding(terminalId, runtimeSessionId);
+    assert(options === undefined || exact(options, ['stopMembers']) && (options.stopMembers === undefined || typeof options.stopMembers === 'boolean'));
+    try { return await router.newConversation(terminalId, runtimeSessionId, { stopMembers: options?.stopMembers === true }); }
+    catch (error) {
+      if (error.code !== 'members-working') throw error;
+      // Preload unwraps this typed refusal, as it does the one of native:run-options.
+      return { ok: false, code: error.code, count: error.count, error: error.message };
+    }
+  });
   handle('native:shell', (terminalId, runtimeSessionId, clientMessageId, command) => {
     binding(terminalId, runtimeSessionId); assert(id(clientMessageId) && text(command, 262144) && command === command.trim());
     return router.shell(terminalId, runtimeSessionId, clientMessageId, command);

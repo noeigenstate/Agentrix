@@ -146,7 +146,9 @@ function imageTypeFromBytes(bytes) {
   return null;
 }
 
+// UTF-32LE begins with UTF-16LE's mark and is no text this editor reads.
 function textEncoding(head) {
+  if (head.subarray(0, 4).equals(Buffer.from([0xff, 0xfe, 0, 0]))) return { encoding: 'utf-32le', bom: 4 };
   if (head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le', bom: 2 };
   if (head[0] === 0xfe && head[1] === 0xff) return { encoding: 'utf-16be', bom: 2 };
   return { encoding: 'utf-8', bom: head.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? 3 : 0 };
@@ -248,6 +250,7 @@ async function readProjectFile(project, relativePath, request = 0) {
     if (imageType) return { ...base, kind: 'image', mimeType: imageType };
     if (VIDEO_TYPES[extension]) return { ...base, kind: 'video', mimeType: VIDEO_TYPES[extension] };
     const { encoding, bom } = textEncoding(signature);
+    if (encoding === 'utf-32le') return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
     const { start, end } = pageBounds(request, stat.size, bom, encoding);
     const readStart = Math.max(bom, start - 4);
     // Reads stay bounded even for multi-gigabyte files or files growing live.
@@ -280,6 +283,7 @@ async function readProjectFile(project, relativePath, request = 0) {
     if (encoding === 'utf-8' && data.includes(0)) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
     try {
       const content = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
+      if (content.includes('\0')) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
       const page = textPage(stat.size, bom, encoding, readStart + byteStart, readStart + byteEnd, request.byteEnd);
       base.revision = rangeRevision(base.revision, page.byteStart, page.byteEnd, content.includes('\r\n'));
       return { ...base, kind: textKind(extension), content, page };
@@ -308,6 +312,7 @@ async function lockedRange(project, relativePath, revision) {
     const extension = path.extname(relativePath).toLowerCase();
     if (imageTypeFromBytes(head) || IMAGE_TYPES[extension] || VIDEO_TYPES[extension]) throw new Error('此文件不支持文本编辑。');
     const { encoding, bom } = textEncoding(head);
+    if (encoding === 'utf-32le') throw new Error('此文件不支持文本编辑。');
     const unit = encoding === 'utf-8' ? 1 : 2;
     // A first page saved with U+FEFF typed at its start now begins with a UTF-8 BOM that is part of the written range.
     const first = encoding === 'utf-8' && byteStart === 0 ? 0 : bom;
@@ -320,8 +325,7 @@ async function lockedRange(project, relativePath, revision) {
     if (bytesRead !== buffer.length || splitsText(buffer, start, encoding) || splitsText(buffer, end, encoding)) throw new Error('请重新读取文件后编辑。');
     const data = buffer.subarray(start, end);
     try {
-      if (encoding === 'utf-8' && data.includes(0)) throw new Error('not text');
-      new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
+      if (new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data).includes('\0')) throw new Error('not text');
     } catch { throw new Error('请重新读取文件后编辑。'); }
     return { kind: textKind(extension), revision: match[1], crlf: match[4] === '1', page: { byteStart, byteEnd, encoding } };
   } finally { await handle.close(); }
@@ -334,7 +338,7 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
   const locked = await lockedRange(project, relativePath, revision);
   // Older callers sent only a file revision for a fixed page.
   const preview = locked || await readProjectFile(project, relativePath, pageIndex);
-  if (!['text', 'html', 'markdown'].includes(preview.kind)) throw new Error('此文件不支持文本编辑。');
+  if (!['text', 'html', 'markdown'].includes(preview.kind) || content.includes('\0')) throw new Error('此文件不支持文本编辑。');
   const expected = locked ? locked.revision : revision;
   if (!locked && preview.revision.split('#')[0] !== expected) throw new Error(CHANGED);
   const resolved = await resolveProjectPath(project, relativePath);

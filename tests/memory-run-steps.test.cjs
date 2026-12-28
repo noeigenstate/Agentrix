@@ -174,6 +174,32 @@ test('runView shows leftover running steps as done with the run end time once th
   } finally { db.close(); }
 });
 
+test('the narrow read gives the state runView gives for starting, running, waiting, ask-step and ended runs, without its steps', t => {
+  const { filename } = location(t);
+  let db = openMemoryDb(filename);
+  const ask = step('ask', T + 5, 'ask', null, { status: 'running', endedAt: null });
+  const runs = { starting: 'starting', running: 'running', waiting: 'waiting', asking: 'waiting', asked: 'running', done: 'done', stopped: 'stopped', failed: 'failed' };
+  const compare = expected => {
+    const reader = createMemoryReader(db);
+    for (const [id, state] of Object.entries(expected)) assert.deepEqual([reader.runState(id), reader.runView(id).state], [{ state }, state], id);
+    assert.deepEqual([reader.runState('no-such-run'), reader.runState(null)], [null, null]);
+  };
+  try {
+    for (const id of Object.keys(runs)) startRun(db, id, { confirm: id !== 'starting' });
+    for (const id of ['starting', 'waiting', 'done']) db.prepare("UPDATE tasks SET status='waiting' WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(id);
+    for (const id of ['asking', 'stopped']) appendRunSteps(db, id, [ask]);
+    appendRunSteps(db, 'asked', [{ ...ask, status: 'done', endedAt: T + 6 }]);
+    const writer = createMemoryWriter(db, { spoolDir: null });
+    for (const [id, reason] of [['done', 'exit'], ['stopped', 'killed'], ['failed', 'error']]) {
+      writer.finalizeRun({ run_id: id, reason, answer_text: 'Done.', ended_at: T + 10 });
+    }
+    compare(runs);
+    db.exec('DROP TABLE run_steps; DROP TABLE run_step_heads; DROP TABLE run_steps_since');
+  } finally { db.close(); }
+  db = openMemoryDb(filename, { readOnly: true });
+  try { compare({ ...runs, asking: 'running' }); } finally { db.close(); }
+});
+
 test('a finished run counts edits and checks from its handback records; old, unstarted and unknown runs say why they have no steps', t => {
   const { filename } = location(t);
   const db = openMemoryDb(filename);

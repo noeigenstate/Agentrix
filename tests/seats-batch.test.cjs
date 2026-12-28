@@ -94,6 +94,9 @@ function open(t, { roles = {}, order, calls = [], reply, catalog = [], language 
     escape: () => find('className', 'seats-dialog').props.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} }),
     save: async () => { press('data-save'); await settle(); } };
 }
+const menuOf = (h, name, value) => h.find(name, value).props.onClick({ detail: 0, currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } });
+// One choice of a role's ⋯ menu.
+const inMenu = (h, id, name, value = id) => { menuOf(h, 'data-role-more', id); h.press(name, value); };
 const START = ['orchestrator', ...team.seats.filter(id => id !== 'orchestrator')];
 
 test('ticked roles join in one change with their numbers, named in turn, and one save writes them all', async t => {
@@ -142,9 +145,9 @@ test('the filter row stays in view while a role is ticked, one the search hides 
   assert.equal(kept(), true);
   h.press('data-add-picked');
   assert.equal(kept(), undefined);
-  // The dialog's own library: 16px 14px 16px 20px inside, 16px under the row.
+  // The dialog's own library: 12px 14px 16px 20px inside, 8px under the row.
   assertRule(readCss('src/features/agents/seats-batch.css'), '.seats-library-tools[data-kept]',
-    { position: 'sticky', background: 'var(--bg-app)', margin: '-16px -14px 0 -20px', padding: '16px 14px 16px 20px' });
+    { position: 'sticky', background: 'var(--bg-app)', margin: '-12px -14px -8px -20px', padding: '12px 14px 8px 20px' });
 });
 
 test('a team file that still says fresh opens with nothing unsaved or marked, and the next save leaves it out', async t => {
@@ -156,7 +159,7 @@ test('a team file that still says fresh opens with nothing unsaved or marked, an
   const button = { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }), focus() {} };
   h.find('data-pick', 'qa').props.onClick({ detail: 0, currentTarget: button });
   assert.ok(h.find('data-effort', 'qa')); assert.equal(h.find('data-fresh'), undefined);
-  h.find('data-role-more', 'x-qa-1').props.onClick({ currentTarget: button }); h.press('data-spawn-same-role', 'x-qa-1');
+  h.press('data-pick', 'x-qa-1'); inMenu(h, 'x-qa-1', 'data-spawn-same-role');
   h.press('data-routing-tab', 'library'); h.check('data-tick-role', 'qa'); h.press('data-add-picked');
   await h.save();
   assert.deepEqual(Object.keys(h.saves[0][2].roles).sort(), ['docs', 'x-qa-1', 'x-qa-2', 'x-qa-3', 'x-qa-4']);
@@ -226,7 +229,7 @@ test('one step takes a whole batch back and keeps the changes made after it', as
   assert.equal(h.find('data-save').props.disabled, true, 'nothing is left to save');
   h.press('data-routing-tab', 'library');
   h.check('data-tick-role', 'developer'); h.check('data-tick-role', 'docs'); h.press('data-add-picked');
-  h.press('data-toggle-role', 'qa');
+  inMenu(h, 'qa', 'data-toggle-role');
   h.press('data-batch-undo');
   await h.save();
   assert.deepEqual(h.saves[0][2].roles, { ...roles, qa: { enabled: false } });
@@ -251,7 +254,7 @@ const setting = (h, ...ids) => { h.press('data-team-select'); for (const id of i
 test('设置模型 tells who changes from what to what and who is skipped, and is one draft change, one step back and one save', async t => {
   const h = open(t, { catalog });
   h.press('data-team-select');
-  assert.equal(h.find('data-batch-models').props.disabled, true);
+  assert.match(h.words('data-batch-hint'), /它们共用的模型设置/); assert.equal(h.find('data-batch-models').props.disabled, true);
   h.press('data-team-select'); setting(h, 'architect', 'designer', 'developer');
   assert.match(wordsOf(h.within('model', 'data-batch-now')), /不一致/); assert.match(wordsOf(h.within('effort', 'data-batch-now')), /现在：高/);
   assert.equal(h.find('data-batch-apply').props.disabled, true, 'every setting starts as kept');
@@ -266,7 +269,7 @@ test('设置模型 tells who changes from what to what and who is skipped, and i
   h.press('data-batch-undo'); assert.equal(h.find('data-save').props.disabled, true);
   setting(h, 'architect', 'designer');
   h.press('data-batch-model'); h.press('data-assign', 'gpt-6.2-sol'); h.within('fast', 'data-batch-choice', 'true').props.onClick(); h.press('data-batch-apply');
-  h.press('data-routing-tab', 'library'); h.press('data-toggle-role', 'qa');
+  h.press('data-routing-tab', 'library'); inMenu(h, 'qa', 'data-toggle-role');
   assert.equal(h.saves.length, 0);
   await h.save();
   const seat = { model: 'gpt-6.2-sol', effort: 'high', fast: true };
@@ -290,7 +293,7 @@ test('a skipped group has a button that says what it changes; pressed, only thos
   assert.deepEqual(h.saves[0][2].roles.developer, { model: 'gpt-6.2-sol', effort: 'xhigh', fast: true });
 });
 
-test('the Orchestrator changes only when ticked by itself, with what it does to this conversation; Escape closes the list, then the box', t => {
+test('the Orchestrator changes only when ticked by itself, with what it does to this conversation; Escape closes the list, then the selection', t => {
   const h = open(t, { catalog });
   setting(h, 'product');
   assert.equal(h.find('data-batch-lead').props.checked, false); assert.equal(h.find('data-batch-lead-note'), undefined);
@@ -302,7 +305,7 @@ test('the Orchestrator changes only when ticked by itself, with what it does to 
   assert.match(h.words('data-batch-change', 'orchestrator'), /Opus · 高 → Opus · 低 · Ultracode/);
   const escape = () => h.find('data-batch-models-box').props.onKeyDown({ key: 'Escape', stopPropagation() {} });
   h.press('data-batch-model'); escape(); assert.equal(h.find('data-custom'), undefined); assert.ok(h.find('data-batch-models-box'));
-  escape(); assert.equal(h.find('data-batch-models-box'), undefined); assert.deepEqual(h.selected(), ['product']);
+  escape(); assert.deepEqual(h.selected(), ['product'], 'the form only hands the focus back to the bar'); h.escape(); assert.equal(h.find('data-batch-models-box'), undefined);
 });
 
 test('a typed-in model is refused or taken as in a single role’s menu, and the box reads in English', t => {
@@ -325,7 +328,6 @@ test('roles at work are named beside when the new settings start', async t => {
 });
 
 const rename = (h, id, name) => { h.press('data-edit-role', id); const { initial, save } = h.find('initial').props; save(id, { ...initial, name }); };
-const menuOf = (h, name, value) => h.find(name, value).props.onClick({ detail: 0, currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } });
 const lone = (h, id, name, value) => { menuOf(h, 'data-pick', id); h.press(name, value); };
 
 test('taking a batch back keeps a later rename, and a later value of the very setting it changed', async t => {
@@ -345,7 +347,7 @@ test('removed roles come back as they were and in their place, also after the re
   const roles = { 'x-a': own('甲'), 'x-b': own('乙') }, order = ['x-b', 'product', 'architect', 'x-a', 'designer', 'developer', 'reviewer', 'qa'], h = open(t, { roles, order });
   h.press('data-team-select'); for (const id of ['x-a', 'product']) h.check('data-select-role', id);
   h.press('data-batch-remove'); h.press('data-batch-confirmed');
-  menuOf(h, 'aria-label', '测试：角色操作'); h.press('data-move-role', '-1');
+  h.press('data-pick', 'qa'); inMenu(h, 'qa', 'data-move-role', '-1');
   h.press('data-batch-undo');
   assert.deepEqual(h.cards(), ['orchestrator', 'x-b', 'product', 'architect', 'x-a', 'designer', 'developer', 'qa', 'reviewer']);
 });

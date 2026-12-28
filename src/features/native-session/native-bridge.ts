@@ -35,6 +35,9 @@ export type NativeUsage = {
   switches?: { waiting: number } | null;
 };
 
+// Main's refusal of a new conversation while members of this one work: nothing was done, and the owner may ask again with stopMembers.
+export type MembersWorking = { ok: false; code: 'members-working'; count: number; error: string };
+
 export interface NativeBridge {
   // What main hears of a card's message box (composer-state.ts); an older main keeps no process for it.
   composer?: SessionApi['composer'];
@@ -50,7 +53,7 @@ export interface NativeBridge {
   // Native provider controls: an empty patch reads choices without starting a turn.
   // A new conversation replaces the binding; shell execution stays with the provider.
   runOptions?(terminalId: string, runtimeSessionId: string, patch: Pick<NativeRunOptionsPatch, 'permissions'>): Promise<Result<NativeRunOptions>>;
-  newConversation?(terminalId: string, runtimeSessionId: string): Promise<Result<{ runtimeSessionId: string }>>;
+  newConversation?(terminalId: string, runtimeSessionId: string, options?: { stopMembers: true }): Promise<Result<{ runtimeSessionId: string }> | MembersWorking>;
   shell?(terminalId: string, runtimeSessionId: string, clientMessageId: string, command: string): Promise<Result<{ exitCode: number | null }>>;
   stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
   answer(terminalId: string, runtimeSessionId: string, requestId: string, answer: NativeAnswer): Promise<Result<unknown>>;

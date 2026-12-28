@@ -11,7 +11,7 @@ import {
   allowsUltracode, baseSeatId, EFFORT, effortRuledOut, modelSeatFast, namesNoModel, orchestrationMode, rankByName, releaseOf, resolveSeatFast, unsupportedEffort, validModel,
 } from '../../../electron/features/routing/seat-rules.mjs';
 
-import { compactOrder, orderRoles, roleLocks } from '../../../electron/features/routing/role-rules.mjs';
+import { compactOrder, nextRoleId, orderRoles, ROLE_TEXT_LIMITS, roleLocks, validCustomRoleId } from '../../../electron/features/routing/role-rules.mjs';
 
 export { agentOfModel, allowsUltracode };
 
@@ -46,17 +46,16 @@ export type Edit = { ok: true; map: SeatMap } | { ok: false; reason: EditRefusal
 
 // A shorter name for a small tile: "Opus (follows latest)" is "Opus (latest)"; the menu and the list keep the full text.
 export const shortLabel = (label: string) => label.replace(/\s*\(follows latest\)$/i, ' (latest)');
-// Where the 更换 menu goes: under its button, else above it, else on the roomier side; it never leaves the viewport, and the model list scrolls inside it (maxHeight).
-export function menuPlacement(anchor: { left: number; top: number; bottom: number }, view: { width: number; height: number }, rows: number) {
+// Where the menu of a ⋯ goes: under its button and level with its right edge, else above it, else on the roomier side; it never leaves the viewport and scrolls inside it (maxHeight).
+export function menuPlacement(anchor: { right: number; top: number; bottom: number }, view: { width: number; height: number }, rows: number) {
   const margin = 16, gap = 4;
-  const width = Math.min(352, Math.max(0, view.width - margin * 2));
   const limit = Math.max(0, view.height - margin * 2);
-  const left = Math.max(margin, Math.min(view.width - margin - width, Math.round(anchor.left)));
+  const right = Math.max(margin, Math.round(view.width - anchor.right));
   const top = Math.max(margin, Math.ceil(anchor.bottom + gap)), bottom = Math.max(margin, Math.ceil(view.height - anchor.top + gap));
   const below = Math.max(0, view.height - margin - top), above = Math.max(0, view.height - margin - bottom);
   const need = Math.min(rows * 40 + 80, 480, limit);
-  if (below >= need || below >= above) return { left, width, top, maxHeight: Math.min(below, 480) };
-  return { left, width, bottom, maxHeight: Math.min(above, 480) };
+  if (below >= need || below >= above) return { right, top, maxHeight: Math.min(below, 480) };
+  return { right, bottom, maxHeight: Math.min(above, 480) };
 }
 export const getSlot = (map: SeatMap, slot: SlotId): Seat | undefined => map[slot];
 export const withSlot = (map: SeatMap, slot: SlotId, seat: Seat): SeatMap => ({ ...map, [slot]: seat });
@@ -264,6 +263,51 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
   entries.push(...Object.entries(config.roles).filter(([id]) => !roles.some(role => role.id === id)));
   const order = savedOrder(info, config, roles);
   return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
+}
+
+export function sameRoleConfig(a?: RoleConfig, b?: RoleConfig) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = Object.keys(a) as (keyof RoleConfig)[];
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key)
+    && (key === 'definition' ? JSON.stringify(a[key]) === JSON.stringify(b[key]) : a[key] === b[key]));
+}
+
+// The name with the next free number: 开发 2 beside another 开发 2 is 开发 3.
+function freeName(name: string, used: ReadonlySet<string>) {
+  if (!used.has(name)) return name;
+  const [, stem, gap] = /^(.*?)(\s*)\d*$/u.exec(name)!, space = gap || ' ';
+  for (let number = 2; ; number++) {
+    const next = [...stem].slice(0, ROLE_TEXT_LIMITS.name[1] - [...space + number].length).join('').trimEnd() + space + number;
+    if (!used.has(next)) return next;
+  }
+}
+
+// Unsaved edits (`mine`, made on `base`) put on what someone else saved since (`theirs`). A role only one side changed is as that side left it.
+// clashes: the roles both changed differently, which stay as the draft has them unless `keep` says otherwise: the owner is asked. taken: what the
+// other save changed beside them. Two roles made under one ID are no clash: the draft's goes on under a new ID and name (`renamed`).
+export type DraftMerge = { config: RoutingConfig; clashes: SeatId[]; taken: SeatId[]; renamed: [SeatId, SeatId][] };
+export function mergeDraft(info: SeatsInfo, { base, mine, theirs }: Record<'base' | 'mine' | 'theirs', RoutingConfig>, keep: 'mine' | 'theirs' = 'mine'): DraftMerge {
+  const [was, own, other] = [base, mine, theirs].map(config => cleanDraft(info, config));
+  const roles = { ...theirs.roles }, clashes: SeatId[] = [], taken: SeatId[] = [], renamed: [SeatId, SeatId][] = [];
+  for (const id of new Set([was, own, other].flatMap(config => Object.keys(config.roles)))) {
+    const [before, here, there] = [was, own, other].map(config => config.roles[id]);
+    const changedThere = !sameRoleConfig(before, there);
+    if (sameRoleConfig(before, here)) { if (changedThere) taken.push(id); continue; }
+    if (sameRoleConfig(here, there)) continue;
+    if (changedThere && !before && here && validCustomRoleId(id)) {
+      const next = nextRoleId(id.replace(/^x-|-\d+$/g, ''), Object.keys({ ...mine.roles, ...roles }));
+      const name = here.name && freeName(here.name, new Set(Object.values({ ...theirs.roles, ...mine.roles }).flatMap(role => role.name ?? [])));
+      roles[next] = { ...mine.roles[id], ...(name && { name }) };
+      renamed.push([id, next]);
+      continue;
+    }
+    if (changedThere) { clashes.push(id); if (keep === 'theirs') continue; }
+    if (mine.roles[id]) roles[id] = mine.roles[id]; else delete roles[id];
+  }
+  const ids = new Map(renamed), order = String(was.order ?? '') === String(own.order ?? '') ? theirs.order : mine.order?.map(id => ids.get(id) ?? id);
+  const conductor = !!was.conductor === !!own.conductor ? theirs.conductor : mine.conductor;
+  return { config: { roles, ...(order && { order }), ...(conductor && { conductor }) }, clashes, taken, renamed };
 }
 
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {

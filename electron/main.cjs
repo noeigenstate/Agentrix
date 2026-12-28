@@ -20,7 +20,8 @@ const { createCodexServices, createClaudeAccountService, createCliChecks, create
 const { registerApplicationIpc, runningWork } = require('./app/application-ipc.cjs');
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
-const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
+const { ownerDecisionsOf } = require('./app/owner-decisions.cjs');
+const { readLeadRoles, readLeadTurn } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
 const { createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
@@ -82,6 +83,7 @@ const { registerAgentsIpc } = require('./features/agents/ipc.cjs');
 const { createInterventions } = require('./features/agents/interventions.cjs');
 const { registerRoutingIpc } = require('./features/routing/ipc.cjs');
 const { RoutingStore, probeCodex, probeClaude } = require('./features/routing/store.cjs');
+const { createTeamEdits } = require('./features/routing/team-edit.cjs');
 const { writeFileAtomic } = require('./atomic-write.cjs');
 const { retryFileOperation } = require('./file-retry.cjs');
 const { folderHistory } = require('./features/agents/launch.cjs');
@@ -232,7 +234,7 @@ function setActiveTerminal(value) {
 }
 let fileOperations, filesIpc;
 let voiceManager;
-let routing;
+let routing, teamEdits;
 let attentionTimer;
 const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
   createSessionPresentation({
@@ -282,6 +284,7 @@ const host = {
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
   readRunView: (project, runId, cwd) => memory.openProjectMemory(project, 'run-view', { runId }, cwd),
+  readRunState: (project, runId, cwd) => memory.openProjectMemory(project, 'run-state', { runId }, cwd),
   readRoleTask: (project, runId, cwd) => memory.openProjectMemory(project, 'room-handback', { runId }, cwd),
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
   bindRoleConversation: require('./features/agents/lead-runs.cjs').bindRoleConversation,
@@ -574,6 +577,7 @@ app.whenReady()
       getProjects: () => store.projects, getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
+        teamEdits?.settingsChanged();
         send('routing:changed');
         // A mode switch changes which sub-agents are listed as members.
         scheduleState();
@@ -581,6 +585,12 @@ app.whenReady()
       }, report,
       routingNote: () => routingNote(app.getPath('userData')) });
     routing.syncWatchers();
+    teamEdits = createTeamEdits({ dataDir: app.getPath('userData'), routing: () => routing, rooms: roomHost, translate: t, report,
+      ownerTurn: session => readLeadTurn(session.bootstrapFile)?.state === 'owner',
+      calls: projectId => [...sessions.values()].filter(s => s.projectId === projectId).flatMap(s => [...s.calls?.calls.values() ?? []]),
+      decisions: ownerDecisionsOf(sessions), sessionOf: id => sessions.get(id), wakeLead });
+    Object.assign(host, { editTeam: teamEdits.edit, showTeamQuestions: teamEdits.showQuestions, tellTeam: teamEdits.tell });
+    teamEdits.showQuestions();
     Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup')).catch(report);
     projectImageAuto = autoProjectImages({ createProjectImageAuto, store, projectImageCandidates, broadcast, get quitting() { return quitting; } });
     openInitial(process.argv, process.cwd());
@@ -613,6 +623,7 @@ app.whenReady()
     registerAppProtocols({ protocol, root, electronNet, previewResources, t });
     const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
     registerCliUpdatesIpc({ handle, cliUpdates });
+    handle('routing:team-change', teamEdits.answer);
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
     listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
     listen('native:warm', terminalId => { if (validNativeId(terminalId)) void nativeSessions?.warm?.(terminalId); });

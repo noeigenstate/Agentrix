@@ -361,6 +361,7 @@ function createRouter({
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, observeSubagents = null,
   settleStart = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
+  membersWorking = () => 0, stopMembers = async () => {},
   isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
   onForgetProject = null, onClose = null, processAlive = runningProcess,
   diagnosticLog = null, processBudget = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
@@ -382,7 +383,9 @@ function createRouter({
   // The pane's own start() in flight, settled once busy is released; a send that arrives meanwhile waits for it.
   const starting = new Map(), forgotten = new Map(), resolvingSpec = new Set();
   const redirecting = new Map(), finishingReconnect = new Map();
-  const startingPane = id => starting.has(id) || busy.has(id) || redirecting.has(id);
+  // Panes whose /new still looks at, or stops, the members at work. Their notices wait as they do while a conversation starts.
+  const leaving = new Set();
+  const startingPane = id => starting.has(id) || busy.has(id) || redirecting.has(id) || leaving.has(id);
   const reconnectingPane = id => reconnecting.has(id) || finishingReconnect.has(id);
   function isOwnerStopped(id, runtimeSessionId) {
     const record = sessions.get(id);
@@ -1595,6 +1598,22 @@ function createRouter({
     }
     return background || state !== 'idle' ? '请等待当前任务结束后再开始新对话。' : null;
   }
+  // /new ends the members at work in the conversation it leaves, so only on the owner's word. Without it nothing is done and the refusal
+  // carries their count. `working`: that count, on its way. `renew` takes the pane at once (busy), so no notice and no second /new comes between.
+  async function leaveMembers({ spec: { terminalId: id } }, working, stop, renew) {
+    leaving.add(id);
+    let renewed = null;
+    try {
+      const count = await working;
+      if (count && !stop) throw Object.assign(new Error('members_working'), { code: 'members-working', count });
+      if (count) await stopMembers(id);
+      renewed = renew();
+    } finally {
+      leaving.delete(id);
+      if (!busy.has(id) && sessions.has(id)) flushHeld(sessions.get(id));
+    }
+    return renewed;
+  }
   async function retireForSwitch(record) {
     if (record.stopError) await regain(record);
     record.retiring = true;
@@ -2560,18 +2579,23 @@ function createRouter({
         touchRecord(record);
       }
     },
-    newConversation: async function newConversation(id, runtimeSessionId, reroute) {
+    // `reroute`: a seat saved while this started, taken by another start. `left`: the members of this conversation are settled (leaveMembers).
+    newConversation: async function newConversation(id, runtimeSessionId, { stopMembers: stop = false, reroute = null, left = false } = {}) {
       const previous = current(id, runtimeSessionId), phase = switches.state(id)?.phase;
       if (previous.disposed || previous.stopping) throw new Error('session_closed');
       if (!reroute && isolated(previous)) {
-        if (await recoverPane(id, previous).then(() => true, () => false)) return newConversation(id, sessions.get(id)?.spec.runtimeSessionId);
+        if (await recoverPane(id, previous).then(() => true, () => false)) {
+          return newConversation(id, sessions.get(id)?.spec.runtimeSessionId, { stopMembers: stop, left });
+        }
         if (sessions.get(id) === previous && previous.stopError) throw previous.stopError;
       }
-      if (busy.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable')) {
+      if (busy.has(id) || !left && leaving.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable')) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
       const unfinished = reroute ? null : unfinishedWork(previous);
       if (unfinished) throw new Error(unfinished);
+      const working = reroute || left ? 0 : membersWorking(id);
+      if (working) return leaveMembers(previous, working, stop, () => newConversation(id, runtimeSessionId, { left: true }));
       let next, finishPreparation, retry = false;
       const version = revision(id);
       busy.set(id, version);
@@ -2646,7 +2670,7 @@ function createRouter({
         const { target } = routes.get(id);
         if (!target) await reconcileLead(previous.spec.projectId, new Set([id]));
         else if (retry) await switches.route(asSession(previous), target, async signal => {
-          await newConversation(id, runtimeSessionId, { target, signal });
+          await newConversation(id, runtimeSessionId, { reroute: { target, signal } });
           return { session: asSession(sessions.get(id)) };
         });
         else await applyRouting(id, target);

@@ -47,7 +47,7 @@ test('the conversation shows a focus ring when Tab reaches it; a row not in effe
     assert.ok(at > view.indexOf('<div className="reading-scroll" ref={scroller}'), `${file}: the ring comes after its scroller`);
   }
   const pane = readCss('src/features/agents/activity-pane.css');
-  assert.equal(pane.rule('.activity-routing-row.is-unavailable'), undefined, 'no opacity takes the row below its ink');
-  assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable .activity-routing-model'), { color: 'var(--flow-muted)' },
+  assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable'), { color: 'var(--flow-muted)' }, 'no opacity takes the row below its ink');
+  assert.deepEqual(pane.rule('.activity-routing-rows:has(.is-unavailable) .activity-routing-model-name'), { color: 'var(--flow-muted)' },
     'the model’s name joins the row’s secondary ink (every name is regular), so the row still reads as off');
 });

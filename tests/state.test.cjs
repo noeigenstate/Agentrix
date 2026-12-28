@@ -140,15 +140,34 @@ test('closing the last other SSH split makes the remaining terminal the main pan
   assert.deepEqual([store.findTerminal(split).record.ownerShell, saved.id, saved.ownerShell], [undefined, split, undefined]);
 });
 
-test('loading a workspace promotes a lone SSH split and keeps a lone local split as the owner’s terminal', t => {
+test('loading a workspace makes a lone split the main pane, local and SSH alike', t => {
   const { store, project, file } = fixture(t), ssh = store.addSSH({ host: 'fixture', path: '/work' }).project;
   const local = store.addTerminal(project.id, { ownerShell: true }), split = store.addTerminal(ssh.id, { ownerShell: true });
   store.removeTerminal(project.id);
   ssh.primaryTerminalClosed = true;
   store.save();
   const loaded = new WorkspaceStore(file);
-  assert.deepEqual([loaded.findTerminal(local).record.ownerShell, loaded.findTerminal(split).record.ownerShell], [true, undefined]);
+  assert.deepEqual([loaded.findTerminal(local).record.ownerShell, loaded.findTerminal(split).record.ownerShell], [undefined, undefined]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).projects[1].terminals[0].ownerShell, undefined);
+});
+
+test('an SSH folder written with and without its last slash is one project, and a saved project keeps its own spelling', t => {
+  const { store, file } = fixture(t), add = folder => store.addSSH({ host: 'fixture', path: folder });
+  for (const [first, second] of [['/work', '/work/'], ['~/', '~'], ['/', '//']]) assert.deepEqual([add(first).added, add(second).added], [true, false], first);
+  assert.deepEqual(store.projects.slice(1).map(project => project.path), ['/work', '~', '/']);
+  // Saved by a release that kept the slash: one project alone, and one beside its twin.
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')), [local, work] = saved.projects;
+  const old = { ...work, id: 'old', name: 'Mine', path: '/old/', restore: { ...work.restore, threadId: '00000000-0000-4000-8000-000000000001' } };
+  saved.projects = [local, work, { ...work, id: 'twin', path: '/work/' }, old];
+  saved.sshHistory = ['/old/', '/work/', '/work', '/gone/'].map(folder => ({ host: 'fixture', path: folder, name: folder, lastOpenedAt: 1 }));
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const loaded = new WorkspaceStore(file);
+  assert.deepEqual(loaded.projects.slice(1).map(project => [project.id, project.path]), [[work.id, '/work'], ['twin', '/work/'], ['old', '/old/']]);
+  const again = loaded.addSSH({ host: 'fixture', path: '/old' });
+  assert.deepEqual([again.added, again.project.id, again.project.name, again.project.restore.threadId], [false, 'old', 'Mine', old.restore.threadId]);
+  assert.deepEqual(loaded.recentSSH().map(item => item.path), ['/gone'], 'an open project is not offered again');
+  loaded.forgetSSH('fixture', '/gone/');
+  assert.deepEqual(loaded.recentSSH(), []);
 });
 
 test('agy quota eligibility stays with the project after its agy terminal is closed', t => {

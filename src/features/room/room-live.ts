@@ -4,7 +4,7 @@
 // private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room, with one quiet
 // line when a role woke an idle colleague to ask it (WakeItem). Pure, so the views and their tests share it.
 import { knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
-  type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold } from '../../shared/room-types.ts';
+  type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold, type TeamChangeBlock } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import type { AgentCall, Workspace } from '../../shared/types';
 
@@ -18,6 +18,7 @@ export type LiveBlock =
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | Extract<RoomBlock, { kind: 'handback' }>
   | Extract<RoomBlock, { kind: 'run-stop' }>
+  | TeamChangeBlock
   // woke: the asked role was idle, and main started it to answer.
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null;
       answeredAt?: number | null; woke?: boolean };
@@ -45,7 +46,9 @@ export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; ru
   & Pick<RoomDelivery, 'reason' | 'expiresAt' | 'blockedBy' | 'receiver' | 'accessNote' | 'resentAs'>;
 // A role woke an idle colleague to ask it something: one quiet line of who asked whom; the talk itself is in the member windows.
 export type WakeItem = { kind: 'wake'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
-export type LiveItem = RunItem | SayItem | WakeItem;
+// A change the lead made to the team, or asks the owner for: one line that main's update of its entry changes in place.
+export type TeamItem = { kind: 'team'; key: string; at: number | null; change: TeamChangeBlock };
+export type LiveItem = RunItem | SayItem | WakeItem | TeamItem;
 // One message of the roles' talk as a member window draws it: who said it to whom, its words, and each side's task title, given only while that side's
 // seat had more than one role at work when the talk began (and its dispatch is in the room); null when one role of the seat worked, or the room holds no
 // dispatch for that run, so the view names the seat alone and never guesses.
@@ -95,6 +98,7 @@ function progressOf(entry: LiveEntry) {
   const block = liveBlock(entry);
   if (block?.kind === 'dispatch') return { open: IN_PROGRESS.has(block.state), at: block.endedAt ?? entry.at };
   if (block?.kind === 'role-talk') return { open: block.answer === null, at: block.answeredAt ?? entry.at };
+  if (block?.kind === 'team-change') return { open: block.state === 'asking', at: entry.at };
   return { open: false, at: block?.kind === 'run-stop' ? block.endedAt ?? entry.at : entry.at };
 }
 
@@ -126,7 +130,7 @@ export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveE
 const IN_PROGRESS = new Set<RunState>(['running', 'waiting']);
 const latest = (...times: Array<number | null | undefined>) => times.reduce<number | null>((max, time) => time != null && (max == null || time > max) ? time : max, null);
 const agentOf = (speaker: RoomSpeaker) => speaker.kind === 'agent' ? speaker : null;
-const liveBlock = (entry: LiveEntry) => entry.blocks.find((block): block is LiveBlock => ['dispatch', 'role-question', 'handback', 'run-stop', 'role-talk'].includes(block.kind));
+const liveBlock = (entry: LiveEntry) => entry.blocks.find((block): block is LiveBlock => ['dispatch', 'role-question', 'handback', 'run-stop', 'role-talk', 'team-change'].includes(block.kind));
 const words = (entry: LiveEntry) => entry.blocks.flatMap(block => block.kind === 'text' && block.text.trim() ? [block.text] : []).join('\n\n');
 const byTime = (a: { at: number | null }, b: { at: number | null }) => (a.at ?? Infinity) - (b.at ?? Infinity);
 
@@ -146,7 +150,7 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
     question: null, handback: null, decision: null, stop: null, speaker: null, others: 0, current: false }).get(runId)!;
   for (const entry of entries) {
     const block = liveBlock(entry), speaker = agentOf(entry.speaker);
-    if (!block || block.kind === 'role-talk') continue;
+    if (!block || block.kind === 'role-talk' || block.kind === 'team-change') continue;
     const run = runOf(block.runId);
     // A dispatch keeps its start time in the record; ended, the run stands where it ended, also with nothing handed back.
     run.at = latest(run.at, progressOf(entry).at);
@@ -264,6 +268,9 @@ function wakeItems(entries: readonly LiveEntry[]): WakeItem[] {
     return talk?.woke === true ? [{ kind: 'wake' as const, key: `wake:${talk.askId}`, at: entry.at, from: talk.from, to: talk.to }] : []; });
 }
 
+const teamItems = (entries: readonly LiveEntry[]): TeamItem[] => entries.flatMap(entry => { const block = liveBlock(entry);
+  return block?.kind === 'team-change' ? [{ kind: 'team' as const, key: entry.id, at: entry.at, change: block }] : []; });
+
 // How a run ended badly as main's workspace says it, with the detail its saved record does not give; null once its call has left the workspace.
 export type RunFailure = NonNullable<AgentCall['items'][number]['failure']>;
 export function failureIn({ projects }: Workspace, runId: string): RunFailure | null {
@@ -277,7 +284,7 @@ export function failureIn({ projects }: Workspace, runId: string): RunFailure | 
 // Every item of a pane, in time order (one with no time last).
 export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
-  return [...onePerRole(runItems(sorted)), ...sayItems(sorted), ...wakeItems(sorted)].sort(byTime);
+  return [...onePerRole(runItems(sorted)), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime);
 }
 
 // The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which
@@ -285,6 +292,6 @@ export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
 export function settledItems(entries: readonly LiveEntry[]): { items: LiveItem[]; ids: string[] } {
   const said = entries.filter(entry => liveBlock(entry));
   const going = new Set(runItems(said).filter(inProgress).map(run => run.runId));
-  const settled = said.filter(entry => { const block = liveBlock(entry)!; return block.kind === 'role-talk' || !going.has(block.runId); });
+  const settled = said.filter(entry => { const block = liveBlock(entry)!; return !('runId' in block) || !going.has(block.runId); });
   return { items: liveItems(settled), ids: settled.map(entry => entry.id) };
 }

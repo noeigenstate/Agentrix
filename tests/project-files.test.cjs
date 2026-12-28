@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { findFiles, listDirectory, readProjectFile, TEXT_PAGE_BYTES } = require('../electron/project-files.cjs');
+const { findFiles, listDirectory, readProjectFile, saveProjectFile, TEXT_PAGE_BYTES } = require('../electron/project-files.cjs');
 
 async function fixture(t) {
   const prefix = path.join(os.tmpdir(), 'agentrix-files-');
@@ -195,6 +195,37 @@ test('text previews preserve Unicode, source markup, empty files, and UTF-16 BOM
   assert.equal((await readProjectFile(project, 'empty.txt')).content, '');
   await fs.writeFile(path.join(project.path, 'utf16.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('中文\r\n文本', 'utf16le')]));
   assert.equal((await readProjectFile(project, 'utf16.txt')).content, '中文\r\n文本');
+});
+
+test('UTF-32LE and binary files that begin like UTF-16 are neither shown nor saved as text; real UTF-16 keeps its bytes', async t => {
+  const { project } = await fixture(t);
+  const utf16 = text => Buffer.from(text, 'utf16le');
+  const refused = { 'utf32.txt': Buffer.from([0xff, 0xfe, 0, 0, 0x41, 0, 0, 0, 0x42, 0, 0, 0]),
+    'le.dat': Buffer.concat([Buffer.from([0xff, 0xfe]), utf16('ab\0cd')]),
+    'be.dat': Buffer.concat([Buffer.from([0xfe, 0xff]), utf16('ab\0cd').swap16()]) };
+  for (const [name, bytes] of Object.entries(refused)) {
+    const file = path.join(project.path, name);
+    await fs.writeFile(file, bytes);
+    const preview = await readProjectFile(project, name);
+    assert.equal(preview.kind, 'unsupported', name);
+    // What a window opened before this rule still holds: a text range, also an empty one, or only the file's revision.
+    const revision = preview.revision.split('#')[0];
+    for (const held of [`${revision}#2-${bytes.length}-0`, `${revision}#4-4-0`, revision]) {
+      if (name !== 'utf32.txt' && held.includes('#4-4')) continue;
+      await assert.rejects(saveProjectFile(project, name, 0, held, 'x'), /请重新读取|不支持文本编辑/, `${name} ${held}`);
+    }
+    assert.deepEqual(await fs.readFile(file), bytes, name);
+  }
+  for (const [name, bom, encode] of [['le.txt', [0xff, 0xfe], utf16], ['be.txt', [0xfe, 0xff], text => utf16(text).swap16()]]) {
+    const file = path.join(project.path, name), text = '中文\r\n😀 end', whole = value => Buffer.concat([Buffer.from(bom), encode(value)]);
+    await fs.writeFile(file, whole(text));
+    const preview = await readProjectFile(project, name);
+    const saved = await saveProjectFile(project, name, 0, preview.revision, preview.content);
+    assert.deepEqual(await fs.readFile(file), whole(text), name);
+    await assert.rejects(saveProjectFile(project, name, 0, saved.revision, 'a\0b'), /不支持文本编辑/);
+    await saveProjectFile(project, name, 0, saved.revision, `${text}!`);
+    assert.deepEqual(await fs.readFile(file), whole(`${text}!`), name);
+  }
 });
 
 test('binary files stay distinct while large text opens with bounded pages', async t => {

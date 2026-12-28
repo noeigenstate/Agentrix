@@ -9,6 +9,9 @@ test('SSH inputs are data, not commands, and preserve Linux case and paths', () 
   assert.deepEqual(normalizeSSH({ host: 'dev@linux', path: '/home/dev/My Project' }), { host: 'dev@linux', path: '/home/dev/My Project', configFile: null });
   for (const host of ['-oProxyCommand=anything', 'ssh host', 'host;command', 'host\nOther', '$(command)', '`command`']) assert.throws(() => normalizeSSH({ host, path: '~/project' }));
   for (const value of ['C:\\project', 'relative/path', '/bad\0path']) assert.throws(() => normalizeSSH({ host: 'linux', path: value }));
+  for (const [value, folder] of [['/home/u/proj/', '/home/u/proj'], ['/home/u/proj///', '/home/u/proj'], ['~/', '~'], ['~/proj/', '~/proj'], ['/', '/'], ['//', '/']]) {
+    assert.equal(normalizeSSH({ host: 'linux', path: value }).path, folder, value);
+  }
   const args = sshArguments({ host: 'linux-dev', configFile: null });
   assert.ok(args.includes('-T'));
   assert.equal(args.at(-2), 'linux-dev');

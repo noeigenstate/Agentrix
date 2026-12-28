@@ -39,7 +39,7 @@ function sessionView(t, terminalId) {
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (_box, hints) => hints[0] }, './action-text': { actionText: none },
     './ConversationFeed': { ConversationDecorations: { Provider() {} }, ConversationFeed, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) }, './feed-parts': parts,
     './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => ({}) }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {},
+    './TaskLine': { TaskLine: ({ children }) => children }, './NewConversationAsk': {}, './NativePanel': {},
     './NativeToast': { NativeToast, fastFallbackText: running => `runs ${running}` }, './NativeCutOff': {}, './native-billing-link.ts': {},
     './useNativeCommands.ts': { useNativeCommands: () => [] }, './useComposerActions.ts': { useComposerActions: () => actions }, './SwitchNotice': { asksChoice: none, asksMode: none },
     './native-entries.ts': { nativeEntries, nativePending: () => ({ prompts: [], queued: new Set(), lost: new Set() }), runningStep: none, sentTexts: () => [], shellRound: none },

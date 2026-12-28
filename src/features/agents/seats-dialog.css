@@ -1,4 +1,4 @@
-/* Shared routing surfaces and controls. The bars, the chart and the tray lie on one canvas; a card is the only framed thing on it, and what is inside a card is told by its fill. */
+/* The team dialog: a header, one list on the left, one details column on the right and a bar below. No cards and no second window: a row is told by its fill. */
 /* The dialog clears the 40px title bar (its window buttons and macOS's lights), and keeps 16px from the other edges. */
 .seats-overlay { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 40px 16px 16px;
   background: var(--scrim); animation: settings-fade-in var(--motion-dialog) var(--ease-out); -webkit-app-region: no-drag; }
@@ -7,22 +7,31 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   min-width: 0; min-height: 0;
   /* The canvas on the dimmed canvas: only a solid edge parts the two. */
   border: 1px solid var(--border); border-radius: 16px; background: var(--bg-app); color: var(--text-1);
-  outline: none; font-size: 14px; line-height: 20px; animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
+  outline: none; font-size: var(--fs-ui); line-height: 20px; animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .seats-dialog :is(h2, h3, p) { margin: 0; }
-.seats-dialog h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
-.seats-dialog small, .seats-dialog h4 { font-size: 14px; }
-.seats-dialog :is(input[type="checkbox"], select, button) { min-width: 32px; }
+.seats-dialog h3 { font-size: var(--fs-body); line-height: 20px; font-weight: 600; }
+.seats-dialog small, .seats-dialog h4 { font-size: var(--fs-ui); }
+/* Every checkbox of the dialog takes the app's own colour. */
+.seats-dialog input[type="checkbox"] { flex: none; width: 16px; min-width: 16px; height: 16px; margin: 0; accent-color: var(--text-1); cursor: pointer; }
+.seats-dialog :is(select, button) { min-width: 32px; }
 .seats-dialog :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-head, .seats-toolbar { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 20px;
   --btn-fill: transparent; --btn-over: color-mix(in srgb, var(--bg-selected) 60%, transparent); }
-/* The status and the buttons go to a second row together when the words of a language or a narrow window leave them no room; close keeps the corner. */
-.seats-head { position: relative; flex-wrap: wrap; gap: 8px 12px; min-height: 56px; padding: 11px 64px 12px 20px; }
-.seats-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; margin-left: auto; }
+/* The scopes, the status and the buttons take a second row at a fixed width for each language: a change that adds a button never moves the list. Close keeps the corner. */
+.seats-head { position: relative; flex-wrap: wrap; gap: 8px 12px; min-height: 56px; padding: 11px 64px 12px 20px; border-bottom: 1px solid var(--hairline); }
+.seats-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-left: auto; }
 .seats-head-actions .seats-btn { flex: none; }
+@media (width < 1100px) { .seats-head-actions:lang(en) { flex-basis: 100%; } }
+@media (width < 880px) { .seats-head-actions { flex-basis: 100%; } }
 .seats-head > .is-icon { position: absolute; top: 11px; right: 20px; }
-.seats-toolbar { position: relative; z-index: 10; min-height: 48px; border-bottom: 1px solid var(--hairline); }
 .seats-head h2 { font-size: var(--fs-verdict); line-height: var(--lh-verdict); font-weight: 600; white-space: nowrap; }
-.seats-age { color: var(--text-2); white-space: nowrap; }
+/* The bar below. What the last press did is told in it, so no list moves for it: two lines at most, the title holds it whole. */
+.seats-toolbar { position: relative; z-index: 10; gap: 4px; min-height: 48px; border-top: 1px solid var(--hairline); }
+/* The first and the last button stand with their words, not their boxes, on the inset of the rows above. */
+.seats-toolbar > [data-now] { margin-inline-start: -12px; }
+.seats-toolbar > [data-refresh] { margin-inline-end: -8px; }
+.seats-toolbar > .seats-notice { flex: 1; min-width: 0; margin-inline: 8px; }
+.seats-age { color: var(--text-3); font-size: var(--fs-meta); white-space: nowrap; }
 .seats-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 
 /* A button is told by a fill of its own, without a frame; in the bars and other quiet places (--btn-fill: transparent) by its words and its hover. */
@@ -36,6 +45,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-btn:is([aria-pressed="true"], [aria-expanded="true"]), .seats-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--bg-selected); color: var(--text-1); }
 .seats-btn.is-icon { width: 32px; padding: 0; }
 .seats-btn.is-small { padding: 0 8px; }
+/* One that starts something stands out of its row by a fill. */
+.seats-btn.is-filled { --btn-fill: var(--bg-input); --btn-over: var(--bg-hover); border-color: var(--hairline); color: var(--text-1); }
+.seats-btn.is-filled:disabled { color: var(--text-2); }
 .seats-btn.is-primary { font-weight: var(--fw-strong); background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); }
 .seats-btn.is-primary:hover:not(:disabled) { background: var(--button-primary); border-color: var(--button-primary); color: var(--button-primary-text); opacity: .88; }
 .seats-btn.is-primary:disabled { background: transparent; border-color: var(--border); color: var(--text-2); }
@@ -44,18 +56,18 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-tag, .seats-chg { display: inline-flex; align-items: center; flex: none; height: var(--h-tag); padding: 0 8px; border-radius: 999px; font-size: var(--fs-meta); line-height: var(--lh-meta);
   white-space: nowrap; }
 .seats-tag { background: var(--bg-selected); color: var(--text-2); }
-.seats-chg { color: var(--text-1); }
+.seats-chg { height: auto; padding: 0; color: var(--text-1); }
 
 /* Notices and validation below the two header bars (a scroller in a short window).
    Every scroller of words in the dialog paints its surface's colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale, where
    Chromium composites every scroller; the dialog and the menus clip them to their corners. */
-.seats-strip { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 8px 20px; background: var(--bg-app); --btn-fill: var(--bg-card); }
-.seats-strip:not(:has(p:not(:empty), .seats-banner, button)) { display: none; }
+.seats-strip { display: flex; flex: none; flex-direction: column; gap: 8px; max-height: 40%; padding: 8px 20px; overflow-y: auto; background: var(--bg-app); --btn-fill: var(--bg-card); }
+.seats-strip:not(:has(p, .seats-banner)) { display: none; }
 .seats-grow { flex: 1; }
-.seats-effective { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; justify-content: flex-end; text-align: right; }
+.seats-effective { display: inline-flex; align-items: center; gap: 4px; padding-inline: 4px; white-space: nowrap; }
 .seats-effective.is-saved { color: var(--text-2); }
 .seats-banner { display: flex; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-control);
-  background: var(--bg-card); color: var(--text-1); font-size: 14px; line-height: 20px;
+  background: var(--bg-card); color: var(--text-1); line-height: 20px;
   --btn-fill: var(--bg-hover); }
 .seats-banner > svg { flex: none; color: var(--text-2); }
 .seats-banner > span:not(.seats-grow) { flex: 1 1 0; min-width: 0; }
@@ -67,139 +79,121 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-banner b { font-weight: 600; }
 .seats-nows { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .seats-now { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--radius-control); background: var(--bg-hover);
-  font-size: 14px; color: var(--text-2); white-space: nowrap; }
+  color: var(--text-2); white-space: nowrap; }
 .seats-now b { font-weight: 600; color: var(--text-1); }
-.seats-now[data-lead-pending] { flex-wrap: wrap; height: auto; min-height: 24px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.seats-notice { display: flex; align-items: center; gap: 8px; min-height: 16px; font-size: 14px; line-height: 16px; color: var(--text-2); }
-.seats-notice:empty { display: none; }
-.seats-notice[data-kind="error"] { color: var(--danger); }
+.seats-notice { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; }
+.seats-notice > svg { flex: none; }
+.seats-notice > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.seats-banner > .seats-notice { display: block; color: var(--text-1); font-size: var(--fs-ui); line-height: 20px; }
 
-.seats-state { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-1); }
+.seats-state { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 14px; color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; }
 .seats-state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seats-state.is-bad { color: var(--danger); }
 .seats-state > svg { flex: none; color: var(--warning); }
-.seats-state.is-bad > svg { color: var(--danger); }
 .seats-mk { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--agent-claude); }
 .seats-mk[data-family="codex"] { background: var(--agent-codex); }
 .seats-mk[data-family="agy"] { background: var(--agent-agy); }
 .seats-mk[data-family="none"] { background: transparent; border: 1px solid var(--text-2); }
 
-.seats-work { display: flex; flex: 1; min-height: 0; position: relative; }
-/* The team tree: the owner's pill, the lead's card and the team's cards under their caption, joined by straight centred lines.
-   --seat-width is the width of every member's card, the lead's included; what a card says sets its height. */
-.seats-chart { --seat-gap: 16px; --seat-width: 280px; --seats-inset: color-mix(in srgb, var(--bg-app) 55%, var(--bg-card)); flex: 1; min-width: 0; overflow: auto;
-  padding: 20px 24px 24px; background: var(--bg-app); }
-.seats-owner { display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; min-height: 40px; margin-inline: auto; padding: 0 20px;
-  border: 1px solid var(--hairline); border-radius: 999px; background: var(--bg-card); }
-.seats-owner h3 { white-space: nowrap; }
-.seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border); }
-.seats-owner p { color: var(--text-2); }
-.seats-owner .seats-role-english { color: var(--text-3); }
-.seats-chart-link { position: relative; height: 16px; pointer-events: none; }
-.seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border); }
-.seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
-.seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); }
-/* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
-.seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
-.seats-mode-note, .seats-team-empty { margin: 0; color: var(--text-2); text-align: center; }
-.seats-team-empty { flex: 0 0 100%; }
+.seats-work { position: relative; display: flex; flex: 1; min-height: 0; }
+
+/* The team: the owner, the lead and the mode in one row, then the members' tiles. The scrollbar's 6px are kept free, so nothing moves when it shows. */
+.seats-chart { flex: 1; min-width: 0; padding: 12px 14px 16px 20px; overflow: auto scroll; overscroll-behavior: contain; background: var(--bg-app); }
+.seats-top { display: flex; align-items: center; gap: 8px; margin: 0 -12px; padding: 0 12px 8px 0; border-bottom: 1px solid var(--hairline); --btn-fill: transparent; }
+.seats-top > svg { flex: none; color: var(--text-3); }
+/* A narrow row wraps the owner's words; the lead's name and model give way last: a part of a pixel off them would already draw "…". */
+.seats-owner { display: flex; flex: 0 100000 auto; gap: 12px; min-width: 144px; min-height: 56px; padding: 8px 12px; }
+.seats-owner p { color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+.seats-top > .seats-team-card { flex: 1 1 auto; }
+.seats-top > .seats-switch { flex: none; }
+.seats-role-english, .seats-tile-own { color: var(--text-3); font-size: var(--fs-meta); font-weight: 400; white-space: nowrap; }
+.seats-role-icon { display: grid; flex: none; place-items: center; width: 20px; height: 20px; color: var(--text-3); pointer-events: none; }
+.seats-lead-lock { display: inline-flex; flex: none; color: var(--text-3); }
+.seats-tab-count { color: var(--text-3); font-size: var(--fs-meta); font-weight: 400; }
+.seats-group-head > h4 > .seats-tab-count { margin-inline-start: 4px; }
+/* The caption stays over the scrolled tiles; a tile reached by the keys stops under it. */
+.seats-group-head { position: sticky; top: -12px; z-index: 3; display: flex; align-items: center; gap: 4px; min-height: 48px; margin: 0 -12px; padding: 0 12px; background: var(--bg-app);
+  --btn-fill: transparent; --btn-over: var(--bg-hover); }
+.seats-chart:has(.seats-group-head) { scroll-padding-top: 56px; }
+.seats-group-head > h4 { margin: 0; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
+.seats-mode-note, .seats-team-empty { margin: 0; padding-bottom: 12px; color: var(--text-2); }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
-/* The mode switch lies over the model button as wide as it, its knob above that button's family dot. */
-.seats-btn.seats-conductor { --btn-fill: var(--seats-inset); flex: none; justify-content: flex-start; width: 100%; min-height: 36px; padding: 0 10px; }
-.seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
-.seats-btn.seats-conductor.is-on { color: var(--text-1); background: var(--bg-selected); }
-.seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--running); }
-/* As many cards in a row as fit, three at most, centred under the lead: the lead's card stands over the middle column. The grid takes the whole
-   row under the caption, and its side padding leaves room for three columns only. A row is as high as its tallest card. */
-.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fit, min(100%, var(--seat-width)));
-  flex: 0 0 100%; justify-content: center; gap: var(--seat-gap); padding-inline: max(0px, calc((100% - 3 * var(--seat-width) - 2 * var(--seat-gap)) / 2)); }
-/* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with their clear edge and a window's shadow, its slot a dashed well. */
+/* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
+.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(208px, 1fr)); gap: 4px; margin: 0 -12px; }
+.seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
+/* Reordering by drag, as the project cards: each tile keeps a slot in the grid; the lifted one follows the pointer on a ground of its own, its slot a dashed well. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }
-.seats-team-slot > .seats-team-card { cursor: grab; }
 .seats-team-grid.is-reordering .seats-team-card.drag-source { position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
-  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; cursor: grabbing; border-color: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); will-change: transform; }
-.seats-team-grid.is-reordering .seats-team-card.drag-source::after { box-shadow: var(--shadow-dialog); }
+  transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; background: var(--bg-card); cursor: grabbing; will-change: transform; }
+/* The shadow is drawn by a layer of its own, so the tile stays a plain ground for its words. */
+.seats-team-grid.is-reordering .seats-team-card.drag-source::after { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  box-shadow: var(--shadow-dialog); pointer-events: none; }
 .seats-team-card.drag-source { pointer-events: none !important; }
 .seats-team-slot.drag-placeholder { min-height: var(--slot-height); }
 .seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0;
-  border: 1px dashed color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); border-radius: var(--radius-panel);
+  border: 1px dashed color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); border-radius: var(--radius-control);
   background: var(--bg-sidebar); pointer-events: none; }
-/* The card's shadow is a ring drawn after its words, which keep their sub-pixel edges on the card's own colour.
-   A card holds its head (the icon, the name with its tags, the small line), the duty and the controls. In a row of unequal cards the words take
-   the room left over, so the controls line up at the bottom. */
-.seats-team-card { position: relative; display: flex; flex-direction: column; gap: 8px; width: min(100%, var(--seat-width));
-  min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-card); transition: border-color var(--hover-ms) ease; }
-.seats-team-card::after, .seats-library-card::after { content: ''; position: absolute; inset: 0; border-radius: calc(var(--radius-panel) - 1px); box-shadow: var(--raised); pointer-events: none; }
-.seats-team-card:hover { border-color: var(--border); transition-duration: 0s; }
-/* The lead's card is centred under the owner, so the three levels read as a tree. */
-.seats-team-card.is-lead { margin-inline: auto; }
+/* A member is one line of who and one of what it runs; its whole tile is pressed. */
+.seats-team-card { position: relative; display: flex; flex: 1; min-width: 0; border-radius: var(--radius-control); }
+.seats-team-card:hover { background: var(--bg-card); }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
-.seats-team-info { position: relative; display: flex; flex: 1 0 auto; flex-direction: column; gap: 8px; min-width: 0; margin-bottom: 2px; }
-.seats-team-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-/* The role menu button lies in the card's corner, 28px into this column. */
-.seats-team-title { flex: 1; min-width: 0; margin-inline-end: 28px; }
-.seats-team-meta { color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
-.seats-role-english, .seats-owner p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The duty wraps evenly and ends in an ellipsis after two lines. */
-.seats-team-duty { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden;
-  color: var(--text-2); overflow-wrap: anywhere; text-wrap: balance; }
-/* What a seat runs instead of what was saved shares the duty's line: a row of its own would raise the card, and leave its neighbours an empty line. */
-.seats-team-words { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
-.seats-team-words > .seats-team-duty { flex: 1; }
-.seats-team-words > .seats-state { flex: none; max-width: 70%; }
-.seats-team-words:has(> .seats-state) > .seats-team-duty { -webkit-line-clamp: 1; text-wrap: wrap; word-break: break-all; }
-/* The full text of a focused line; on a team card it stands over the words, clear of the controls, and carries the duty's focus ring, which it covers. */
-[data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px 44px; z-index: 2; pointer-events: none;
-  padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: var(--radius-control); background: var(--bg-menu); color: var(--text-1);
-  white-space: normal; overflow-wrap: anywhere; box-shadow: var(--shadow-pop); }
-.seats-team-info [data-role-detail]:focus-visible::after { inset: auto -4px -4px; border-color: var(--focus-ring); outline: 1px solid var(--focus-ring); }
-.seats-team-duty:focus-visible { outline-color: transparent; }
-.seats-team-name { display: flex; align-items: center; gap: 8px; min-height: 32px; min-width: 0; color: var(--text-2); }
-/* A team card wraps a long name (the library cuts it), and its tags follow on the same line while they fit. */
-.seats-team-title .seats-team-name { flex-wrap: wrap; gap: 0 6px; min-height: 0; }
-.seats-team-title h3 { min-width: 0; line-height: 22px; overflow-wrap: anywhere; text-wrap: balance; }
-.seats-team-title [data-retire-role] { height: 24px; font-size: var(--fs-meta); }
-.seats-team-name h3, .seats-owner h3 { color: var(--text-1); font-size: 16px; font-weight: 600; }
-.seats-role-icon { display: grid; place-items: center; flex: none; color: var(--text-2); pointer-events: none; }
-.seats-team-card .seats-role-icon { width: 36px; height: 36px; border-radius: var(--radius-control); background: var(--bg-hover); color: var(--text-1); }
-.seats-team-card .seats-role-more { --btn-fill: transparent; position: absolute; top: 8px; inset-inline-end: 8px; }
-.seats-tag.seats-lead-lock { padding-inline: 4px; }
-.seats-team-card .seats-chg { padding: 0; }
-/* The model button is one line: the family dot, the model, the settings at the right end. Settings that do not fit beside the whole name go under it. */
-.seats-gem { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 7px 10px;
-  border: 1px solid transparent; border-radius: var(--radius-control); background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
-  cursor: pointer; touch-action: none; }
+.seats-team-card.is-picked { background: var(--bg-selected); }
+.seats-tile { display: flex; flex: 1; align-items: flex-start; gap: 12px; min-width: 0; min-height: 56px; padding: 8px 4px 8px 12px; border: 0; border-radius: var(--radius-control); background: none;
+  color: var(--text-1); font: inherit; text-align: start; cursor: pointer; }
+.seats-tile[aria-pressed="true"] { background: var(--bg-selected); box-shadow: inset 2px 0 var(--select-bar); }
+.seats-tile-text { display: grid; flex: 1; align-content: start; min-width: 0; }
+.seats-tile-name { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
+.seats-tile-name > b { overflow: hidden; font-size: var(--fs-body); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.seats-team-card > [data-retire-role] { position: absolute; top: 4px; inset-inline-end: 4px; }
+.seats-team-card:has(> [data-retire-role]) .seats-tile-name { padding-inline-end: 48px; }
+/* The model by its name, then its settings, which end first where the tile is narrow (the tile's title holds both whole). The line drags the model. */
+.seats-gem-words { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
+[data-model-drag] { touch-action: none; }
+.seats-gem-name, .seats-gem-summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seats-gem-name { flex: none; max-width: 100%; }
+.seats-gem-summary { flex: 0 1 auto; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+/* A button that opens a model list. */
+.seats-gem { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 7px 12px; border: 1px solid var(--hairline);
+  border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; text-align: start; cursor: pointer; }
 .seats-gem:hover { background: var(--bg-hover); }
 .seats-gem[aria-expanded="true"] { background: var(--bg-selected); }
 .seats-gem > * { pointer-events: none; }
-.seats-gem > .seats-mk { align-self: flex-start; margin-top: 6px; }
 .seats-gem > svg { flex: none; color: var(--text-2); }
-.seats-gem-words { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
-.seats-gem-name, .seats-gem-summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.seats-gem-name { flex: 1 0 auto; max-width: 100%; }
-.seats-gem-summary { color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+
+/* The right column: one member, the picked ones' settings, the 模型盘 or the role editor, each in the same place. */
+.seats-side { display: flex; flex: none; flex-direction: column; width: 320px; min-height: 0; border-left: 1px solid var(--hairline); background: var(--bg-sidebar);
+  --btn-fill: transparent; --btn-over: var(--bg-hover); }
+.seats-side > header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 8px 12px 8px 20px; }
+.seats-side-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
+.seats-side h3 { min-width: 0; overflow-wrap: anywhere; }
+.seats-side-duty, .seats-side-warn { flex: none; padding: 0 20px 12px; color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; overflow-wrap: anywhere; }
+.seats-side-duty > b { margin-inline-end: 8px; color: var(--text-1); font-weight: 400; }
+.seats-side-warn { display: flex; gap: 8px; }
+.seats-side-warn > svg { flex: none; margin-top: 1px; color: var(--warning); }
+.seats-side-hint { padding: 16px 20px; color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+.seats-side > .seats-model-list { flex: 1 1 0; gap: 0; padding: 4px 12px; border-top: 1px solid var(--hairline); background: var(--bg-sidebar); }
+.seats-side > .seats-model-list .seats-picker-family > span { background: var(--bg-sidebar); }
+.seats-side > .seats-menu-custom { flex: none; padding: 8px 20px; border-top: 1px solid var(--hairline); }
+@media (width >= 1400px) { .seats-side { width: 360px; } }
 .seats-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* The lifted model follows the pointer by its transform alone (SeatsDialog's useModelDrag writes it once a frame). */
 .seats-ghost { position: fixed; top: 0; left: 0; z-index: 450; will-change: transform; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
   border: 1px solid var(--border-hover); border-radius: var(--radius-control); background: var(--bg-card); pointer-events: none; }
-.seats-dialog button > svg, .seats-op-settings button > *, .seats-op-chip > *, .seats-chip > * { pointer-events: none; }
+.seats-dialog button > svg, .seats-chip > * { pointer-events: none; }
 
-/* The 更换 menu: model, effort, fast. */
-.seats-menu { position: fixed; z-index: 460; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; padding: 8px;
+/* The menu of a ⋯, and the model lists of the right column, which share its rows. */
+.seats-menu { position: fixed; z-index: 460; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 160px; max-width: 352px; padding: 8px;
   border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); font-size: var(--fs-ui);
   animation: dropdown-in var(--motion-fast) var(--ease-out); }
 .seats-menu-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg-menu); }
 .seats-menu-list :focus-visible { outline-offset: -2px; }
-/* It comes to rest with a whole row under the family's name; the room below keeps a row reached by the keys whole when it does. */
-.seats-model-list { scroll-snap-type: y proximity; scroll-padding-block: 28px 16px; }
-.seats-model-list .seats-menu-item { scroll-snap-align: start; }
-.seats-picker-family > span { position: sticky; top: 0; z-index: 1; display: block; padding: 4px 8px; background: var(--bg-menu); color: var(--text-2); }
-.seats-menu .seats-menu-fold { color: var(--text-2); }
+.seats-picker-family > span { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--bg-menu);
+  color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+.seats-menu-item.seats-menu-fold { padding-inline-start: 24px; color: var(--text-3); }
 .seats-menu-head, .seats-menu-settings { flex: none; }
 .seats-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-:is(.seats-menu-head, .seats-palette-head, .seats-library-filters) { --btn-fill: transparent; }
+:is(.seats-menu-head, .seats-library-filters) { --btn-fill: transparent; }
 .seats-menu h3 { padding: 4px 8px; font-size: var(--fs-ui); line-height: 16px; font-weight: 400; color: var(--text-3); }
 .seats-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; flex: none; border: 0; border-radius: var(--radius-control);
   background: transparent; color: var(--text-1); font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer; }
@@ -213,19 +207,18 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-model { min-width: 0; overflow-wrap: anywhere; }
 .seats-menu-details { display: grid; margin-inline-start: auto; max-width: 48%; text-align: end; }
 .seats-menu-details small { white-space: normal; overflow-wrap: anywhere; }
-/* Where many depths and their notes would leave the model list under three rows, the settings scroll too (they are a .seats-menu-list as well);
-   in a very low menu they keep 45%. */
-.seats-menu-settings { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; max-height: max(var(--menu-room) * .45, var(--menu-room) - 202px);
-  margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--hairline); --btn-fill: transparent; }
+/* The settings under the list. Where many depths and their notes would leave the list under a few rows, they scroll too. */
+.seats-menu-settings { display: flex; flex-flow: row wrap; align-items: center; gap: 4px 12px; max-height: 45%; padding: 8px 20px;
+  border-top: 1px solid var(--hairline); background: var(--bg-sidebar); }
 .seats-picker-efforts { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
-.seats-picker-efforts > span { margin-inline-end: 4px; }
+.seats-picker-efforts > span { margin-inline-end: 4px; color: var(--text-2); }
 .seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0; padding-inline-end: 8px; border: 0; background: transparent; color: var(--text-2);
-  font: inherit; font-size: var(--fs-ui); cursor: pointer; }
+  font: inherit; font-size: var(--fs-ui); white-space: nowrap; cursor: pointer; }
 .seats-switch i { position: relative; width: 38px; height: 22px; border: 1px solid var(--border-hover); border-radius: 999px; background: var(--bg-input); }
 .seats-switch i::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--text-3);
   transition: transform var(--motion-fast) var(--ease-out); }
-.seats-switch[aria-checked="true"] i { background: var(--bg-selected); border-color: var(--border-hover); }
-.seats-switch[aria-checked="true"] i::before { transform: translateX(16px); background: var(--text-1); }
+.seats-switch:is([aria-checked="true"], [aria-pressed="true"]) i { background: var(--bg-selected); border-color: var(--border-hover); }
+.seats-switch:is([aria-checked="true"], [aria-pressed="true"]) i::before { transform: translateX(16px); background: var(--text-1); }
 
 /* 其他模型…, the fast switch's reason, and a model that left the provider's list. */
 .seats-menu-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 0; }
@@ -240,24 +233,19 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
     outline: 2px solid Highlight; outline-offset: 2px; }
 }
 .seats-menu-error { flex-basis: 100%; font-size: var(--fs-ui); line-height: 20px; color: var(--danger); }
-.seats-menu-note { flex-basis: 100%; font-size: var(--fs-ui); line-height: 20px; color: var(--text-3); }
+.seats-dialog .seats-menu-note { flex: 1 1 0; min-width: 160px; font-size: var(--fs-meta); line-height: 16px; color: var(--text-3); }
 .seats-switch:disabled { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .seats-menu-item small[data-unlisted] { font-style: italic; }
 
-/* The model tray becomes a drawer at the same breakpoint as the toolbar control. */
-.seats-palette { flex: none; flex-direction: column; gap: 12px; min-height: 0;
-  padding: 16px; border-left: 1px solid var(--hairline); background: var(--bg-app); }
-.seats-palette-head { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
-.seats-palette h3 { color: var(--text-1); font-size: 16px; line-height: 24px; white-space: nowrap; }
+/* The 模型盘, in the details' place. */
+.seats-palette > .seats-search { margin: 0 20px 12px; }
 .seats-search { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; flex: none;
   border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-2); }
 .seats-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-1); font: inherit; }
 .seats-search input:focus-visible { outline: none; }
-/* The tray is the app colour beside the chart and the menu colour when it opens over it: its groups take whichever it has. */
-.seats-groups { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; background: inherit; }
-.seats-group { display: flex; flex-direction: column; gap: 10px; }
-.seats-group + .seats-group { padding-top: 8px; }
-.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); color: var(--text-2); }
+.seats-groups { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; padding: 0 20px 16px; overflow: auto; overscroll-behavior: contain; background: inherit; }
+.seats-group { display: flex; flex-direction: column; gap: 8px; }
+.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-meta); line-height: 16px; font-weight: var(--fw-regular); color: var(--text-3); }
 /* A dot takes the 12px of an agent's own mark, so the names stand in one column. */
 .seats-group h4 > .seats-mk { margin-inline: 2px; }
 .seats-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -270,117 +258,98 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-chip.is-old { color: var(--text-2); }
 .seats-chip.is-off { border: 1px dashed var(--border); background: transparent; color: var(--text-disabled); cursor: not-allowed; }
 .seats-chip.is-off .seats-mk { filter: grayscale(1); }
-.seats-chip small { font-size: 14px; color: var(--text-2); }
+.seats-chip small { font-size: var(--fs-meta); color: var(--text-2); }
 .seats-fold { height: 32px; padding: 0 8px; border: 0; border-radius: 999px;
   background: transparent; color: var(--text-2); font: inherit; cursor: pointer; }
 .seats-fold:hover { background: var(--bg-card); color: var(--text-1); }
 .seats-fold[aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
 .seats-none { color: var(--text-2); }
 
-.seats-nowbox { position: absolute; right: 20px; top: 100%; z-index: 30; display: flex; flex-direction: column; gap: 8px; max-width: calc(100% - 40px);
-  margin-top: 4px; padding: 12px 16px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); }
+.seats-nowbox { position: absolute; left: 12px; bottom: 100%; z-index: 30; display: flex; flex-direction: column; gap: 8px;
+  width: 640px; max-width: calc(100% - 24px); max-height: 50vh;
+  margin-bottom: 4px; padding: 12px 16px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); }
 
 .seats-tabs { display: flex; flex: none; gap: 4px; }
 .seats-tabs [aria-selected="true"], .seats-tabs [aria-selected="true"]:hover { background: var(--bg-selected); color: var(--text-1); }
-.seats-tab-count { color: var(--text-2); font-weight: 400; }
-@media (max-height: 840px) {
-  .seats-chart { padding-block: 12px; }
-  .seats-chart-link { height: 10px; }
+/* A narrower window leaves out what a tooltip also says: the reset button's word (still read out), then the room beside the words. */
+@media (max-width: 1240px) {
+  .seats-reset-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .seats-head { gap: 8px; }
+  .seats-head .seats-btn:not(.is-primary) { padding-inline: 8px; }
 }
-@media (min-width: 941px) and (max-height: 840px) {
-  .seats-chart { --seat-gap: 12px; padding-block: 8px; }
-  .seats-body:has(.seats-chart) .seats-strip { max-height: 76px; overflow-y: auto; gap: 4px; padding-block: 4px; }
-  .seats-body:has(.seats-chart) .seats-strip > * { flex: none; }
-  .seats-body:has(.seats-chart) .seats-banner { padding-block: 4px; }
-}
-.seats-palette { display: none; }
-.seats-palette.is-open { position: absolute; inset: 0 0 0 auto; z-index: 4; display: flex; width: min(320px, 100%); background: var(--bg-menu); }
-.seats-palette.is-dragging { visibility: hidden; }
-@media (width >= 1400px) {
-  .seats-palette { position: static; display: flex; width: 288px; background: var(--bg-app); visibility: visible; }
-  .seats-palette .seats-palette-close, [data-palette-toggle] { display: none; }
-}
-/* English words are longer: so the header stays one row down to a 1024px window, unsaved changes included, it leaves out what a tooltip also says, first the
-   file's path, then the template's note and the reset button's word (still read out). */
-@media (max-width: 1340px) {
-  .seats-scope-path:lang(en) { display: none; }
-}
-@media (max-width: 1200px) {
-  .seats-template-note:lang(en) { display: none; }
-  .seats-reset-word:lang(en) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-}
-@media (max-width: 940px) {
-  .seats-toolbar, .seats-sources { flex-wrap: wrap; }
-}
-@media (max-width: 700px) {
-  .seats-strip { padding-inline: 12px; }
-}
-
 .seats-dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.seats-sources, .seats-library-tools, .seats-role-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.seats-sources { flex: none; gap: 4px; }
-.seats-scope-note { color: var(--text-2); font-size: 14px; line-height: 16px; font-weight: 400; }
-/* On the header's edges: the scrollbar's 6px are kept free on a page that fits too, so nothing moves when it shows. */
-.seats-library { flex: 1; min-height: 0; overflow: auto scroll; padding: 16px 14px 16px 20px; background: var(--bg-app); }
-.seats-library-tools { margin-bottom: 16px; }
-.seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(284px, 1fr)); gap: 16px; }
-.seats-library-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-panel);
-  background: var(--bg-card); }
-.seats-library-card .seats-role-actions { margin-top: auto; gap: 4px; }
-/* A card's buttons share its width: the narrowest card holds the three on one line in either language, and buttons that do wrap fill their line, never one left alone. */
-.seats-library-card .seats-role-actions > .seats-btn { flex: 1 0 auto; padding-inline: 8px; }
-.seats-library-card h3 { min-width: 0; overflow: hidden; font-size: 14px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
-.seats-library-card > p { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seats-library-joined { margin-inline-start: auto; }
-.seats-dialog .seats-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; white-space: nowrap; }
-.seats-role-toggle { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
-.seats-role-reason, .seats-library-limits { color: var(--text-2); font-size: 14px; }
-.seats-library-limits { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; }
-.seats-menu-list > .seats-role-reason { padding-inline: 8px; }
-.seats-role-scrim { position: absolute; inset: 0; display: flex; justify-content: flex-end; z-index: 20; background: var(--scrim); }
-.seats-role-editor {
-  display: flex; flex-direction: column; width: min(440px, 100%); min-height: 0;
-  background: var(--bg-menu); border-inline-start: 1px solid var(--hairline); border-radius: 16px 0 0 16px; box-shadow: var(--shadow-dialog);
+.seats-sources { display: flex; flex: none; align-items: center; gap: 4px; }
+.seats-library-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.seats-scope-note { color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; font-weight: 400; }
+/* The library: a row for each role, its description whole. The scrollbar's 6px are kept free here too. */
+.seats-library { flex: 1; min-width: 0; min-height: 0; overflow: auto scroll; overscroll-behavior: contain; padding: 12px 14px 16px 20px;
+  background: var(--bg-app); container: seats-library / inline-size; }
+.seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: -12px; }
+.seats-library-tools > .seats-search { flex: 0 1 180px; min-width: 120px; }
+.seats-library-tools [data-library-add] { color: var(--text-3); font-size: var(--fs-meta); }
+.seats-library-grid { display: grid; margin: 8px -12px 0; padding: 0; list-style: none; }
+.seats-library-row { display: grid; grid-template-columns: 32px 20px 192px minmax(0, 1fr) max-content 32px; gap: 0 8px; align-items: center; min-height: 44px;
+  padding: 4px; border-radius: var(--radius-control);
+  --btn-fill: transparent; --btn-over: var(--bg-hover); }
+.seats-library-row:hover { background: var(--bg-card); }
+.seats-library-row[data-current] { background: var(--bg-selected); box-shadow: inset 2px 0 var(--select-bar); }
+.seats-library-row > p { color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; overflow-wrap: anywhere; }
+.seats-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: 32px; padding: 0; border: 0; border-radius: var(--radius-control);
+  background: none; color: var(--text-1); font: inherit; text-align: start; cursor: pointer; }
+.seats-row-name > b { font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
+/* As wide as its widest content in either language, so ticking a role moves nothing in its row. */
+.seats-row-end { display: flex; justify-content: flex-end; min-width: 112px; }
+.seats-library-joined { display: inline-flex; align-items: center; gap: 4px; padding-inline-end: 8px; color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
+/* A fixed second row for the search and the buttons, so the button that a tick brings pushes nothing down. */
+@container seats-library (width < 860px) { .seats-library-filters:lang(en) { flex-basis: 100%; } }
+@container seats-library (width < 700px) {
+  .seats-library-filters { flex-basis: 100%; }
+  .seats-library-row { grid-template-columns: 32px 20px minmax(0, 1fr) max-content 32px; padding-block: 8px; }
+  .seats-library-row > p { grid-area: 2 / 3 / auto / 5; }
+  .seats-library-row > .seats-row-end { grid-area: 1 / 4; }
+  .seats-library-row > .is-icon { grid-area: 1 / 5; }
 }
+@container seats-library (width > 1100px) {
+  .seats-library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+}
+.seats-dialog .seats-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; white-space: nowrap; }
+.seats-role-reason { padding-inline: 8px; color: var(--text-2); font-size: var(--fs-meta); line-height: 16px; }
+/* The role editor stands in the right column. Its scrim covers the window unseen and takes the presses beside the editor; nothing is dimmed. */
+.seats-role-scrim { position: relative; z-index: 20; display: flex; flex: none; width: 400px; min-height: 0; }
+.seats-role-scrim::before { content: ''; position: fixed; inset: 0; }
+@media (width >= 1400px) { .seats-role-scrim { width: 440px; } }
+.seats-role-editor { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-sidebar); border-inline-start: 1px solid var(--hairline);
+  --btn-fill: transparent; --btn-over: var(--bg-hover); }
 .seats-role-editor header, .seats-role-editor footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 20px; }
-.seats-role-editor header { border-bottom: 1px solid var(--hairline); --btn-fill: transparent; }
+.seats-role-editor header { min-height: 48px; padding: 8px 12px 8px 20px; }
 .seats-role-editor footer { border-top: 1px solid var(--hairline); }
 .seats-editor-actions { display: flex; width: 100%; justify-content: space-between; gap: 8px; }
 .seats-editor-discard { flex-wrap: wrap; width: 100%; }
 .seats-editor-discard > span { flex-basis: calc(100% - 38px); }
-/* The role editor: name, one description, the access tier, the shared rules line, then run settings. */
-.seats-role-fields { display: grid; align-content: start; gap: 20px; padding: 16px 20px; }
-.seats-role-editor header h3 { font-size: 18px; line-height: 24px; }
-.seats-role-section { display: grid; gap: 12px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--hairline); }
-.seats-role-section-head { display: grid; gap: 4px; }
-.seats-role-section h4 { margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--fw-regular); color: var(--text-2); }
-.seats-role-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 8px; min-width: 0; }
-.seats-role-field > label { min-width: 0; font-size: 14px; line-height: 20px; }
+/* The role editor: name, run settings, one description, the access tiers and the shared rules line. */
+.seats-role-fields { display: grid; align-content: start; gap: 20px; padding: 4px 20px 16px; }
+.seats-role-section { display: grid; justify-items: start; gap: 8px; min-width: 0; }
+.seats-role-section > * { max-width: 100%; }
+.seats-role-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
+.seats-role-section h4, .seats-role-field > label, .seats-role-access legend { margin: 0; color: var(--text-1); font-size: var(--fs-ui); line-height: 20px; font-weight: 600; }
+.seats-role-section-head > h4 { flex: none; }
+.seats-role-section-head > .seats-role-hint { text-align: end; }
+.seats-role-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; min-width: 0; }
+.seats-role-field > label { min-width: 0; }
 .seats-role-field > :is(input, textarea, .select-trigger, .seats-role-hint, .seats-role-error) { grid-column: 1 / -1; }
 .seats-role-field > :is(input, textarea, .select-trigger) { width: 100%; }
 .seats-role-hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
-.seats-role-editor input[type="checkbox"] { margin: 0; }
-/* The access tiers: a radio list drawn as rows; the picked row is filled and its dot solid, so it reads without colour. */
+/* The access tiers side by side, the picked one filled as every pressed button; a level that cannot be chosen steps back by one ink. */
 .seats-role-access { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.seats-role-access legend { margin-bottom: 4px; padding: 0; font-size: 14px; line-height: 20px; color: var(--text-1); }
-.seats-role-access-option {
-  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 4px 12px; padding: 12px;
-  border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-control); cursor: pointer; transition: background var(--hover-ms) ease;
-}
+.seats-role-access legend { margin-bottom: 8px; padding: 0; }
+.seats-segments { display: flex; flex-wrap: wrap; gap: 4px; }
 .seats-role-access-option > input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
-.seats-role-access-dot { width: 16px; height: 16px; margin-top: 2px; border: 1px solid var(--text-2); border-radius: 999px; }
-.seats-role-access-name { color: var(--text-1); font-size: 14px; line-height: 20px; }
-.seats-role-access-option > .seats-role-hint { grid-column: 2; }
-.seats-role-access-option:hover:not(:has(input:disabled)) { background: var(--bg-hover); transition-duration: 0s; }
-.seats-role-access-option:has(input:checked) { background: var(--bg-selected); }
-.seats-role-access-option:has(input:checked) .seats-role-access-dot { border: 5px solid var(--text-1); }
-.seats-role-access-option:has(input:checked) > .seats-role-hint { color: var(--text-1); }
+.seats-role-access-option { position: relative; }
+.seats-role-access-option:has(input:checked) { background: var(--bg-selected); color: var(--text-1); }
 .seats-role-access-option:has(input:disabled) { cursor: default; }
-/* A level that cannot be chosen steps back by one ink, its name still over its hint; its empty dot and the pointer say the rest. */
-.seats-role-access-option:has(input:disabled:not(:checked)) .seats-role-access-name { color: var(--text-2); }
-.seats-role-access-option:has(input:disabled:not(:checked)) > .seats-role-hint { color: var(--text-3); }
+.seats-role-access-option:has(input:disabled:not(:checked)) { color: var(--text-3); }
 .seats-role-access-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.seats-switch-row { display: flex; align-items: center; gap: 8px; }
 /* The shared rules: one quiet line that opens a read-only list. */
 .seats-role-rules { display: grid; gap: 8px; min-width: 0; }
 .seats-role-rules-toggle {
@@ -393,14 +362,13 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-rules-list ol { margin: 0; padding-inline-start: 20px; }
 .seats-role-rules-list p { margin: 8px 0 0; color: var(--text-3); }
 .seats-editor-save { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.seats-role-save-note { min-width: 0; overflow: hidden; color: var(--text-3); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
-.seats-role-advanced { display: grid; justify-items: start; gap: 8px; }
-.seats-role-advanced > div { justify-self: stretch; }
+.seats-role-save-note { min-width: 0; color: var(--text-3); font-size: 12px; line-height: 16px; text-align: end; }
 .seats-role-fields :is(input:not([type="checkbox"]), textarea) {
-  border: 1px solid var(--hairline); border-radius: var(--radius-control); padding: 4px 8px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); padding: 4px 12px;
   background: var(--bg-input); color: var(--text-1); font: inherit; min-height: 32px;
 }
-:is(.seats-menu-custom input, .seats-role-fields :is(input:not([type="checkbox"]), textarea)):hover:not(:disabled, [readonly], :focus-visible, [aria-invalid="true"]) { border-color: var(--border-hover); }
+:is(.seats-menu-custom input, .seats-role-fields input:not([type="checkbox"]),
+  .seats-role-fields textarea):hover:not(:disabled, [readonly], :focus-visible, [aria-invalid="true"]) { border-color: var(--border-hover); }
 /* It stands on the canvas, not in a panel: its edge is --border-hover with a touch of the ink. */
 .seats-search:hover:not(:focus-within) { border-color: color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); }
 .seats-role-fields textarea { resize: vertical; }
@@ -408,9 +376,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-role-counter { color: var(--text-3); font-size: 12px; line-height: 16px; text-align: end; }
 .seats-role-error { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: 12px; line-height: 16px; }
 .seats-role-fields :is(input, textarea, select)[aria-invalid="true"] { border-color: var(--danger); }
-.seats-role-model { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.seats-role-model label { display: inline-flex; align-items: center; gap: 8px; }
-.seats-role-model .select-trigger { max-width: 100%; }
+.seats-role-model { display: grid; gap: 8px; width: 100%; }
+.seats-role-model .select-trigger { width: 100%; }
 .seats-routing-review {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 16px;
   flex: 1; min-height: 0; overflow: hidden; padding: 16px 20px; background: var(--bg-app);
@@ -453,9 +420,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-review-control { grid-row: 1; }
 }
 
-.seats-add-role { display: flex; width: fit-content; height: 36px; margin: 16px auto 0; padding: 0 16px; border-radius: 999px; --btn-fill: transparent; --btn-over: var(--bg-card); }
-.seats-add-role span { font-weight: 400; color: var(--text-3); }
-.seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg-menu); }
+.seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--bg-sidebar); }
 
 /* A round clip, or a box that draws a shadow with its colour, is no ground Chromium can vouch for, and words without one lose their sub-pixel edges.
    As in Settings (settings.css), the dialog clips nothing: a square sheet lies 5px in, inside the corners, every scroller has a sheet inside its own
@@ -466,19 +431,21 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list { position: relative; isolation: isolate; }
 :is(.seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list)::before { content: ''; position: absolute; inset: 0; z-index: -1;
   background: inherit; }
-/* A lifted card leaves the chart: the chart rises with it over the toolbar and the tray. */
+/* A lifted tile leaves the list: the list rises with it over the bars and the right column. */
 .seats-chart:has(.seats-team-grid.is-reordering) { z-index: 100; }
 .seats-head, .seats-toolbar { background: var(--bg-app); }
 .seats-head { border-radius: 15px 15px 0 0; overflow: clip; }
-.seats-chart, .seats-library, .seats-routing-review { border-radius: 0 0 15px 15px; }
-.seats-palette { border-bottom-right-radius: 15px; overflow: clip; }
-/* The tray stands beside the chart and has the right corner. */
-@media (width >= 1400px) { .seats-chart { border-bottom-right-radius: 0; } }
-/* The role editor's shadow stays in the dialog; its bars run from edge to edge, so each has the editor's colour itself, on a layer of its own. */
-.seats-role-scrim { border-radius: 15px; overflow: clip; }
-.seats-role-editor { border-radius: 16px 15px 15px 16px; }
-.seats-role-editor :is(header, footer) { position: relative; background: var(--bg-menu); }
-.seats-role-editor header { border-radius: 15px 15px 0 0; }
-.seats-role-editor footer { border-radius: 0 0 15px 15px; }
+.seats-toolbar { border-radius: 0 0 15px 15px; }
+/* The editor's bars run from edge to edge, so each has the editor's colour itself, on a layer of its own. */
+.seats-role-editor :is(header, footer) { position: relative; background: var(--bg-sidebar); }
+/* A window too narrow for both puts the right column under the list. */
+@media (width < 860px) {
+  .seats-work { flex-direction: column; }
+  .seats-work > :is(.seats-side, .seats-role-scrim) { flex: 0 1 60%; width: 100%; border-left: 0; border-top: 1px solid var(--hairline); }
+  .seats-role-editor { border-inline-start: 0; }
+  /* Few rows are left for the models: the settings share one line. */
+  .seats-side .seats-picker-efforts { flex: 0 1 auto; }
+  .seats-side > header { min-height: 40px; padding-block: 4px; }
+}
 /* What opens over the dialog has round corners too: a sheet inside its corners for the words that are in no scroller of it. */
 :is(.seats-menu, .seats-nowbox)::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: inherit; }

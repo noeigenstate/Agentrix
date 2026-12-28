@@ -27,7 +27,7 @@ function sessionView(t, terminalId, { room, useVoice = none, bridge, older = 'se
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './action-text': { actionText: none }, './feed-parts': parts,
     './ConversationFeed': { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) },
     './voice-input': { dictateInto: () => none, useVoice, voiceBoxChanged() {} }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {}, './NativeToast': {},
+    './TaskLine': { TaskLine: ({ children }) => children }, './NewConversationAsk': {}, './NativePanel': {}, './NativeToast': {},
     './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] }, './mention-tokens': real('src/features/reading/mention-tokens.ts'),
     './useComposerActions.ts': commands, './panel-read.ts': { readPanel: none },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false }, './native-entries.ts': own('native-entries'), './native-notices.ts': own('native-notices'),

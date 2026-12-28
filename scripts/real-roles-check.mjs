@@ -157,7 +157,7 @@ export function contextFor(home, setup, env) {
   ctx.setConductor = async on => {
     await applyRouting(ctx, on);
     const snap = await ctx.room.lead();
-    if (snap?.runtimeSessionId) await ipc(ctx.page, 'nativeSession.newConversation', ctx.terminalId, snap.runtimeSessionId).catch(() => null);
+    if (snap?.runtimeSessionId) await ipc(ctx.page, 'nativeSession.newConversation', ctx.terminalId, snap.runtimeSessionId, { stopMembers: true }).catch(() => null);
     await startLead(ctx, 'new');
   };
   return ctx;

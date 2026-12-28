@@ -20,7 +20,8 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs', RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/cli-adapters/ssh-runtime.cjs',
   ...dir('features/memory', ['db.cjs', 'write.cjs', 'query.cjs', 'predicates.cjs', 'path-scopes.cjs', 'entry-shape.cjs', 'team-entries.cjs', 'team-evidence.cjs', 'team-projection.cjs']),
-  'features/cli-adapters/manifests/families.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+  'features/cli-adapters/manifests/families.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs',
+  'features/team/edit-team.cjs', 'features/agy-acp/wal.cjs'];
 
 function carriedEsm(runtime, cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);

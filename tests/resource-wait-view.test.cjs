@@ -101,7 +101,7 @@ function session(t, events) {
     './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => false }, './VoiceButton': part('VoiceButton'), './VoiceUndoBar': part('VoiceUndoBar'),
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './useNativeCommands.ts': { useNativeCommands: () => [] },
-    './NativeRequestCard': part('NativeRequestCard'), './NativePanel': part('NativePanel'), './NativeToast': part('NativeToast'),
+    './NativeRequestCard': part('NativeRequestCard'), './NewConversationAsk': {}, './NativePanel': part('NativePanel'), './NativeToast': part('NativeToast'),
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none } }, REAL)('src/features/native-session/NativeSessionView.tsx');
   const handoff = { locked: false, incoming: null, offer() {}, take: none };
   return { stopped, draw(waitingFor) {

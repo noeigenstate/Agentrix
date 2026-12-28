@@ -931,6 +931,7 @@ class Worker:
         self.dispatch_launchers = {}
         self.dispatch_halt = threading.Event()
         self.dispatch_ack_lock = threading.Lock()
+        self.dispatch_install_lock = threading.Lock()
         self.guide_state_dir = None
         self.guide_leases = {}
         self.reference_lease_next = 0
@@ -1234,12 +1235,16 @@ class Worker:
         current = self.git_diff(run, prefix, path, staged=staged)
         if not staged and not current:
             current = self.git_diff(run, prefix, path, untracked=True)
-        if patch != current:
-            # A single hunk from the window includes the same file header as the full patch.
-            header, *hunks = re.split(r"^@@ ", current, flags=re.MULTILINE)
-            header += "@@ "
-            if not patch.startswith(header) or patch[len(header):] not in hunks:
-                raise ValueError("无效的补丁。")
+        # The window sends the whole file, one section or one hunk with its header. Git can omit the space on empty context lines.
+        wanted, actual = (re.sub(r"(?<=\n)(?=\r?\n)", " ", text) for text in (patch, current))
+        if wanted != actual:
+            sections = re.split(r"^diff --git ", actual, flags=re.MULTILINE)[1:]
+            for at, section in enumerate(sections):
+                header, *hunks = re.split(r"^@@ ", "diff --git " + section, flags=re.MULTILINE)
+                if wanted == "diff --git " + section or wanted in [header + "@@ " + hunk for hunk in hunks]: break
+            else: raise ValueError("无效的补丁。")
+            # Each half of a type change needs the path free: the addition after the deletion, and the other way round in reverse.
+            if at != (len(sections) - 1 if reverse else 0): raise ValueError("文件类型已改变，这一处不能单独处理，请对整个文件一起操作。")
         args = ["apply"] + (["-R"] if reverse else []) + (["--cached"] if cached else [])
         run(args + ["--whitespace=nowarn", "-"], text=patch)
 
@@ -1721,6 +1726,8 @@ class Worker:
 
     @staticmethod
     def text_encoding(head):
+        # UTF-32LE begins with UTF-16LE's mark and is no text the editor reads.
+        if head.startswith(b"\xff\xfe\0\0"): return "utf-32le", 4
         if head.startswith(b"\xff\xfe"): return "utf-16le", 2
         if head.startswith(b"\xfe\xff"): return "utf-16be", 2
         return "utf-8", 3 if head.startswith(b"\xef\xbb\xbf") else 0
@@ -1781,6 +1788,7 @@ class Worker:
             if mime: return dict(base, kind="image", mimeType=mime)
             if extension in VIDEO_TYPES: return dict(base, kind="video", mimeType=VIDEO_TYPES[extension])
             encoding, bom = self.text_encoding(prefix)
+            if encoding == "utf-32le": return dict(base, kind="unsupported", reason="此文件的编码不支持预览。")
             start, end = self.page_bounds(request, info.st_size, bom, encoding)
             read_start = max(bom, start - 4)
             source.seek(read_start)
@@ -1805,6 +1813,7 @@ class Worker:
             if encoding == "utf-8" and b"\0" in page: return dict(base, kind="unsupported", reason="二进制文件不支持文本预览。")
             try: content = page.decode(encoding)
             except UnicodeError: return dict(base, kind="unsupported", reason="此文件的编码不支持预览。")
+            if "\0" in content: return dict(base, kind="unsupported", reason="二进制文件不支持文本预览。")
             page = self.text_page(info.st_size, bom, encoding, read_start + byte_start, read_start + byte_end, anchor.get("byteEnd"))
             base["revision"] = self.range_revision(base["revision"], page["byteStart"], page["byteEnd"], "\r\n" in content)
             return dict(base, kind=self.text_kind(extension), content=content, page=page)
@@ -1832,6 +1841,7 @@ class Worker:
             extension = os.path.splitext(relative)[1].lower()
             if image_type(head) or extension in IMAGE_TYPES or extension in VIDEO_TYPES: raise ValueError("此文件不支持文本编辑。")
             encoding, bom = self.text_encoding(head)
+            if encoding == "utf-32le": raise ValueError("此文件不支持文本编辑。")
             unit = 1 if encoding == "utf-8" else 2
             # A first page saved with U+FEFF typed at its start now begins with a UTF-8 BOM that is part of the written range.
             first = 0 if encoding == "utf-8" and byte_start == 0 else bom
@@ -1847,8 +1857,7 @@ class Worker:
             raise ValueError("请重新读取文件后编辑。")
         data = buffer[start:end]
         try:
-            if encoding == "utf-8" and b"\0" in data: raise UnicodeError("not text")
-            data.decode(encoding)
+            if "\0" in data.decode(encoding): raise UnicodeError("not text")
         except UnicodeError: raise ValueError("请重新读取文件后编辑。")
         return {"kind": self.text_kind(extension), "revision": match.group(1), "crlf": match.group(4) == "1",
                 "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
@@ -1872,7 +1881,7 @@ class Worker:
         if not isinstance(revision, str): raise ValueError("请重新读取文件后编辑。")
         locked = self.locked_range(relative, revision)
         preview = locked or self.preview(relative, page_index)
-        if preview["kind"] not in ("text", "html", "markdown"): raise ValueError("此文件不支持文本编辑。")
+        if preview["kind"] not in ("text", "html", "markdown") or "\0" in content: raise ValueError("此文件不支持文本编辑。")
         expected = locked["revision"] if locked else revision
         if not locked and preview["revision"].split("#")[0] != expected: raise ValueError(FILE_CHANGED)
         filename = self.resolve(relative)
@@ -2156,9 +2165,12 @@ class Worker:
             self.dispatch_replay_started = True
         threading.Thread(target=self.dispatch_replay_loop, daemon=True).start()
 
-    def ensure_dispatch(self):
-        if self.stopping or self.dispatch_server is not None: return
-        self.install_dispatch()
+    def ensure_dispatch(self, retry=False):
+        with self.dispatch_install_lock:
+            if self.stopping or self.dispatch_server is not None: return
+            # An install that failed is remembered; a retry looks again (a slow login shell, Node.js installed since).
+            if retry: self.dispatch_note = self.dispatch_error = None
+            self.install_dispatch()
         if not self.dispatch_server: return
         if hasattr(self, "agent_env") and isinstance(self.agent_env, dict):
             server_env = self.dispatch_server["env"]
@@ -2847,6 +2859,8 @@ class Worker:
         return {"mtimeMs": found.st_mtime * 1000, "birthtimeMs": getattr(found, "st_birthtime", 0) * 1000 or None}
 
     def agy_usage(self):
+        # A plain shell opens without the role helper, which carries the reader. Before its environment exists there is nowhere for it.
+        if getattr(self, "agent_env", None) is not None: self.ensure_dispatch(retry=True)
         server = self.dispatch_server
         if not server or self.stopping: return None
         module = os.path.join(os.path.dirname(server["args"][0]), "electron", "features", "agy-acp", "usage-reader.cjs")

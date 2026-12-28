@@ -140,12 +140,13 @@ function replayRouter(t, agent, texts) {
 test('replayed history of each CLI keeps single and merged notices as the system’s, and owner words as the owner’s', async t => {
   const [a, b] = [randomUUID(), randomUUID()];
   const texts = [ended(a), `${ended(a)} ${ended(b)} ${ci}`, `${ended(a)}\n${ci}`, pasted(`${ended(a)} ${ended(b)}`),
-    `[Agentrix notice ${randomUUID()}] ${ended(b)} ${ci}`, `这两条为什么又来了？${ended(a)} ${ended(b)}`];
+    `[Agentrix notice ${randomUUID()}] ${ended(b)} ${ci}`,
+    `[Agentrix] Role wait ${a}: the owner allowed your change of role x-qa-1 and it holds now; go on with what they asked.`, `这两条为什么又来了？${ended(a)} ${ended(b)}`];
   for (const agent of ['claude', 'codex', 'agy']) {
     const router = replayRouter(t, agent, texts);
     await router.start('t', { agent, resume: true });
     const users = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
-    assert.deepEqual(users.map(event => event.payload.content.internal === true), [true, true, true, true, true, false], agent);
+    assert.deepEqual(users.map(event => event.payload.content.internal === true), [true, true, true, true, true, true, false], agent);
   }
 });
 

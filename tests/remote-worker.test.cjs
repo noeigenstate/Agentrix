@@ -30,6 +30,139 @@ assert choose('developer/orchestrator#3', {'orchestrator': {}}) == (None, None)
 `);
 });
 
+const workerIn = String.raw`
+import base64, os, runpy, subprocess, sys, tempfile
+from unittest.mock import patch
+source = runpy.run_path(sys.argv[1])
+def opened(root):
+    worker = source['Worker'](lambda message: None)
+    worker.initialize({'path': root, 'token': 'test', 'projectId': 'test'})
+    return worker
+def refusal(call, *args, **options):
+    try: call(*args, **options)
+    except ValueError as error: return str(error)
+    raise AssertionError('not refused')
+`;
+
+test('SSH neither shows nor saves UTF-32LE and binary files as UTF-16 text, and keeps the bytes of real UTF-16', t => {
+  pythonProbe(t, String.raw`${workerIn}
+encoded = lambda text: base64.b64encode(text.encode('utf-8')).decode('ascii')
+with tempfile.TemporaryDirectory() as root:
+    worker = opened(root)
+    def put(name, data):
+        with open(os.path.join(root, name), 'wb') as target: target.write(data)
+    def get(name):
+        with open(os.path.join(root, name), 'rb') as saved: return saved.read()
+    refused = {'utf32.txt': b'\xff\xfe\0\0A\0\0\0B\0\0\0', 'le.dat': b'\xff\xfe' + 'ab\0cd'.encode('utf-16-le'), 'be.dat': b'\xfe\xff' + 'ab\0cd'.encode('utf-16-be')}
+    for name, data in refused.items():
+        put(name, data)
+        preview = worker.preview(name, 0)
+        assert preview['kind'] == 'unsupported', (name, preview)
+        revision = preview['revision'].split('#')[0]
+        for held in [revision, '%s#2-%d-0' % (revision, len(data))] + ([revision + '#4-4-0'] if name == 'utf32.txt' else []):
+            message = refusal(worker.save_file, name, 0, held, encoded('x'))
+            assert '请重新读取' in message or '不支持文本编辑' in message, message
+        assert get(name) == data, name
+    for name, bom, encoding in (('le.txt', b'\xff\xfe', 'utf-16-le'), ('be.txt', b'\xfe\xff', 'utf-16-be')):
+        text = '中文\r\n\U0001f600 end'
+        put(name, bom + text.encode(encoding))
+        preview = worker.preview(name, 0)
+        saved = worker.save_file(name, 0, preview['revision'], encoded(preview['content']))
+        assert get(name) == bom + text.encode(encoding), name
+        assert '不支持文本编辑' in refusal(worker.save_file, name, 0, saved['revision'], encoded('a\0b'))
+        worker.save_file(name, 0, saved['revision'], encoded(text + '!'))
+        assert get(name) == bom + (text + '!').encode(encoding), name
+`);
+});
+
+test('SSH stages, unstages and reverts one half of a type change in the order Git can apply, and takes blank context lines', t => {
+  pythonProbe(t, String.raw`${workerIn}
+with tempfile.TemporaryDirectory() as root:
+    worker = opened(root)
+    def git(*args, **options): return subprocess.run(['git'] + list(args), cwd=root, check=True, stdout=subprocess.PIPE, **options).stdout.decode().strip()
+    def put(name, data):
+        with open(os.path.join(root, name), 'wb') as target: target.write(data)
+    def halves(staged=False):
+        first, second = worker.git('diff', {'path': 'link', 'staged': staged})['output'].split('diff --git ')[1:]
+        return 'diff --git ' + first, 'diff --git ' + second
+    def apply(patch, **options): return worker.git('apply', dict(options, path='link', patch=patch))
+    entry = lambda: git('ls-files', '-s', '--', 'link')[:6]
+    git('init', '-q'); git('config', 'core.autocrlf', 'false'); git('config', 'core.symlinks', 'true')
+    git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid')
+    put('link', b'one\n\ntwo\n'); git('add', '.'); git('commit', '-qm', 'base')
+    target = git('hash-object', '-w', '--stdin', input=b'elsewhere')
+    make_link = lambda: git('update-index', '--add', '--cacheinfo', '120000,' + target + ',link')
+
+    # Unstaging frees the path first: the addition, then the deletion.
+    make_link()
+    removed, added = halves(staged=True)
+    assert '文件类型已改变' in refusal(apply, removed, cached=True, reverse=True)
+    assert entry() == '120000'
+    apply(added, cached=True, reverse=True)
+    assert entry() == ''
+    apply(removed, cached=True, reverse=True)
+    assert entry() == '100644'
+
+    # Staging the worktree's plain file over the link in the index: the deletion first.
+    make_link()
+    removed, added = halves()
+    assert '文件类型已改变' in refusal(apply, added, cached=True)
+    assert '无效的补丁' in refusal(apply, removed.replace('elsewhere', 'other'), cached=True)
+    apply(removed, cached=True)
+    assert entry() == ''
+
+    # Reverting in the worktree takes the addition away first.
+    make_link()
+    removed, added = halves()
+    assert '文件类型已改变' in refusal(apply, removed, reverse=True)
+    apply(added, reverse=True)
+    assert not os.path.lexists(os.path.join(root, 'link'))
+
+    # Git can leave out the space of a blank context line; the window's patch has it.
+    git('reset', '-q', '--hard'); git('config', 'diff.suppressBlankEmpty', 'true')
+    put('link', b'ONE\n\ntwo\n')
+    current = worker.git('diff', {'path': 'link'})['output']
+    assert '\n\n' in current, current
+    apply(current.replace('\n\n', '\n \n'), cached=True)
+    assert git('show', ':link') == 'ONE\n\ntwo'
+`);
+});
+
+test('Antigravity usage on a plain SSH shell installs the role helper once, and again only after an install that failed', t => {
+  pythonProbe(t, String.raw`${workerIn}
+import json, threading
+from types import SimpleNamespace
+with tempfile.TemporaryDirectory() as root:
+    worker = opened(root)
+    scope = worker.agy_usage.__func__.__globals__
+    with patch.object(subprocess, 'Popen') as launch:
+        assert worker.agy_usage() is None, 'a channel without its session environment yet starts nothing'
+        worker.temp, worker.agent_env = root, dict(os.environ)
+        worker.dispatch_source = '// helper'
+        worker.dispatch_companions = {name: '// companion' for name in source['DISPATCH_COMPANIONS']}
+        worker.dispatch_modules = {'features/agy-acp/usage-reader.cjs': '// reader'}
+        worker.handoff_path = lambda: os.path.join(root, 'handoff.md')
+        installs, outcomes = [], [ValueError('login shell failed'), ('fixture-node', root)]
+        def requirements():
+            installs.append(1)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception): raise outcome
+            return outcome
+        worker.dispatch_requirements, worker.start_dispatch_replay = requirements, lambda: None
+        launch.return_value = SimpleNamespace(returncode=0, communicate=lambda timeout: (json.dumps([{'id': 'gemini'}]).encode(), None))
+        with patch.object(os.path, 'expanduser', lambda name: root):
+            assert worker.agy_usage() is None and not launch.called, 'the install failed'
+            readings = []
+            readers = [threading.Thread(target=lambda: readings.append(worker.agy_usage())) for _ in range(3)]
+            for reader in readers: reader.start()
+            for reader in readers: reader.join()
+        assert readings == [[{'id': 'gemini'}]] * 3, readings
+        assert len(installs) == 2, installs
+        assert launch.call_args[0][0][0] == 'fixture-node' and launch.call_args[1]['env']['PATH'] == root
+    worker.stop() if os.name == 'posix' else os.unlink(worker.dispatch_lease)
+`);
+});
+
 test('the real Python SSH worker installs a working Claude role MCP package', {
   skip: process.platform === 'win32' && 'requires the POSIX remote worker and Unix socket',
 }, t => {

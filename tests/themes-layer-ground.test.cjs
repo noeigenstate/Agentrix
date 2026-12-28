@@ -32,15 +32,9 @@ test('the team dialog clips nothing: a sheet lies inside its corners, and its ba
   assert.ok(Number(agents.rule('.seats-chart:has(.seats-team-grid.is-reordering)')['z-index']) > Number(agents.rule('.seats-toolbar')['z-index']));
 });
 
-test('every part that reaches a corner of the team dialog rounds it, with the tray beside the chart or over it', () => {
-  const bottom = { 'border-radius': '0 0 15px 15px' };
+test('every part that reaches a corner of the team dialog rounds it, and only the bars reach one', () => {
   assertRule(agents, '.seats-head', { 'border-radius': '15px 15px 0 0', overflow: 'clip' });
-  for (const selector of ['.seats-chart', '.seats-library', '.seats-routing-review']) assertRule(agents, selector, bottom);
-  assertRule(agents, '.seats-palette', { 'border-bottom-right-radius': '15px', overflow: 'clip' });
-  const beside = '@media (width >= 1400px)';
-  assert.deepEqual([agents.rule('.seats-palette', beside).position, agents.rule('.seats-chart', beside)['border-bottom-right-radius']], ['static', '0']);
-  assertRule(agents, '.seats-role-scrim', { 'border-radius': '15px', overflow: 'clip' });
-  assertRule(agents, '.seats-role-editor', { 'border-radius': '16px 15px 15px 16px' });
+  assertRule(agents, '.seats-toolbar', { 'border-radius': '0 0 15px 15px' });
 });
 
 test('what opens over the team dialog has a ground inside its own corners', () => {
@@ -50,8 +44,6 @@ test('what opens over the team dialog has a ground inside its own corners', () =
   }
   assertRule(agents, ':is(.seats-menu, .seats-nowbox)::before', { ...sheet('inherit'), inset: '5px' });
   assertRule(agents, '.seats-role-editor :is(header, footer)', { position: 'relative', background: agents.rule('.seats-role-editor').background });
-  assertRule(agents, '.seats-role-editor header', { 'border-radius': '15px 15px 0 0' });
-  assertRule(agents, '.seats-role-editor footer', { 'border-radius': '0 0 15px 15px' });
 });
 
 test('team memory rounds the corners it reaches and has a sheet inside its own clip', () => {

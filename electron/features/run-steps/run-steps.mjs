@@ -1,18 +1,18 @@
 // A run's steps and progress, folded from the provider-neutral item.upsert events every CLI's translator emits.
-// Pure: no files, no clock, no Electron. Main, the dispatch helper and the window share this one copy (code-standard 7).
+// Pure: no files, no clock, no Electron. Main, the dispatch helper and the window share this one copy.
 // Steps carry structure only (act, phase, counts, names); the window builds the sentences with its own words.
 
 // 'ask' (the retired owner-confirmation wait) is no longer folded; it stays so older saved steps and folds still read.
 const PHASES = ['learn', 'research', 'edit', 'command', 'check', 'look', 'ask', 'report'];
 const PHASE_OF = { read: 'learn', search: 'learn', list: 'learn', web: 'research', edit: 'edit', run: 'command', check: 'check',
   look: 'look', ask: 'ask', report: 'report', tool: 'command', say: null };
-// Small acts in a row join one step; a command, a question, a message or a report always stands alone.
+// Small acts in a row join one step; a command, a message or a report always stands alone.
 const MERGED = new Set(['read', 'search', 'list', 'web', 'edit', 'look']);
 // Command phrases are electron/command-phrase.cjs's; a phrase not listed here is an ordinary command.
 const PHRASE_ACT = { 读取文件: 'read', 搜索代码: 'search', 查看目录: 'list', '查看 Git 状态': 'list', 查看改动: 'list', 查看提交历史: 'list',
   访问网络: 'web', 写入文件: 'edit', 删除文件: 'edit', 新建文件或目录: 'edit', 移动或复制文件: 'edit',
   运行测试: 'check', 检查类型: 'check', 检查代码格式: 'check', 构建项目: 'check' };
-// Tool names as the CLIs report them, lower case, an MCP prefix (mcp__server__) removed; null: not a step (plans).
+// Tool names as CLIs report them, lower case, an MCP prefix (mcp__server__) removed; null: not a step (plans).
 const TOOL_ACT = new Map(Object.entries({ read: 'read', notebookread: 'read', view_file: 'read', read_file: 'read', view_file_outline: 'read',
   view_code_item: 'read', grep: 'search', glob: 'search', grep_search: 'search', find_by_name: 'search', codebase_search: 'search',
   ls: 'list', list_dir: 'list', websearch: 'web', webfetch: 'web', web_search: 'web', search_web: 'web', web_fetch: 'web',
@@ -20,7 +20,7 @@ const TOOL_ACT = new Map(Object.entries({ read: 'read', notebookread: 'read', vi
 // The role tools, under any server prefix (mcp__agentrix_role__x, mcp_agentrix_role_x, or x with its server apart).
 const ROLE_READ = new Set(['memory_search', 'memory_get', 'my_task', 'task_board', 'file_history', 'check_result']);
 const ROLE_TOOL_PHRASE = Object.freeze({
-  start_roles: '同时安排角色', suggest_scope: '确认可改范围', waive_check: '跳过该项检查',
+  start_roles: '同时安排角色', suggest_scope: '确认可改范围', waive_check: '跳过该项检查', edit_team: '调整团队角色',
   long_wait: '等待耗时任务', reply_owner: '回复主人', propose_memory: '提交待核实记录', update_my_task: '更新任务状态',
 });
 const AGENTRIX_TOOL = /^(?:mcp__agentrix(?:_role)?__|mcp_agentrix(?:_role)?_|agentrix(?:_role)?\.)?([a-z_]+)$/;

@@ -270,6 +270,15 @@ test('config boundary accepts explicit official config and refuses provider rede
     'developer_instructions = """\nunterminated']) assert.equal(configScope(config), 'scope', config);
 });
 
+test('config boundary reads an = inside a quoted key and values over several lines, and still finds the route after them', () => {
+  const array = 'args = [\n  ["--a", "b]"], # ]\n  { name = "x", list = [1] },\n  """\n]\n""",\n]\n';
+  for (const config of ['  projects."C:\\\\work\\\\a=b".trust_level = "trusted"', '[projects."C:\\\\a=b"]\ntrust_level = "trusted"', "'a=b' = 1",
+    array, `${array}model_provider = "openai"`, `[mcp_servers.x]\n${array}`, 'args = [\n  ["auth"],\n  ["model_providers"]\n]']) assert.equal(configScope(config), null, config);
+  for (const config of [`${array}model_provider = "relay"`, `${array}[model_providers.openai]`, '"a=b" = 1\nmodel_provider = "a=\'openai\'"',
+    'x = [\n  ["y"],\n]\nmodel_provider = "relay"']) assert.equal(configScope(config), 'provider', config);
+  for (const config of [`${array}profile = "work"`, `${array}[auth]`, '"auth"."a=b" = 1', 'args = [\n  ["--a"],', 'args = ]', '"a=b" junk = 1']) assert.equal(configScope(config), 'scope', config);
+});
+
 test('home and ancestor project config checks stay read-only, bounded, and stop custom routes before an account read', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-scope-config-'));
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });

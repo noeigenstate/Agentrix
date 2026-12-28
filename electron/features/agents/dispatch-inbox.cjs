@@ -1,11 +1,15 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { randomUUID } = require('node:crypto');
 const { admitDispatch, dispatchKeyId, dispatchFrame, verifyDispatchFrame } = require('./dispatch-events.cjs');
 
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const REFUSAL_LIMIT = 4096, REFUSAL_COUNT_LIMIT = 2048;
+// A delivered run keeps its folder as long as its receipt (integration/dispatch-outbox.cjs RECEIPT_DAYS).
+const DELIVERED_RETENTION = 7 * 86400000, PRUNE_PAUSE = 20;
+const FRAME_FILE = /^[1-9]\d*\.json$/;
 // Open only a regular file with the identity inspected before opening. This also rejects link swaps on Windows.
 async function readFrame(file) {
   const before = await fs.lstat(file);
@@ -20,6 +24,8 @@ async function readFrame(file) {
   } finally { await handle.close(); }
 }
 
+const isDelivered = files => files.includes('delivered.json') && !files.some(file => FRAME_FILE.test(file));
+
 class DispatchInbox {
   // A caller unable to store the only replayable copy must leave the sequence and acknowledgment alone.
   static RETRY = Symbol('retry dispatch');
@@ -28,7 +34,8 @@ class DispatchInbox {
     Object.assign(this, { directory, projectId, sessionKey, apply, refused, recover, received, capture });
     // A run that ended and was delivered leaves `runs` for `settled` (its key and last sequence): the periodic sweep skips
     // its folder, and a frame that still names it brings the same run back.
-    this.runs = new Map(); this.settled = new Map(); this.work = Promise.resolve(); this.disposed = false;
+    // A null entry was settled from its receipts alone: the signed files are read once a frame names it.
+    this.runs = new Map(); this.settled = new Map(); this.expired = new Set(); this.work = Promise.resolve(); this.disposed = false;
     this.refusals = new Set(); this.refusalCounts = new Map();
     if (directory) { this.timer = setInterval(() => { void this.sweep(); }, interval); this.timer.unref?.(); }
   }
@@ -69,6 +76,8 @@ class DispatchInbox {
     const key = run?.admitted ? run.key : this.sessionKey;
     if (!key || frame.keyId !== dispatchKeyId(key)) return this.refuse(frame, 'dispatch.session_mismatch');
     if (!verifyDispatchFrame(frame, key)) return this.refuse(frame, 'dispatch.invalid_event');
+    // Its folder went after its end was told: a replay from the start would tell it again.
+    if (!run && this.received?.(frame.id) && !await this.hasFolder(frame.id)) return this.refuse(frame, 'dispatch.late_after_end');
     if (!run) { run = { key, seq: 0, pending: new Map(), admitted: false, ended: false }; this.runs.set(frame.id, run); }
     if (run.ended && frame.seq > run.seq) return this.refuse(frame, 'dispatch.late_after_end');
     // A signed event that fails its checks still takes its place in the run's sequence: it is applied without the
@@ -189,6 +198,7 @@ class DispatchInbox {
         if (this.disposed) return;
         if (uuid(folder.name) && folder.isDirectory() && !folder.isSymbolicLink()) await this.scanRun(folder.name, false, origin);
       }
+      void this.prune();
     } catch (error) { if (error.code !== 'ENOENT') this.refuse(null, 'dispatch.outbox_unreadable'); return; }
   }
   async scanRun(id, receiptsOnly = false, origin) {
@@ -197,10 +207,17 @@ class DispatchInbox {
     try {
       const stat = await fs.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+      // Told by the pane's own record: a new session needs none of the run's files. One whose folder restoreBatchNotices had
+      // to ask is in `runs` by now, and its folder stays: that record may not have reached the disk.
+      if (!receiptsOnly && this.recover && !this.runs.has(id) && this.received?.(id) && isDelivered(await fs.readdir(directory))) {
+        this.settled.set(id, null);
+        if (Date.now() - stat.mtimeMs >= DELIVERED_RETENTION) this.expired.add(id);
+        return;
+      }
       if (this.recover && !this.runs.has(id) && await this.restore(id, receiptsOnly, origin) === DispatchInbox.RETRY) return;
       // A replayed end may immediately wake its whole batch. Recover its siblings' receipts before applying any event.
       if (receiptsOnly) return this.runs.get(id)?.delivered;
-      const sequences = (await fs.readdir(directory)).filter(file => /^[1-9]\d*\.json$/.test(file))
+      const sequences = (await fs.readdir(directory)).filter(file => FRAME_FILE.test(file))
         .map(file => Number(file.slice(0, -5))).filter(Number.isSafeInteger).sort((a, b) => a - b);
       for (const seq of sequences) {
         try {
@@ -221,11 +238,37 @@ class DispatchInbox {
       }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
   }
+  hasFolder(id) { return fs.lstat(path.join(this.directory, id)).then(() => true, error => error.code !== 'ENOENT'); }
+  // Removes the expired folders after the sweep, which never waits for it, one at a time so that frames go between.
+  prune() {
+    return this.pruning ??= (async () => {
+      for (const id of this.expired) {
+        this.expired.delete(id);
+        await this.enqueue(() => this.removeDelivered(id)).catch(() => { /* A held file: the next session's sweep tries again. */ });
+        if (this.disposed) return;
+        await delay(PRUNE_PAUSE);
+      }
+    })().finally(() => { this.pruning = null; });
+  }
+  async removeDelivered(id) {
+    const folder = path.join(this.directory, id);
+    // A frame named the run since the sweep.
+    if (this.settled.get(id) !== null || !this.received(id)) return;
+    for (const directory of [this.directory, folder]) {
+      const stat = await fs.lstat(directory);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+    }
+    const files = await fs.readdir(folder);
+    if (!isDelivered(files) || (await this.readSaved(id, 'delivered'))?.type !== 'dispatch-end') return;
+    // Cut short at any point, what is left replays nothing (no ack.json) and still reads as delivered (delivered.json).
+    const rest = files.filter(file => file !== 'ack.json' && file !== 'delivered.json');
+    for (const file of ['ack.json', ...rest, 'delivered.json']) await fs.rm(path.join(folder, file), { force: true });
+    await fs.rmdir(folder);
+  }
   revive(id) {
     const run = this.settled.get(id);
-    if (!run) return;
     this.settled.delete(id);
-    this.runs.set(id, { key: run.key, seq: run.seq, reclaimed: run.seq, pending: new Map(), admitted: true, ended: true, delivered: true });
+    if (run) this.runs.set(id, { key: run.key, seq: run.seq, reclaimed: run.seq, pending: new Map(), admitted: true, ended: true, delivered: true });
   }
   dispose() {
     this.disposed = true;
@@ -233,6 +276,7 @@ class DispatchInbox {
     this.timer = null;
     this.runs.clear();
     this.settled.clear();
+    this.expired.clear();
     this.refusals.clear();
     this.refusalCounts.clear();
   }

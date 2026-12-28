@@ -228,7 +228,8 @@ contextBridge.exposeInMainWorld('agentrix', {
     commands: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:commands', terminalId, runtimeSessionId),
     runOptions: (terminalId, runtimeSessionId, patch) => ipcRenderer.invoke('native:run-options', terminalId, runtimeSessionId, patch)
       .then(result => result.ok && result.value?.code === 'routing-owned' ? result.value : result),
-    newConversation: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:new-conversation', terminalId, runtimeSessionId),
+    newConversation: (terminalId, runtimeSessionId, options) => ipcRenderer.invoke('native:new-conversation', terminalId, runtimeSessionId, options)
+      .then(result => result.ok && result.value?.code === 'members-working' ? result.value : result),
     shell: (terminalId, runtimeSessionId, clientMessageId, command) => ipcRenderer.invoke('native:shell', terminalId, runtimeSessionId, clientMessageId, command),
     onEvent: listenNativeEvents,
     onUsageChanged: callback => listen('agents:usage-changed', callback),
@@ -406,6 +407,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   resolveRouting: (projectId, action, digest) =>
     ipcRenderer.invoke('routing:resolve', projectId, action, digest)
       .then(r => r.ok ? r.value : Promise.reject(new Error(r.error))),
+  answerTeamChange: (projectId, terminalId, changeId, answer) => ipcRenderer.invoke('routing:team-change', projectId, terminalId, changeId, answer),
   onRouting: callback => listen('routing:changed', () => callback()),
   close: () => ipcRenderer.send('window:close'),
   quit: () => ipcRenderer.invoke('app:quit'),

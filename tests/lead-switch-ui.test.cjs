@@ -124,7 +124,7 @@ function nativeView(t, run) {
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: () => '' }, './voice-input': { dictateInto: () => none, useVoice: () => ({ recording: null }), voiceBoxChanged: none },
     './VoiceButton': { VoiceButton: none }, './VoiceUndoBar': { VoiceUndoBar: none }, './useNativeCommands.ts': { useNativeCommands: () => [] },
     './useComposerActions.ts': { useComposerActions: () => ({ forget() {}, close() {} }) }, './NativeCutOff': { NativeCutOff: none }, './NativeRequestCard': { NativeRequestCard: none },
-    './NativePanel': { NativePanel: none }, './NativeToast': { NativeToast: none },
+    './NewConversationAsk': {}, './NativePanel': { NativePanel: none }, './NativeToast': { NativeToast: none },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none } }, REAL)('src/features/native-session/NativeSessionView.tsx');
   const modelOf = runtimeSessionId => applyEvents(emptyModel(), [{ sequence: 1, connectionEpoch: 'e', provider: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId: 't1',
     runtimeSessionId, type: 'session.state', payload: { state: 'idle', reason: null } }]).model;

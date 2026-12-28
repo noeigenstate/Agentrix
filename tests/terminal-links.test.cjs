@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { findLinkCandidates, findPathCandidates, readLogicalLine } = require('../src/features/terminal/terminal-links.ts');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { resolveTerminalLink, resolveRevealPathText } = require('../electron/terminal-links.cjs');
 
 test('reading paths reuse terminal links, include folders and UNC, and retain exact selectable ranges', () => {
@@ -139,14 +141,21 @@ test('link resolution opens HTTP URLs and project files while rejecting executab
   }
 });
 
-// A root file with its line reads like a URL scheme (README.md:10): the places that tell a file from a protocol share one rule
-// (Markdown.tsx uses it too: tests/reading-paths.test.cjs).
-test('a root file with its line and column opens as a file in every link check; javascript, data and the like stay refused', async t => {
+// A root file with its line reads like a URL scheme (README.md:10): main and the terminal pane tell a file from a protocol by one rule.
+test('a root file with its line, column or range is a file in every link check; javascript, data and the like stay refused', async t => {
   const { FILE_POSITION } = require('../electron/terminal-links.cjs');
-  const source = file => require('node:fs').readFileSync(path.join(__dirname, '..', file), 'utf8');
-  for (const file of ['src/features/terminal/TerminalPane.tsx', 'src/features/reading/reading-paths.ts']) assert.ok(source(file).includes(`FILE_POSITION = ${FILE_POSITION};`), file);
-  for (const value of ['README.md:10', 'package.json:5:2', 'Makefile:3']) assert.ok(FILE_POSITION.test(value), value);
-  for (const value of ['javascript:1', 'JavaScript:1:2', 'data:1', 'vbscript:1', 'javascript:alert(1)', 'data:text/html,hi', 'README.md:x', 'a b:1']) assert.ok(!FILE_POSITION.test(value), value);
+  assert.equal(String(require('../src/shared/file-position.ts').FILE_POSITION), String(FILE_POSITION), 'the window and main share the rule');
+  const activate = terminalLinks(t);
+  for (const value of ['README.md:10', 'package.json:5:2', 'Makefile:3', 'README.md:1-2', 'README.md:1:2-2:3', 'c++.cpp:1']) {
+    assert.ok(FILE_POSITION.test(value), value);
+    assert.deepEqual(activate(value), [value], 'the terminal passes it on');
+  }
+  for (const value of ['javascript:1', 'JavaScript:1:2', 'javascript:1-2', 'data:1', 'vbscript:1', 'javascript:alert(1)', 'data:text/html,hi', 'README.md:x']) {
+    assert.ok(!FILE_POSITION.test(value), value);
+    assert.deepEqual(activate(value), [], value);
+  }
+  assert.ok(!FILE_POSITION.test('a b:1'));
+  assert.deepEqual(activate('https://example.com/a'), ['https://example.com/a']);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-root-links-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const project = { path: directory };
@@ -155,3 +164,24 @@ test('a root file with its line and column opens as a file in every link check; 
   assert.deepEqual(await resolveTerminalLink(project, 'package.json:5:2'), { kind: 'file', path: 'package.json' });
   for (const target of ['javascript:1', 'data:1', 'vbscript:1:2']) await assert.rejects(resolveTerminalLink(project, target), /只支持网页链接和项目内文件/, target);
 });
+
+// The links a program marks itself, as the real terminal pane hands them on.
+function terminalLinks(t) {
+  const noop = () => {}, disposable = { dispose: noop }, opened = [];
+  let options;
+  class Observer { observe() {} disconnect() {} }
+  class Shown { constructor(given) { options = given; } options = {}; element = { addEventListener: noop, removeEventListener: noop };
+    open() {} attachCustomKeyEventHandler() {} focus() {} dispose() {}
+    onData() { return disposable; } onSelectionChange() { return disposable; } registerLinkProvider() { return disposable; } }
+  const host = { dataset: {}, closest: () => null }, jsx = require('react/jsx-runtime');
+  const view = hookHarness('src/features/terminal/TerminalPane.tsx', { '@xterm/xterm': { Terminal: Shown },
+    'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
+    './terminal-fit': { fitTerminal: noop }, './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => disposable },
+    './terminal-theme': { terminalOptions: {}, terminalTheme: noop }, './terminal-font': { terminalFontFamily: noop }, './i18n': { t: text => text }, './platform': {},
+    './terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: noop, useTerminalRenderer: noop } });
+  stubGlobals(t, { document: { documentElement: { dataset: {} }, addEventListener: noop, removeEventListener: noop }, MutationObserver: Observer, ResizeObserver: Observer,
+    requestAnimationFrame: noop, cancelAnimationFrame: noop,
+    window: { agentrix: { onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop, attachTerminal: () => new Promise(noop) } } }, () => view.dispose());
+  view.render('TerminalPane', { id: 't', sessionId: 's', fontSize: 14, focused: false, onError: assert.fail, onOpenLink: (_id, target) => opened.push(target) });
+  return target => { options.linkHandler.activate({ ctrlKey: true, button: 0, preventDefault: noop }, target); return opened.splice(0); };
+}

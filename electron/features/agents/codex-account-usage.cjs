@@ -288,7 +288,7 @@ function usageScope({ codexHome, cwd, recordedCwd, env = process.env, provider, 
 // account endpoints, redefinitions of "openai", selected profiles and config
 // syntax we cannot prove safe. Inactive custom provider definitions are fine.
 function configScope(text) {
-  let section = [], multiline = null;
+  let section = [], multiline = null, depth = 0;
   const keys = input => {
     const parts = input.match(/"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+|\./g);
     if (!parts || parts.length % 2 !== 1 || parts.some((part, i) => i % 2 ? part !== '.' : part === '.')
@@ -296,44 +296,48 @@ function configScope(text) {
     try { return parts.filter(part => part !== '.').map(part => part[0] === '"' ? JSON.parse(part) : part[0] === "'" ? part.slice(1, -1) : part); }
     catch { return null; }
   };
-  for (let line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+  // Indentation (and a byte order mark, which trimStart takes too) goes here, so `equal` below stays the place in the trimmed line.
+  for (let line of text.trimStart().split(/\r?\n\s*/)) {
     if (multiline) { const end = line.indexOf(multiline); if (end < 0) continue; line = line.slice(end + 3); multiline = null; }
     // Strip comments only outside quoted strings. Values are never logged.
-    let quote = null, escaped = false, equal = -1, end = line.length;
+    // nested: the line goes on with an array or table a value opened above.
+    const nested = depth;
+    let quote, equal = -1, end = line.length;
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
-      if (escaped) { escaped = false; continue; }
-      if (quote) { if (c === '\\' && quote === '"') escaped = true; else if (c === quote) quote = null; continue; }
+      if (quote) { if (c === '\\' && quote === '"') i++; else if (c === quote) quote = null; continue; }
       if (c === '#') { end = i; break; }
-      if ((c === '"' || c === "'") && line.slice(i, i + 3) === c.repeat(3)) {
-        const close = line.indexOf(c.repeat(3), i + 3);
-        if (close < 0) { multiline = c.repeat(3); end = i; break; }
-        i = close + 2; continue;
-      }
-      if (c === '"' || c === "'") quote = c;
-      else if (c === '=' && equal < 0) equal = i;
+      if (c === '"' || c === "'") {
+        const triple = c.repeat(3);
+        if (!line.startsWith(triple, i)) { quote = c; continue; }
+        const close = line.indexOf(triple, i + 3);
+        if (close < 0) { multiline = triple; end = i; break; }
+        i = close + 2;
+      } else if (c === '=' && equal < 0) equal = i;
+      else if ((nested || equal >= 0) && '[{]}'.includes(c) && (depth += '[{'.includes(c) ? 1 : -1) < 0) return 'scope';
     }
     if (quote) return 'scope';
     line = line.slice(0, end).trim();
-    if (!line) continue;
+    if (nested || !line) continue;
     let field;
     if (line.startsWith('[')) {
       section = keys(line.replace(/^\[\[?|\]\]?$/g, '').trim());
       if (!section) return 'scope';
       field = section;
     } else {
-      if (equal < 0) continue; // continuation of an unrelated array/value
-      const parts = keys(line.slice(0, line.indexOf('=')).trim());
+      // The rest of an unrelated value.
+      if (equal < 0) continue;
+      const parts = keys(line.slice(0, equal).trim());
       if (!parts) return 'scope';
       field = [...section, ...parts];
       if (field.length === 1 && field[0] === 'model_provider') {
-        if (!/^(?:"openai"|'openai')$/.test(line.slice(line.indexOf('=') + 1).trim())) return 'provider';
+        if (!/^(?:"openai"|'openai')$/.test(line.slice(equal + 1).trim())) return 'provider';
       }
     }
     if (field[0] === 'model_providers' && (field.length === 1 || field[1] === 'openai')) return 'provider';
     if (['profile', 'chatgpt_base_url', 'openai_base_url', 'auth', 'auth_keyring', 'mcp_enterprise_managed_auth'].includes(field[0])) return 'scope';
   }
-  return multiline ? 'scope' : null;
+  return multiline || depth ? 'scope' : null;
 }
 
 async function accountConfigScope({ codexHome, cwd, env = process.env }) {

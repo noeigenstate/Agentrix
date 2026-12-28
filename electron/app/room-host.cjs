@@ -1199,6 +1199,13 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       return observations.observe(project, session, call, event);
     },
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)),
+    // The part of the conversation a change of the team is shown in, or null before it has begun. A closed pane throws.
+    teamOrigin(projectId, terminalId) {
+      const { segmentId, lead: speaker } = history.context(projectId, terminalId);
+      return segmentId ? { segmentId, speaker } : null;
+    },
+    teamHolds: (projectId, terminalId, segmentId) => !!currentConversation(history, projectId, terminalId, segmentId),
+    teamChange: (projectId, terminalId, { segmentId, ...change }) => feed.teamChange({ ...context(projectId, terminalId), segmentId }, change),
     claimNote: (projectId, terminalId) => combineNotes(claimModeNote?.(projectId, terminalId) ?? null, notes.claimNote(projectId, terminalId)),
     isOwnerRun: (id, session) => !!ownerRun(id, session),
     isPassThrough: (id, session) => !ownerRun(id, session) && !!passThroughBinding(session, id),

@@ -12,10 +12,7 @@ import { tellRoom } from './terminal-shown.ts';
 import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
-
-// A file name with its line (and column), README.md:10, is a file and not a protocol; javascript:, data: and the like stay refused.
-// The rule of src/features/reading/reading-paths.ts and electron/terminal-links.cjs, written alike.
-const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
+import { FILE_POSITION } from '../../shared/file-position.ts';
 
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);

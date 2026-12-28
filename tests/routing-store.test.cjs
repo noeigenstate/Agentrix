@@ -595,6 +595,39 @@ test('saving SSH settings and keeping a pending file never spread damaged maps o
   }
 });
 
+test('the lead’s changes stay listed with the project’s trust, and one whose role the owner edits is marked for good', t => {
+  const { store, projects } = fixture(t), qa = { enabled: true }, by = (id, seat) => ({ by: { id, seat } });
+  const digest = () => store.seatsInfo('p1').routing.digest, save = (roles, options) => store.setRouting('project', 'p1', routing(roles), digest(), options);
+  const listed = () => JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing.trust.p1?.changes;
+  assert.equal(save({ qa }, by('a', 'qa')).ok, true);
+  save({ qa, developer: seat('opus') }, by('b', 'developer'));
+  save({ qa, developer: seat('opus'), architect: qa });
+  assert.deepEqual(listed(), [{ id: 'a', seat: 'qa' }, { id: 'b', seat: 'developer' }], 'an owner’s save of another role');
+  put(routeFile(projects[0]), routeDocument({ qa, developer: seat('sonnet') }));
+  store.resolveRouting('p1', 'keep', digest());
+  assert.equal(listed().length, 2);
+  put(routeFile(projects[0]), routeDocument({ qa, developer: seat('haiku') }));
+  assert.equal(store.resolveRouting('p1', 'apply', digest()).ok, true);
+  save({ qa, developer: seat('opus') });
+  assert.deepEqual(listed(), [{ id: 'a', seat: 'qa' }, { id: 'b', seat: 'developer', edited: true }], 'an accepted file, then back to the same');
+  for (let index = 0; index < 201; index++) save({ qa, developer: seat(index % 2 ? 'opus' : 'haiku') }, by(`n${index}`, 'developer'));
+  assert.deepEqual([listed().length, listed()[0].id, listed().at(-1).id], [200, 'n1', 'n200']);
+  fs.rmSync(routeFile(projects[0]));
+  save({ qa });
+  assert.equal(listed(), undefined, 'the owner deleted the file: its changes went with it');
+});
+
+test('taking back the trust of a file that never came to be leaves every other project’s records', t => {
+  const { store, projects } = fixture(t), read = () => JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing;
+  for (const { id } of projects.filter(project => project.kind !== 'ssh').slice(1)) store.setRouting('project', id, routing({ qa: { enabled: true } }), null);
+  const before = read();
+  assert.equal(store.setRouting('project', 'p1', routing(), null, { by: { id: 'a', seat: 'qa' } }).ok, true);
+  assert.equal(Object.keys(read().trustByPath).length, Object.keys(before.trustByPath).length + 1);
+  fs.rmSync(routeFile(projects[0]));
+  assert.equal(store.dropUnwrittenTrust(store.routingContext(projects[0]), projects[0]).ok, true);
+  assert.deepEqual([read().trust, read().trustByPath, read().v2], [before.trust, before.trustByPath, before.v2]);
+});
+
 test('a null default model history can be refreshed without inventing seat moves', async t => {
   const { store } = fixture(t, ({ dataDir }) => put(path.join(dataDir, 'routing-settings.json'), '{"seatDefaultModels":null}'));
   const info = await store.refreshSeats('p1');
@@ -1060,7 +1093,7 @@ test('a catalog-validated Claude fast orchestrator supplies the same three value
   assert.deepEqual(store.leadOptions('ssh', 'claude', { remote: true }), { model: 'claude-opus-6-0', effort: 'adaptive', fast: true });
 });
 
-test('routing preload uses the four channels and unsubscribes from the payload-free change event', async () => {
+test('routing preload uses the five channels and unsubscribes from the payload-free change event', async () => {
   const calls = [], listeners = new Map(); let bridge;
   const ipcRenderer = {
     invoke: (...args) => { calls.push(args); return Promise.resolve({ ok: true, value: null }); },
@@ -1073,9 +1106,11 @@ test('routing preload uses the four channels and unsubscribes from the payload-f
   await bridge.refreshRouting('p1', 'terminal', 'dialog');
   await bridge.saveRouting('project', 'p1', config, null);
   await bridge.resolveRouting('p1', 'keep', 'digest');
+  await bridge.answerTeamChange('p1', 'terminal', 'change', 'allow');
   assert.deepEqual(calls, [
     ['routing:seats', 'p1', 'terminal'], ['routing:refresh', 'p1', 'terminal', 'dialog'],
     ['routing:save', 'project', 'p1', config, null], ['routing:resolve', 'p1', 'keep', 'digest'],
+    ['routing:team-change', 'p1', 'terminal', 'change', 'allow'],
   ]);
   let received;
   const stop = bridge.onRouting((...args) => { received = args; });

@@ -5,7 +5,7 @@ import { openSeats, readRoutingCommand } from '../../shared/routing-command.ts';
 import type { Result } from '../../shared/types';
 import { showingOf } from '../../shared/workspace-gone.ts';
 import { leaveConversation } from './draft-handoff.ts';
-import { nativeBridge } from './native-bridge.ts';
+import { nativeBridge, type MembersWorking } from './native-bridge.ts';
 import { optionPatch, optionTold, optionUsage, permissionChoices, type Choice, type ComposerAction } from './native-composer.ts';
 import { nativeItem, refreshNativeSession } from './native-store.ts';
 import { readPanel } from './panel-read.ts';
@@ -31,6 +31,8 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
 }) {
   const [menu, setMenu] = useState<Choice[] | null>(null), [told, setTold] = useState<{ text: string } | null>(null), [renewing, setRenewing] = useState(false);
   const [panel, setPanel] = useState<PanelState | null>(null), asked = useRef(0);
+  // How many members a new conversation would stop, while the owner is asked about it (NewConversationAsk).
+  const [membersAsk, setMembersAsk] = useState<number | null>(null);
   // The newest request whose answer opens something over the box (the seats dialog, the /permissions menu): a change of the box (forget), another
   // session or this view gone voids those asked before it, so a late answer never opens over words typed since.
   const opening = useRef(0);
@@ -63,17 +65,26 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // A new conversation starts on a clean screen: the room (src/features/room, loaded apart) drops the old one's live items on the window event
   // agentrix:new-conversation before the card shows the new session. Main says no more of the messages the old one still kept for somebody. Its answer can come
   // once the window knows of the new conversation already (leaveConversation): what the room and the owner said since is the new one's and stays, and the
-  // owner's bubbles of the old one go by where each was sent.
-  const renew = async (words: string, take: () => void) => {
+  // owner's bubbles of the old one go by where each was sent. While members work main does nothing at first and the owner is asked: the box is open
+  // again meanwhile, and the command does not come back into it.
+  const renew = async (words: string, take: () => void, stopMembers = false) => {
     const answered = leaveConversation(terminalId, sessionId), refuse = refusalOf(words);
-    setRenewing(true); take();
-    const result = await ask(terminalId, nativeBridge()?.newConversation?.(terminalId, sessionId));
+    setMembersAsk(null); setRenewing(true); take();
+    const result = await ask(terminalId, nativeBridge()?.newConversation?.(terminalId, sessionId, ...(stopMembers ? [{ stopMembers }] as const : [])));
     if (!result) return;
     if (result.ok) {
       if (answered(true)) window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId, terminalId } }));
       refreshNativeSession(terminalId); return;
     }
-    answered(false); setRenewing(false); refuse(reasonWords(result.error) ?? result.error);
+    answered(false); setRenewing(false);
+    const { code, count } = result as Partial<MembersWorking>;
+    if (code === 'members-working' && count) return setMembersAsk(count);
+    refuse(reasonWords(result.error) ?? result.error);
+  };
+  const answerMembers = (stop: boolean) => {
+    if (membersAsk === null) return;
+    setMembersAsk(null);
+    if (stop) { onError(null); void renew('', () => {}, true); }
   };
 
   // /status, /usage, /context and /cost: the window opens at once on its loading state and fills with what main read. The query is no message of the
@@ -133,5 +144,5 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   };
   const forget = () => { opening.current++; setMenu(null); setTold(null); };
 
-  return { menu, told: told?.text ?? null, renewing, panel, closePanel, refresh, run, choose, close: () => setMenu(null), forget };
+  return { menu, told: told?.text ?? null, renewing, membersAsk, answerMembers, panel, closePanel, refresh, run, choose, close: () => setMenu(null), forget };
 }

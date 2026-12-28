@@ -334,8 +334,10 @@ function createPublicState(host) {
           const s = sessions.get(id);
           const extra = id === p.id ? null : extras?.get(id);
           const record = id === p.id ? p : extra;
+          // A local split that is no longer the owner's own (its project's last pane) is the conversation once its shell has ended.
+          const ended = s?.status === 'exited' && extra && !extra.ownerShell && p.kind !== 'ssh';
           return { id, title: t('终端 {n}', { n: openedIndex ? openedIndex.get(id) ?? 0 : (opened[0] === id ? 1 : 0) }),
-          shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
+          shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured || ended ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
             ...(extra?.ownerShell === true ? { ownerShell: true } : {}),
             // Its restore keeps a conversation: a start continues that one even where another split runs the same CLI.

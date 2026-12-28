@@ -16,7 +16,11 @@ const { TurnQueue, turnOutcome, UNREADABLE } = require('./turns.cjs');
 const { routingCommand } = require('../agents/agent-command.cjs');
 const { versionOf } = require('./locator.cjs');
 
-const occupied = new Set();
+// The conversations nobody else may open now. One whose database log is being emptied (wal.cjs) has the end of that as its value.
+const occupied = new Map();
+const lockKey = (profile, sessionId) => `${process.platform === 'win32' ? profile.toLowerCase() : profile}\0${sessionId.toLowerCase()}`;
+// Loaded only for a profile of ours: an SSH server does not get this module.
+const localLogs = () => require(path.join(__dirname, 'wal.cjs'));
 const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 const TASK_LOG_READ_LIMIT = 4 * 1024 * 1024;
 const TRANSCRIPT_EVENT_CAP = 4000;
@@ -155,6 +159,7 @@ class AgySession {
   state = 'starting';
   disconnected = false;
   startup = new AbortController();
+  closed = new Promise(resolve => { this.endWaits = resolve; });
   routingChanges = [];
   // What the last replies ran on, and the choices a resume could not apply (routeGap).
   seen = {};
@@ -238,10 +243,13 @@ class AgySession {
     this.toldGap = gap?.notice;
   }
 
-  reserve(profile, sessionId) {
-    const key = `${process.platform === 'win32' ? profile.toLowerCase() : profile}\0${sessionId.toLowerCase()}`;
+  async reserve(profile, sessionId) {
+    const key = lockKey(profile, sessionId);
+    // A close ends the wait for a log that is being emptied.
+    await Promise.race([occupied.get(key), this.closed]);
+    this.checkOpen();
     if (occupied.has(key)) throw errorWithCode('agy_session_in_use');
-    occupied.add(key);
+    occupied.set(key, true);
     this.lock = key;
   }
 
@@ -259,7 +267,8 @@ class AgySession {
       throw error;
     }
     this.unstopped = this.running = false;
-    this.unlock();
+    if (this.lock && this.profile && this.processExited) await localLogs().releaseEmptied(this, occupied);
+    else this.unlock();
   }
 
   async open(resumed, override) {
@@ -280,7 +289,7 @@ class AgySession {
       openingSession = false;
       this.checkOpen();
       this.sessionId = session.sessionId;
-      if (!resumed) this.reserve(physicalProfile, this.sessionId);
+      if (!resumed) await this.reserve(physicalProfile, this.sessionId);
       this.events.provider(this.sessionId);
       this.options = await configure(this.connection, session, spec, { resumed, onFallback: kind => this.refused.add(kind) });
       this.checkOpen();
@@ -338,7 +347,7 @@ class AgySession {
       active: () => this.turns.awaitingApproval(), setState: this.setState, translate: this.translate });
     const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : this.profile ? await fs.realpath(this.profile) : 'agy-data-folder';
     this.checkOpen();
-    if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
+    if (resumed) await this.reserve(physicalProfile, spec.providerSessionId);
     const { agentCapabilities, agentInfo } = await initialize(this.connection, this.clientVersion, { forms: spec.owner === 'gui' });
     this.imagePrompts = agentCapabilities?.promptCapabilities?.image === true;
     this.loadable = agentCapabilities?.loadSession === true;
@@ -684,6 +693,7 @@ class AgySession {
   close() {
     const first = !this.closing;
     this.closing = true;
+    this.endWaits();
     return this.ending ??= Promise.resolve().then(async () => {
       if (first) {
         if (!this.connection) this.startup.abort();
@@ -704,6 +714,8 @@ class AgySession {
 function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = globalThis, report, remoteContext, translate, ...processOptions } = {}) {
   // `limited`: the conversations whose notice of a limit still shows (turns.cjs clearLimits).
   const connect = createConnection(processOptions), limited = new Set();
+  // Only the app itself sweeps, never a role's process or a test.
+  if (process.type === 'browser') require(path.join(__dirname, 'log-sweep.cjs')).startAppSweep({ dataDir, occupied, lockKey });
   return {
     create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext, limited, translate }),
     history: (spec, { signal } = {}) => listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
@@ -717,4 +729,4 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = glo
   };
 }
 
-module.exports = { createAgyRuntime, readActualModel, readTranscriptLines };
+module.exports = { createAgyRuntime, occupied, lockKey, readActualModel, readTranscriptLines };

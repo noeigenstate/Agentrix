@@ -8,6 +8,7 @@ The structured lead-seat migration uses `readLeadSeat(text)` for the new sidecar
 Reader and source-test counts are covered by `tests/self-format-guard.test.cjs`.
 `AgentCalls.tsx` exports `taskRow` for the Orchestrator and role groups' shared state, subject and time row, with an optional button to open the member window.
 `TaskList` folds the shared list after four tasks and resets when its fold key changes.
+A new session settles a role whose delivery the pane recorded without opening its files; a late frame reads them then. Seven days after its last change that role's folder is removed, after the sweep and one at a time. A folder stays while the pane has no record of the delivery, or took it from that folder in this session — each end is told once across restarts — test: `tests/dispatch-inbox.test.cjs` › "a run delivered over seven days ago loses its folder"; test: `tests/dispatch-inbox.test.cjs` › "a delivered folder stays while it is the only proof".
 
 ## Owns
 - `src/features/agents/AgentCalls.tsx` (the called models' list and its rows, with the state words and the rate column)

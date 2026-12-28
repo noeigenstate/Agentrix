@@ -122,7 +122,7 @@ function sessionModule(hooks, store, feed = sessionFeed()) {
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './action-text': { actionText: () => '' },
     './ConversationFeed': feed, './feed-parts': { ...parts, splitQuote: quotes.splitQuote, opensRound: () => false }, './voice-input': { dictateInto: () => () => {}, voiceBoxChanged: () => {} }, './VoiceButton': { VoiceButton: none }, './VoiceUndoBar': { VoiceUndoBar: none },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
-    './useNativeCommands.ts': { useNativeCommands: () => [] }, './NativeRequestCard': { NativeRequestCard: none }, './NativePanel': { NativePanel: none },
+    './useNativeCommands.ts': { useNativeCommands: () => [] }, './NativeRequestCard': { NativeRequestCard: none }, './NewConversationAsk': {}, './NativePanel': { NativePanel: none },
     './NativeToast': { NativeToast: none }, './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none },
   }, REAL)('src/features/native-session/NativeSessionView.tsx');
 }

@@ -114,6 +114,8 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
 ];
 const WAIVE = definition('waive_check', 'Record why these high-risk handbacks need no further check in this owner task.',
   { runIds: listOf(words(36), 100, 1), reason: words(1000) }, ['runIds', 'reason']);
+const editFile = path.join(runtime, 'features/team/edit-team.cjs');
+const EDIT = fs.existsSync(editFile) && require(editFile).editTeamTool(definition, validInput);
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
@@ -194,7 +196,7 @@ const TOOLS = [
   { name: 'stop_role', description: 'Stop a running role.', inputSchema: BY_ID },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
-  WAIVE,
+  WAIVE, ...EDIT ? [EDIT.tool] : [],
 ].map(tool => tool._meta ? tool : { ...tool, _meta: { 'anthropic/alwaysLoad': false } });
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
@@ -761,7 +763,7 @@ async function checkWriterScope(work, allow, active, runs) {
 function teamSeat(liveSeats, seat) {
   if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
     throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
-      + 'complete the task directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.');
+      + 'complete the task directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them.');
   }
   const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
   if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
@@ -1284,6 +1286,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, 'risk.waive', args)
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
+  if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, env.AGENTRIX_BOOTSTRAP, cwd);
   // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
   // start, so a lead started in native mode can call roles once the owner switches it.
   return { tools, list: () => ssh ? TOOLS.filter(tool => tool.name !== WAIVE.name) : TOOLS };

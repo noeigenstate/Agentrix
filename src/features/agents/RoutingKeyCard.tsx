@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hammer, Lightning } from '@phosphor-icons/react';
 import type { Seat, SeatId, SeatsInfo } from '../../shared/types';
+import { agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { t } from '../../shared/i18n';
 import { effortWord, fastValue, fastWord } from '../../shared/fast-mode.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
@@ -11,6 +12,8 @@ import { followSeats } from './routing-store.ts';
 type Scroll = 'list' | 'pane' | '';
 // How each card shown scrolls now: kept by its element, so a team sent again finds it and a new card starts unscrolled.
 const scrolling = new WeakMap<Element, Scroll>();
+// Two members share a line where both names and settings are this short: a Chinese character is two wide.
+const wide = (words: string) => [...words].reduce((sum, char) => sum + (char > '\u2e7f' ? 2 : 1), 0) > 15;
 const FOUR_ROWS = 4 * 24, PANE_END = 8;
 
 // How a list was last fitted, by all that decides it: the pane's size, the heights of the cards above and the list's own words. A project gone back to is
@@ -23,7 +26,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   projectId?: string; terminalId: string; sessionId: string | null; workingSeats?: ReadonlySet<SeatId>; leadWorking?: boolean;
 }) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
-  const rowsRef = useRef<HTMLSpanElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
   // Whether the list was last tightened: a list that is not, and still fits, is left as it is.
   const tightened = useRef(false);
   // A new session of the same terminal keeps the last roles until its own come: a switch never takes the card away.
@@ -122,30 +125,42 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     || leadNow.effort !== leadSaved.effort || fastValue(leadNow.fast) !== fastValue(leadSaved.fast)) ? words(leadSaved) : '';
   const leadTip = leadTarget && t('已设为 {target}，当前对话仍在用 {current}', { target: leadTarget, current: words(leadNow!) });
   const description = [workingRoles.length > 0 && [working, ...workingRoles.map(titleOf)].join(' · '), leadTip].filter(Boolean).join('\n');
+  // One heading for each model, in the order the team first uses them, with the members that run it below.
+  const groups: { label: string; model?: string; family: string; roles: typeof roles }[] = [];
+  for (const role of roles) {
+    const model = displayedSeat(info, role.id)?.model, label = model ? modelLabel(info.catalog, model) : '—';
+    const group = groups.find(item => item.label === label);
+    if (group) group.roles.push(role);
+    else groups.push({ label, model, family: model ? info.catalog?.find(row => row.model === model)?.family ?? agentOfModel(model) : 'none', roles: [role] });
+  }
+  const member = (role: typeof roles[number]) => {
+    const seat = displayedSeat(info, role.id), name = titleOf(role), effort = effortWord(seat?.effort, t) ?? '—';
+    // A lead on its way to other settings shows the Ultracode it runs with; the target says its own.
+    const target = role.id === info.lead ? leadTarget : '';
+    const ultracode = role.id === info.lead && (target ? leadNow : leadSaved)?.ultracode === true;
+    const fast = fastWord(seat?.fast, t), setting = [effort, fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
+    return <li key={role.id} data-seat={role.id}
+      className={['activity-routing-row', !info.conductor && 'is-unavailable', (target || wide(name + setting)) && 'is-wide'].filter(Boolean).join(' ')}>
+      <span className="activity-routing-role" title={name}>{name}</span>
+      <span className="activity-routing-setting" title={target ? undefined : setting}>
+        {effort}{fast && <><span className="activity-routing-fast"> · {fast}</span>
+          <Lightning className="activity-routing-fast-icon" size={14} aria-hidden="true" /></>}
+        {ultracode && ' · Ultracode'}
+        {target && <span className="activity-routing-target" data-routing-target title={leadTip}> → {target}</span>}
+      </span>
+      {workingRoles.includes(role) && <Hammer className="activity-routing-hammer" size={14} role="img" aria-label={working} focusable="false" />}
+    </li>;
+  };
   // Read-only summary: the team settings open from the Team and models entry at the bottom left.
   return <section className="activity-card activity-routing-key" aria-label={badge ? `${title} · ${badge}` : title}
     aria-description={description || undefined}>
-    <span className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}</span>
-    <span ref={rowsRef} className="activity-routing-rows">{roles.map(role => {
-      const seat = displayedSeat(info, role.id);
-      const name = titleOf(role), effort = effortWord(seat?.effort, t) ?? '—';
-      // A lead on its way to other settings shows the Ultracode it runs with; the target says its own.
-      const ultracode = role.id === info.lead && (leadTarget ? leadNow : leadSaved)?.ultracode === true;
-      const fast = fastWord(seat?.fast, t);
-      const settingTitle = [effortWord(seat?.effort, t), fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
-      return <span key={role.id} className={`activity-routing-row${info.conductor ? '' : ' is-unavailable'}`} data-seat={role.id}>
-        <span className="activity-routing-role" title={name}>{name}</span>
-        <strong className="activity-routing-model" title={seat?.model}>
-          <span className="activity-routing-model-name">{seat ? modelLabel(info.catalog, seat.model) : '—'}</span>
-          {workingRoles.includes(role) && <Hammer className="activity-routing-hammer" size={14} role="img" aria-label={working} focusable="false" />}
-        </strong>
-        <span className="activity-routing-setting" title={settingTitle || undefined}>
-          {effort}{fast && <><span className="activity-routing-fast"> · {fast}</span>
-            <Lightning className="activity-routing-fast-icon" size={14} aria-hidden="true" /></>}
-          {ultracode && ' · Ultracode'}
-          {role.id === info.lead && leadTarget && <span className="activity-routing-target" data-routing-target title={leadTip}> → {leadTarget}</span>}
-        </span>
-      </span>;
-    })}</span>
+    <p className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}</p>
+    <div ref={rowsRef} className="activity-routing-rows">{groups.map(group => <div key={group.label} className="activity-routing-group">
+      <p className="activity-routing-model">
+        <i className="activity-routing-mark" data-family={group.family} aria-hidden="true" />
+        <strong className="activity-routing-model-name" title={group.model}>{group.label}</strong>
+      </p>
+      <ul className="activity-routing-members">{group.roles.map(member)}</ul>
+    </div>)}</div>
   </section>;
 }

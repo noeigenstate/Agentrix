@@ -208,9 +208,10 @@ function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs
 
   // Called as the pane is disposed, before its board and files go. Null when the pane can have no role. `forget` closes the
   // conversation, `clean` removes the pane's files: the list of its last starts is among them, so it is read once more before.
-  function take(id) {
+  // `stays`: only the conversation goes and the pane goes on, so what was kept of its earlier sessions is still counted until it ends.
+  function take(id, { stays = false } = {}) {
     const s = host.sessions.get(id), project = host.store.findTerminal(id)?.project, roles = rolesOf(id);
-    kept.delete(id);
+    if (!stays) kept.delete(id);
     if (!project) return null;
     if (project.kind === 'ssh') {
       const remote = s?.remoteConnection;

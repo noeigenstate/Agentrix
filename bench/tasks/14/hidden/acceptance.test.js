@@ -1781,7 +1781,8 @@ test('M01 admin paths need exactly one Bearer token header', T, async (t) => {
     { authorization: TOKEN }, { authorization: `Basic ${TOKEN}` }, { authorization: [`Bearer ${TOKEN}`, `Bearer ${TOKEN}`] }];
   for (const headers of denied) {
     for (const [method, target] of [['GET', '/metrics'], ['GET', '/admin/audit'], ['GET', '/admin/dlq'], ['POST', '/admin/replay']]) {
-      assertError(await request(srv.port, method, target, { headers, body: '{"endpoint":"billing"}' }), 401, 'AUTH');
+      // A GET takes no body: Node's own parser may answer one without a length before the server does.
+      assertError(await request(srv.port, method, target, { headers, ...(method === 'POST' && { body: '{"endpoint":"billing"}' }) }), 401, 'AUTH');
     }
   }
   for (const target of ['/metrics', '/admin/audit', '/admin/dlq']) {

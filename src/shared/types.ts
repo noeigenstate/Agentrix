@@ -4,7 +4,7 @@ import type { ClaudePermissions } from './claude-permissions.ts';
 import type { RoleCall } from './role-steps';
 import type { MemoryNote } from './memory-steps';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
-import type { RoomHistoryApi } from './room-types';
+import type { RoomHistoryApi, TeamChangeAnswer } from './room-types';
 import type { TeamMemoryApi } from './team-memory-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
@@ -511,7 +511,8 @@ type Bridge = {
     historyPage?(terminalId: string, runtimeSessionId: string, request: NativeHistoryPageRequest): Promise<Result<NativeHistoryPage>>;
     commands(terminalId: string, runtimeSessionId: string): Promise<Result<AgentCommand[]>>;
     runOptions(terminalId: string, runtimeSessionId: string, patch: Pick<NativeRunOptionsPatch, 'permissions'>): Promise<Result<NativeRunOptions> | { ok: false; code: 'routing-owned'; error: string }>;
-    newConversation(terminalId: string, runtimeSessionId: string): Promise<Result<{ runtimeSessionId: string }>>;
+    newConversation(terminalId: string, runtimeSessionId: string, options?: { stopMembers?: boolean }):
+      Promise<Result<{ runtimeSessionId: string }> | { ok: false; code: 'members-working'; count: number; error: string }>;
     shell(terminalId: string, runtimeSessionId: string, clientMessageId: string, command: string): Promise<Result<{ exitCode: number | null }>>;
     onEvent(listener: (event: AgentEvent) => void): () => void;
     onUsageChanged?(listener: (change: { projectId: string }) => void): () => void;
@@ -652,6 +653,8 @@ type Bridge = {
   refreshRouting(projectId?: string | null, terminalId?: string | null, reason?: 'dialog' | 'manual'): Promise<SeatsInfo | null>;
   saveRouting(scope: 'template' | 'project', projectId: string | null, config: RoutingConfig, base: string | null): Promise<{ ok: true; digest?: string } | SeatsSaveError>;
   resolveRouting(projectId: string, action: RoutingAction, digest: string): Promise<{ ok: true } | SeatsSaveError>;
+  // The owner's answer to a change the lead made to the team (TeamChangeBlock).
+  answerTeamChange(projectId: string, terminalId: string, changeId: string, answer: TeamChangeAnswer): Promise<{ ok: true } | { ok: false; error: string }>;
   callFile(terminalId: string, callId: string, kind: 'brief' | 'log'): Promise<CallFileResult>;
   interveneAgent(terminalId: string, callId: string, text: string): Promise<Result<AgentIntervention>>;
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;

@@ -39,6 +39,8 @@ function compile(file, hooks, stubs = {}) {
     if (name === '../workspace/useProjectReorder') return compile('../workspace/useProjectReorder.ts', hooks, stubs);
     if (name === '../../shared/routing-role-icons.ts') return compile('../../shared/routing-role-icons.ts', hooks, stubs);
     if (name === '../../shared/motion') return { motionReduced: () => true, observeMotion: () => () => {} };
+    if (name === './seats-batch') return require('../src/features/agents/seats-batch.ts');
+    if (['./SeatsList', './SeatsDetails'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (['./RoleEditor', './RoutingReview'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (name === '../../shared/routing-command.ts') return { OPEN_SEATS: 'agentrix:open-seats', routingModelName: require('../src/shared/routing-command.ts').routingModelName,
       modelLabel: require('../src/shared/model-name.ts').modelLabel, aliasTarget: require('../src/shared/model-name.ts').aliasTarget,
@@ -79,9 +81,9 @@ function mount(t, file, name, props) {
   return { props, render() { cursor = 0; const tree = component(this.props); while (effects.length) effects.shift()(); return tree; } };
 }
 
-const inline = new Set(['Field', 'AccessChoice', 'SharedRules', 'RoleModel', 'RoleFast', 'RunSettings', 'Advanced',
-  'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag',
-  'ModelPalette', 'DialogMenu', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'ProviderMark', 'PathText']);
+const inline = new Set(['Field', 'AccessChoice', 'SharedRules', 'RoleModel', 'RoleFast', 'RunSettings', 'Segments',
+  'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'PresetChoice', 'RetiredTag',
+  'ModelPalette', 'DialogMenu', 'DialogFoot', 'DialogWork', 'TeamRoster', 'RoleTile', 'TeamHead', 'LibraryRow', 'LibraryAdd', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;
 const walk = (node, visit) => {
   if (Array.isArray(node)) return node.forEach(child => walk(child, visit));
@@ -246,20 +248,20 @@ test('copying from an existing role is optional, brings its description and acce
     'a copy started from another role names its source');
 });
 
-test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep the fast check box for any other', t => {
+test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep the fast switch for any other', t => {
   const codex = (model, extra) => ({ model, label: model, family: 'codex', efforts: ['high'], fast: true, rank: 3, available: true, ...extra });
   const rows = [...catalog, codex('gpt-6.2-sol', { ultrafast: true }), codex('gpt-6.1-sol')];
   const handle = editor(t, { catalog: rows, initial: { name: '', definition: { description: '', access: 'read' }, enabled: true, model: 'gpt-6.2-sol', effort: 'high', fast: true } });
   fillValid(handle);
-  const fastSelect = () => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en['快速']);
+  const fastSelect = () => find(handle.render(), node => node.type?.name === 'Segments' && node.props.label === en['快速']);
   assert.deepEqual(fastSelect().props.options.map(option => [option.value, option.label]), [['false', 'Off'], ['true', 'Fast'], ['ultrafast', 'Ultrafast']]);
   assert.equal(fastSelect().props.value, 'true');
   fastSelect().props.onChange('ultrafast');
   assert.equal(fastSelect().props.value, 'ultrafast');
   const modelSelect = () => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en['模型']);
   modelSelect().props.onChange('gpt-6.1-sol');
-  assert.equal(fastSelect(), undefined, 'a fast-only model shows the check box');
-  assert.equal(view(handle).attr('type', 'checkbox').props.checked, true, 'ultrafast drops to fast on a model without it');
+  assert.equal(fastSelect(), undefined, 'a fast-only model shows the switch');
+  assert.equal(view(handle).attr('data-role-fast').props['aria-checked'], true, 'ultrafast drops to fast on a model without it');
   modelSelect().props.onChange('gpt-6.2-sol');
   fastSelect().props.onChange('ultrafast');
   save(handle).props.onClick();
@@ -267,7 +269,7 @@ test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep t
 });
 
 const run = (model, effort, fast) => ({ name: 'Planner', definition: { description: 'Plan', access: 'read' }, enabled: true, model, effort, fast });
-const select = (handle, label) => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en[label]);
+const select = (handle, label) => find(handle.render(), node => ['Select', 'Segments'].includes(node.type?.name) && node.props.label === en[label]);
 const gpt = { model: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', family: 'codex', efforts: ['low', 'high', 'xhigh'], fast: true, rank: 3, available: true };
 
 test('the editor shows a model saved without a depth, and a chosen depth the model’s list lacks', t => {
@@ -285,7 +287,7 @@ test('the editor follows the dialog’s model rules: one row per release, a new 
   assert.ok(values.includes('claude-opus-5-5') && !values.includes('opus'));
   assert.equal(select(handle, '模型').props.value, 'claude-opus-5-5');
   select(handle, '模型').props.onChange('gpt-6.2-sol');
-  assert.equal(view(handle).attr('type', 'checkbox').props.checked, true);
+  assert.equal(view(handle).attr('data-role-fast').props['aria-checked'], true);
   select(handle, '模型').props.onChange('claude-opus-5-5');
   assert.equal(select(handle, '强度').props.value, 'max');
   save(handle).props.onClick();
@@ -300,17 +302,12 @@ test('a copy of a role that runs its own model keeps that model and depth', () =
   assert.equal(copyRole('x-two', { from, roles: roles(), models: { ...models, 'x-one': models.designer } }).model, undefined, 'an inherited model stays inherited');
 });
 
-test('a wrong or taken ID opens 高级 and is named there', t => {
-  const handle = editor(t, { taken: ['x-role-2'] });
+test('a new role asks for no ID: it is saved under the one made for it', t => {
+  const handle = editor(t, { id: 'x-role-3', taken: ['x-role-2'] });
   fillValid(handle);
-  view(handle).attr('data-role-advanced').props.onClick();
-  type(view(handle).attr('data-role-id'), 'x-role-2');
-  view(handle).attr('data-role-advanced').props.onClick();
+  assert.deepEqual(['data-role-advanced', 'data-role-id'].map(name => view(handle).attr(name)), [undefined, undefined]);
   save(handle).props.onClick();
-  const { attr } = view(handle);
-  assert.equal(handle.saves.length, 0);
-  assert.equal(attr('data-role-advanced').props['aria-expanded'], true);
-  assert.equal(textOf(attr('data-role-error', 'id')), en['这个 ID 已被别的角色使用，换一个。']);
+  assert.equal(handle.saves[0][0], 'x-role-3');
 });
 
 test('closing after a typed change asks before discarding; Escape keeps the draft; an untouched saved role closes at once', t => {
@@ -389,7 +386,7 @@ test('draft roles keep a role made without copying, take its kind from its acces
   assert.ok(seatsLib.cleanDraft(info, config).roles['x-role-1']);
 });
 
-test('the dialog’s 新建角色 opens a blank editor and a defined role’s card shows its access tier in place of its output', t => {
+test('the dialog’s 新建角色 opens a blank editor, under the next free ID', t => {
   const config = { roles: { 'x-role-1': { name: 'Planner', definition: { ...REVIEWER, access: 'scoped' } } } };
   const info = { seats: team.seats, roles: team.roles.map(role => shipped(role)), lead: 'orchestrator', authors: ['developer'], leadAgent: 'claude',
     leads: { claude: team.defaults.orchestrator }, fresh: [], defaults: team.defaults, template: config, config, effective: team.defaults, current: null,
@@ -399,9 +396,6 @@ test('the dialog’s 新建角色 opens a blank editor and a defined role’s ca
     innerWidth: 1280, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener() {}, removeEventListener() {} };
   const dialog = mount(t, 'SeatsDialog.tsx', 'SeatsDialog', { info, projectId: 'p1', terminalId: 't1', onClose() {}, onError() {} });
-  const card = byAttr(dialog.render(), 'data-seat', 'x-role-1');
-  assert.match(textOf(card), new RegExp(en['可改指定范围']));
-  assert.match(textOf(card), /Review the change/);
   byAttr(dialog.render(), 'data-routing-tab', 'library').props.onClick();
   byAttr(dialog.render(), 'data-new-role').props.onClick();
   const opened = find(dialog.render(), node => node.type?.name === 'RoleEditor');
@@ -415,8 +409,7 @@ test('the editor’s tiers, rules line and save note use theme tokens and stay i
   assertRule(css, '.seats-role-editor-body', { overflow: 'auto', 'min-height': '0' });
   assertRule(css, '.seats-role-hint', { color: 'var(--text-2)', 'font-size': '12px' });
   assertRule(css, '.seats-role-access-option:has(input:checked)', { background: 'var(--bg-selected)' });
-  assertRule(css, '.seats-role-access-option:has(input:checked) .seats-role-access-dot', { border: '5px solid var(--text-1)' });
   assertRule(css, '.seats-role-access-option:has(input:focus-visible)', { outline: '2px solid var(--focus-ring)' });
   assertRule(css, '.seats-role-rules-toggle', { 'min-height': '32px', color: 'var(--text-2)' });
-  assertRule(css, '.seats-role-save-note', { color: 'var(--text-3)', 'text-overflow': 'ellipsis' });
+  assertRule(css, '.seats-role-save-note', { color: 'var(--text-3)', 'text-align': 'end' });
 });

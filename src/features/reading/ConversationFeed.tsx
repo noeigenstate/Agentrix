@@ -490,6 +490,7 @@ const drawsRoles = (turn: AgentTurn, main: boolean) =>
 // still works, a run its current round sent waits and comes under its words once it stops, unless it waits on the owner (urgent). room: something the
 // room said (not a message waiting for the lead), which the working line goes under. pending: a message the lead has not taken yet, which is always
 // after the last turn (by time among the room's items there), never above a turn it came before: the reply it waits behind may have begun earlier.
+// A change of the team that waits for the owner is pending too, so it is found without scrolling.
 // text: the owner's words in a bubble not in the conversation yet, so the conversation's copy of them does not enter a second time (live-arrival.ts).
 export type FeedInsert = {
   key: string; at: number | null; node: ReactNode; keep?: boolean; runId?: string; dispatchedAt?: number | null; urgent?: boolean; room?: boolean; pending?: boolean;

@@ -46,6 +46,7 @@ import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
 import { TaskLine } from './TaskLine';
 import { NativePanel } from './NativePanel';
+import { NewConversationAsk } from './NewConversationAsk';
 import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
@@ -855,6 +856,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     })}</ul></div>}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
     {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
+    {!!actions.membersAsk && <NewConversationAsk count={actions.membersAsk}
+      onAnswer={stop => { actions.answerMembers(stop); if (!stop) input.current?.focus(); }} />}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />
     <div className={`reading-composer${writable ? '' : ' is-locked'}`}>

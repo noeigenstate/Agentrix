@@ -1,0 +1,4 @@
+/* The question before a new conversation stops members at work: the reading view's question card (.reading-choice), a row between the conversation and the
+   message box on the box's own edges. */
+.new-conversation-ask { position: relative; flex: none; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); }
+.new-conversation-ask > p { margin: 0; overflow-wrap: anywhere; }

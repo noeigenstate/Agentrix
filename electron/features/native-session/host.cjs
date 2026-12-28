@@ -21,6 +21,19 @@ const { createEventBatcher } = require('./event-batcher.cjs');
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
 const SLOW_CHECK_LIMIT = 64;
 
+// How long the members a new conversation leaves may take to go: their own stop, then the end of a helper that did not (app/close-roles.cjs).
+const MEMBERS_STOP_MS = 30_000, MEMBERS_LOOK_MS = 200;
+// Ends the members of a pane's conversation as closing the pane does, but keeps the pane, its files and its connection, and returns
+// once none is at work.
+async function stopMembers({ closeRoles, t }, id) {
+  const until = Date.now() + MEMBERS_STOP_MS;
+  // An SSH pane's stops go out as `forget` is asked for, before its connection would close.
+  closeRoles.take(id, { stays: true })?.forget(() => {});
+  for (let count; (count = await closeRoles.running([id])); await new Promise(resolve => setTimeout(resolve, MEMBERS_LOOK_MS))) {
+    if (Date.now() >= until) throw new Error(t('还有 {count} 位成员没有停下来，所以没有开始新对话。请稍后再试一次。', { count }));
+  }
+}
+
 // Keep a short history for late echoes. An outstanding send still owns its receipt, even during a burst of ends.
 function trimRoleInputs(known) {
   if (known.size <= 256) return;
@@ -675,7 +688,7 @@ function createRoleDelivery(deps) {
     const names = fresh.map(noticeName);
     for (const name of names) inFlight.add(name);
     const clientMessageId = notice.retry ?? (system || members?.length > 1 ? deps.randomUUID() : (event ?? members[0].event).id);
-    const local = !system && project.kind !== 'ssh';
+    const local = !system && project.kind !== 'ssh', noted = system?.sent?.(s, clientMessageId);
     const answered = !system && pending.directory ? () => {
       if (ends.get(id) !== pending) return;
       try {
@@ -690,7 +703,7 @@ function createRoleDelivery(deps) {
         if (!replay) {
           // If the journal is unwritable, recovery only needs to record the receipt.
           try {
-            for (const end of fresh) (end.riskReceipt ?? end.system?.riskReceipt)?.();
+            for (const end of fresh) (end.riskReceipt ?? end.system?.riskReceipt ?? end.system?.taken)?.();
             for (const end of fresh) if (deps.markRoleNotice?.(id, noticeKeyOf(end)) === false) return answered?.();
           } catch (error) { answered?.(); throw error; }
           forgetSaved(notice);
@@ -706,7 +719,8 @@ function createRoleDelivery(deps) {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
       // A refusal before admission names no input and has no cached receipt.
       settle(receipt?.status, receipt?.clientMessageId === clientMessageId);
-    } catch (error) { settle('unknown'); deps.report(error); }
+      noted?.(receipt?.status);
+    } catch (error) { settle('unknown'); noted?.('rejected'); deps.report(error); }
   }
   function send(s, notice, inherited) {
     return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
@@ -819,7 +833,8 @@ function createRoleDelivery(deps) {
   return {
     waiveCheck: risks.waiveCheck,
     stashRemoteEnd, discardRemoteEnd,
-    // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
+    // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts. `sent` runs as it is handed over
+    // and may return what follows its receipt; `taken` runs once the lead has it.
     // While held notices go out it only joins them, for their next pass. It never returns that flush: the end being sent can be what
     // brings the notice (risks.resume in deliver), and the flush would then wait for itself.
     deliverSystemNotice(s, project, system = {}) {
@@ -917,6 +932,7 @@ function createRoleDelivery(deps) {
         await watchBatches(s.terminalId, s.bootstrapFile, null, project);
       }
       await risks.resume(s, project);
+      deps.tellTeam?.(s.terminalId);
       if (held && deps.sessions.get(s.terminalId) === s) await flushRoleEnds(s.terminalId, { batches: false });
     },
     pendingRoleEnds: id => ends.get(id)?.held.size ? ends.get(id).held : undefined,
@@ -1030,7 +1046,10 @@ async function openControl(deps, state) {
       const s = deps.sessions.get(registration.projectId);
       const result = await resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
         callsOf: deps.callsOf }, registration);
-      if (result.lead) result.lead.waiveCheck = payload => deps.waiveCheck(s, result.lead.project, payload);
+      if (result.lead) {
+        result.lead.waiveCheck = payload => deps.waiveCheck(s, result.lead.project, payload);
+        result.lead.editTeam = payload => deps.editTeam(s, result.lead.project, payload);
+      }
       return result;
     } });
   // A role helper on an SSH server reaches this control over its pane's channel.
@@ -1775,6 +1794,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     leadTurnEnded: (spec, turnId) => deps.leadTurnEnded?.(spec, turnId),
     isFocused: id => deps.activeTerminal === id,
     hasOpenDispatch: id => ((deps.sessions?.get(id)?.calls || deps.AgentCalls?.forTerminal?.(deps.sessions, id))?.openDispatch?.()?.count ?? 0) > 0,
+    membersWorking: id => deps.closeRoles?.running([id]) ?? 0,
+    stopMembers: id => stopMembers(deps, id),
     hasWaitingRoomMail: id => deps.roomHost?.hasWaitingMail?.(id) === true,
     hasPendingMode: id => deps.sessions?.get(id)?.routingMode?.applying === true,
     hasDraft: id => deps.hasDraft?.(id) === true,
@@ -1936,7 +1957,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         const decisions = ownerDecisionsOf(deps.sessions);
         if (!decisions) return;
         if (event.type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(event.payload?.state)) {
-          decisions.clear(id, { forget: true });
+          // A pane that is still open keeps what it has seen, so a question answered before the stop does not come back.
+          decisions.clear(id, { forget: !deps.sessions.get(id) });
           return;
         }
         if (event.type === 'item.upsert' && ['agent-message', 'plan'].includes(event.payload?.kind)
@@ -1969,6 +1991,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
           }
         }
         observeDecision();
+        // The pane may be in another conversation now, with other questions about the team. One being closed has no session left and asks none.
+        if (!event.replay && ['session.state', 'switch.updated'].includes(event.type) && current) deps.showTeamQuestions?.(id);
       } catch (error) { deps.report(error); }
       finally {
         // The switch handler broadcasts immediately. Include the replacement binding in that same snapshot.

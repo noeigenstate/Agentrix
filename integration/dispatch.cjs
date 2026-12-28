@@ -75,7 +75,7 @@ const createStepTracker = options => mem.createStepTracker(options);
 
 const START_TIMEOUT = 30000, ROOM_TIMEOUT = 600_000, RATE_INTERVAL = 5000, STEP_INTERVAL = 500;
 const PINNED_SEATS = Symbol('pinned dispatch seats');
-// While a file is watched, one stat a second finds a change whose event was lost; only a changed file is read.
+// One stat a second finds a change whose watch event was lost; only a changed file is read.
 const POLL_INTERVAL = 250, WATCH_FALLBACK_MS = 1000, EXIT_SETTLE = 500;
 const HELPER_START_WINDOW = 120_000, PRUNE_INTERVAL = 10 * 60_000;
 const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500, LIMIT = 4 * 1024 * 1024;
@@ -203,7 +203,7 @@ function shortenRoleCard(card, maxChars, cardPath) {
 const seatUnavailable = (seat, { model, effort, unavailable, written }) =>
   `Seat ${seat} cannot start with ${written?.model ?? model} at ${written?.effort ?? effort}: ${oneLine(unavailable)}`;
 
-// A named seat runs exactly as the owner set it, whatever model, depth or speed the caller names beside it.
+// A named seat runs as the owner set it, whatever model, depth or speed the caller names.
 function applySeatDefaults(options, env, pinnedLive) {
   if (!options.seat) return;
   const live = pinnedLive === undefined ? seats.liveSeatMap(env.AGENTRIX_BOOTSTRAP) : pinnedLive;
@@ -351,7 +351,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   if (options.kind && !routes.DISPATCH_TASK_KINDS.includes(options.kind)) throw new Error(`Expected --kind ${routes.DISPATCH_TASK_KINDS.join(', ')}`);
   if (options.seat != null && !events.validSeat(options.seat)) throw new Error('Expected a lowercase seat id with an optional /specialty for --seat');
   if (options.title.length > 1024 || options.model.length > 160 || options.effort.length > 32) throw new Error('Assignment is too long');
-  // Each of these reaches a CLI as an option's value: none may start with a dash and become an option of its own.
+  // Each reaches a CLI as an option's value: none may start with a dash and become an option.
   if (!/^[A-Za-z0-9][\w.:@+/[\]-]*$/.test(options.model)) throw new Error('Expected a model name for --model');
   if (!/^[A-Za-z][\w-]*$/.test(options.effort)) throw new Error('Expected an effort level for --effort');
   worker.validate(options);
@@ -565,18 +565,15 @@ function readSshHandoff(filename) {
   } catch { return ''; }
 }
 
-// Handback instructions; lead tasks add lead rules, toOwner names the owner first.
+// `lead` adds the rules of a lead's task.
 const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
-  + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected '
-  + 'repo path for a temp script' : '') + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
-  + (lead ? '\nAnswer in one or two sentences; details go in the fields.'
-    + '\nHand back once your part\'s tests pass; no exhaustive scripts or format-only edits after that.'
-    + '\nA part another role has not written yet: do not wait or rewrite it; fake it in a few lines of your own tests and list what could not run as unverified.'
-    + '\nKeep one-off checks short; put a long check in a test file you may change.'
-    + '\nNo progress messages.'
-    + '\nfinish_role.findings: only facts that affect progress, follow-up work, interfaces, data or decisions (file paths; '
-    + 'line numbers only for a defect or blocker); '
-    + 'they join the shared context.' : '');
+  + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected repo path for a temp script' : '')
+  + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
+  + '\nState in one sentence of the answer any departure from the task\'s words or choice between two readings.'
+  + (lead ? '\nAnswer in one or two sentences; details go in the fields.\nHand back once your part\'s tests pass; no exhaustive scripts or format-only edits after that.'
+    + '\nA part another role has not written: do not wait or write it; fake it briefly in your tests and list what could not run as unverified.'
+    + '\nKeep one-off checks short; put a long check in a test file you may change.\nNo progress messages.'
+    + '\nfinish_role.findings: only what affects progress, follow-up, interfaces, data or decisions; they join the shared context.' : '');
 const HANDING_BACK_SECTION = handingBack(true);
 
 const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
@@ -647,13 +644,16 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
       + 'If you need another file, stop and say which and why.');
     if (options.autoAllowedTests?.length) {
       parts.push('# Auto-allowed direct tests\n\n'
-        + 'These direct test files were automatically added to your editable scope because they reference your allowed source files:\n\n'
+        + 'You may change these tests too; they reference your allowed source files:\n\n'
         + options.autoAllowedTests.map(file => `- \`${file}\``).join('\n'));
     }
     const snapshots = allowedSnapshots(options.cwd, options.allow);
     if (snapshots) parts.push(snapshots);
   }
   if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
+  if (options.role === roles.get('review')) parts.push('# Checking\n\nKeep a script you write for the check to about a minute. '
+    + 'Blocking: what breaks the task\'s own words or loses data; all else is a suggestion. '
+    + 'After about 10 minutes, hand back what you have and say what is open.');
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
   let prefix = fixed.join('\n\n');
@@ -763,7 +763,7 @@ function gitState(cwd, gitRoot) {
       const gd = st?.isDirectory() ? dot : ref ? path.resolve(dir, ref[1].trim()) : null;
       const text = gd ? fs.readFileSync(path.join(gd, 'HEAD'), 'utf8').trim() : '', sym = /^ref: refs\/heads\/([^\r\n]+)$/.exec(text);
       if (sym && sym[1] !== '.invalid') {
-        // Where file names ignore case, HEAD may spell its branch differently from the listed ref: then Git resolves it.
+        // Where file names ignore case, HEAD may spell its branch differently from the listed ref: Git resolves it.
         const t = refs.get('refs/heads/' + sym[1]);
         head = { branch: sym[1], commit: t && !t.startsWith('refs/') ? t : read(['rev-parse', '--verify', 'HEAD']) };
       } else if (/^[a-f\d]{40,64}$/i.test(text)) head = { branch: null, commit: text };
@@ -1288,7 +1288,7 @@ function waitForWorkerClose(child) {
     let settleTimer;
     child.once('exit', (code, killedBy) => {
       settleTimer = setTimeout(() => {
-        // An inherited pipe can outlive the worker. Keep its exit status and stop waiting for that pipe.
+        // An inherited pipe can outlive the worker: keep its exit status and stop waiting.
         if (process.platform !== 'win32' && child.pid) {
           try { process.kill(-child.pid, 'SIGTERM'); } catch { /* The process group may already be gone. */ }
         }
@@ -1301,7 +1301,7 @@ function waitForWorkerClose(child) {
   });
 }
 
-// Associate a provider echo with the input channel that supplied its identifier. Content never selects an origin.
+// Tie a provider echo to the channel that supplied its identifier. Content never selects an origin.
 function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls) {
   if (event.type !== 'item.upsert' || event.payload?.kind !== 'user-message' || event.replay || typeof event.itemId !== 'string') return null;
   const inputId = event.payload.content?.clientMessageId;
@@ -1610,7 +1610,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     clearTimeout(settleTimer);
     const exit = helperExit(`admission not confirmed within ${timeout / 1000} s`, stopped, { id, helperLog }, store, env);
     const failure = { ...startFailed(id, 'timeout', exit.message), ...exit.fields };
-    // A caller gone at launch ends a run its helper has not begun, stopped or not: that helper can no longer begin it.
+    // A caller gone at launch ends a run its helper has not begun; that helper can no longer begin it.
     const mine = !!onLaunched && store.decide(id, 'settled');
     if (stopped || mine) {
       const tell = await settleFailed(failure, exit, 1, 'unconfirmed');
@@ -2033,7 +2033,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!completedUsage) return current;
     const total = Object.fromEntries(Object.keys(current).map(key => [key,
       completedUsage[key] === null || current[key] === null ? null : completedUsage[key] + current[key]]));
-    // A rate is a measured pair. An untimed reply cannot add tokens while borrowing the previous segment's time.
+    // A rate is a measured pair: an untimed reply cannot borrow the previous segment's time.
     if (live && (current.outputTokens === null || !(current.activeMs > 0))) {
       total.outputTokens = completedUsage.outputTokens; total.activeMs = completedUsage.activeMs;
     }
@@ -2533,8 +2533,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           const temporary = path.join(path.dirname(filename), `.dispatch-restore-${randomUUID()}`);
           try {
             fs.writeFileSync(temporary, contents, { flag: 'wx' });
-            // Preserve the current leaf (including symlinks) without following it or guessing its author.
-            // If preservation fails, leave it live instead of overwriting bytes without a recovery copy.
+            // Preserve the current leaf (symlinks too) without following it. If that fails, leave it live: never overwrite it without a copy.
             preserveCurrent(filename, file);
             fs.renameSync(temporary, filename);
           }
@@ -2819,7 +2818,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const finalAnswer = roleResult?.source === 'finish-role' ? roleResult.answer : answer;
       const hasResult = roleResult?.source === 'finish-role' || Boolean(finalAnswer.trim());
-      // A normal end_turn alone has no verdict. A saved handback independently confirms the role finished.
+      // A normal end_turn alone has no verdict; a saved handback confirms that the role finished.
       if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && roleResult?.source === 'finish-role'
           && !unconfirmed && !stoppedOnRequest() && !spawnError && !output.failed && !output.capacity && !result.killedBy) result.code = 0;
       const approvalBlocked = roleResult?.source === 'finish-role'
@@ -3184,7 +3183,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           const { changed, outOfScope } = inspectScope();
           if (teamIsGit && checking && (changed === null || outOfScope.length && exclusiveScope())) break;
           resumeSession = output.sessionId; controlClient?.close(); controlClient = null;
-          // The rejected correction is known not to have executed; resume only that input, on the same billing path.
+          // The rejected correction did not run: resume only that input, on the same billing path.
           if (!sshRuntime) {
             await new Promise(resolve => setTimeout(resolve, 20)); await openControl();
             if (!controlClient && !usesAppServer) throw new Error('native_resume_control_unavailable');

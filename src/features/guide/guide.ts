@@ -3,11 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "指定找谁", text: "同一个角色有几个成员同时在做事时，输入 @ 可以选发给哪一个，消息只会到选中的那一个。", highlight: true },
-  { title: "不抢文件", text: "两个成员不会同时改同一个文件：后来的要等前一个做完，或换别的文件。", highlight: true },
-  { title: "小卡片看结果", text: "成员的回答直接显示在小卡片上，没做成的成员会标出来，等你确认的一步也会写明。", highlight: true },
-  { title: "检查自动算数", text: "测试角色查过的改动自动算已检查，不再重复提醒，“新实例”设置因此去掉。" },
-  { title: "模型列表可滚动", text: "模型路由里模型多到放不下时，侧边列表可以用滚轮上下滑动。" },
-  { title: "重启不误报", text: "重启后不再误说团队有变动；更新后第一次打开旧对话，会有一条普通的团队说明。" },
-  { title: "能看改动历史", text: "只读成员现在可以查看 git 的历史、标签和暂存列表，不会再因此被判未完成。" },
+  { title: "对话里建角色", text: "直接告诉总指挥想要什么角色，它就能新建、修改或停用；没有你的话不会改，给出完全权限前一定先问你，改动可以撤销。", highlight: true },
+  { title: "团队设置新样子", text: "团队和模型的设置重新排过：左边是角色，右边是所选角色的全部设置，更好找也更好看。", highlight: true },
+  { title: "新对话先问你", text: "还有成员在工作时开始新对话，会先问你要不要停止他们，不会再有成员在看不见的地方继续做。", highlight: true },
+  { title: "成员的提醒不丢", text: "成员交活时写下的提醒会一并交给总指挥，漏掉要求的情况更少。" },
+  { title: "打开更快", text: "用久的项目打开时不再重读很多旧记录，明显更快。" },
+  { title: "磁盘更省", text: "Antigravity 不断变大的日志会在它退出后自动清空，对话不受影响。" },
+  { title: "保存更安全", text: "特殊编码的文件不会再被存坏；只改大小写的文件夹可以重命名，更多文件链接能点开。" },
 ];

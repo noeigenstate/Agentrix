@@ -18,7 +18,6 @@ const painted = {
   'src/features/agents/team-directory.css': ['.team-directory-members', '.stuck-said'],
   'src/features/agents/seats-dialog.css': ['.seats-strip', '.seats-chart', '.seats-menu-list', '.seats-groups', '.seats-library', '.seats-review-control',
     '.seats-review-scroll', '.seats-role-editor-body', '.seats-role-fields :is(input:not([type="checkbox"]), textarea)'],
-  'src/features/agents/seats-batch.css': ['.seats-batch-columns', '.seats-batch-columns > .seats-role-editor-body'],
   'src/features/team-memory/team-memory.css': ['.tm-panel', '.tm-form > :is(input, textarea)'],
   'src/features/workspace/workspace.css': ['.grid-area', '.recent-projects ul', '.ssh-auth-message'],
   'src/shared/styles/styles.css': ['.dropdown'], 'src/shared/Select.css': ['.select-menu'],

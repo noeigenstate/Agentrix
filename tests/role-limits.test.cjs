@@ -479,6 +479,8 @@ function compileModule(file, { language = 'en', hooks = {} } = {}) {
     if (name === '../workspace/useProjectReorder') return compileModule('../workspace/useProjectReorder.ts', { language, hooks });
     if (name === '../../shared/routing-role-icons.ts') return compileModule('../../shared/routing-role-icons.ts', { language, hooks });
     if (name === '../../shared/motion') return { motionReduced: () => true, observeMotion: () => () => {} };
+    if (name === './seats-batch') return require('../src/features/agents/seats-batch.ts');
+    if (['./SeatsList', './SeatsDetails'].includes(name)) return compileModule(name.slice(2) + '.tsx', { language, hooks });
     if (['./RoleEditor', './RoutingReview'].includes(name)) return compileModule(name.slice(2) + '.tsx', { language, hooks });
     if (name === '../../shared/routing-command.ts') return {
       OPEN_SEATS: 'agentrix:open-seats', routingModelName: require('../src/shared/routing-command.ts').routingModelName,
@@ -498,8 +500,9 @@ function compileModule(file, { language = 'en', hooks = {} } = {}) {
   return mod.exports;
 }
 
-const INLINE = new Set(['RoutingTabs', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'PaneSwitches', 'DialogStrip',
-  'TeamChart', 'ModelPalette', 'TeamCard', 'SeatPicker', 'RoleLibrary', 'RoleActions', 'RetiredTag', 'ProviderMark']);
+const INLINE = new Set(['RoutingTabs', 'DialogHeader', 'RoutingStatus', 'PaneSwitches', 'DialogStrip',
+  'DialogFoot', 'DialogMenu', 'DialogWork', 'TeamRoster', 'RoleTile', 'TeamHead', 'LibraryRow', 'LibraryAdd',
+  'ModelPalette', 'RoleLibrary', 'RoleActions', 'RetiredTag', 'ProviderMark']);
 const childrenOf = node => INLINE.has(node.type?.name) ? node.type(node.props) : node.props.children;
 const findAll = (tree, match) => {
   const found = [];
@@ -558,17 +561,15 @@ test('SeatsDialog with 40 enabled roles (30 custom) shows plain counts, no limit
       const teamTree = render();
       const addButton = byAttr(teamTree, 'data-add-role');
       assert.ok(addButton, `${language}: add role button remains visible at 40 roles`);
-      assert.equal(textOf(addButton), language === 'zh' ? '添加角色40' : 'Add role40');
-      assert.doesNotMatch(textOf(addButton), /\//);
+      assert.equal(textOf(addButton), language === 'zh' ? '添加角色' : 'Add role');
+      assert.doesNotMatch(textOf(byAttr(teamTree, 'data-routing-tab', 'library')), /\//);
 
       byAttr(teamTree, 'data-routing-tab', 'library').props.onClick();
       const libTree = render();
       assert.match(textOf(libTree), language === 'zh' ? /自定义 30 · 已启用 40/ : /Custom 30 · Enabled 40/);
       assert.equal(byAttr(libTree, 'data-role-limit'), undefined);
       assert.equal(byAttr(libTree, 'data-new-role').props.disabled, undefined);
-      assert.equal(byAttr(libTree, 'data-spawn-same-role', 'developer').props.disabled, undefined);
-      assert.equal(byAttr(libTree, 'data-toggle-role', 'security').props.disabled, false);
-      assert.equal(byAttr(libTree, 'data-toggle-role', 'orchestrator').props.disabled, true);
+      assert.equal(byAttr(libTree, 'data-role-more', 'developer').props.disabled, undefined, 'copies and 停用 are in each row’s menu');
     } finally {
       for (const slot of slots) slot?.cleanup?.();
       globalThis.window = previous.window;

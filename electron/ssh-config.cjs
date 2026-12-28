@@ -3,6 +3,9 @@ const path = require('node:path');
 const os = require('node:os');
 const { parse } = require('jsonc-parser');
 
+// One folder has one spelling: /work/ is /work and ~/ is ~; the root keeps its slash.
+const remoteFolder = value => path.posix.normalize(value).replace(/(?<=.)\/$/, '');
+
 function normalizeSSH(input) {
   if (!input || typeof input !== 'object') throw new Error('请填写 SSH 主机和远程目录。');
   const host = String(input.host || '').trim();
@@ -11,7 +14,7 @@ function normalizeSSH(input) {
   if (!remotePath || remotePath.length > 4096 || /[\x00-\x1f\x7f\\]/.test(remotePath) || !(remotePath.startsWith('/') || remotePath === '~' || remotePath.startsWith('~/'))) throw new Error('远程目录请使用 Linux 路径，例如 /home/user/project 或 ~/project。');
   const configFile = input.configFile || null;
   if (configFile !== null && (typeof configFile !== 'string' || !path.isAbsolute(configFile) || /[\0\r\n]/.test(configFile))) throw new Error('无效的 SSH 配置文件。');
-  return { host, path: path.posix.normalize(remotePath), configFile };
+  return { host, path: remoteFolder(remotePath), configFile };
 }
 
 function expandHome(value, home = os.homedir()) {
@@ -79,4 +82,4 @@ function sshArguments(connection) {
   return args;
 }
 
-module.exports = { normalizeSSH, readSSHSettings, listSSHHosts, getSSHInfo, sshArguments };
+module.exports = { normalizeSSH, remoteFolder, readSSHSettings, listSSHHosts, getSSHInfo, sshArguments };

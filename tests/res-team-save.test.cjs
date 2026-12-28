@@ -101,15 +101,13 @@ test('the card, the switch and the tooltip agree on the speed that runs', t => {
   assert.equal(on.find('data-pick', 'designer').props.title, 'Opus 5.6 · high · Fast');
 });
 
-test('long settings scroll in the model menu before its list falls under several rows', t => {
+test('long settings scroll under the model list before it falls under several rows', t => {
   const d = open(t);
   d.press('data-pick', 'orchestrator');
-  const menu = d.find('data-model-picker-menu'), { maxHeight } = menu.props.style;
-  assert.equal(menu.props.style['--menu-room'], `${maxHeight}px`);
-  assert.equal(d.find('className', 'seats-menu-list seats-menu-settings') !== undefined, true, 'a scroller with the menu’s own ground');
+  assert.equal(d.find('className', 'seats-menu-list seats-menu-settings') !== undefined, true, 'a scroller with the column’s own ground');
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-menu-list', { 'overflow-y': 'auto' });
-  assertRule(css, '.seats-menu-settings', { 'flex-flow': 'row wrap', 'max-height': 'max(var(--menu-room) * .45, var(--menu-room) - 202px)' });
+  assertRule(css, '.seats-menu-settings', { 'flex-flow': 'row wrap', 'max-height': '45%' });
 });
 
 test('every row name of the score plots has room, also in the narrowest plot, and so has the number at its right', t => {

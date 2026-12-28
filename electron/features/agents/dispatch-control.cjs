@@ -105,6 +105,7 @@ function resultError({ error, reason }) {
 const optional = (value, test) => value === undefined || test(value);
 const shortText = limit => value => typeof value === 'string' && value.length <= limit;
 function leadPayload(method, payload) {
+  if (method === 'team.edit') return Object.values(payload).every(value => typeof value === 'string');
   if (method === 'risk.waive') {
     return Array.isArray(payload.runIds) && payload.runIds.length > 0 && payload.runIds.length <= 100 && payload.runIds.every(roleId)
       && typeof payload.reason === 'string' && !!payload.reason.trim() && [...payload.reason].length <= 1000 && Object.keys(payload).length === 2;
@@ -114,9 +115,10 @@ function leadPayload(method, payload) {
     : method === 'ci.cancel' && ['watchId', 'commitSha'].every(key => optional(payload[key], shortText(160)));
 }
 
-// A lead control connection makes one request for its own pane. Only the desktop can bind a waiver to its conversation.
+// A lead control connection makes one request for its own pane. Only the desktop can bind a waiver or a team change to its conversation.
 async function leadRequest(ciWatch, lead, { method, payload = {} }) {
   if (method === 'risk.waive') return lead.waiveCheck?.(payload) ?? { available: false, reason: 'risk_check_unavailable' };
+  if (method === 'team.edit') return lead.editTeam?.(payload) ?? { available: false, reason: 'team_edit_unavailable' };
   const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
   if (!service) return { available: false, reason: 'ci_watch_control_unavailable' };
   if (method === 'ci.cancel') return service.cancel({ terminalId: lead.projectId, watchId: payload.watchId, commitSha: payload.commitSha });
@@ -229,7 +231,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
           return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
         }
         const result = await leadRequest(ciWatch, client.lead, { method: value.method, payload: value.payload ?? {} })
-          .catch(() => ({ available: false, reason: value.method === 'risk.waive' ? 'risk_check_failed' : 'ci_watch_failed' }));
+          .catch(() => ({ available: false, reason: { 'risk.waive': 'risk_check_failed', 'team.edit': 'team_edit_failed' }[value.method] ?? 'ci_watch_failed' }));
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
       }

@@ -230,15 +230,17 @@ class FileOperations {
     const target = path.join(path.dirname(source), name);
     if (source === target) return { path: normalized };
     const original = await fs.lstat(source, { bigint: true });
+    let caseOnly = false;
     try {
       const existing = await fs.lstat(target, { bigint: true });
       // Case-insensitive filesystems (Windows NTFS, macOS APFS) resolve target to source; readdir rules out hard links.
-      const caseOnly = existing.ino === original.ino && existing.dev === original.dev
+      caseOnly = existing.ino === original.ino && existing.dev === original.dev
         && source.toLowerCase() === target.toLowerCase()
         && !(await fs.readdir(path.dirname(source))).includes(name);
       if (!caseOnly) throw new Error('已存在同名文件。');
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    await this.move(source, target);
+    // The non-overwriting Windows move refuses a folder whose name changes only in case; here the target is the source itself.
+    await (caseOnly ? fs.rename : this.move)(source, target);
     return { path: path.posix.join(path.posix.dirname(normalized), name) };
   }
   async remove(project, paths, beforeDelete) {

@@ -5,12 +5,12 @@ import { effortWord, fastValue, fastWord } from '../../shared/fast-mode.ts';
 import { t } from '../../shared/i18n';
 import { assignCustom, rowFor, runningFast, seatSettingText, type Edit } from './routing-seats';
 import { FAST_REASONS, roleColon, roleName } from './RoleEditor';
-import { boxKeys, listed, useBusyRoles } from './SeatsBatch';
+import { listed, useBusyRoles } from './SeatsBatch';
 import {
   acceptFit, choicesFor, commonOf, fastNotesOf, offeredChoices, planModels, withChoice, type Fit, type ModelChange, type ModelChoices, type ModelPlan, type TeamDraft,
 } from './seats-batch-models.ts';
 
-// 设置模型…: one model setting for the picked roles. Its model list is the one of a single role's menu, handed in by SeatsDialog.
+// One model setting for the picked roles, in the dialog's right column. Its model list is the one of a single role, handed in by SeatsDetails.
 
 export type CustomText = { text: string; error: string };
 // The box of 其他模型…: a refused id stays in it with its reason.
@@ -23,7 +23,7 @@ export function CustomModel({ custom, setCustom, submit }: { custom: CustomText;
         event.preventDefault();
         submit();
       }} />
-    <button type="button" className="seats-btn is-small" data-custom-apply onClick={submit}>{t('使用')}</button>
+    <button type="button" className="seats-btn is-small is-filled" data-custom-apply onClick={submit}>{t('使用')}</button>
     {custom.error && <small className="seats-menu-error" role="alert" data-custom-error>{custom.error}</small>}
   </div>;
 }
@@ -55,7 +55,8 @@ export type BatchModelsProps = {
   projectId?: string; live: boolean;
   models: (selected: string | undefined, pick: (model: string) => void) => ReactNode;
   menuKeys: (event: KeyboardEvent<HTMLDivElement>) => void; refusal: (result: Extract<Edit, { ok: false }>, model: string) => string | null;
-  cancel: () => void; apply: (plan: ModelPlan) => void;
+  // leave: gives the focus back to the bar over the members.
+  leave: () => void; apply: (plan: ModelPlan) => void;
 };
 
 function ModelSetting({ targets, choices, choose, close, open, setOpen, ...props }: Pick<BatchModelsProps, 'team' | 'label' | 'models' | 'menuKeys' | 'refusal'> & {
@@ -84,7 +85,7 @@ function ModelSetting({ targets, choices, choose, close, open, setOpen, ...props
     </button>
     {open && <div ref={list} className="seats-batch-models">
       <div className="seats-menu-list seats-model-list" role="menu" aria-label={t('模型')} onKeyDown={menuKeys}>
-        <button type="button" role="menuitemradio" className="seats-menu-item" data-batch-keep aria-checked={!model} onClick={() => pick()}>{t(KEEP)}</button>
+        <button type="button" role="menuitemradio" className="seats-menu-item" data-batch-keep tabIndex={model ? -1 : 0} aria-checked={!model} onClick={() => pick()}>{t(KEEP)}</button>
         {models(model, item => pick(item))}
         {!custom && <button type="button" role="menuitem" className="seats-menu-item" data-custom onClick={() => setCustom({ text: '', error: '' })}>{t('其他模型…')}</button>}
       </div>
@@ -121,12 +122,12 @@ function Skipped({ skipped, label, accept }: { skipped: ModelPlan['skipped']; la
     const why = refusalWords(refusal, label), key = why + JSON.stringify(refusal.fit), group = groups.get(key) ?? { why, refusal, roles: [] };
     group.roles.push(role); groups.set(key, group);
   }
-  return <div className="seats-banner is-warn" data-batch-skipped><Warning size={16} aria-hidden="true" />
+  return <div className="seats-batch-skipped" data-batch-skipped><Warning size={16} aria-hidden="true" />
     <span>{t('这些角色用不了所选设置，会跳过并保持原样：')}
       {[...groups].map(([key, { why, refusal, roles }]) => {
         const { fit } = refusal, names = listed(roles.map(roleName)), words = fit && fitWords(refusal, fit);
         return <span key={key}>{names}{t('（{reason}）', { reason: why })}
-          {fit && <button type="button" className="seats-btn is-small" data-batch-fit={fit.effort ? 'effort' : 'fast'} aria-label={`${words}${t('（{reason}）', { reason: names })}`}
+          {fit && <button type="button" className="seats-btn is-small is-filled" data-batch-fit={fit.effort ? 'effort' : 'fast'} aria-label={`${words}${t('（{reason}）', { reason: names })}`}
             onClick={() => accept(roles.map(role => role.id), fit)}>{words}</button>}</span>;
       })}</span></div>;
 }
@@ -137,7 +138,7 @@ function Changes({ plan, team, label, idle, accept }: { plan: ModelPlan; team: T
   if (idle) return <p className="seats-batch-idle" role="status" data-batch-idle>{t('选好要改的设置后，这里会列出每个角色从什么改到什么。')}</p>;
   const words = ({ seat }: ModelChange['before']) => seat ? seatSettingText({ ...seat, fast: runningFast(team.info, seat) }, label(seat.model), t) : t('未设置');
   const list = (changes: ModelChange[]) => <ul>{changes.map(({ role, before, after }) => <li key={role.id} data-batch-change={role.id}>
-    <b>{roleName(role)}</b><span>{words(before)} → {words(after)}</span></li>)}</ul>;
+    <b>{roleName(role)}</b><span>{words(before)} </span><span className="is-after">→ {words(after)}</span></li>)}</ul>;
   return <>
     <p role="status" data-batch-summary>{t('会改 {count} 个角色', { count: changed.length })}{skipped.length > 0 && ` · ${t('跳过 {count} 个', { count: skipped.length })}`}</p>
     {skipped.length > 0 && <Skipped skipped={skipped} label={label} accept={accept} />}
@@ -163,7 +164,7 @@ function Settings({ team, targets, choices, set, plan }: { team: TeamDraft; targ
 }
 
 export function BatchModels(props: BatchModelsProps) {
-  const { roles, lead, team, label, projectId, live, cancel, apply } = props;
+  const { roles, lead, team, label, projectId, live, leave, apply } = props;
   const [picked, setPicked] = useState<ModelChoices>({}), [withLead, setWithLead] = useState(false), [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null), busy = useBusyRoles(projectId, team.roles.map(role => role.id));
   const targets = withLead && lead ? [lead, ...roles] : roles, choices = offeredChoices(team, targets, picked), plan = planModels(team, targets, choices);
@@ -176,33 +177,35 @@ export function BatchModels(props: BatchModelsProps) {
     box.current?.querySelector<HTMLElement>('[data-batch-plan]')?.focus({ preventScroll: true });
     setPicked(previous => acceptFit(previous, ids, fit));
   };
-  useEffect(button, []);
   const working = [...plan.changed, ...plan.followers].filter(({ role }) => role.kind !== 'lead' && busy[role.id]).map(({ role }) => roleName(role)), count = plan.changed.length;
   const idle = [choices.model, choices.effort, choices.fast, choices.ultracode].every(value => value === undefined);
-  return <div className="seats-role-scrim seats-batch-scrim">
-    <div ref={box} className="seats-batch-confirm is-models" role="dialog" aria-modal="true" aria-labelledby="seats-batch-title" data-batch-models-box
-      onKeyDown={boxKeys(box, () => { if (open) closeList(); else cancel(); })}>
-      <h3 id="seats-batch-title">{t('设置 {count} 个角色的模型', { count: targets.length })}</h3>
-      <div className="seats-batch-columns">
-        <div className="seats-role-editor-body" data-batch-settings>
-          <ModelSetting {...props} targets={targets} choices={choices} open={open} setOpen={setOpen} close={closeList} choose={(model, custom) => set({ model, custom })} />
-          <Settings team={team} targets={targets} choices={choices} set={set} plan={plan} />
-          {lead && <label className="seats-batch-lead"><input type="checkbox" data-batch-lead checked={withLead} onChange={event => setWithLead(event.target.checked)} />
-            <span>{t('总指挥也一起改')}{withLead && live && <small data-batch-lead-note>
-              {t('会影响这个对话：保存后，同一款 CLI 直接换模型；换成另一款 CLI，会在这一轮结束后带着交接搬过去。')}</small>}</span></label>}
-        </div>
-        <div className="seats-role-editor-body" data-batch-plan role="region" aria-label={t('会改什么')} tabIndex={0}>
-          <Changes plan={plan} team={team} label={label} idle={idle} accept={accept} /></div>
+  const cancel = () => { leave(); setOpen(false); setPicked({}); };
+  const keys = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    event.stopPropagation();
+    if (open) closeList(); else leave();
+  };
+  return <aside ref={box} className="seats-side is-batch" id="seats-details" aria-labelledby="seats-batch-models-title" data-batch-models-box onKeyDown={keys}>
+    <header><h3 id="seats-batch-models-title">{t('设置 {count} 个角色的模型', { count: targets.length })}</h3></header>
+    <div className="seats-role-editor-body">
+      <div className="seats-batch-settings" data-batch-settings>
+        <ModelSetting {...props} targets={targets} choices={choices} open={open} setOpen={setOpen} close={closeList} choose={(model, custom) => set({ model, custom })} />
+        <Settings team={team} targets={targets} choices={choices} set={set} plan={plan} />
+        {lead && <label className="seats-batch-lead"><input type="checkbox" data-batch-lead checked={withLead} onChange={event => setWithLead(event.target.checked)} />
+          <span>{t('总指挥也一起改')}{withLead && live && <small data-batch-lead-note>
+            {t('会影响这个对话：保存后，同一款 CLI 直接换模型；换成另一款 CLI，会在这一轮结束后带着交接搬过去。')}</small>}</span></label>}
       </div>
+      <div className="seats-batch-plan" data-batch-plan role="region" aria-label={t('会改什么')} tabIndex={0}>
+        <Changes plan={plan} team={team} label={label} idle={idle} accept={accept} /></div>
       <p className="seats-batch-effect" data-batch-effect>
         <span>{live ? t('正在工作的角色照常做完手上的任务，新设置从下一次派活起生效。') : t('新项目默认沿用此模板')}</span>
         {working.length > 0 && <span>{t('现在正在工作：{names}', { names: listed(working) })}</span>}
         <span>{t('保存前这只是草稿，可以一次撤回。')}</span></p>
-      <footer>
-        <button type="button" className="seats-btn" data-batch-cancel onClick={cancel}>{t('取消')}</button>
-        <button type="button" className="seats-btn is-primary" data-batch-apply disabled={!count} onClick={() => apply(plan)}>
-          {count ? t('应用到 {count} 个角色', { count }) : t('应用')}</button>
-      </footer>
     </div>
-  </div>;
+    <footer>
+      <button type="button" className="seats-btn" data-batch-cancel disabled={idle && !open} onClick={cancel}>{t('取消')}</button>
+      <button type="button" className="seats-btn is-primary" data-batch-apply disabled={!count} onClick={() => apply(plan)}>
+        {count ? t('应用到 {count} 个角色', { count }) : t('应用')}</button>
+    </footer>
+  </aside>;
 }

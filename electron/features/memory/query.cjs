@@ -5,7 +5,7 @@ const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
 const {
   bytes, getRow, gitExecEnv, hasRunFacts, hasRunSteps, hasTeamEntries, isCorruption,
-  isStorageError, isUnavailable, prefixBytes, timelineId,
+  isStorageError, isUnavailable, prefixBytes, rowStatement, timelineId,
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
 const { teamBrief, teamEntries, visibleEntry, visibleEntryIds } = require('./team-projection.cjs');
@@ -827,6 +827,25 @@ function missingSteps(db, run, kept) {
   return run.ended_at == null && run.confirmed_at == null ? 'not-started' : null;
 }
 
+// Only steps saved by older versions hold an 'ask' step (the retired owner-confirmation wait).
+const isAsking = (db, runId) => hasRunSteps(db)
+  && !!rowStatement(db, "SELECT 1 FROM run_steps WHERE run_id=? AND act='ask' AND status='running' LIMIT 1").get(runId);
+
+// The one rule of a run's state, for a run row with its task's status as `task_status`.
+function stateOf(db, run) {
+  if (run.ended_at != null) return leftOpenStep(run) ? 'done' : END_STATES[run.end_reason] ?? 'failed';
+  if (run.confirmed_at == null) return 'starting';
+  return run.task_status === 'waiting' || isAsking(db, run.id) ? 'waiting' : 'running';
+}
+
+// A run's state alone, for the poll of a working member. Null for an unknown id.
+function runState(db, runId) {
+  if (typeof runId !== 'string' || !runId) return null;
+  const run = rowStatement(db, `SELECT r.id, r.ended_at, r.end_reason, r.answer_source, r.needs_approval_json, r.confirmed_at, t.status AS task_status
+    FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?`).get(runId);
+  return run ? { state: stateOf(db, run) } : null;
+}
+
 // One run for the member window: its record, its steps and their progress, worked out by run-steps.mjs. Null for an unknown id.
 function runView(db, runId) {
   if (typeof runId !== 'string' || !runId) return null;
@@ -836,11 +855,7 @@ function runView(db, runId) {
   const raw = kept ? readRunSteps(db, runId) : [];
   const steps = ended ? raw.map(step => step.status === 'running' ? { ...step, status: 'done', endedAt: Math.max(run.ended_at, step.at) } : step) : raw;
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
-  // Only steps saved by older versions hold an 'ask' step (the retired owner-confirmation wait).
-  const asking = steps.some(step => step.act === 'ask' && step.status === 'running');
-  const openStep = ended && leftOpenStep(run);
-  const state = openStep ? 'done' : ended ? END_STATES[run.end_reason] ?? 'failed'
-    : run.confirmed_at == null ? 'starting' : asking || run.task_status === 'waiting' ? 'waiting' : 'running';
+  const openStep = ended && leftOpenStep(run), state = stateOf(db, run);
   const result = ended ? runResult(db, runId) : null;
   const { progressOf } = runSteps();
   return {
@@ -876,7 +891,7 @@ function leadRoleResult(db, { id, leadId }) {
 const reads = {
   leadRoleResult,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
-  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runState, runView,
   teamEntries, teamBrief, listRules,
   // What the handback gate and the check observer ask: the contracts that changed under a run, and the commands constraints name.
   outdatedContracts: (db, { runId, files, refreshed } = {}) => hasTeamEntries(db) ? outdatedContracts(db, runId, files, refreshed) : [],
@@ -897,5 +912,5 @@ function createMemoryReader(db) {
 
 module.exports = {
   createMemoryReader, codeFingerprint, excludedBoardTasks, formatBriefFailure, handoffFailedChecks, handoffOpenBugs,
-  listRunFacts, listUsedSeats, listWorkerSessions, runView,
+  listRunFacts, listUsedSeats, listWorkerSessions, runState, runView,
 };

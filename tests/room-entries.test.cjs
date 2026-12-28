@@ -184,6 +184,30 @@ test('isolated Git project records recover owner messages, delivery proof and th
   } finally { await memory.flush(); }
 });
 
+test('a team change keeps one entry while its state changes, and a restart reads the newest state', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'room-team-'));
+  initMemoryTestGit(cwd);
+  const project = { id: 'project', kind: 'local', path: cwd }, sent = [], memory = createMainMemory({ userData: path.join(cwd, '.test-profile') });
+  t.after(async () => { await memory.flush(); fs.rmSync(cwd, { recursive: true, force: true }); });
+  let segmentId = null;
+  const context = () => ({ project, cwd, terminalId: 'pane', segmentId, segmentIds: ['segment', segmentId], session: { terminalId: 'pane' }, lead });
+  const open = () => createRoomHost({ history: { context }, memory, report: assert.fail, routing: () => ({ seatsInfo: () => null }),
+    send: (channel, packet) => channel === 'room:entries' && sent.push(...packet.entries) });
+  const block = { kind: 'team-change', changeId: 'c1', action: 'create', seat: 'x-role-1', name: '翻译', model: 'sonnet', access: 'all' };
+  const host = open();
+  assert.equal(host.teamOrigin('project', 'pane'), null);
+  segmentId = 'segment';
+  const origin = host.teamOrigin('project', 'pane');
+  assert.equal(await host.teamChange('project', 'pane', { ...origin, at: 100, block: { ...block, state: 'asking' } }), true);
+  const again = open();
+  segmentId = 'later';
+  assert.equal(await again.teamChange('project', 'pane', { ...origin, at: 100, block: { ...block, state: 'done', undoable: true } }), true);
+  assert.deepEqual(sent.map(entry => [entry.id, entry.at, entry.speaker, entry.blocks[0].state]),
+    [['segment:room:team:c1', 100, lead, 'asking'], ['segment:room:team:c1', 100, lead, 'done']]);
+  const { rows } = await memory.openProjectMemory(project, 'room-records', { terminalId: 'pane', segmentId: 'segment' });
+  assert.deepEqual(rows.map(row => row.entry.blocks[0]), [{ ...block, state: 'done', undoable: true }]);
+});
+
 test('the project record marks an undelivered owner message and a retry has only one delivered revision', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'room-retry-'));
   initMemoryTestGit(cwd);

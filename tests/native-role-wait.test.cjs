@@ -17,7 +17,7 @@ test('the pane reads owner waits only for an active local dispatch and an unavai
     constructor({ readDispatchWaiting }) { this.read = readDispatchWaiting; }
   }
   const project = { id: 'project', kind: 'local' }, call = { key: randomUUID(), cwd: '/repo' }, reads = [];
-  const intake = createDispatchIntake({ AgentCalls, sessions: new Map(), async readRunView(...args) {
+  const intake = createDispatchIntake({ AgentCalls, sessions: new Map(), async readRunState(...args) {
     reads.push(args);
     if (reads.length === 3) throw new Error('unavailable');
     return { view: { state: reads.length === 1 ? 'waiting' : 'running' } };

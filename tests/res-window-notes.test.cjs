@@ -33,7 +33,7 @@ function card(t, terminalId, answer) {
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
     './action-text': { actionText: none }, './ConversationFeed': feed, './feed-parts': parts, './voice-input': { dictateInto: () => none, useVoice: () => ({}), voiceBoxChanged() {} },
     './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {}, './NativeToast': { NativeToast, fastFallbackText: String },
+    './TaskLine': { TaskLine: ({ children }) => children }, './NewConversationAsk': {}, './NativePanel': {}, './NativeToast': { NativeToast, fastFallbackText: String },
     './NativeCutOff': {}, './native-billing-link.ts': {},
     './useNativeCommands.ts': { useNativeCommands: () => [] },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },

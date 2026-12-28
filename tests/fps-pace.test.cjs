@@ -143,7 +143,7 @@ test('a piece of a reply draws neither the message box nor the dictation’s lis
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './voice-input': { dictateInto: () => none, voiceBoxChanged() {} },
     './ConversationFeed': { ConversationDecorations: { Provider() {} }, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) },
     './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
-    './TaskLine': { TaskLine: ({ children }) => children }, './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {},
+    './TaskLine': { TaskLine: ({ children }) => children }, './NewConversationAsk': {}, './NativePanel': {}, './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {},
     './useNativeCommands.ts': { useNativeCommands: () => [] }, './useComposerActions.ts': { useComposerActions: () => ({ forget() {}, close() {} }) },
     './native-store.ts': { ...store, placeSession: (...args) => { placed.push(args); return none; } }, './SwitchNotice': { asksChoice: () => false, asksMode: () => false },
     ...Object.fromEntries(['native-entries.ts', 'native-notices.ts', 'native-composer.ts', 'native-pictures.ts', 'native-words'].map(name =>

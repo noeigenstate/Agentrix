@@ -10,7 +10,9 @@ const { standaloneReceiptDirectory } = require('../../session-files.cjs');
 const { syncNewCommits, syncGitHubCi, readHeadStateFromFiles, gitHeadKey } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads on a shared read-only connection beside the writer's (`createReadConnections`).
-const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'lead-role-result', 'used-seats']);
+const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'run-state', 'lead-role-result', 'used-seats']);
+// One run by its id, answered as `view`: whole for the member window, its state alone for the poll of a working member.
+const runReads = { 'run-view': 'runView', 'run-state': 'runState' };
 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
@@ -52,7 +54,7 @@ const controlWarning = '项目记录写入失败。插话或停止请求仍会�
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] }
   : { available: false, reason: 'memory_unavailable', ...(op === 'used-seats' && { seats: [] }) };
-const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(op === 'run-view' && { view: null }) });
+const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(Object.hasOwn(runReads, op) && { view: null }) });
 
 function writeWarning({ code, reason, errcode, syscall } = {}) {
   const sqlite = Number(errcode) & 255;
@@ -1407,7 +1409,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     const read = db => {
       if (db.available && !ephemeral) resolver.remember(scope, location);
       if (op === 'lead-role-result') return db.available && !scope.remote ? createMemoryReader(db).leadRoleResult(data) : null;
-      if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
+      if (Object.hasOwn(runReads, op)) return { available: db.available, view: db.available ? require('./query.cjs')[runReads[op]](db, data?.runId) : null };
       if (op === 'used-seats') {
         if (!db.available) return { available: db.reason === 'memory_db_missing', seats: [] };
         return { available: true, seats: require('./query.cjs').listUsedSeats(db) };

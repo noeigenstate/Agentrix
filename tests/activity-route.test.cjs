@@ -97,7 +97,7 @@ test('routing shows one hammer per seat with an unfinished role across the proje
   const render = items => routingWorkMarkup(terminal, { terminals: [terminal, { id: 'other', agentUsage: { calls: [{ items }] } }] });
   const both = render([running, starting, reviewing]);
   assert.deepEqual(hammerSeats(both), ['developer']);
-  assert.match(both, /GPT-6\.2-Sol<\/span><svg class="activity-routing-hammer" data-icon="Hammer" role="img" aria-label="Working" focusable="false" width="14"/);
+  assert.match(both, /activity-routing-setting"[^>]*>[^<]*(?:<[^>]*>[^<]*)*?<\/span><svg class="activity-routing-hammer" data-icon="Hammer" role="img" aria-label="Working" focusable="false" width="14"/);
   assert.deepEqual(hammerSeats(render([done, starting, reviewing])), ['developer']);
   assert.deepEqual(hammerSeats(render([done, done, reviewing])), []);
 });
@@ -749,7 +749,7 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   assertRule(css, '.activity-pane .activity-api > .activity-card-title', { 'margin-bottom': '8px' });
   assertRule(css, '.activity-card.activity-routing-key', { gap: '10px' });
   assertRule(css, '.activity-routing-rows', { '--routing-row-height': '24px' });
-  assertRule(css, '.activity-routing-row', { 'font-size': '13px', 'line-height': '20px' }, 'the 13px words fit the 20px line uncut');
+  assertRule(css, '.activity-routing-group', { 'font-size': '13px', 'line-height': '20px' }, 'the 13px words fit the 20px line uncut');
   assert.doesNotMatch(full, /<h4[^>]*>用量<\/h4>|上下文长度/);
 });
 

@@ -337,6 +337,90 @@ test('a run that ended and was delivered leaves the inbox state, its folder is s
   assert.deepEqual([inbox.runs.size, inbox.settled.size], [1, 0], 'a settled entry goes with its folder');
 });
 
+// Folders as an ended run leaves them, told to the pane or not, last changed `days` ago.
+async function endedRuns(t, states) {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-old-')), model = { model: 'opus', effort: 'high', fast: false }, told = new Set(), runs = {};
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const channel = { directory: root, projectId: 'pane', sessionKey: 'synthetic-key', recover: true };
+  for (const [name, { received }] of Object.entries(states)) {
+    const id = randomUUID(), outbox = new DispatchOutbox({ ...channel, id });
+    const frames = [outbox.append({ type: 'dispatch-declared', id, helperPid: 1, agent: 'claude', role: '执行', title: 'Task', cwd: root, worktree: root,
+      requested: model, source: 'dispatch', at: 1000 }),
+    outbox.append({ type: 'dispatch-end', id, ...model, reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null })];
+    runs[name] = { id, frames, folder: path.join(root, id) };
+    if (received) told.add(id);
+  }
+  const first = new DispatchInbox({ ...channel, received: id => told.has(id), apply() {} });
+  await first.sweep();
+  first.dispose();
+  for (const [name, { days }] of Object.entries(states)) {
+    const at = new Date(Date.now() - days * 86400000);
+    fs.utimesSync(runs[name].folder, at, at);
+  }
+  const open = (options = {}) => {
+    const inbox = new DispatchInbox({ ...channel, received: id => told.has(id), apply: assert.fail, ...options });
+    t.after(() => inbox.dispose());
+    return inbox;
+  };
+  return { root, runs, told, open };
+}
+
+test('a run delivered over seven days ago loses its folder, a recent or undelivered one keeps it, and no later inbox tells an end again', async t => {
+  const { runs, told, open } = await endedRuns(t, { old: { received: true, days: 8 }, recent: { received: true, days: 6 }, untold: { received: false, days: 30 } });
+  const applied = [], apply = event => { applied.push([event.id, event.type]); }, refused = [];
+  const kept = () => Object.keys(runs).filter(name => fs.existsSync(runs[name].folder));
+  const second = open({ apply, refused: value => refused.push(value.code) });
+  await second.sweep();
+  await second.prune();
+  assert.deepEqual(kept(), ['recent', 'untold']);
+  const untold = [[runs.untold.id, 'dispatch-declared'], [runs.untold.id, 'dispatch-end']];
+  assert.deepEqual(applied, untold, 'only the end the pane was never told is replayed');
+  for (const frame of runs.old.frames) assert.equal((await second.accept(frame)).code, 'dispatch.late_after_end');
+  assert.equal((await second.accept(runs.recent.frames[1])).seq, 2, 'a repeated frame of a kept run is acknowledged from its signed files');
+  second.dispose();
+  told.add(runs.untold.id);
+  const third = open({ apply });
+  await third.sweep();
+  await third.prune();
+  for (const { frames } of Object.values(runs)) for (const frame of frames) await third.accept(frame);
+  assert.deepEqual([applied, kept(), refused], [untold, ['recent', 'untold'], ['dispatch.late_after_end']]);
+});
+
+test('the first sweep opens no file of a run the pane was told of', async t => {
+  const { runs, open } = await endedRuns(t, { recent: { received: true, days: 1 } });
+  const opened = t.mock.method(require('node:fs/promises'), 'open');
+  const inbox = open();
+  await inbox.sweep();
+  assert.deepEqual([opened.mock.callCount(), [...inbox.settled.keys()], inbox.runs.size], [0, [runs.recent.id], 0]);
+});
+
+test('a delivered folder stays while it is the only proof, holds a waiting event, is not signed as delivered or is a link', async t => {
+  const old = { received: true, days: 8 };
+  const { root, runs, told, open } = await endedRuns(t, { proof: old, waiting: old, forged: old, linked: old });
+  const age = folder => fs.utimesSync(folder, new Date(0), new Date(0));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.cpSync(runs.linked.folder, path.join(outside, 'run'), { recursive: true });
+  fs.rmSync(runs.linked.folder, { recursive: true });
+  fs.symlinkSync(path.join(outside, 'run'), runs.linked.folder, 'junction');
+  age(path.join(outside, 'run'));
+  fs.writeFileSync(path.join(runs.forged.folder, 'delivered.json'), '{}');
+  age(runs.forged.folder);
+  told.delete(runs.proof.id);
+  const inbox = open();
+  // The pane had lost its own receipt and takes the inbox's word (role-notices restoreBatchNotices).
+  assert.equal(await inbox.enqueue(() => inbox.scan(runs.proof.id, true)), true);
+  told.add(runs.proof.id);
+  await inbox.sweep();
+  fs.writeFileSync(path.join(runs.waiting.folder, '3.json'), '{}');
+  age(runs.waiting.folder);
+  await inbox.prune();
+  for (const { folder } of Object.values(runs)) assert.ok(fs.existsSync(path.join(folder, 'delivered.json')));
+  assert.equal(fs.readdirSync(root).length, 4);
+});
+
 test('the helper takes a sequence only once its frame is on disk, so the inbox never waits for a missing one', async t => {
   const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
   const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');

@@ -102,10 +102,10 @@ test('an explanation keeps to a line that reads: 480px beside a control, 640px o
 });
 
 test('a card has the panel’s corner and a control its own, in every panel and both windows', () => {
-  const cards = [[seats, '.seats-team-card'], [seats, '.seats-library-card'], [memory, '.tm-card'], [settings, '.about-product'], [settings, '.about-facts'], [settings, '.about-links'],
+  const cards = [[memory, '.tm-card'], [settings, '.about-product'], [settings, '.about-facts'], [settings, '.about-links'],
     [runtime, '.runtime-test'], [member, '.member-window-report'], [dashboard, '.panel'], [lab, '.panel'], [lab, '.exp-card'], [lab, '.choice'], [lab, '.empty-state']];
   for (const [css, name] of cards) assert.equal(css.rule(name)['border-radius'], 'var(--radius-panel)', name);
-  for (const [css, name] of [[memory, '.tm-proof'], [lab, '.input'], [lab, '.stepper'], [lab, 'details.data summary']])
+  for (const [css, name] of [[seats, '.seats-team-card'], [seats, '.seats-library-row'], [memory, '.tm-proof'], [lab, '.input'], [lab, '.stepper'], [lab, 'details.data summary']])
     assert.equal(css.rule(name)['border-radius'], 'var(--radius-control)', name);
 });
 

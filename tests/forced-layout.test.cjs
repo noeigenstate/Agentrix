@@ -438,6 +438,7 @@ test('the box of an opened card takes the focus once the browser has laid it out
   const browser = observers(t), window = new EventTarget(), focused = [], box = { focus: () => { focused.push('box'); document.activeElement = box; } };
   stubGlobals(t, { window, document: { activeElement: null } });
   const stands = Object.fromEntries(['useFittingHint', 'action-text', 'ConversationFeed', 'feed-parts', 'voice-input', 'VoiceButton', 'VoiceUndoBar', 'NativeRequestCard', 'NativePanel',
+    'NewConversationAsk',
     'NativeToast', 'NativeCutOff'].map(name => [`./${name}`, {}]));
   const { focusLaidOut } = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text }, ...stands },
     /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/native-session/NativeSessionView.tsx');

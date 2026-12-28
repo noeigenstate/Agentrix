@@ -116,9 +116,9 @@ test('a run neither main nor a record knows is named by where it was opened and 
   assertRule(member, '.member-window-title', { 'min-height': '24px' });
 });
 
-test('a failed member’s card says its reason in full lines, as a stuck or offline one does', () => {
+test('the card of a member that failed or waits for the owner says so in full lines, as a stuck or offline one does', () => {
   const directory = readCss('src/features/agents/team-directory.css');
-  assertRule(directory, '.team-member.is-failed .team-member-preview', { 'white-space': 'normal', '-webkit-line-clamp': '4' });
+  assertRule(directory, '.team-member:is(.is-awaiting, .is-failed) .team-member-preview', { 'white-space': 'normal', '-webkit-line-clamp': '4' });
 });
 
 test('a memory line keeps its icon, its words and its arrow on one line at every width', () => {

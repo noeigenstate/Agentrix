@@ -11,7 +11,7 @@ const { buildSeatSnapshot, cleanConfig, compactConfig, dispatchChoice, emptyConf
 const { roleIds } = require('./role-defaults.cjs');
 const { ROLE_CARD_MAX_BYTES } = require('./role-definition.mjs');
 const { MAX_BYTES: ROUTING_MAX_BYTES, canonicalJSON, readRouting, writeRouting, serializeRouting,
-  routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
+  routingState, reviewFile, routingWatch, canonicalPath, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { SEAT_BYTES } = require('../agents/call-seat.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
 const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
@@ -51,6 +51,15 @@ const isTrustV2 = (stored, id, trust) => Boolean(
   && typeof stored?.v2?.trust?.[id] === 'string'
   && stored.v2.trust[id] === trustDigest(trust.digest, trust.config),
 );
+// The lead's changes that a project's settings hold ({ id, seat }), oldest first. They are part of the trust record, so the one write that puts
+// settings in force says whose they are. A save or an acceptance that is not the lead's marks those whose role it edits (`edited`), for good.
+const MAX_LEAD_CHANGES = 200;
+function leadChanges(prior, config, by) {
+  const changes = Array.isArray(prior?.changes) ? prior.changes.filter(isRecord) : [];
+  if (by) return [...changes, by].slice(-MAX_LEAD_CHANGES);
+  return changes.map(change => change.edited || isDeepStrictEqual(prior.config?.roles?.[change.seat], config.roles?.[change.seat])
+    ? change : { ...change, edited: true });
+}
 const MAX_SSH_GUIDE_BYTES = 4 * 1024 * 1024;
 const MAX_SSH_GUIDE_JSON_BYTES = 5 * 1024 * 1024;
 // Worst-case weights for .slice(0, 8192): 3 UTF-8 bytes/code-unit raw, 6 JSON bytes/code-unit if control-escaped (\u00xx).
@@ -783,10 +792,10 @@ class RoutingStore {
     return { ok: true };
   }
 
-  trustedPatch(stored, id, projectPath, fileDigest, config, { v1 = false } = {}) {
-    const at = this.now();
+  trustedPatch(stored, id, projectPath, fileDigest, config, { v1 = false, by, first = false } = {}) {
+    const at = this.now(), changes = leadChanges(first ? null : stored.trust?.[id], config, by);
     const local = { ...stored.local }; delete local[id];
-    const trust = { ...stored.trust, [id]: { digest: fileDigest, config, at } };
+    const trust = { ...stored.trust, [id]: { digest: fileDigest, config, at, ...(changes.length && { changes }) } };
     const v2 = readV2Markers(stored);
     delete v2.local[id];
     if (v1) delete v2.trust[id];
@@ -805,12 +814,12 @@ class RoutingStore {
     return context.stored;
   }
 
-  writeProjectRouting(context, project, config, base, savedByOwner = false) {
+  writeProjectRouting(context, project, config, base, savedByOwner = false, by) {
     const { entry, catalog, defaults, stored } = context, id = project.id;
     let written;
     const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => {
       written = digest;
-      return this.applyRoutingOptions({ ...stored, ...this.trustedPatch(stored, id, project.path, digest, cleaned) });
+      return this.applyRoutingOptions({ ...stored, ...this.trustedPatch(stored, id, project.path, digest, cleaned, { by, first: base === null }) });
     });
     if (!result.ok) return result;
     this.routingWatchers.get(project.path)?.accept(routingWatch(project.path).signature);
@@ -825,6 +834,14 @@ class RoutingStore {
       : project.kind !== 'ssh' ? project.path : null;
     const v1 = file.version === 1 && Boolean(file.rawConfig);
     return this.saveRoutingOptions(context, this.trustedPatch(context.stored, id, projectPath, file.digest, v1 ? file.rawConfig : file.config, { v1 }));
+  }
+
+  // Takes back, in one write, the trust of a first save whose file never came to be (team-edit.cjs settle), also the one kept by path.
+  dropUnwrittenTrust(context, project) {
+    const { stored } = context, { [project.id]: dropped, ...trust } = stored.trust, v2 = readV2Markers(stored), trustByPath = { ...stored.trustByPath };
+    delete v2.trust[project.id];
+    if (lookupPathTrust(stored, project.path)?.digest === dropped.digest) delete trustByPath[canonicalPath(project.path)];
+    return this.saveRoutingOptions(context, { trust, v2: packV2Markers(v2), trustByPath });
   }
 
   seedProjectRouting(project) {
@@ -896,7 +913,9 @@ class RoutingStore {
     return null;
   }
 
-  setRouting(scope, projectId, raw, base) {
+  // check: only says whether these settings would be saved, and as what (`config`). by: the change of the lead ({ id, seat }) that saves a
+  // project's settings, listed with their trust (leadChanges) for as long as the project has its file.
+  setRouting(scope, projectId, raw, base, { check = false, by } = {}) {
     const project = this.getProjects().find(item => item.id === projectId);
     if (scope !== 'template' && (scope !== 'project' || !project)) throw new Error('Invalid routing scope or project.');
     const context = this.routingContext(scope === 'project' ? project : null);
@@ -929,6 +948,7 @@ class RoutingStore {
       checkSshGuide: scope === 'template',
     });
     if (ceiling) return ceiling;
+    if (check) return { ok: true, config: cleanConfig(config, entry, catalog, { stored: true, file: true }).config };
     if (scope === 'template') {
       const v2 = readV2Markers(stored);
       v2.template = configDigest(config);
@@ -940,7 +960,7 @@ class RoutingStore {
       // Saved for this project: its running lead moves to the seat's CLI at idle, as a local project's does.
       return saved(this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) }, project.id));
     }
-    return this.writeProjectRouting(context, project, config, base, true);
+    return this.writeProjectRouting(context, project, config, base, true, by);
   }
 
   resolveRouting(projectId, action, digest) {

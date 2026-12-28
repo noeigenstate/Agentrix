@@ -136,7 +136,10 @@ function createRoomEntries({ save, load, publish, currentConversation = conversa
     return true;
   }
 
-  return { put, run: (room, row) => serialize(room, () => run(room, row)), message: (...args) => serialize(args[0], () => message(...args)) };
+  // One change of the team keeps its entry, its time and its speaker while its state changes.
+  const teamChange = (room, { at, speaker, block }) => serialize(room, () => put(room, entryFor(room, `team:${block.changeId}`, at, speaker, block)));
+
+  return { put, teamChange, run: (room, row) => serialize(room, () => run(room, row)), message: (...args) => serialize(args[0], () => message(...args)) };
 }
 
 module.exports = { createRoomEntries, conversationOf };

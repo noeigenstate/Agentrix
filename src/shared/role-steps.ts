@@ -10,7 +10,8 @@ import { baseSeatId, formatReplicaName, replicaOfSeat } from '../../electron/fea
 export { baseSeatId, formatReplicaName, replicaOfSeat };
 
 // answer_role is retired; it stays so older conversations still read its calls as role steps.
-const ROLE_TOOLS = ['start_role', 'start_roles', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'] as const;
+const ROLE_TOOLS = ['start_role', 'start_roles', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status',
+  'answer_role', 'edit_team'] as const;
 // The project record tools served beside them: the lead's (LEAD_MEMORY, with watch_ci and cancel_ci_watch: a CI run watched in the background until it
 // ends) and a role's own (ROLE_MEMORY and finish_role). A step says what it looks up or records; it tells no role run.
 const RECORD_TOOLS = ['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
@@ -205,6 +206,7 @@ export function roleLines(tool: AgentActionBrief & { failed?: boolean; unconfirm
     case 'reply_owner': return [t('回复主人')];
     case 'role_result': return [title ? t('查看 {role} 的结果：{title}', said) : t('查看 {role} 的结果', said)];
     case 'roles_status': return [t('查看各角色进度')];
+    case 'edit_team': return [t('调整团队角色')];
     default: return [title ? t('回答 {role} 的提问：{title}', said) : t('回答 {role} 的提问', said)];
   }
 }

@@ -61,7 +61,7 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files\./);
     assert.match(text, /End only processes you started, by their noted process id, never by program name/);
     assert.match(text, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back /);
-    assert.match(text, /Return only blocking problems to the builder; list other suggestions as open items for the owner\. In role_result/);
+    assert.match(text, /Return to the builder only what loses data or breaks the owner's words; list the rest as open items\. In role_result/);
     assert.match(text, /do a needsApproval yourself if allowed, else ask the owner once and restart the role wider if approved/);
   }
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);
@@ -109,7 +109,7 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
     routingChangeNote([{ id: 'orchestrator', name: '总指挥', kind: 'lead', enabled: true }]),
   ]) {
     assert.match(text, /only the orchestrator is on this team right now/i);
-    assert.match(text, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/i);
+    assert.match(text, /complete tasks directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them\./i);
   }
   for (const text of [modeNote(true, '/guide.md', false, false, false), launchNote({ conductor: true, roles: [], guidePath: '/guide.md' })]) {
     assert.doesNotMatch(text, /toOwner|ownerMessage|\/guide\.md/, 'a solo conductor gets no dispatch rules and no guide');
@@ -150,7 +150,7 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
     const { tools } = createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: project.path, ssh: remote, engine: async () => { assert.fail('must not launch'); } });
     await assert.rejects(
       tools.start_role({ seat: 'developer', title: 'Build', brief: 'Do work', allow: ['src/**'] }),
-      /Only the orchestrator is on this team right now.*complete the task directly yourself, do not call start_role, and suggest that the owner add roles from the role library/i,
+      /Only the orchestrator is on this team right now.*complete the task directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them\./i,
     );
   }
 

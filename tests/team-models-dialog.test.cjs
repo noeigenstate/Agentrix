@@ -268,7 +268,10 @@ test('a copy made in the template takes the shipped text or the template’s own
   const h = dialog(t, info);
   h.find('data-scope', 'template').props.onClick();
   h.find('data-routing-tab', 'library').props.onClick();
-  for (const id of ['qa', 'reviewer']) h.find('data-spawn-same-role', id).props.onClick();
+  for (const id of ['qa', 'reviewer']) {
+    h.find('data-role-more', id).props.onClick({ detail: 0, currentTarget: h.button });
+    h.find('data-spawn-same-role', id).props.onClick();
+  }
   h.find('data-save', true).props.onClick(); await settle();
   const { roles } = h.saves[0][2];
   assert.deepEqual([roles['x-qa-1'].definition.description, roles['x-reviewer-1'].definition.description], ['出厂', '模板']);

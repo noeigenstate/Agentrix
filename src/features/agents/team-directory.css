@@ -40,8 +40,8 @@
 .team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: var(--fw-strong); }
 /* A stuck or offline member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its dot or clock says which it is). */
 .team-member:is(.is-stuck, .is-offline) .team-member-preview { white-space: normal; text-wrap: pretty; }
-/* A failure's own words can be long: four lines hold the reason, and the task after it is cut. */
-.team-member.is-failed .team-member-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: normal;
+/* What waits for the owner and a failure's own words can be long: four lines hold them, and the task after them is cut. */
+.team-member:is(.is-awaiting, .is-failed) .team-member-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: normal;
   text-wrap: pretty; overflow-wrap: anywhere; }
 
 /* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right, three buttons of one height

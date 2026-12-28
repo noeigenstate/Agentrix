@@ -1,0 +1,436 @@
+// The lead's own changes of its project's team (edit_team) and the owner's answers to them. A change goes through the settings' normal
+// save, from the settings as they are at that moment, and is one line of the conversation it was made in. Its record outlives a restart: what a
+// save is about to do is written down before it (`saving`), and after a crash the list of the lead's changes kept with the settings' trust
+// (store.cjs leadChanges) says whether that save was made.
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { writeFileAtomic } = require('../../atomic-write.cjs');
+const { canonicalSeat } = require('../agents/call-seat.cjs');
+const { canonicalModelId } = require('../cli-adapters/registry.mjs');
+const { defaultEffortFor } = require('./model-seats.cjs');
+const { ROLE_ACCESS } = require('./role-definition.mjs');
+const { nextRoleId, normalizeRoleText, validCustomRoleId } = require('./role-rules.mjs');
+const { adapterOfModel, effortRuledOut, resolveSeatFast, validModel } = require('./seat-rules.mjs');
+const { resolveTeam } = require('./team-roles.cjs');
+
+const FORMAT = 'agentrix.team-changes';
+// Finished changes kept, and the open questions one conversation may hold.
+const KEPT = 100, OPEN = 5;
+const FIELDS = {
+  create: ['name', 'description', 'access', 'model', 'effort', 'from'], change: ['role', 'name', 'description', 'access', 'model', 'effort'],
+  enable: ['role'], disable: ['role'], remove: ['role'],
+};
+const OWNER_ONLY = new Set(['create', 'change', 'remove']);
+// The state an answer of the owner leaves, and the one it starts from.
+const ANSWERS = { allow: ['asking', 'done'], decline: ['asking', 'declined'], undo: ['done', 'undone'] };
+const RETRY = '团队设置暂时保存不了，请重试。', MOVED = '团队设置已经变了。';
+// The header's question about a change, by its id; the window's line carries the same one. Only these actions ask.
+const QUESTION = 'terminal:team-change:';
+const ASKS = { create: '{lead} 想新建角色 {name}', change: '{lead} 想修改角色 {name}', enable: '{lead} 想启用角色 {name}' };
+// What the lead is woken with, in the form of a role's wait, which every reader of a transcript knows as Agentrix's own words.
+const WAKES = {
+  done: seat => `the owner allowed your change of role ${seat} and it holds now; go on with what they asked`,
+  declined: seat => `the owner did not allow your change of role ${seat}, so nothing changed; go on with what they asked without it`,
+  failed: seat => `the owner allowed your change of role ${seat}, but the team settings had changed meanwhile and nothing was saved; `
+    + 'look at the team and go on with what they asked',
+};
+const markOf = team => createHash('sha256').update(team ?? '').digest('hex');
+const rank = access => ROLE_ACCESS.indexOf(access);
+
+// `lead` is what the tool answers the lead with, `owner` what the window shows the owner.
+const stop = (lead, owner = MOVED) => { throw Object.assign(new Error(owner), { refusal: lead }); };
+
+const roleIn = (team, id) => {
+  const { row, seat } = team.find(item => item.row.id === id);
+  return { seat: id, name: row.name, model: seat?.model ?? '', effort: seat?.effort ?? '', access: row.definition.access, enabled: row.enabled };
+};
+
+// The role's model settings with another model or depth: what the role had stays where the model has it, as in the settings dialog.
+function seatWith(seat, { model, effort }, catalog) {
+  if (model === undefined && effort === undefined) return seat;
+  if (model !== undefined && !validModel(model)) stop(`"${model}" is not a model id. ${modelsOf(catalog)}`);
+  const id = model === undefined ? seat?.model : canonicalModelId(model);
+  if (!id) stop(`This role has no model yet: name one. ${modelsOf(catalog)}`);
+  const row = catalog.find(item => item.model === id), { efforts, fileEfforts } = adapterOfModel(id).manifest.models;
+  const depths = [...new Set([...row?.efforts ?? [], ...efforts, ...fileEfforts])].filter(depth => !effortRuledOut(depth, row));
+  if (effort !== undefined && !depths.includes(effort)) stop(`${id} has no effort "${effort}". It has: ${depths.join(', ')}.`);
+  const keepsFast = seat?.fast !== undefined && (seat.model === id || resolveSeatFast(seat.fast, row) === seat.fast);
+  return { model: id, effort: effort ?? (depths.includes(seat?.effort) ? seat.effort : defaultEffortFor(id, catalog)), ...(keepsFast && { fast: seat.fast }) };
+}
+const modelsOf = catalog => `Models here: ${catalog.filter(row => row.available).map(row => row.model).join(', ') || 'none is ready'}.`;
+
+function newRole({ config, team, entry, catalog }, input, wanted, taken) {
+  const source = input.from === undefined ? null : memberOf(team, input.from, entry);
+  const parent = source && (source.row.source === 'custom' ? source.row.from : source.row.id);
+  if (normalizeRoleText('name', input.name) === null) stop('create needs a name: 1 to 12 letters, digits or spaces, no comma, full stop or bracket.');
+  const description = input.description ?? source?.row.definition.description ?? stop('create needs a description, or from with a role to copy.');
+  const access = input.access ?? source?.row.definition.access ?? 'read';
+  const id = wanted && !Object.hasOwn(config.roles, wanted) ? wanted : nextRoleId(parent ?? 'role', [...Object.keys(config.roles), ...taken]);
+  // The role takes the model the settings give it. Only another choice is written down.
+  const inherited = team.find(item => item.row.id === (parent ?? 'developer'))?.seat, seat = seatWith(source?.seat ?? inherited, input, catalog);
+  const chosen = input.model !== undefined || input.effort !== undefined || !isDeepStrictEqual(seat, inherited);
+  return { seat: id, access, asks: access === 'all',
+    role: { name: input.name, ...(parent && { from: parent }), definition: { description, access }, enabled: true, ...(chosen && seat) } };
+}
+
+function memberOf(team, id, entry) {
+  if (id === entry.seats[0]) stop('The lead\'s own seat is the owner\'s to set: edit_team never touches it.');
+  return team.find(item => item.row.id === id) ?? stop(`There is no role "${id}" in this project. Its roles: `
+    + `${team.filter(item => item.row.kind !== 'lead').map(({ row }) => `${row.id}${row.enabled ? '' : ' (off)'}`).join(', ')}.`);
+}
+
+// What an action makes of one role: its settings (null: removed), its id, its access and whether the owner has to allow it first.
+function planned(now, action, input, { wanted, taken = [], atWork }) {
+  if (action === 'create') return newRole(now, input, wanted, taken);
+  const { config, team, entry, catalog } = now, { row, seat } = memberOf(team, input.role, entry), { id } = row;
+  const role = { ...config.roles[id], enabled: row.enabled }, { access } = row.definition;
+  const plan = (next, more) => ({ seat: id, access, asks: false, role: next, ...more });
+  if (action === 'enable') {
+    if (row.enabled) stop(`${id} is on the team already: start it with start_role.`);
+    return plan({ ...role, enabled: true }, { asks: access === 'all' });
+  }
+  if (action === 'change') {
+    const { name, description, access: wider = access } = input;
+    if (name !== undefined && row.source !== 'custom') stop(`${id} is a role of the library: its name cannot change. Create a role from it to name it otherwise.`);
+    if (name !== undefined && normalizeRoleText('name', name) === null) stop('A name is 1 to 12 letters, digits or spaces, no comma, full stop or bracket.');
+    const reseated = input.model !== undefined || input.effort !== undefined, { fast: _fast, ...others } = role;
+    const next = { ...reseated ? others : role, ...(name !== undefined && { name }),
+      ...((description !== undefined || wider !== access) && { definition: { description: description ?? row.definition.description, access: wider } }),
+      ...(reseated && seatWith(seat, input, catalog)) };
+    if (isDeepStrictEqual(next, role)) stop(`Nothing to change: pass a name, description, access, model or effort other than ${id} has.`);
+    return plan(next, { access: wider, asks: rank(wider) > rank(access) });
+  }
+  if (action === 'remove' && !validCustomRoleId(id)) stop(`${id} is a role of the library and cannot be removed. Use disable.`);
+  if (action === 'disable' && !row.enabled) stop(`${id} is switched off already.`);
+  if (atWork(id)) stop(`${id} has a member at work. Wait until it ends, or stop it first.`);
+  return plan(action === 'remove' ? null : { ...role, enabled: false });
+}
+
+// dataDir: the profile folder. routing(): the settings store. rooms: the conversation's side (room-host.cjs teamOrigin, teamHolds, teamChange).
+// ownerTurn(session): whether the running turn has a message of the owner, which started it or was written into it. calls(projectId): the calls of the project's panes.
+// decisions: what the header waits on (owner-decisions.cjs `stand`). sessionOf(terminalId). wakeLead(terminalId, project, notice): as a role's end does.
+function createTeamEdits({ dataDir, routing, rooms, ownerTurn, calls, decisions, sessionOf, wakeLead,
+  translate = text => text, report = () => {}, now: clock = Date.now }) {
+  const file = path.join(dataDir, 'routing', 'team-changes.json');
+  let changes;
+  // The changes a call here is working on.
+  const busy = new Set();
+
+  function records() {
+    if (changes) return changes;
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return changes = []; }
+    try { changes = JSON.parse(text).changes.filter(change => typeof change?.id === 'string' && Object.hasOwn(FIELDS, change.action)); }
+    catch (error) { report(error); changes = []; }
+    return changes;
+  }
+  const persist = () => writeFileAtomic(file, JSON.stringify({ format: FORMAT, version: 1, changes }));
+  const keep = () => { try { persist(); } catch (error) { report(error); } };
+  const drop = change => { if (changes.includes(change)) changes.splice(changes.indexOf(change), 1); };
+
+  const projectOf = id => routing().getProjects().find(project => project.id === id);
+  function settingsOf(project) {
+    const store = routing(), context = store.optionsReadable && store.routingContext(project);
+    if (!context) stop('The team settings cannot be read now.', RETRY);
+    return { context, ...store.routingSelection(context, project), changes: context.stored.trust?.[project.id]?.changes ?? [] };
+  }
+  // The settings in force. A file that waits for the owner's review, or cannot be read, holds edits of theirs that a save would lose.
+  function teamNow(project) {
+    const { context, config, source, file: saved, changes: made } = settingsOf(project), { entry, catalog, defaults } = context;
+    if (source.state === 'rejected') {
+      stop('The owner kept their settings over an edited team file, and that file still differs from them. Nothing was changed. Tell the owner: in the '
+        + 'team settings they can overwrite the file with their settings, or apply the file.',
+      '你保留了自己的设置，但团队设置文件里仍是另一份内容。请在团队设置里点“查看文件”，再选“用当前设置覆盖文件”或“应用”。');
+    }
+    if (saved.error || saved.digest && source.state !== 'trusted') {
+      stop('The project\'s team file has edits the owner has not reviewed, or cannot be read. Ask the owner to settle it in the team settings.',
+        '团队设置文件里有还没确认的改动，或者读不出来。请先在团队设置里处理。');
+    }
+    // holds: whether a change is in these settings and nobody but the lead has edited its role since.
+    const active = config ?? context.template, holds = id => !!saved.digest && made.some(item => item.id === id && !item.edited);
+    return { project, holds, digest: saved.digest ?? null, config: active, entry, catalog, defaults, team: resolveTeam(entry, active, defaults).team };
+  }
+  const withRole = ({ config }, id, role, order = config.order) => {
+    const { [id]: _old, ...others } = config.roles, { order: _order, ...rest } = config;
+    return { ...rest, ...(order && { order }), roles: { ...others, ...(role && { [id]: role }) } };
+  };
+  const save = (now, config, options) => routing().setRouting('project', now.project.id, config, now.digest, options);
+  const atWork = project => id => {
+    const seats = teamNow(project).team.filter(item => item.row.enabled).map(item => item.row.id);
+    return calls(project.id).some(call => call.dispatch && !call.done && canonicalSeat(call.seat, seats) === id);
+  };
+
+  function refuseSave({ code, message }, catalog) {
+    if (code === 'file-changed') stop('The team settings were changed at this moment. Nothing was saved: look at the team and try again.', RETRY);
+    if (code === 'file-unwritable') stop('The team settings cannot be written now. Nothing was changed.', RETRY);
+    if (code === 'role-text') stop('This name is taken by another role of the project or the library, or has characters a name cannot have.');
+    if (code === 'role-definition') stop('The description is empty or has characters a description cannot have.');
+    stop(`The team settings do not accept this: ${message}${code === 'invalid-model' ? ' ' + modelsOf(catalog) : ''}`);
+  }
+  function check(now, wanted) {
+    const checked = save(now, wanted, { check: true });
+    if (!checked.ok) refuseSave(checked, now.catalog);
+    return checked.config;
+  }
+
+  const teamMark = projectId => markOf(routing().noticeState(projectId)?.team);
+  // unshown: the line does not say this state yet. tell: what the lead has not heard.
+  const turn = (change, state, tell) => Object.assign(change, { state, unshown: true, ...(tell && { tell }) });
+  function finish(change) {
+    const { state, mark } = change.saving;
+    delete change.saving;
+    turn(change, state, state === 'undone' ? {} : mark && { team: [mark, teamMark(change.projectId)] });
+    change.standing = state === 'done' && change.action === 'enable' || undefined;
+  }
+  // A change that has no state yet was never made.
+  function giveUp(change) {
+    delete change.saving;
+    if (!change.state) drop(change);
+    keep();
+  }
+  // Saves `wanted` with what it does written down first: the state it leads to, and the id that this save leaves in the settings' list.
+  function commit(change, now, wanted, state, mark) {
+    const id = state === 'undone' ? `${change.id}:undo` : change.id;
+    change.saving = { id, state, mark, first: !now.digest };
+    if (!changes.includes(change)) changes.push(change);
+    try {
+      try { persist(); } catch (error) { report(error); stop('The change cannot be recorded now. Nothing was changed.', RETRY); }
+      const saved = save(now, wanted, { by: { id, seat: change.role.seat } });
+      if (!saved.ok) refuseSave(saved, now.catalog);
+    } catch (error) {
+      if (error.refusal) giveUp(change);
+      throw error;
+    }
+    finish(change);
+  }
+  // The list is written just before the project's file. In between it already is what holds, unless the project had no file: then none
+  // is there, nothing holds, and the trust goes before the change is given up, or a file that comes later would run with these settings.
+  function settle(change) {
+    const { saving } = change, project = saving && projectOf(change.projectId);
+    if (!project) return;
+    const { context, changes: made, file: saved } = settingsOf(project);
+    if (!made.some(item => item.id === saving.id)) return giveUp(change);
+    if (saving.first && !saved.digest) {
+      if (!routing().dropUnwrittenTrust(context, project).ok) stop('The team settings cannot be saved now.', RETRY);
+      return giveUp(change);
+    }
+    finish(change);
+    keep();
+  }
+
+  // Saves a planned change and keeps what an undo needs: the role before and after, and the order of the cards.
+  function apply(change, now, plan, mark) {
+    const id = plan.seat, wanted = withRole(now, id, plan.role), config = check(now, wanted);
+    const role = plan.role ? roleIn(resolveTeam(now.entry, config, now.defaults).team, id) : { ...roleIn(now.team, id), enabled: false };
+    Object.assign(change, { role, before: now.config.roles[id] ?? null, after: config.roles[id] ?? null, order: [now.config.order ?? null, config.order ?? null] });
+    commit(change, now, wanted, 'done', mark);
+  }
+  function restore(project, change) {
+    const now = teamNow(project), id = change.role.seat, [before, after] = change.order;
+    if (!now.holds(change.id) || !isDeepStrictEqual(now.config.roles[id] ?? null, change.after)) throw new Error('这个角色后来又改过，不能撤销这次改动了。');
+    if (['create', 'enable'].includes(change.action) && atWork(project)(id)) throw new Error('这个角色正在干活，等它做完再撤销。');
+    commit(change, now, withRole(now, id, change.before, isDeepStrictEqual(now.config.order ?? null, after) ? before : now.config.order), 'undone');
+  }
+
+  async function show(change, undoable = change.state === 'done') {
+    const { state, role } = change;
+    if (!await rooms.teamChange(change.projectId, change.terminalId, { ...change.origin, at: change.at, block: {
+      kind: 'team-change', changeId: change.id, action: change.action, seat: role.seat, name: role.name, model: role.model, access: role.access, state,
+      ...(change.reason && { reason: translate(change.reason) }), ...(undoable && { undoable }) } })) return false;
+    if (change.unshown && change.state === state) { delete change.unshown; keep(); }
+    return true;
+  }
+  // What a crash left between a save and its record, or between the record and the line.
+  function catchUp(terminalId) {
+    for (const change of records().filter(item => (item.saving || item.unshown) && !busy.has(item) && item.terminalId === (terminalId ?? item.terminalId))) {
+      try { settle(change); } catch (error) { if (!error.refusal) report(error); }
+      if (change.unshown) show(change).catch(report);
+    }
+  }
+  // Lets go of the oldest finished changes: those of closed panes, then those that offer no undo. One that does loses it in its line first.
+  async function trim() {
+    const gone = ({ projectId, terminalId }) => {
+      const project = projectOf(projectId);
+      return !project || project.id !== terminalId && !project.terminals?.some(item => item.id === terminalId);
+    };
+    const finished = records().filter(change => !change.saving && (change.state !== 'asking' || gone(change)));
+    const over = finished.length - KEPT, order = change => gone(change) ? 0 : change.state === 'done' ? 2 : 1;
+    if (over <= 0) return;
+    for (const change of finished.filter(item => gone(item) || !item.tell || !inConversation(item)).sort((a, b) => order(a) - order(b)).slice(0, over)) {
+      if (order(change) === 2 && !(await show(change, false).catch(report) && change.state === 'done' && !change.saving)) continue;
+      drop(change);
+    }
+    keep();
+  }
+
+  // A change the conversation cannot show is one the owner could not take back: it does not stay.
+  async function shown(project, change) {
+    try { persist(); if (await show(change)) return; } catch (error) { report(error); }
+    if (change.state === 'done') {
+      try { restore(project, change); }
+      catch (error) { report(error); stop(`${change.role.seat} was changed, but the conversation could not show it and it could not be taken back. Tell the owner.`); }
+    }
+    drop(change);
+    keep();
+    stop('The conversation could not show this change, so nothing was changed. Try again later.');
+  }
+
+  const inConversation = change => rooms.teamHolds(change.projectId, change.terminalId, change.origin.segmentId);
+  const openIn = terminalId => records().filter(change => change.state === 'asking' && change.terminalId === terminalId && inConversation(change));
+  const questionOf = ({ id, at, action, role: { name }, origin: { speaker } }) => ({ id: QUESTION + id, at, speaker,
+    excerpt: translate(ASKS[action], { lead: speaker.seatName ?? translate('总指挥'), name }) });
+  // Puts the open questions of the pane's conversation, or of every pane's, in the header. Only a new one alerts the owner.
+  function putQuestions(terminalId, alert) {
+    try {
+      for (const id of terminalId ? [terminalId] : new Set(records().map(change => change.terminalId))) decisions.stand(id, openIn(id).map(questionOf), { alert });
+    } catch (error) { report(error); }
+  }
+
+  function told(change) {
+    delete change.tell;
+    keep();
+  }
+  // The wake stands for the note about a changed team if that is all the lead has not heard. A first role still brings the note with its rules.
+  function noteTold({ projectId, tell }, session, messageId) {
+    const history = session.routingHistory, known = history?.expected, now = routing().noticeState(projectId, session.nativeSpec);
+    if (!tell?.team || !known?.team || !now || !isDeepStrictEqual([markOf(known.team), markOf(now.team)], tell.team)
+      || !isDeepStrictEqual(known.settings, now.settings)) return;
+    return session.trackModeNotice?.(messageId, history.submit(now));
+  }
+  // An undone change can leave the team as the lead was last told it, though its own tool or a wake said otherwise since. So what
+  // it knows counts as another team, and the note with the owner's next message tells the present one.
+  function noteUndone(change) {
+    const history = sessionOf(change.terminalId)?.routingHistory, known = history?.expected;
+    if (!history) return;
+    if (known?.conductor) history.submit({ ...known, team: known.team ? QUESTION + change.id : undefined })('consumed');
+    told(change);
+  }
+  // Tells the pane's lead what the owner's answers left to tell, until it has taken it: also when its session is back after a restart.
+  function tellLead(terminalId) {
+    try {
+      for (const change of records().filter(item => item.tell && item.terminalId === terminalId)) {
+        const { id, state, role: { seat } } = change, project = projectOf(change.projectId);
+        if (!project || !inConversation(change)) continue;
+        if (state === 'undone') { noteUndone(change); continue; }
+        const notice = { key: `team-change:${id}`, text: `[Agentrix] Role wait ${id}: ${WAKES[state](seat)}.`,
+          expired: () => change.state !== state || !inConversation(change),
+          sent: (session, messageId) => noteTold(change, session, messageId), taken: () => told(change) };
+        void Promise.resolve(wakeLead(terminalId, project, notice)).catch(report);
+      }
+    } catch (error) { report(error); }
+  }
+
+  function originOf(session, project) {
+    try { return rooms.teamOrigin(project.id, session.terminalId); } catch { return null; }
+  }
+  async function make(session, project, { action, ...input }) {
+    if (!Object.hasOwn(FIELDS, action)) stop(`edit_team has no action "${action}". It has: ${Object.keys(FIELDS).join(', ')}.`);
+    const foreign = Object.keys(input).find(key => !FIELDS[action].includes(key));
+    if (foreign) stop(`${action} takes no ${foreign}. It takes: ${FIELDS[action].join(', ')}.`);
+    if (action !== 'create' && !input.role) stop(`${action} needs role: the role's seat id.`);
+    if (project.kind === 'ssh') stop('The team of an SSH project is changed only by the owner, in its settings.');
+    const own = ownerTurn(session);
+    if (!own && OWNER_ONLY.has(action)) {
+      stop(`${action} needs a message of the owner in this turn, and none has come. Tell the owner what you suggest and do it once they answer.`);
+    }
+    const origin = originOf(session, project);
+    if (!origin) stop('This conversation is closed or has not started, so the owner could not see the change. Nothing was changed.');
+    const now = teamNow(project);
+    if (!own && action === 'disable' && !records().some(change => change.standing && now.holds(change.id) && change.terminalId === session.terminalId
+      && change.role.seat === input.role)) {
+      stop('In a turn without a message of the owner you can switch off only a role you switched on yourself. Suggest it to the owner.');
+    }
+    const taken = records().flatMap(change => change.state === 'asking' && change.projectId === project.id ? [change.role.seat] : []);
+    const plan = planned(now, action, input, { taken, atWork: atWork(project) });
+    const change = { id: randomUUID(), projectId: project.id, terminalId: session.terminalId, action, origin, at: clock() };
+    if (plan.asks) {
+      const open = openIn(session.terminalId);
+      if (open.length >= OPEN) {
+        stop(`The owner has ${open.length} questions of yours to answer already: ${open.map(item => `${item.action} ${item.role.seat} (${item.role.name})`).join(', ')}. `
+          + 'Nothing was asked. Tell them what waits, and ask this once they have answered one.');
+      }
+      const role = roleIn(resolveTeam(now.entry, check(now, withRole(now, plan.seat, plan.role)), now.defaults).team, plan.seat);
+      turn(Object.assign(change, { input, before: now.config.roles[plan.seat] ?? null, role }), 'asking');
+      records().push(change);
+    }
+    busy.add(change);
+    try {
+      if (!plan.asks) apply(change, now, plan);
+      await shown(project, change);
+    } finally { busy.delete(change); }
+    if (plan.asks) putQuestions(session.terminalId, true);
+    await trim();
+    return { state: change.state, changeId: change.id, role: change.role };
+  }
+
+  function allow(project, change) {
+    const now = teamNow(project), { action, input, role: { seat } } = change;
+    try {
+      if (action !== 'create' && !isDeepStrictEqual(now.config.roles[seat] ?? null, change.before)) stop('changed since');
+      apply(change, now, planned(now, action, input, { wanted: seat, atWork: atWork(project) }), teamMark(project.id));
+    } catch (error) {
+      // Settings that cannot be saved now leave the question open. One that no longer fits them is over.
+      if (!error.refusal || error.message === RETRY) throw error;
+      turn(Object.assign(change, { reason: MOVED }), 'failed', {});
+    }
+  }
+
+  return {
+    // The lead's call, bound by the lead control channel to its own pane and project.
+    async edit(session, project, payload) {
+      try { return await make(session, project, payload); }
+      catch (error) { if (!error.refusal) throw error; return { refused: error.refusal }; }
+    },
+    // The owner's answer from the window. An error's words are for them. A second click finds the state it asked for.
+    async answer(projectId, terminalId, changeId, choice) {
+      const change = Object.hasOwn(ANSWERS, choice) && records().find(item => item.state && item.id === changeId && item.projectId === projectId && item.terminalId === terminalId);
+      const project = projectOf(projectId);
+      if (!change || !project) throw new Error('找不到这次改动。');
+      rooms.teamOrigin(projectId, terminalId);
+      const [from, to] = ANSWERS[choice];
+      busy.add(change);
+      try {
+        settle(change);
+        if (change.state !== to) {
+          if (change.state !== from) {
+            await show(change);
+            throw new Error('这次改动已经处理过了。');
+          }
+          if (choice === 'allow') allow(project, change);
+          else if (choice === 'undo') restore(project, change);
+          else turn(change, to, {});
+          keep();
+          // It answers what the lead said of it before as well; a later question of the lead stays.
+          decisions.clear(terminalId, { leadOnly: true, at: change.at });
+          tellLead(terminalId);
+        }
+        putQuestions(terminalId);
+        if (!await show(change)) throw new Error('已经处理，但对话里暂时没能更新，请再点一次。');
+      } finally { busy.delete(change); }
+    },
+    // The header's questions, and the lead's news of the owner's answers, each with what a crash left to settle first.
+    showQuestions(terminalId) {
+      try { catchUp(terminalId); } catch (error) { report(error); }
+      putQuestions(terminalId);
+    },
+    tell(terminalId) {
+      try { catchUp(terminalId); } catch (error) { report(error); }
+      tellLead(terminalId);
+    },
+    // Told of every publication of the settings: a role seen off is no longer one the lead switched on.
+    settingsChanged() {
+      try {
+        const standing = records().filter(change => change.standing && projectOf(change.projectId));
+        const ended = standing.filter(change => !routing().seatsInfo(change.projectId)?.roles.some(role => role.id === change.role.seat && role.enabled));
+        if (!ended.length) return;
+        for (const change of ended) delete change.standing;
+        persist();
+      } catch (error) { report(error); }
+    },
+  };
+}
+
+module.exports = { createTeamEdits };

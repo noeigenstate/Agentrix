@@ -601,22 +601,32 @@ test('rename allows case-only rename on case-insensitive macOS/Windows, rejects 
 
   // Simulate case-insensitive macOS APFS: lstat(target) returns same inode, readdir lists only old case.
   t.mock.property(process, 'platform', 'darwin');
-  const origLstat = fs.lstat, origReaddir = fs.readdir;
+  const origLstat = fs.lstat;
   const upperPath = path.join(project.path, 'sub', 'Renamed.txt');
   const lowerPath = path.join(project.path, 'sub', 'renamed.txt');
   const moved = [];
-  service.move = async (src, dst) => { moved.push([path.basename(src), path.basename(dst)]); };
+  t.mock.method(fs, 'rename', async (src, dst) => { moved.push([path.basename(src), path.basename(dst)]); });
   t.mock.method(fs, 'lstat', async (target, opts) => origLstat(target === upperPath ? lowerPath : target, opts));
-  t.mock.method(fs, 'readdir', async () => ['renamed.txt']);
+  const listing = t.mock.method(fs, 'readdir', async () => ['renamed.txt']);
   assert.deepEqual(await service.rename(project, 'sub/renamed.txt', 'Renamed.txt'), { path: 'sub/Renamed.txt' });
   assert.deepEqual(moved, [['renamed.txt', 'Renamed.txt']]);
 
   // If the target casing actually exists as a separate entry (e.g. hard link on case-sensitive FS), refuse overwrite.
-  t.mock.method(fs, 'readdir', async () => ['renamed.txt', 'Renamed.txt']);
+  listing.mock.mockImplementation(async () => ['renamed.txt', 'Renamed.txt']);
   await assert.rejects(service.rename(project, 'sub/renamed.txt', 'Renamed.txt'), /已存在/);
   assert.equal(moved.length, 1);
   assert.equal(await fs.readFile(lowerPath, 'utf8'), 'KEEP');
-  void origReaddir;
+});
+
+test('Windows renames a folder only in letter case and still never overwrites another entry', { skip: process.platform !== 'win32' && 'Windows only' }, async t => {
+  const { project, service } = await fixture(t);
+  await fs.mkdir(path.join(project.path, 'docs')); await fs.mkdir(path.join(project.path, 'other'));
+  await fs.writeFile(path.join(project.path, 'docs', 'note.txt'), 'KEEP');
+  assert.deepEqual(await service.rename(project, 'docs', 'Docs'), { path: 'Docs' });
+  assert.deepEqual((await fs.readdir(project.path)).sort(), ['Docs', 'other']);
+  assert.equal(await fs.readFile(path.join(project.path, 'Docs', 'note.txt'), 'utf8'), 'KEEP');
+  await assert.rejects(service.rename(project, 'other', 'DOCS'), /已存在同名文件/);
+  assert.deepEqual((await fs.readdir(project.path)).sort(), ['Docs', 'other']);
 });
 
 test('cleanRelative normalizes dot segments and extra slashes for rename and remove deduplication', async t => {

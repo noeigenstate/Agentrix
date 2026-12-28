@@ -685,6 +685,26 @@ const roleEndNotice = ({ id, reason, exitCode, stoppedBy, answer, detail }) => r
     // Only a start that failed: its detail is one scrubbed line (dispatch.cjs helperExit).
     + (reason === 'unconfirmed' && detail ? ` Reason: ${detail.replaceAll('[Agentrix]', 'Agentrix')}` : '');
 
+// What one role's findings and unverified items may add to a notice. All of them fitted whole in each of the 91 handbacks measured
+// to choose it.
+const NOTES_LIMIT = 2000;
+const noteLines = items => (Array.isArray(items) ? items : []).filter(item => typeof item === 'string').map(oneLine).filter(Boolean);
+
+// The findings, then the unverified items, one line each in the role's order. What does not fit is counted, never left out unsaid.
+function roleNotes(id, result, limit = NOTES_LIMIT) {
+  const lines = [], hidden = [];
+  let room = limit;
+  for (const [title, name, items] of [['Findings:', 'findings', noteLines(result.findings)],
+    ['Unverified:', 'unverified', noteLines(result.verification?.unverified)]]) {
+    let shown = 0;
+    while (shown < items.length && items[shown].length + 3 <= room) room -= items[shown++].length + 3;
+    if (shown) lines.push(title, ...items.slice(0, shown).map(item => '- ' + item));
+    if (shown < items.length) hidden.push(`${items.length - shown} ${name}`);
+  }
+  if (hidden.length) lines.push(`(Not shown: ${hidden.join(', ')}. Read them with role_result, run ${id}.)`);
+  return lines.join('\n');
+}
+
 function roleEndText(event, result, limit = Infinity) {
   if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
   const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`, result.answer];
@@ -694,9 +714,16 @@ function roleEndText(event, result, limit = Infinity) {
   }
   for (const item of result.needsApproval ?? []) parts.push(`Approval: ${item.action}\n${item.reason}`);
   // Control sequences in pasted worker text must never become terminal keystrokes.
-  const full = parts.join('\n\n');
-  if (!Number.isFinite(limit)) return full;
-  const text = full.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+  const notes = roleNotes(event.id, result), join = extra => [...parts, extra].filter(Boolean).join('\n\n');
+  if (!Number.isFinite(limit)) return join(notes);
+  const clean = extra => join(extra).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+  const text = clean('');
+  if (notes) {
+    // The limit is a third of the batch's share in bytes (native-session/host.cjs endsText). Within that share the answer, decisions
+    // and approvals stay whole: the notes give way, first to their count and, where even that has no room, altogether.
+    const fits = [clean(notes), clean(roleNotes(event.id, result, 0)), text].find(whole => Buffer.byteLength(whole) <= limit * 3);
+    if (fits) return fits;
+  }
   if (text.length <= limit) return text;
   const tail = `\n… 其余用 role_result 读取（${event.id}）。`, room = limit - tail.length;
   let prefix = '';

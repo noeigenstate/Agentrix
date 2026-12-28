@@ -33,7 +33,7 @@ const lines = (tool, runs = new Map()) => roleLines(tool, names, runs, i18n.t);
 
 test('every CLI’s spelling of a role tool is recognised by its name, and no other MCP tool is', () => {
   for (const name of ['mcp__agentrix__start_role', 'agentrix.start_role', 'mcp_agentrix_start_role', 'mcp_agentrix_role_start_role']) assert.equal(roleToolOf(name), 'start_role', name);
-  for (const [name, expected] of [['mcp__agentrix__start_roles', 'start_roles'], ['mcp__agentrix__suggest_scope', 'suggest_scope'],
+  for (const [name, expected] of [['mcp__agentrix__start_roles', 'start_roles'], ['mcp__agentrix__edit_team', 'edit_team'], ['mcp__agentrix__suggest_scope', 'suggest_scope'],
     ['mcp__agentrix__waive_check', 'waive_check'], ['mcp__agentrix_role__long_wait', 'long_wait'], ['mcp_agentrix_role_reply_owner', 'reply_owner']]) {
     assert.equal(roleToolOf(name), expected, name);
   }
@@ -74,6 +74,7 @@ test('stop_role, role_result, roles_status and answer_role name the role and tas
   assert.deepEqual(lines(step('stop_role', { id: 'r1' }, { id: 'r1', seat: 'product', title: '整理需求', state: 'ended' }), runs), ['产品 已停止：整理需求']);
   assert.deepEqual(lines(step('role_result', { id: 'r1' }, undefined, { done: false }), runs), ['查看 产品 的结果：整理需求']);
   assert.deepEqual(lines(step('roles_status', {}, { roles: [] })), ['查看各角色进度']);
+  assert.deepEqual(lines(step('edit_team', { action: 'create', name: '登录安全' }, { state: 'asking', changeId: 'c1' })), ['调整团队角色']);
   assert.deepEqual(lines(step('answer_role', { id: 'r1', wait: 'w', choice: 1 }), runs), ['回答 产品 的提问：整理需求']);
   assert.deepEqual(lines(step('role_result', { id: 'r9' }, undefined, { done: false }), runs), ['查看 角色 的结果'], 'a run nothing told stays 角色, never its id');
   // Codex app-server gives no arguments: the title of a start comes from a later call that returned the run.

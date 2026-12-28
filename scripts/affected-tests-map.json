@@ -558,7 +558,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "acc959b5d83ff1d9375cb83bb8ebae9039e767d569c540745bd241ee59e8c2a1",
+      "digest": "9ed446eddeb9c9d8758e9a7b39e994acc48e03a26a82603c891b098bc1ac743e",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -660,7 +660,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "65677fe98d221bc941f01dee285dce1fa45971a447f5574957012566b8993780",
+      "digest": "ab02fcb1c0c2835f39ac06cb5044f898a3269aba0b92bdfb2369900f1e953c06",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -752,7 +752,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "2425b760c90b12a5a432e947a2c5f4946361b56f1a2801a0c43aeb70ede38cb3",
+      "digest": "76964f449d9dbbcc37febe54447db432efc78afc9c1bceb350f3e3459d3d75d3",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",
@@ -762,7 +762,8 @@
         "electron/features/team/inbox.cjs",
         "electron/features/team/team.cjs",
         "electron/features/agents/dispatch-control.cjs",
-        "electron/features/agents/lead-runs.cjs"
+        "electron/features/agents/lead-runs.cjs",
+        "electron/features/team/edit-team.cjs"
       ],
       "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     },
@@ -800,6 +801,14 @@
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
       "digest": "a893f43f3727492a18e31f2a68dd57d763defe16adafc1d185fe9ab234f790fa"
+    },
+    "electron/features/agy-acp/index.cjs": {
+      "digest": "7722bd6af6f7d7276f8761351bb548b3b7f9cbd35554e092dbe7172253351c9f",
+      "targets": [
+        "electron/features/agy-acp/wal.cjs",
+        "electron/features/agy-acp/log-sweep.cjs"
+      ],
+      "reason": "Loads the emptying of database logs only where agy runs in a generated profile, and the pass over old logs only in the app, keeping both out of the SSH dispatch runtime."
     }
   },
   "unresolvedImports": {

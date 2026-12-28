@@ -61,12 +61,12 @@ test('the Git panel takes every size, weight, corner and space from the shared s
   assertRule(git, '.git-commit-row', { height: '58px' });
 });
 
-test('in a narrow pane a long English role label takes a second line instead of an ellipsis, and leaves the model and its setting their room', () => {
-  const pane = '@container activity (max-width: 280px)', label = '.activity-routing-rows:lang(en):not([data-compact]) .activity-routing-role';
-  assert.partialDeepStrictEqual(activity.rule(label, pane), { 'white-space': 'normal', '-webkit-line-clamp': '2' });
-  assert.equal(activity.rule('.activity-routing-rows:lang(en)', pane)['--routing-label-width'], '80px');
-  assertRule(activity, '.activity-routing-row', { 'grid-template-columns': 'var(--routing-label-width) minmax(0, max-content) minmax(0, 1fr)',
-    'grid-template-rows': 'minmax(var(--routing-row-height), auto)' });
+test('in the routing list the setting gives way before the role’s name, and the word for fast becomes its icon in a narrow pane', () => {
+  const pane = '@container activity (max-width: 280px)';
+  assertRule(activity, '.activity-routing-role', { flex: '0 1 auto' });
+  assertRule(activity, '.activity-routing-setting', { flex: '0 100 auto' });
+  assert.equal(activity.rule('.activity-routing-fast', pane).display, 'none');
+  assert.equal(activity.rule('.activity-routing-fast-icon', pane).display, 'inline-block');
 });
 
 test('before the Orchestrator starts, the pane opens with a short title, so the note under it has the whole width', () => {

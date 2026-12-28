@@ -271,11 +271,12 @@ test('high-frequency Agentrix tools map to plain Chinese phrases across CLI pref
     tool('t6', 'mcp_agentrix_role_propose_memory', { title: 'x' }),
     up('t7', 'tool', 'completed', { tool: 'update_my_task', server: 'agentrix_role', input: { status: 'running', note: 'ok' } }),
     up('t8', 'tool', 'completed', { tool: 'long_wait', server: 'github', input: {} }),
+    tool('t9', 'mcp__agentrix__edit_team', { action: 'enable', role: 'qa' }),
   ]);
   assert.deepEqual(steps.map(step => [step.act, step.phrase, step.said]), [
     ['tool', '同时安排角色', null], ['tool', '确认可改范围', null], ['tool', '跳过该项检查', null],
     ['tool', '等待耗时任务', null], ['say', '回复主人', '收到，继续处理。'], ['tool', '提交待核实记录', null],
-    ['tool', '更新任务状态', null], ['tool', 'long_wait', null],
+    ['tool', '更新任务状态', null], ['tool', 'long_wait', null], ['tool', '调整团队角色', null],
   ]);
   const fromEntries = stepsFromEntries([
     { id: 'e1', at: 1, role: 'tool', tool: { kind: 'mcp', tool: 'mcp__agentrix_role__long_wait', target: 'agentrix_role · long_wait', done: true } },

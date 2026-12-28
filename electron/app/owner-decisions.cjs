@@ -26,9 +26,13 @@ function recordSeen(seen, terminalId, key) {
 
 function createOwnerDecisions(initialHost = null) {
   // One open question of the lead and one of its roles per pane, the newest last: that one is shown.
-  const pending = new Map(), seen = new Map();
+  // standing: questions with an answer of their own (the team's), which stay until whoever keeps them leaves them out.
+  const pending = new Map(), seen = new Map(), standing = new Map();
   const ofRole = item => item.speaker?.role === 'role';
-  const shown = id => pending.get(id)?.at(-1) ?? null;
+  const shown = id => {
+    const said = pending.get(id)?.at(-1), held = standing.get(id)?.at(-1);
+    return held && !(said?.at >= held.at) ? held : said ?? null;
+  };
   let notifyHost = null, broadcastHost = null;
   function bindHost(host) {
     if (!host) return;
@@ -59,6 +63,16 @@ function createOwnerDecisions(initialHost = null) {
     return true;
   }
 
+  // Puts exactly these standing questions ({ id, at, excerpt, speaker }, the newest last) on a pane. No message or session state clears one.
+  function stand(terminalId, questions, { alert = false } = {}) {
+    const ids = list => list.map(item => item.id).join('\n');
+    if (ids(standing.get(terminalId) ?? []) === ids(questions)) return;
+    if (questions.length) standing.set(terminalId, questions); else standing.delete(terminalId);
+    publish();
+    if (alert && notifyHost) notifyOwnerWaiting(notifyHost);
+  }
+
+  // forget: the pane or its conversation is over, with all that waited there.
   // leadOnly, rolesOnly: only that side's question is settled; the other side's stays, or shows again.
   function clear(terminalId, { at, forget = false, leadOnly = false, rolesOnly = false } = {}) {
     if (typeof terminalId !== 'string' || !terminalId) return false;
@@ -70,7 +84,7 @@ function createOwnerDecisions(initialHost = null) {
       else pending.delete(terminalId);
       publish();
     }
-    if (forget) seen.delete(terminalId);
+    if (forget) { seen.delete(terminalId); stand(terminalId, []); }
     return cleared;
   }
 
@@ -90,10 +104,10 @@ function createOwnerDecisions(initialHost = null) {
 
   function hasForProject(project) {
     if (!project) return false;
-    return [project.id, ...(project.terminals || []).map(item => item.id)].some(id => pending.has(id));
+    return [project.id, ...(project.terminals || []).map(item => item.id)].some(id => shown(id));
   }
 
-  return { bindHost, observe, clear, clearProject, get: shown, forProject, hasForProject };
+  return { bindHost, observe, stand, clear, clearProject, get: shown, forProject, hasForProject };
 }
 
 function ownerDecisionsOf(sessions) {

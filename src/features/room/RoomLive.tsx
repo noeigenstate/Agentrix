@@ -18,6 +18,7 @@ import { modelName } from '../../shared/model-name.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { roleName } from '../../shared/role-steps.ts';
+import { routingRoleName } from '../../shared/routing-command.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
@@ -29,10 +30,11 @@ import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markd
   type SentActions } from '../reading/feed-parts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
 import { failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
-  type WakeItem } from './room-live';
+  type TeamItem, type WakeItem } from './room-live';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
+import { TeamChange } from './TeamChange';
 import { useRunWait } from './run-waits';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
@@ -255,6 +257,12 @@ function WakeNote({ item, projectId }: { item: WakeItem; projectId: string }) {
   </div>;
 }
 
+// A change of the team, the role by the name main gave it then: a shipped one in the window's language, one of the project as it is written.
+function TeamEntry({ item: { change }, projectId, terminalId }: { item: TeamItem } & Omit<Props, 'onError'>) {
+  const team = useTeam(projectId), shipped = team.names.get(change.seat)?.custom === false;
+  return <TeamChange change={change} name={shipped ? routingRoleName(change.name, t) : change.name} lead={leadOf(team)} projectId={projectId} terminalId={terminalId} />;
+}
+
 // Main's receipts by seat as the bubbles say them, each role by the team's name.
 const notesOf = (team: Team, deliveries: readonly SeatDelivery[]) => deliveries.map(said => deliveryNote(said, said.seat, seat => nameOf(team, seat)));
 // Whom a receipt is of, by the name the drafts keep too (room-types.ts).
@@ -335,6 +343,8 @@ function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayI
   </TimelineStep>;
 }
 
+const asking = (item: LiveItem): item is TeamItem => item.kind === 'team' && item.change.state === 'asking';
+
 type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Props;
 
 // The item arrives with the motion the feed gave it (InsertEnter), once, on its own box: the steps inside it take none.
@@ -345,10 +355,14 @@ const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, o
   // What answers the owner shows on a small card as the lead's own reply would: a role's answer to the owner's message, and the report of a run the lead
   // passed through.
   const answer = item.kind === 'run' ? !!item.handback && item.dispatch?.toOwner === true : item.kind === 'say' && item.speaker.kind === 'agent' && !!item.replyTo;
-  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}`} data-room-entry={item.key} data-enter={enter}>
+  // A change of the team that waits for the owner is where 需要你决定 goes (decisionAnchors, src/shared/owner-mention.ts).
+  const asks = asking(item) ? item.change.changeId : undefined;
+  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}${asks ? ' is-asking' : ''}`}
+    data-room-entry={item.key} data-reading-entry={asks} data-enter={enter}>
     <InsertEnter.Provider value={undefined}>
       {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} paused={paused} pauseSignal={pauseSignal} />
         : item.kind === 'wake' ? <WakeNote item={item} projectId={projectId} />
+        : item.kind === 'team' ? <TeamEntry item={item} projectId={projectId} terminalId={terminalId} />
         : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} resend={resend} />}
     </InsertEnter.Provider>
   </div>;
@@ -406,6 +420,8 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
   return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
+    // A change of the team that waits for the owner stays at the end, as a request of the agent does; answered, it goes to its time.
+    pending: asking(item),
     // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}

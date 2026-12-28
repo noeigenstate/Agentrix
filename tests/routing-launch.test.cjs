@@ -203,7 +203,7 @@ test('solo conductor launch on local and SSH tells the lead to work directly and
   for (const launched of [local, remote]) {
     assert.equal(launched.conductor, true);
     assert.match(launched.note, /only the orchestrator is on this team right now/i);
-    assert.match(launched.note, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/);
+    assert.match(launched.note, /complete tasks directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them\./);
     assert.match(launched.guide.text, /Only the Orchestrator is on this team right now \(no other roles are enabled\)\./);
     assert.match(launched.guide.text, /Handle tasks directly yourself, do not call `start_role`/);
   }

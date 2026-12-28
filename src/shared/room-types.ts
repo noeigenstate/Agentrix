@@ -57,7 +57,14 @@ export type RoomBlock =
       by?: 'lead' | 'owner' | 'connection' | null; next?: { runId: string; title: string } | null }
   // answeredAt: when the answer came (the record keeps the question's time); older records have none.
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null; answeredAt?: number | null; woke?: true }
-  | { kind: 'seam'; reason: 'lead-switch' | 'new-conversation'; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
+  | { kind: 'seam'; reason: 'lead-switch' | 'new-conversation'; from: RoomAgentSpeaker; to: RoomAgentSpeaker }
+  | TeamChangeBlock;
+
+// A change the lead made to the project's team (edit_team), kept under one entry id while its state changes. asking: wider access waits for the owner.
+// undoable: the owner can still take it back, once.
+export type TeamChangeBlock = { kind: 'team-change'; changeId: string; action: 'create' | 'change' | 'enable' | 'disable' | 'remove'; seat: string; name: string;
+  model: string; access: 'read' | 'scoped' | 'all'; state: 'done' | 'asking' | 'undone' | 'declined' | 'failed'; reason?: string; undoable?: boolean };
+export type TeamChangeAnswer = 'undo' | 'allow' | 'decline';
 
 export type RoomEntry = {
   id: string;

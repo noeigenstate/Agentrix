@@ -486,6 +486,8 @@ test('a lead control connection binds its conductor pane, makes one CI watch req
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: other.address, projectId: 'terminal', sessionKey: session.sessionKey,
     controlCapability: session.controlCapability }));
   assert.deepEqual(await lead('ci.watch', {}), { available: false, reason: 'ci_watch_control_unavailable' });
+  assert.deepEqual(await lead('team.edit', { action: 'enable', role: 'qa' }), { available: false, reason: 'team_edit_unavailable' });
+  await assert.rejects(lead('team.edit', { action: 'enable', role: ['qa'] }), /unsupported_request/);
 });
 
 test('a failed role run tells the helper why in one redacted line, and a result without a reason reads as before', async t => {

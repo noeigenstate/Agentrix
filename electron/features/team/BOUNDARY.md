@@ -12,6 +12,7 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 
 ## Interface
 - `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` supplies live peers and repository status, and `finish` appends findings to an explicitly supplied ledger. The module also hosts authenticated room tools for a single run.
+- `editTeamTool` (`electron/features/team/edit-team.cjs`) — the definition and the checks of the lead's `edit_team` tool, carried beside the local helper only, so a lead on a server has no such tool; it refuses native mode and passes main's refusal on in words — test: `tests/team-edit.test.cjs` › "edit_team reaches main over the lead’s own channel, and the role it enabled starts in the same turn".
 - `standaloneTeam` (`electron/features/team/team.cjs`) — opens a private per-user coordination directory scoped to an absolute root outside Git.
 - `coordinationTeam` (`electron/features/team/team.cjs`) — prefers Git's `projectTeam` and falls back to `standaloneTeam` when `AGENTRIX_STANDALONE_TEAM_ROOT` scopes `cwd`, returning `{ team, git }`.
 - `roleChanges` (`electron/features/team/team.cjs`) — Git inspection instructions for read-only roles with commands, or bounded status and tracked diff excerpts for roles with command restrictions.

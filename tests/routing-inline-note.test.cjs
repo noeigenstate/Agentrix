@@ -196,14 +196,14 @@ test('a conductor with roles does a small safe task itself first and gives parts
       /\(4\) its tests suffice, no GUI or independent check, no role or model named or requested\./,
       /If \(1\) or \(3\) fails later, hand off progress to roles\. /,
       /Split by size even within one section \(service and CLI\)\. One role per module or ~300 new lines\. Never bundle large modules\./,
-      /Reuse busy seats \(up to 4 parallel runs, automatic replicas\)\. Give writers disjoint allow paths\. $/])
+      /A seat takes up to 4 parallel runs \(automatic replicas\); any seat that may write takes more parts\. Give writers disjoint allow paths\. $/])
       assert.match(own, condition, name);
     assert.doesNotMatch(note, /any number at once|once when all have ended/, name);
     assert.doesNotMatch(note, /fewest|minimal|as few roles/i, name);
     assert.match(rules, /Pass a task through to a named or clearly better suited role\. Use one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
     assert.equal(note.match(/atomic writes/g).length, 1, name);
-    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: this change and those risks only/, name);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, as soon as that part is back, several side by side; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
     assert.match(note, /End only processes you started, by their noted process id, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }

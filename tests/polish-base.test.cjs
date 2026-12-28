@@ -30,11 +30,11 @@ test('a menu, a notice and a window take their shadow from one ring, whose fade 
     for (const [name, css] of Object.entries(own)) assert.equal(css.rule(selector)?.['box-shadow'], undefined, `${name}: ${selector} draws none with its colour`);
   }
   assertRule(styles, ':is(.settings-dialog, .file-popup, .seats-dialog, .member-window)::after', { 'box-shadow': 'var(--shadow-dialog)', 'animation-delay': 'var(--motion-dialog)' });
-  assertRule(seats, '.seats-role-editor', { 'box-shadow': 'var(--shadow-dialog)' });
+  assert.equal(seats.rule('.seats-role-editor')['box-shadow'], undefined, 'the role editor is a column of the dialog, not a window over it');
 });
 
 test('every window has the one scrim, and the team window and its menus open as Settings and the menus do', () => {
-  for (const [css, selector] of [[settings, '.settings-dialog::backdrop'], [popup, '.file-popup-overlay'], [seats, '.seats-overlay'], [seats, '.seats-role-scrim']]) {
+  for (const [css, selector] of [[settings, '.settings-dialog::backdrop'], [popup, '.file-popup-overlay'], [seats, '.seats-overlay']]) {
     assertRule(css, selector, { background: 'var(--scrim)' });
   }
   assertRule(seats, '.seats-overlay', { animation: 'settings-fade-in var(--motion-dialog) var(--ease-out)' });

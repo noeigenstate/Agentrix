@@ -1,13 +1,12 @@
 import { findPathCandidates } from '../terminal/terminal-links.ts';
 import { isMac, isWindows } from '../../shared/platform';
 import { t } from '../../shared/i18n';
+import { FILE_POSITION } from '../../shared/file-position.ts';
 import { showPopup } from '../files/file-popup.ts';
 import { isGeneratedPicture, isPicture } from './reply-links.ts';
 import { mathFallbackClass, mathSelector } from './markdown-math-sanitize.ts';
 
-// A file name with its line (and column) — README.md:10, package.json:5:2 — reads like a URL scheme; it is a file, never an
-// executable protocol. Markdown.tsx uses it; TerminalPane.tsx and electron/terminal-links.cjs write the same rule alike.
-export const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
+export { FILE_POSITION };
 
 const unlinkedText ='a, button, [data-reading-path], ' + mathSelector + ', code.' + mathFallbackClass;
 

@@ -4,9 +4,9 @@ const os = require('node:os');
 const { fileURLToPath } = require('node:url');
 const { resolveProjectPath } = require('./project-files.cjs');
 
-// A file name with its line (and column), README.md:10, is a file and not a protocol; javascript:, data: and the like stay refused.
-// The rule of src/features/reading/reading-paths.ts and src/features/terminal/TerminalPane.tsx, written alike.
-const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
+// A file name with its line, column or range (README.md:10, README.md:1:2-2:3, c++.cpp:1) is a file and not a protocol; javascript:, data: and
+// the like stay refused. The window's src/shared/file-position.ts is the same rule, written alike.
+const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.+-]+:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/i;
 // A position can name a range of lines: a.ts:42-51, a.ts#L42-L51.
 const withoutPosition = value => value.replace(/(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/, '');
 

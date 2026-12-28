@@ -32,7 +32,7 @@ function sessionView(t, terminalId, latestResult = none) {
       useMentions: () => ({ addressed: { lead: true, roles: [] }, keys: () => lists.mention, trackCaret() {}, focused() {} }), useVisibleTail: () => ({ earlier: 0, hasEarlier: false }),
       useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }) },
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './action-text': { actionText: none },
-    './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => ({}) }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {}, './NativePanel': {}, './TaskLine': {},
+    './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => ({}) }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {}, './NewConversationAsk': {}, './NativePanel': {}, './TaskLine': {},
     './NativeToast': {}, './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false }, './native-words': real('src/features/native-session/native-words.ts'),

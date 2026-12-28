@@ -403,3 +403,19 @@ test('nativeRouterOptions roomNoticeSender reads any lead’s notices by its pro
   assert.equal(roomNoticeSender({ agent: 'codex' }, entry), entry, 'no provider session yet: nothing to look up');
   assert.deepEqual(seen, [['t1', 'u:1'], ['t2', 'u:1'], ['t3', 'u:1']]);
 });
+
+test('a group message that marks the lead clears its question once, and the room knows the conversation a change of the team was made in', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-team-question-')), log = [];
+  const project = { id: 'p', kind: 'local', path: root }, session = { terminalId: 'pane', agent: 'claude', calls: { calls: new Map([['run', { key: 'run',
+    dispatch: true, seat: 'backend', sourceAgent: 'claude', cwd: root, title: 'Work', startedAt: Date.now() }]]) } };
+  const host = createRoomHost({ history: { context: () => ({ project, session, cwd: root, terminalId: 'pane', segmentId: 's', segmentIds: ['first', 's'], lead: { kind: 'agent', role: 'lead' } }) },
+    memory: { openProjectMemory: async (_project, op) => op === 'write' ? { available: true, accepted: true, results: [] } : { available: true, entries: [], runs: [], rows: [] } },
+    routing: () => ({ seatsInfo: () => ({ conductor: true, lead: 'lead', roles: [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'backend', name: '后端', enabled: true }],
+      effective: { backend: { model: 'sonnet' } } }) }),
+    send() {}, report: assert.ifError, intervene: async () => ({ status: 'delivered' }) });
+  t.after(async () => { await host.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  host.setOwnerDecisionObserver({ observe() {}, clear: (id, scope) => log.push(['cleared', id, scope]) });
+  await host.send('p', 'pane', { text: '请看', targets: [{ seat: 'backend' }], withLead: true });
+  assert.deepEqual(log, [['cleared', 'pane', { withLead: true }]]);
+  assert.deepEqual(['first', 's', 'other'].map(segment => host.teamHolds('p', 'pane', segment)), [true, true, false]);
+});

@@ -33,22 +33,20 @@ function dialog(issues, extra = [], patch = {}) {
   return renderToStaticMarkup(React.createElement(SeatsDialog, { info, projectId: 'p', terminalId: 't', onClose() {} }));
 }
 
-test('an adjusted seat says so on its duty’s line, so its card is no taller and its neighbours get no empty line', () => {
+test('an adjusted seat says so on its name’s line, so its tile is no taller than its neighbours', () => {
   speak('zh');
   const html = dialog([{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }]);
-  assert.match(html, /<div class="seats-team-words"><p class="seats-team-duty"[^>]*>[^<]*<\/p><span class="seats-state is-warn"/);
+  assert.match(html, /<span class="seats-tile-name"><b title="设计师">设计师<\/b><span class="seats-state is-warn"/);
   assert.equal(html.match(/seats-state is-warn/g).length, 1);
-  const css = readCss('src/features/agents/seats-dialog.css');
-  assertRule(css, '.seats-team-words', { display: 'flex' });
-  assertRule(css, '.seats-team-words:has(> .seats-state) > .seats-team-duty', { '-webkit-line-clamp': '1' });
+  assertRule(readCss('src/features/agents/seats-dialog.css'), '.seats-state > span', { 'white-space': 'nowrap' });
 });
 
 test('every retired role’s duty reads in English in the English interface', () => {
   speak('en');
   const roles = Object.entries(retired).map(([id, { name, replacement, definition }]) => shipped({ id, name: name.zh, detail: '', outputs: '',
     duty: definition.zh.description.split('\n')[0], definition: definition.zh, deprecated: { replacement } }));
-  const duties = [...dialog([], roles).matchAll(/class="seats-team-duty" title="([^"]*)"/g)].map(match => match[1]);
-  assert.equal(duties.length, team.roles.length + roles.length);
+  const { roleDuty } = load('src/features/agents/SeatsDetails.tsx'), duties = [...team.roles.map(role => shipped(role)), ...roles].map(roleDuty);
+  assert.ok(duties.every(Boolean));
   assert.deepEqual(duties.filter(duty => /[一-鿿]/.test(duty)), []);
 });
 
@@ -354,13 +352,11 @@ test('the commit pages’ buttons show only when there is a page to go to', asyn
   assert.equal(await pages(2), 1);
 });
 
-test('English fits its rows: the stuck dialog’s three buttons, a library card’s three, and the routing header at 1024px', () => {
+test('English fits its rows: the stuck dialog’s three buttons and the routing header at 1024px', () => {
   assertRule(readCss('src/features/agents/team-directory.css'), '.settings-dialog.stuck-dialog', { width: 'min(496px, calc(100vw - 32px))' });
   const css = readCss('src/features/agents/seats-dialog.css');
-  assertRule(css, '.seats-library-grid', { 'grid-template-columns': 'repeat(auto-fit, minmax(284px, 1fr))' });
-  assert.equal(css.rule('.seats-scope-path:lang(en)', '@media (max-width: 1340px)').display, 'none');
-  assert.equal(css.rule('.seats-template-note:lang(en)', '@media (max-width: 1200px)').display, 'none');
-  assert.equal(css.rule('.seats-reset-word:lang(en)', '@media (max-width: 1200px)').position, 'absolute');
+  assert.equal(css.rule('.seats-reset-word', '@media (max-width: 1240px)').position, 'absolute');
+  assert.equal(css.rule('.seats-head-actions:lang(en)', '@media (width < 1100px)')['flex-basis'], '100%', 'its second row never depends on what changed');
   speak('en');
   // What the narrow header leaves out stays in a tooltip.
   assert.match(dialog([]), /title="[^"]*\.agentrix\/routing\.json"[\s\S]*title="New projects use this template by default"[\s\S]*title="Restore defaults"/);

@@ -624,3 +624,24 @@ test('Claude SDK worker query keeps Bash enabled for read-only roles and removes
   const team = resolveTeam(entry, cleanConfig({ roles: { 'x-all': { name: 'All', definition: { description: 'Any file.', access: 'all' } } } }, entry).config, defaults);
   assert.ok(team.authors.includes('x-all'));
 });
+
+test('a card asks for a departure from the task in the answer itself, and the fixed rules of a writer stay within 1,600 bytes', t => {
+  const cwd = temporary(t), departure = /^State in one sentence of the answer any departure from the task's words or choice between two readings\.$/m;
+  const card = options => briefOf({ cwd, agent: 'codex', allow: ['src/a.js'], role: '执行', ledger: path.join(cwd, 'none.md'), ...options }, Buffer.from('Fix a.')).toString();
+  for (const text of [card(), card({ small: true }), card({ role: '审查', allow: [], readOnly: true })]) assert.match(text, departure);
+  const fixed = card().split(/\n\n(?=# )/), bytes = heading => Buffer.byteLength(fixed.find(part => part.startsWith(heading)));
+  assert.ok(bytes('# Standing rules') <= 1600, 'standing rules');
+  assert.ok(bytes('# Handing back') + bytes('# Plain replies') <= 1600, `${bytes('# Handing back') + bytes('# Plain replies')} bytes`);
+});
+
+test('the card of a checking role bounds its scripts and its time and tells a blocking fault from a suggestion; no other card does', t => {
+  const cwd = temporary(t), read = { cwd, agent: 'claude', allow: [], readOnly: true };
+  const card = options => briefOf({ ...read, ...options }, Buffer.from('Check a.')).toString();
+  for (const text of [card({ role: '审查' }), card({ role: '审查', small: true, roleCard: '# Role: QA' })]) {
+    const [section] = /# Checking\n\n[\s\S]*?(?=\n\n# )/.exec(text);
+    assert.match(section, /script you write .* about a minute/);
+    assert.match(section, /Blocking: .*breaks the task's own words or loses data.*else is a suggestion/);
+    assert.match(section, /about 10 minutes, hand back what you have and say what is open/);
+  }
+  for (const text of [card({ role: '调查' }), card({ role: '执行', readOnly: false, allow: ['src/a.js'] })]) assert.doesNotMatch(text, /# Checking/);
+});

@@ -3,7 +3,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const path = require('node:path');
-const { readAgyAccount, agyAccountLimits, QUOTA_INTERVAL } = require('../electron/features/agy-acp/usage.cjs');
+const { readAgyAccount, agyAccountLimits, remoteAgyLimits, QUOTA_INTERVAL } = require('../electron/features/agy-acp/usage.cjs');
 const { createCodexServices, withFocusedAccountReaders } = require('../electron/features/agents/usage-host.cjs');
 const { createNativeUsage } = require('../electron/features/native-session/agent-usage.cjs');
 const { adapterOf, adapters } = require('../electron/features/cli-adapters/registry.cjs');
@@ -59,6 +59,33 @@ test('agy reads its own four quota windows without emitting account data', async
   assert.deepEqual(payload.limitsById, { gemini: { primary: window(20, 300), secondary: window(0, 10080) },
     '3p': { primary: window(100, 300, null), secondary: window(50, 10080) } });
   assert.doesNotMatch(JSON.stringify([account, payload]), /private|email|account_id/);
+});
+
+test('an SSH read without windows is tried again after a short pause that doubles up to the usual interval', async () => {
+  let time = at, calls = 0, answer = () => null;
+  const now = () => time, remote = { request: async () => { calls++; return answer(); } };
+  const read = () => remoteAgyLimits(remote, now);
+  for (const [index, seconds] of [15, 30, 60, 120, 240, 300, 300].entries()) {
+    // A request that takes long still leaves the whole pause after it.
+    answer = () => { time += 16000; if (index % 2) throw new Error('fixture timeout'); return index ? [] : null; };
+    assert.equal(await read(), null);
+    time += seconds * 1000 - 1;
+    assert.equal(await read(), null);
+    assert.equal(calls, index + 1, `no read within ${seconds} s`);
+    time++;
+  }
+  answer = () => [{ id: 'gemini', minutes: 300, percent: 5 }];
+  const shown = await read();
+  assert.equal(shown.limitsById.gemini.primary.usedPercent, 5);
+  time += QUOTA_INTERVAL - 1;
+  assert.equal(await read(), shown);
+  assert.equal(calls, 8);
+  time++;
+  answer = () => [];
+  assert.equal(await read(), shown, 'a failed read keeps the last reading');
+  time += 15000;
+  await read();
+  assert.equal(calls, 10, 'a good read starts the pause over');
 });
 
 test('missing, old, unauthenticated and aborted reads have no numeric allowance', async () => {

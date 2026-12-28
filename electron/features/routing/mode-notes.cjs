@@ -6,7 +6,7 @@ const chat = ' ' + plain(OWNER_CHAT_RULE);
 const NATIVE_MODE = 'Agentrix runs this session in native mode: you are the plain CLI conversation you were born as and do what you always did, the tasks yourself. '
   + 'Conductor mode is off, so the team roles are unavailable: do not dispatch them.' + chat;
 const SOLO_CONDUCTOR_CLAUSE = 'Only the orchestrator is on this team right now (no other roles are enabled): '
-  + 'complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.';
+  + 'complete tasks directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them.';
 const soloConductorMode = () => 'Agentrix runs this session in conductor mode, but '
   + SOLO_CONDUCTOR_CLAUSE[0].toLowerCase() + SOLO_CONDUCTOR_CLAUSE.slice(1) + chat;
 
@@ -80,7 +80,7 @@ const OWN_TASK = 'Do a task yourself without start_role if (1) one thing or up t
   + '(4) its tests suffice, no GUI or independent check, no role or model named or requested. '
   + 'If (1) or (3) fails later, hand off progress to roles. '
   + 'Split by size even within one section (service and CLI). One role per module or ~300 new lines. Never bundle large modules. '
-  + 'Reuse busy seats (up to 4 parallel runs, automatic replicas). Give writers disjoint allow paths. ';
+  + 'A seat takes up to 4 parallel runs (automatic replicas); any seat that may write takes more parts. Give writers disjoint allow paths. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message, the turn's own or in
 // a turn Agentrix starts the latest one (a local native lead, whose router records the turns and wakes it as its roles
@@ -137,16 +137,16 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
     + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
     + 'wakeAlone: true makes a start wake you alone. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
-    + "At each handback, check its reported export signatures, error types and behaviour against the owner's message and return "
+    + "At each handback, check its exports, error types, behaviour and Findings against the owner's message and return "
     + 'a mismatch; report only when every part of that message was built and handed back. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'For GitHub Actions CI, call watch_ci and end the turn. ')
   + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing and no overlapping files, "
   + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
   + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
-  + 'Send one independent check only for a risk in (3) or when the owner asks, started as you run that command; '
+  + 'Send one independent check only for a risk in (3) or when the owner asks, as soon as that part is back, several side by side; '
   + 'its brief: this change and those risks only, no full rerun. '
-  + 'Return only blocking problems to the builder; list other suggestions as open items for the owner. '
+  + "Return to the builder only what loses data or breaks the owner's words; list the rest as open items. "
   + 'In role_result, decide each needsDecision and continue or restart the role; do a needsApproval yourself if allowed, '
   + 'else ask the owner once and restart the role wider if approved. '
   // Roles have no channel to each other, so a builder that meets an open design question hands it back instead of guessing.

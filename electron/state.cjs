@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { normalizeSSH } = require('./ssh-config.cjs');
+const { normalizeSSH, remoteFolder } = require('./ssh-config.cjs');
 const { CODEX_PERMISSIONS } = require('./codex-permissions.cjs');
 const { AGY_PERMISSIONS } = require('./agy-permissions.mjs');
 const { CLAUDE_PERMISSIONS, DEFAULT_CLAUDE_PERMISSIONS } = require('./claude-permissions.mjs');
@@ -29,7 +29,8 @@ function cleanHistory(input) {
 }
 
 // SSH projects once opened, the same way: the host and remote folder, to add again in one click (connecting anew).
-const sshKey = item => `${item.host}\n${item.path}`;
+// A project saved with a slash at its folder's end keeps that path; it is compared without.
+const sshKey = item => `${item.host}\n${remoteFolder(item.path)}`;
 function cleanSSHHistory(input) {
   const seen = new Set();
   return (Array.isArray(input) ? input : []).flatMap(item => {
@@ -74,6 +75,17 @@ function cleanRestore(input, kind) {
     ...agentFields(input),
     ...(pendingLeadSwitch && { pendingLeadSwitch }),
   };
+}
+
+// Nothing runs while the workspace loads: a local project whose first pane is closed opens its one conversation pane as the conversation in the
+// project's folder, not as the shell last used there. An SSH pane opens its terminal first (features/ssh/view.cjs).
+function openAsConversation(project) {
+  const [pane, other] = project.terminals.filter(item => !item.ownerShell);
+  if (project.kind === 'ssh' || !project.primaryTerminalClosed || !pane || other) return false;
+  const { terminal, codex, nativeTransport, threadId, cwd } = pane.restore;
+  if (!terminal || codex || nativeTransport) return false;
+  pane.restore = { ...pane.restore, terminal: false, cwd: threadId ? cwd : null };
+  return true;
 }
 
 // Where the window opens: the decisions to make (the home page) or the grid of projects. Isolated test profiles
@@ -253,14 +265,15 @@ class WorkspaceStore {
     const settings = cleanSettings(value.settings ?? {});
     const history = cleanHistory(value.history), sshHistory = cleanSSHHistory(value.sshHistory);
     const terminalIds = new Set(projects.map(project => project.id));
-    let promoted = false;
+    let healed = false;
     for (const project of projects) {
       project.terminals = project.terminals.filter(item => { if (terminalIds.has(item.id)) return false; terminalIds.add(item.id); return true; });
-      if (this.promoteSoleSshTerminal(project)) promoted = true;
+      if (this.promoteSoleSshTerminal(project)) healed = true;
+      if (openAsConversation(project)) healed = true;
     }
     Object.assign(this, { projects, settings, history, sshHistory });
     this.rolePermissionsNoticeTerminal = typeof value.rolePermissionsNoticeTerminal === 'string' ? value.rolePermissionsNoticeTerminal : null;
-    if (promoted) this.saveRestore();
+    if (healed) this.saveRestore();
   }
 
   // Terminal events report the outdated-CLI warning through this existing field.
@@ -354,7 +367,7 @@ class WorkspaceStore {
 
   addSSH(input) {
     const connection = normalizeSSH(input);
-    const existing = this.projects.find(p => p.kind === 'ssh' && p.ssh.host === connection.host && p.ssh.configFile === connection.configFile && p.path === connection.path);
+    const existing = this.projects.find(p => p.kind === 'ssh' && p.ssh.host === connection.host && p.ssh.configFile === connection.configFile && remoteFolder(p.path) === connection.path);
     if (existing) return { project: existing, added: false };
     const base = path.posix.basename(connection.path);
     const project = { id: randomUUID(), name: String(input.name || (base === '~' ? connection.host : base) || connection.host).slice(0, 120), kind: 'ssh', path: connection.path, ssh: { host: connection.host, configFile: connection.configFile }, primaryTerminalClosed: false, restore: { terminal: false, codex: false }, unread: 0, lastCompletedAt: null, completionArmed: false, seenEvents: [] };
@@ -461,8 +474,9 @@ class WorkspaceStore {
 
   // The original pane lives on the project itself. Until it closes, one extra record means two panes.
   // Keep the running terminal and its restore record in place. The caller saves the change with its own update.
+  // Local projects too; the name is the one features/ssh/view.cjs calls.
   promoteSoleSshTerminal(project) {
-    if (project.kind !== 'ssh' || !project.primaryTerminalClosed || project.terminals?.length !== 1) return false;
+    if (!project.primaryTerminalClosed || project.terminals?.length !== 1) return false;
     const [record] = project.terminals;
     if (!record.ownerShell) return false;
     delete record.ownerShell;

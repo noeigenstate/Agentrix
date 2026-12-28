@@ -45,27 +45,23 @@ export function LibraryCount({ role, picks, setPicks }: PicksProps & { role: Tea
     onChange={event => put(event.target.value)} onBlur={() => put(String(copyCount(text)))} /></label>;
 }
 
-// asking: the box open over the selection, to remove the picked members or to set their models.
-export type Asking = 'remove' | 'models';
+// asking: whether the question before the picked members go is open. toSettings and toBar move the focus to their models in the right column and back.
 export type TeamSelection = {
-  on: boolean; ids: SeatId[]; asking: Asking | null; toggle: () => void; pick: (id: SeatId, shift: boolean) => void;
-  all: () => void; clear: () => void; ask: (asking: Asking) => void; cancel: () => void;
+  on: boolean; ids: SeatId[]; asking: boolean; toggle: () => void; pick: (id: SeatId, shift: boolean) => void;
+  all: () => void; clear: () => void; ask: () => void; cancel: () => void; toSettings: () => void; toBar: () => void;
 };
 
+// The bar in the caption's place while members are picked.
 export function TeamSelectBar({ selection }: { selection: TeamSelection }) {
-  const { on, ids, toggle, all, clear, ask } = selection, count = ids.length;
-  return <div className={`seats-batch-select${on ? ' is-on' : ''}`} role="group" aria-label={t('批量修改或移除成员')}>
-    <button type="button" className="seats-btn is-small" data-team-select aria-pressed={on} onClick={toggle}>{t(on ? '退出选择' : '选择')}</button>
-    {on && <>
-      <span role="status">{t('已选 {count} 个', { count })}</span>
-      <span className="seats-batch-hint">{t('空格选中，Shift 连选，Esc 退出')}</span>
-      <span className="seats-grow" />
-      <button type="button" className="seats-btn is-small" data-select-all onClick={all}>{t('全选')}</button>
-      <button type="button" className="seats-btn is-small" data-select-none onClick={clear}>{t('清空')}</button>
-      <button type="button" className="seats-btn is-small" data-batch-models disabled={!count} onClick={() => ask('models')}>{t('设置模型…')}</button>
-      <button type="button" className="seats-btn is-small" data-batch-remove disabled={!count} onClick={() => ask('remove')}>
-        {count ? t('删除 {count} 个…', { count }) : t('删除所选')}</button>
-    </>}
+  const { ids, toggle, all, clear, ask, toSettings } = selection, count = ids.length;
+  return <div className="seats-batch-select" role="group" aria-label={t('批量修改或移除成员')}>
+    <b role="status">{t('已选 {count} 个', { count })}</b>
+    <button type="button" className="seats-btn is-small" data-select-all onClick={all}>{t('全选')}</button>
+    <button type="button" className="seats-btn is-small" data-select-none onClick={clear}>{t('清空')}</button>
+    <span className="seats-batch-hint">{t('空格选中，Shift 连选，Esc 退出')}</span>
+    <button type="button" className="seats-btn is-small is-filled" data-batch-models aria-controls="seats-details" disabled={!count} onClick={toSettings}>{t('设置模型…')}</button>
+    <button type="button" className="seats-btn is-small" data-batch-remove disabled={!count} onClick={ask}>{count ? t('删除 {count} 个…', { count }) : t('删除所选')}</button>
+    <button type="button" className="seats-btn is-small" data-team-select aria-pressed onClick={toggle}>{t('退出选择')}</button>
   </div>;
 }
 
@@ -112,7 +108,7 @@ export function BatchRemove({ roles, team, projectId, cancel, remove }: RemovePr
   const own = roles.filter(role => role.source === 'custom'), shipped = roles.filter(role => role.source !== 'custom');
   const working = roles.filter(role => busy[role.id]), count = roles.length;
   const both = own.length > 0 && shipped.length > 0, parts = { deleted: own.length, removed: shipped.length };
-  return <div className="seats-role-scrim seats-batch-scrim">
+  return <div className="seats-batch-scrim">
     <div ref={box} className="seats-batch-confirm" role="alertdialog" aria-modal="true" aria-labelledby="seats-batch-title" aria-describedby="seats-batch-detail"
       data-batch-confirm onKeyDown={boxKeys(box, cancel)}>
       <h3 id="seats-batch-title">{both ? t('删除 {deleted} 个，移出团队 {removed} 个？', parts)

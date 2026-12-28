@@ -28,12 +28,11 @@ const pane = readCss('src/features/agents/activity-pane.css'), seats = readCss('
 const settings = readCss('src/features/settings/settings.css'), memory = readCss('src/features/team-memory/team-memory.css');
 const px = value => parseFloat(value), sides = padding => { const [top, right = top, , left = right] = padding.split(' ').map(px); return [left, right]; };
 
-test('the usage rows and the routing rows of the right pane start their values on one line, in either language, wide or narrow', () => {
+test('the usage rows of the right pane start their values on one line, in either language, wide or narrow', () => {
   for (const [context, zh, en] of [[[], 88, 112], [['@container activity (max-width: 280px)'], 68, 80]]) {
     for (const [lang, width] of [['', zh], [':lang(en)', en]]) {
-      const label = [pane.rule(`.activity-metric${lang}`, ...context)['grid-template-columns'], pane.rule(`.api-row${lang}`, ...context)['grid-template-columns'],
-        pane.rule(`.activity-routing-rows${lang}`, ...context)['--routing-label-width']];
-      assert.deepEqual(label.map(px), [width, width, width], `${context} ${lang}`);
+      const label = [pane.rule(`.activity-metric${lang}`, ...context)['grid-template-columns'], pane.rule(`.api-row${lang}`, ...context)['grid-template-columns']];
+      assert.deepEqual(label.map(px), [width, width], `${context} ${lang}`);
     }
   }
 });
@@ -58,8 +57,7 @@ test('a window’s head and what lies under it have one inset, the scrollbar’s
   }
 });
 
-test('a locked access level keeps its name over its hint in ink', () => {
-  const locked = '.seats-role-access-option:has(input:disabled:not(:checked))';
-  assertRule(seats, `${locked} .seats-role-access-name`, { color: 'var(--text-2)' });
-  assertRule(seats, `${locked} > .seats-role-hint`, { color: 'var(--text-3)' });
+test('a locked access level steps back by one ink and keeps its words', () => {
+  assertRule(seats, '.seats-role-access-option:has(input:disabled:not(:checked))', { color: 'var(--text-3)' });
+  assertRule(seats, '.seats-role-hint', { color: 'var(--text-2)' });
 });
