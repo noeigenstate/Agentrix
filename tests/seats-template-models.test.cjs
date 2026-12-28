@@ -23,7 +23,7 @@ async function opened(t) {
       throw Object.assign(new Error('none on the server'), { code: `${family}_cli_required` });
     },
     checkRemote: async () => { throw Object.assign(new Error('no claude on the server'), { code: 'claude_cli_required' }); } });
-  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  t.after(async () => { store.close(); await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   store.observeModels('claude', [{ model: 'claude-opus-5-5', supportedEffortLevels: DEEP, supportsFastMode: true }]);
   store.observeModels('codex', [{ model: 'gpt-6.2-sol', supportedReasoningEfforts: DEEP.slice(0, 4), serviceTiers: ['priority', 'ultrafast'], isDefault: true }]);
   await store.refreshSeats(ssh.id);
