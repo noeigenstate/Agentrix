@@ -1,4 +1,5 @@
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { createTypedDrafts } = require('./typed-drafts.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 
@@ -51,6 +52,10 @@ function registerApplicationIpc(host) {
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
   registerNativeIpc({ handle });
+  if (host.typedDrafts) {
+    handle('drafts:typed', host.typedDrafts.all);
+    listen('drafts:keep', host.typedDrafts.keep);
+  }
   registerAppTerminal(host, { handle, listen });
   registerClipboardIpc({ handle, clipboardWrites, clipboard });
   registerWindowIpc({ handle, listen, getWindow: () => host.window, requestQuit });
@@ -188,11 +193,15 @@ function registerAppTerminal(host, { handle, listen }) {
   const ownerStart = host.ownerStartsTerminal ? Object.assign(id => host.ownerStartsTerminal(id), startTerminal) : startTerminal;
   return registerTerminalIpc({ handle, listen, findProject, getSession: id => sessions.get(id),
     hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal: ownerStart,
-    addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
+    addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => {
+      store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {});
+      // A closed main terminal stays in the workspace under its id, so the page is told.
+      host.typedDrafts?.keep(id, null); send('drafts:closed', id);
+    },
     confirmTerminalClose, confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
     disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, scheduleState, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
 }
 
 module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
-  registerAppTerminal, registerAppWorkspace, removeProject, runningWork };
+  registerAppTerminal, registerAppWorkspace, removeProject, runningWork, createTypedDrafts };

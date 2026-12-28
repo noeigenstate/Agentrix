@@ -2208,8 +2208,8 @@ test('the native view writes to no terminal, never expands a project, and reache
   const files = fs.readdirSync(path.join(src, 'features/native-session')).filter(file => /\.tsx?$/.test(file));
   const forbidden = ['writeTerminal', 'startTerminal', 'closeTerminal',
     'readClipboard', 'onExpand', 'expandProject', 'console', 'localStorage', 'sessionStorage'];
-  // The copies of unsent drafts that outlive a reload and a restart are the one thing kept in the page's storage, and only that file writes them.
-  const allowed = file => file === 'draft-keep.ts' ? ['sessionStorage', 'localStorage'] : [];
+  // The copies of unsent drafts that outlive a reload are the one thing kept in the page's storage, and only that file writes them.
+  const allowed = file => file === 'draft-keep.ts' ? ['sessionStorage'] : [];
   for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden.filter(name => !allowed(file).includes(name))), [], file);
   const windowBridge = node => ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
     && node.expression.text === 'window' && node.name.text === 'agentrix';
@@ -2878,6 +2878,26 @@ test('a draft that comes back to the box it left is nothing new: the box stays a
     view.handoff.incoming = { version: 3, text: 'half a thought', images: [PICTURE('A')], undelivered: [{ clientMessageId: id, text: 'refused' }] }; view.tree();
     assert.deepEqual([view.box().props.value, unsentOf(view), view.prompts().prompts.map(prompt => prompt.id)], ['half a thought, and more', [], [id]]);
   } finally { view.done(); }
+});
+
+test('words typed before the app started come into the box once the conversation is read, and never where it has them as sent since', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kept = { quote: null, revision: 3, at: NOW, talked: true }, user = (ev, text, at) => ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text } }, { itemId: text, occurredAtMs: at });
+  for (const [said, at, shown] of [['words', NOW + 1, ''], ['words', NOW - 1, 'words'], ['other words', NOW + 1, 'words'], [null, 0, 'words']]) {
+    const handoffs = rendererLoader({ react: React, './native-store.ts': { useNativeEntry: () => undefined, resolveSwitch: () => null } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/native-session/draft-handoff.ts');
+    const told = [], bridge = { typedDrafts: async () => ({ ok: true, value: { started: NOW + 9, kept: [['t1', { ...kept, text: 'words' }]] } }), keepTyped: (id, typed) => told.push(typed?.text ?? null) };
+    const starting = ev => [ev('session.state', { state: 'starting', reason: null })], view = sessionView(starting, bridge, { handoffs });
+    try {
+      renderToStaticMarkup(React.createElement(() => { handoffs.useHandoff('t1', null, null); return null; }));
+      await turns();
+      assert.deepEqual([view.box().props.value, told], ['', []], 'not shown before the conversation is read');
+      view.show([...starting(view.ev), ...idle(view.ev)]); view.tree();
+      assert.deepEqual([view.box().props.value, told], ['', []], 'nor by a session that is ready before its conversation is there');
+      if (said) view.show([...starting(view.ev), user(view.ev, said, at), ...idle(view.ev)]); else t.mock.timers.tick(10_000);
+      view.tree();
+      assert.deepEqual([view.box().props.value, told], [shown, [shown || null]]);
+    } finally { view.done(); }
+  }
 });
 
 test('the native view offers its draft to a switch: the words, the pictures and only the messages main refused; and a switch under way shuts sending, not the box', async () => {
@@ -5339,92 +5359,4 @@ test('closing the microphone ends the wait for its last samples at once, and a f
   const silent = connected(), failed = assert.rejects(silent.stopRecording(), /麦克风没有响应/);
   t.mock.timers.tick(2000); await failed;
   assert.equal(silent.flushed, null);
-});
-
-// ---- the words typed, across a restart of the app ---------------------------------------------------------------------------------------
-function pageStorage(limit = Infinity) {
-  const held = new Map();
-  return { held, setLimit: value => { limit = value; }, getItem: key => held.get(key) ?? null, removeItem: key => { held.delete(key); },
-    setItem(key, value) { if (value.length > limit) throw new DOMException('full', 'QuotaExceededError'); held.set(key, value); } };
-}
-// The real draft store as a newly started app has it: a sessionStorage of its own, and the localStorage of before.
-function startApp(t, localStorage, sessionStorage = pageStorage(), id = 't1') {
-  const window = Object.assign(new EventTarget(), { localStorage, sessionStorage });
-  stubGlobals(t, { window });
-  const hooks = { ...React, useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}] };
-  const loadPage = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => undefined, takeHandoff: () => null } },
-    /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
-  const drafts = loadPage('src/features/native-session/draft-handoff.ts'), { workspaceShown } = loadPage('src/shared/workspace-gone.ts');
-  drafts.useHandoff(id, null, null);
-  return { drafts, leave: () => window.dispatchEvent(new Event('pagehide')), box: () => drafts.draftsOf(id).box,
-    shown: (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(each => ({ id: each })) }]) };
-}
-const typedPicture = 'data:image/png;base64,AAAA', typedQuote = { who: '前端', excerpt: 'the plan' };
-
-test('after a restart of the app the box has its words and quote back, and nothing else: no picture, no unsent message, no member', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const disk = pageStorage(), { drafts } = startApp(t, disk);
-  drafts.setAside('t1', [{ ...drafts.blankDraft(), text: 'unsent' }]);
-  drafts.writeBox('t1', { quote: typedQuote, images: [typedPicture] });
-  drafts.writeBox('t1', { text: 'half a sentence' });
-  assert.doesNotMatch([...disk.held.values()].join(), /half/, 'no key writes');
-  t.mock.timers.tick(400);
-  for (let start = 0; start < 2; start++) {
-    const next = startApp(t, disk), { text, quote, images, targets, missing, nobody } = next.box();
-    assert.deepEqual([text, quote, images, targets, missing, nobody], ['half a sentence', typedQuote, [], [], 1, undefined]);
-    assert.equal(next.drafts.draftsOf('t1').unsent.length, 0);
-  }
-  assert.doesNotMatch([...disk.held.values()].join(), /unsent|data:image/);
-  startApp(t, disk).drafts.writeBox('t1', { targets: [{ seat: 'backend', name: '后端' }] });
-  const { targets, nobody } = startApp(t, disk).box();
-  assert.deepEqual([targets, nobody], [[], true], 'words for a member never go to the lead by themselves');
-});
-
-test('words sent, deleted or of a terminal that is gone are not there after a restart, nor a message that came back from a send', t => {
-  const typed = () => {
-    const disk = pageStorage(), app = startApp(t, disk);
-    app.shown('t1', 't2'); app.drafts.writeBox('t1', { text: 'words' }); app.leave();
-    assert.equal(startApp(t, disk).box().text, 'words');
-    return { disk, ...app };
-  };
-  const send = ({ drafts }) => { const { box } = drafts.draftsOf('t1'); drafts.emptyBox('t1'); return drafts.sendOut('t1', 'rs1', box); };
-  const ways = {
-    sent: send, deleted: ({ drafts }) => drafts.writeBox('t1', { text: '' }), closed: ({ shown }) => shown('t2'),
-    'gone before the start': ({ disk }) => startApp(t, disk, undefined, 't2').shown('t2'),
-    'taken back': app => { app.drafts.answerSend(send(app), '', 'unknown'); app.drafts.takeUnsent('t1', app.drafts.draftsOf('t1').unsent[0].id); assert.equal(app.box().text, 'words'); },
-  };
-  for (const [name, end] of Object.entries(ways)) { const app = typed(); end(app); assert.equal(app.disk.held.size, 0, name); assert.equal(startApp(t, app.disk).box().text, '', name); }
-});
-
-test('after a restart an older copy never takes the place of newer words', t => {
-  const disk = pageStorage(), page = pageStorage(), first = startApp(t, disk, page), copy = (version, text) => ({ version, text, images: [], undelivered: [] });
-  first.drafts.writeBox('t1', { text: 'older' }); first.leave();
-  const older = pageStorage(); disk.held.forEach((value, key) => older.held.set(key, value));
-  first.drafts.writeBox('t1', { text: 'newer' }); first.leave();
-  assert.equal(startApp(t, older, page).box().text, 'newer', 'the page’s own copy goes first');
-  for (const [version, text] of [[1, 'newer'], [99, 'main’s']]) {
-    const app = startApp(t, disk); app.drafts.restoreDrafts('t1', copy(version, 'main’s'));
-    assert.equal(app.box().text, text);
-  }
-  const app = startApp(t, disk); app.drafts.writeBox('t1', { text: 'typed since' }); app.drafts.restoreDrafts('t1', copy(99, 'main’s'));
-  assert.equal(app.box().text, 'typed since');
-  app.drafts.writeBox('t1', { text: 'x'.repeat(100_001) }); app.leave();
-  assert.equal(startApp(t, disk).box().text, '', 'words too long to keep leave no older ones');
-});
-
-test('lasting storage that is full, missing or unreadable changes nothing, and it keeps 20 terminals', t => {
-  const full = pageStorage(), first = startApp(t, full);
-  first.drafts.writeBox('t1', { text: 'words' }); first.leave(); full.setLimit(0);
-  first.drafts.writeBox('t1', { text: 'more words' }); first.leave();
-  assert.deepEqual([first.box().text, full.held.size], ['more words', 0]);
-  const broken = pageStorage(); broken.held.set('agentrix:typed', '{');
-  for (const disk of [undefined, broken]) {
-    const page = pageStorage(), app = startApp(t, disk, page);
-    app.drafts.writeBox('t1', { text: 'words' }); app.leave();
-    assert.deepEqual([app.box().text, startApp(t, disk, page).box().text], ['words', 'words']);
-  }
-  const disk = pageStorage(), { drafts, leave } = startApp(t, disk, undefined);
-  for (let index = 0; index <= 20; index++) drafts.writeBox(`n${index}`, { text: `words ${index}` });
-  leave();
-  assert.deepEqual(['n0', 'n1', 'n20'].map(id => startApp(t, disk, undefined, id).box().text), ['', 'words 1', 'words 20']);
 });

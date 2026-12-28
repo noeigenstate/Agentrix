@@ -214,6 +214,10 @@ contextBridge.exposeInMainWorld('agentrix', {
   nativeSession: {
     // Whether the pane's message box holds a draft and whether the owner is in it; main keeps the process of such a session.
     composer: (terminalId, state) => ipcRenderer.invoke('native:composer', terminalId, state),
+    // The words typed in the message boxes and not sent, for the next start of the app. keepTyped goes before any message sent after it.
+    typedDrafts: () => ipcRenderer.invoke('drafts:typed'),
+    keepTyped: (terminalId, typed) => ipcRenderer.send('drafts:keep', terminalId, typed),
+    onDraftsClosed: callback => listen('drafts:closed', callback),
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
     openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),

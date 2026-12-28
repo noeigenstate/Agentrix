@@ -20,6 +20,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/app/window-host.cjs`
 - `electron/app/window-startup.cjs`
 - `electron/app/owner-decisions.cjs`
+- `electron/app/typed-drafts.cjs`
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
@@ -27,7 +28,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 
 - `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead. It also exports `createProcessJob` (`electron/app/process-job.cjs`): on Windows, `attach` puts main in a job that ends every process it started once main is gone; `openOutside` (web address or full path) and `startOutside` (the update installer) start what must outlive the app; `list` gives the processes that would end. On macOS and Linux, or after a failed attach, everything opens and quits as before.
 
-- `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks
+- `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks; with `createTypedDrafts` (`electron/app/typed-drafts.cjs`) it keeps the words typed in each terminal's message box and not sent for the next start of the app (`drafts:keep`, `drafts:typed`), and tells the page of a terminal the owner closed (`drafts:closed`). Words sent, emptied or closed are off the disk before main hears anything else of the page, so before the message goes out — test: `tests/native-drafts-restart.test.cjs` › "an app killed at any moment has no sent words back, and loses only what it was writing then"
 - `createPublicState` (`electron/app/public-state.cjs`) — project and terminal lookups, ordering and the public workspace snapshot
 - `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes; a running conductor whose roles change (its mode unchanged) hears its new team with the owner's next message, once, local and SSH (test: `tests/mode-switch.test.cjs` › "local agy conductor hears roles enabled after its mode with the next owner message, once, without a turn of its own")
 - `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and project previews

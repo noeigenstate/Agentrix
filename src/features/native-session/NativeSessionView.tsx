@@ -31,7 +31,7 @@ import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
-  leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeOut, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+  leaveConversation, loseTouch, nameTargets, needsTeam, placeTyped, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeOut, takeUnsent, typedOf, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
@@ -283,6 +283,10 @@ function conversationOf(view: ConversationView) {
 // and a "> " line that names nobody is words they wrote.
 const quoted = ({ quote, text }: Pick<Draft, 'quote' | 'text'>) => withQuote(quote?.excerpt, text, quote?.who);
 const unquoted = (words: string) => { const { quote, who, rest } = splitQuote(words); return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: words, quote: null }; };
+const TALK_WAIT_MS = 10_000;
+// The owner's messages of a conversation, each as its draft had it.
+const ownerSaid = (entries: readonly ConversationEntry[]) =>
+  entries.flatMap(({ role, internal, at, text }) => role === 'user' && !internal && text ? [{ at, text: unquoted(text).text.trim() }] : []);
 
 // The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn. The team names the members a
 // draft goes to by their seats. What is drawn is always the newest, but a key that only changes ordinary words (type) asks for no drawing here: the box shows
@@ -294,6 +298,7 @@ function useDrafts(terminalId: string, handoff: Handoff, readTeam: () => Promise
     return before && typing.current && onlyWords(before, now) ? before : told.current = now;
   };
   useSyncExternalStore(watchDrafts, read, read);
+  const readBefore = () => typedOf(terminalId), typedBefore = useSyncExternalStore(watchDrafts, readBefore, readBefore);
   const drafts = draftsOf(terminalId), unnamed = needsTeam(drafts);
   const type = (text: string) => { typing.current = true; try { writeBox(terminalId, { text }); } finally { typing.current = false; } };
   useLayoutEffect(() => {
@@ -301,7 +306,7 @@ function useDrafts(terminalId: string, handoff: Handoff, readTeam: () => Promise
     if (copy) restoreDrafts(terminalId, copy);
   }, [handoff.incoming]);
   useEffect(() => { if (unnamed) void readTeam().then(team => { if (team) nameTargets(terminalId, team); }); }, [unnamed]);
-  return { drafts, type };
+  return { drafts, type, typedBefore };
 }
 
 // The lead's way is empty, so a draft marked for the lead alone still differs from one with no mark.
@@ -368,7 +373,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   paused = false, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
-  const { drafts, type } = useDrafts(terminalId, handoff, () => mentions.readTeam());
+  const { drafts, type, typedBefore } = useDrafts(terminalId, handoff, () => mentions.readTeam());
   const { box, unsent, hidden, rooms } = drafts, { images: carried, quote, targets } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
   // A sent message ↑ brought is shown over the draft's own words, which stay until it is edited or sent.
   const [walked, drawWalked] = useState<string | null>(null), text = walked ?? box.text, walk = useRef<string | null>(null);
@@ -471,6 +476,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // has no earlier pages of its own; the room's items older than what is shown wait with those pages.
   const restoring = model.lastSequence === null || model.session?.state === 'starting', earlier = restoring || tail.hasEarlier;
   const showEarlier = useSteady(() => void tail.showEarlier());
+  // The words typed before the app started come into the box once the conversation is read, and not at all when it has them as sent.
+  // A session is ready a moment before the conversation it goes on with is there: that is waited for, but never without end.
+  useLayoutEffect(() => {
+    if (!typedBefore || restoring) return;
+    const messages = ownerSaid(nativeEntries(model, sent)), place = () => placeTyped(terminalId, messages);
+    if (messages.length || over || !typedBefore.talked) { place(); return; }
+    const timer = setTimeout(place, TALK_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [typedBefore, restoring, model]);
   const newRequests = useNewRequests(useMemo(() => model.requests.map(request => request.id), [model.requests]), restoring || paused);
   // Main's page that failed is asked again only by the button: the top still in view would otherwise ask, fail and ask without end.
   const pageFailed = tail.earlier === 0 && !!pages.error;

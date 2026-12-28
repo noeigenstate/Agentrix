@@ -41,6 +41,10 @@ export type MembersWorking = { ok: false; code: 'members-working'; count: number
 export interface NativeBridge {
   // What main hears of a card's message box (composer-state.ts); an older main keeps no process for it.
   composer?: SessionApi['composer'];
+  // The words typed and not sent, across a restart of the app (draft-keep.ts).
+  typedDrafts?: SessionApi['typedDrafts'];
+  keepTyped?: SessionApi['keepTyped'];
+  onDraftsClosed?: SessionApi['onDraftsClosed'];
   start(terminalId: string, options: { agent: NativeAgent; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
   resume?: SessionApi['resume'];
   history?: SessionApi['history'];

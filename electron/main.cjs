@@ -17,7 +17,7 @@ const { endOwnedProcesses, endLeaving } = require('./features/agents/own-process
 endOwnedProcesses({ helper: processJob.helper });
 
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
-const { registerApplicationIpc, runningWork } = require('./app/application-ipc.cjs');
+const { registerApplicationIpc, runningWork, createTypedDrafts } = require('./app/application-ipc.cjs');
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { ownerDecisionsOf } = require('./app/owner-decisions.cjs');
@@ -642,6 +642,8 @@ app.whenReady()
       saveTarget, adapterOf, folderHistory, nativeSpecs,
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
+      typedDrafts: createTypedDrafts({ file: path.join(app.getPath('userData'), 'typed-drafts.json'), has: id => !!store.findTerminal(id),
+        talked: id => !!store.findTerminal(id)?.record.restore?.threadId, report: error => console.error('Typed drafts:', error) }),
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },

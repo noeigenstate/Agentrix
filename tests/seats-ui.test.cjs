@@ -512,10 +512,10 @@ test('the team is a list of tiles beside one details column, which goes under th
 
 // What a sheet gives a selector in a window of this size: its rules in order, those in a width or height query only where the query holds.
 function inWindow(css, width, height) {
-  const size = { width, height }, holds = query => query.replace('@media ', '').split(' and ').every(part => {
+  const size = { width, height }, holds = query => query.replace('@media ', '').split(', ').some(one => one.split(' and ').every(part => {
     const [, side, sign, limit] = part.match(/^\((width|height) (<|>=) (\d+)px\)$/) ?? [];
     return side && (sign === '<' ? size[side] < limit : size[side] >= limit);
-  });
+  }));
   return selector => Object.assign({}, ...css.blocks.filter(block => block.selectors.includes(selector) && block.context.every(holds)).map(block => block.properties));
 }
 
@@ -525,6 +525,22 @@ test('the details go under the list only in a window both narrow and high; a low
   for (const [width, height, layout] of [[820, 560, beside], [859, 859, beside], [859, 860, under], [820, 1100, under], [860, 860, beside], [1200, 560, beside]]) {
     const rule = inWindow(css, width, height), side = { ...rule('.seats-side'), ...rule('.seats-work > :is(.seats-side, .seats-role-scrim)') };
     assert.deepEqual([rule('.seats-work')['flex-direction'] ?? 'row', side.flex, side.width], layout, `${width} by ${height}`);
+  }
+});
+
+test('beside the details in a narrow window the lead has a line of its own under the owner, and its words wrap instead of being cut', () => {
+  const css = readCss('src/features/agents/seats-dialog.css'), lead = '.seats-top > .seats-team-card ';
+  const layout = (width, height) => {
+    const rule = inWindow(css, width, height), lines = rule(`${lead}:is(.seats-tile-name, .seats-gem-words)`);
+    const words = rule(`${lead}:is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary)`);
+    return [rule('.seats-top')['flex-wrap'], rule('.seats-owner').flex, lines['flex-wrap'], words['white-space']];
+  };
+  for (const [width, height] of [[820, 560], [859, 859], [860, 860], [959, 1000]]) {
+    assert.deepEqual(layout(width, height), ['wrap', '1 0 100%', 'wrap', 'normal'], `${width} by ${height}`);
+  }
+  // With the whole width for the list, or a wider window, the owner and the lead stand in one row.
+  for (const [width, height] of [[820, 860], [960, 560], [1600, 1000]]) {
+    assert.deepEqual(layout(width, height), [undefined, '0 100000 auto', undefined, undefined], `${width} by ${height}`);
   }
 });
 

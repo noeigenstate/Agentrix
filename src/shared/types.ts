@@ -89,6 +89,9 @@ export type AgentIntervention = { id: string; callId: string; text: string; at: 
 export type AgentUsage = { provider: string | null; context: { used: number; window: number } | null; round: AgentTokens | null; total: AgentTokens | null; limits: { minutes: number | null; percent: number; resetsAt: number | null }[]; limitsAt?: number | null; limitsFrom?: string | null; resets?: { left: number | null; total: number | null } | null; resetQuery?: { state: 'loading' | 'ready' | 'unavailable' | 'error'; reason?: string; at?: number }; calls?: AgentCall[]; model?: string | null; rate?: TokenRate | null };
 export type RolePermissionsNotice = { projectId: string; terminalId: string; message: string };
 
+// The words typed in a message box and not sent (electron/app/typed-drafts.cjs). missing: how many pictures were with them; nobody: they were for members, whom the
+// owner has to name again; revision: how often the terminal's drafts had changed.
+export type TypedDraft = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; nobody?: true; revision: number };
 export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.
@@ -496,6 +499,10 @@ type Bridge = {
     // Whether the pane's message box holds a draft (words, pictures or an unsent message) and whether the owner is in it. Main keeps the process of
     // such a session. The window tells it when it changes, and once for each card after a load.
     composer(terminalId: string, state: { draft: boolean; focused: boolean }): Promise<Result<void>>;
+    // Those kept for each terminal, with when and whether it goes on with a conversation, and when this app started; the ones a box holds now (null: none), on disk before anything asked for after it; and the terminals the owner closed.
+    typedDrafts?(): Promise<Result<{ started: number; kept: Array<[string, TypedDraft & { at: number; talked: boolean }]> }>>;
+    keepTyped?(terminalId: string, typed: TypedDraft | null): void;
+    onDraftsClosed?(listener: (terminalId: string) => void): () => void;
     start(terminalId: string, options: { agent: AgentProvider; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
     openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;

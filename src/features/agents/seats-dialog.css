@@ -448,5 +448,16 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-side .seats-picker-efforts { flex: 0 1 auto; }
   .seats-side > header { min-height: 40px; padding-block: 4px; }
 }
+/* A narrow window with the details beside the list: the owner is one line, the lead stands under it beside the mode, and its words wrap instead of being cut. */
+@media (width < 860px) and (height < 860px), (width >= 860px) and (width < 960px) {
+  .seats-top { flex-wrap: wrap; row-gap: 0; margin-top: -4px; padding-bottom: 4px; }
+  .seats-top > svg { display: none; }
+  .seats-owner { flex: 1 0 100%; min-height: 0; padding-block: 0; }
+  .seats-owner > .seats-tile-text { display: flex; align-items: baseline; gap: 8px; }
+  .seats-top > .seats-team-card { flex-basis: 0; }
+  .seats-top > .seats-team-card :is(.seats-tile-name, .seats-gem-words) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
+  .seats-top > .seats-team-card :is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary) { white-space: normal; overflow-wrap: anywhere; }
+  .seats-group-head { min-height: 40px; }
+}
 /* What opens over the dialog has round corners too: a sheet inside its corners for the words that are in no scroller of it. */
 :is(.seats-menu, .seats-nowbox)::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: inherit; }
