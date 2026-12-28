@@ -4,8 +4,8 @@ const { globRegExp } = require('../../boundaries.cjs');
 const { posixPath, projectPath } = require('./db.cjs');
 
 const pathOf = value => projectPath(posixPath(value)?.replace(/\/+$/, ''));
-// The paths a brief names, as its words spell them.
-const briefPaths = text => (String(text ?? '').match(/[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? []).map(pathOf).filter(Boolean);
+// The paths a brief names, as its words spell them. A match starts only where a word starts: tried from every character, one long word takes minutes.
+const briefPaths = text => (String(text ?? '').match(/(?<![\p{L}\d_.-])[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? []).map(pathOf).filter(Boolean);
 
 function commandKey(command) {
   const words = command.match(/(?:\\[\s'"\\]|"(?:\\.|[^"\\])*"|'[^']*'|[^\s])+/gu) ?? [];

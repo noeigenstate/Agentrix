@@ -1210,7 +1210,7 @@ test('the card, banner, palette and menu name a Claude model by its release, and
   assertRule(css, '.seats-gem-name, .seats-gem-summary', { 'text-overflow': 'ellipsis' });
 });
 
-// Measured in the window: 当前 was 4.1:1 on its row's fill, the line over the settings 51 on 48, and 新实例 started 4px right of 强度.
+// Measured in the window: 当前 was 4.1:1 on its row's fill, the line over the settings 51 on 48, and a switch started 4px right of 强度.
 test('the model menu’s 当前 reads on its filled row, its settings stand under a line one can see, and every setting’s name starts on one edge', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-menu-item[aria-checked="true"] small', { color: 'var(--text-2)' });
@@ -1484,6 +1484,24 @@ test('the SSH model tray shows the list main read from the host and asks for no 
   assert.equal(asked, 0);
 });
 
+test('beside an SSH project the template tab offers this computer’s models without the server’s refusals, and the project tab the server’s', t => {
+  const why = 'server: no claude', all = { claude: true, codex: true, agy: true }, server = catalog({ opus: { available: false, reason: why }, sonnet: { available: false, reason: why } });
+  const template = { conductor: true, roles: { architect: { model: 'opus', effort: 'high' } } }, custom = { 'x-mine': { from: 'developer', name: 'Mine', enabled: true } };
+  const own = seatsInfo({ template, catalog: catalog(), installed: all });
+  const h = dialogHarness(t, seatsInfo({ template, config: { conductor: true, roles: custom }, routing: source({ remote: true, layer: 'local' }), catalog: server,
+    installed: { ...all, claude: false }, remoteRefusals: { claude: why }, thisComputer: own }));
+  const offered = () => findAll(openMenu(h, 'architect'), node => node.props['data-assign']).filter(node => !node.props.disabled).map(node => node.props['data-assign']);
+  assert.deepEqual(offered(), ['gpt-6.2-sol']);
+  byAttr(h.render(), 'data-scope', 'template').props.onClick();
+  const tree = h.render();
+  assert.match(textOf(byAttr(tree, 'data-scope', 'project')), /SSH/, 'the project’s own button still says it is on a server');
+  assert.equal(find(byAttr(tree, 'data-seat', 'architect'), node => /^seats-state/.test(node.props.className ?? '')), undefined, 'no server warning');
+  assert.deepEqual(offered(), ['opus', 'sonnet', 'haiku', 'gpt-6.2-sol']);
+  assert.deepEqual(findAll(h.render(), node => /seats-chip .*is-off/.test(node.props.className ?? '')), []);
+  byAttr(h.render(), 'data-scope', 'project').props.onClick();
+  assert.deepEqual(offered(), ['gpt-6.2-sol']);
+});
+
 test('every provider without models says why, Codex and Claude as well', t => {
   const h = dialogHarness(t, seatsInfo({ catalogErrors: { codex: 'auth_required', claude: 'no_models' } }));
   const reason = id => textOf(byAttr(h.render(), 'data-list-note', id));
@@ -1550,17 +1568,14 @@ test('the picker footer changes effort and fast and explains unsupported fast mo
   byAttr(liveMenu(h), 'data-tile-fast', 'developer').props.onClick();
   assert.equal(byAttr(liveMenu(h), 'data-tile-fast', 'developer').props['aria-checked'], false);
   const designer = openMenu(h, 'designer');
-  const fresh = byAttr(designer, 'data-fresh', 'designer');
-  assert.equal(fresh.props['aria-checked'], false);
-  fresh.props.onClick();
-  assert.match(textOf(byAttr(h.render(), 'data-pick', 'designer')), /Fresh instance/);
+  assert.equal(byAttr(designer, 'data-fresh'), undefined);
   const fast = byAttr(designer, 'data-tile-fast', 'designer');
   assert.equal(fast.props.disabled, true);
   assert.match(fast.props.title, /does not support fast mode/);
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
   assert.deepEqual(h.calls, [['project', 'p1', { roles: {
-    architect: { model: 'opus', effort: 'ultra' }, developer: { model: 'gpt-6.2-sol', effort: 'high' }, designer: { fresh: true },
+    architect: { model: 'opus', effort: 'ultra' }, developer: { model: 'gpt-6.2-sol', effort: 'high' },
   } }, 'at-open']]);
 });
 
@@ -2481,7 +2496,7 @@ test('drafts use the main process role defaults and preserve its library order',
   const h = dialogHarness(t, { ...info, config });
   const chart = h.render();
   assert.equal(find(byAttr(chart, 'data-seat', 'orchestrator'), node => node.props.type === 'checkbox'), undefined);
-  assert.match(textOf(byAttr(byAttr(chart, 'data-seat', 'a11y'), 'data-fresh-override')), /Changed to reuse an instance/);
+  assert.doesNotMatch(textOf(byAttr(chart, 'data-seat', 'a11y')), /instance/i, 'an old fresh setting marks no card');
 });
 
 test('invalid editor fields override the normal border and keep the visible focus outline', () => {

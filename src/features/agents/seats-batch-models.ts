@@ -14,9 +14,9 @@ import {
 // What the owner agreed to change for a role that could not take the choices as they are.
 export type Fit = { effort?: string; fast?: FastMode };
 // A setting left out stays as each role has it. custom: the model was typed in, not picked from the list. fits: per role, over the choices.
-export type ModelChoices = { model?: string; custom?: boolean; effort?: string; fast?: FastMode; ultracode?: boolean; fresh?: boolean; fits?: Record<SeatId, Fit> };
+export type ModelChoices = { model?: string; custom?: boolean; effort?: string; fast?: FastMode; ultracode?: boolean; fits?: Record<SeatId, Fit> };
 export type TeamDraft = { info: SeatsInfo; catalog: SeatModel[]; config: RoutingConfig; roles: TeamRole[]; working: SeatMap };
-type Run = { seat?: Seat; fresh: boolean };
+type Run = { seat?: Seat };
 // fit: the one change with which the role could take the choices. It is only told; acceptFit makes it when the owner asks.
 type Refusal = { code: Exclude<Extract<Edit, { ok: false }>['reason'], 'same'> | 'lead' | 'ultracode' | 'speed'; model?: string; effort?: string; fit?: Fit };
 export type ModelChange = { role: TeamRole; before: Run; after: Run };
@@ -38,14 +38,13 @@ export function choicesFor(team: TeamDraft, targets: TeamRole[], { model }: Mode
     efforts: unique(models.flatMap(item => allowedEffortsFor(item, catalog))),
     speeds: speeds ? unique(models.flatMap(item => fastTiers(rowFor(catalog, item)))) : [],
     ultracode: leadModel && allowsUltracode(leadModel, true) ? [true, false] : leadSeat?.ultracode ? [false] : [],
-    fresh: targets.some(role => !isLead(role)) ? [true, false] : [],
   };
 }
 // A choice the picked model no longer offers goes back to 保持各自原样: it is never sent as another one.
 export function offeredChoices(team: TeamDraft, targets: TeamRole[], choices: ModelChoices): ModelChoices {
   const offered = choicesFor(team, targets, choices);
   return { ...choices, effort: among(offered.efforts, choices.effort), fast: among(offered.speeds, choices.fast),
-    ultracode: among(offered.ultracode, choices.ultracode), fresh: among(offered.fresh, choices.fresh) };
+    ultracode: among(offered.ultracode, choices.ultracode) };
 }
 // The one value all of them have, or mixed.
 export function commonOf<T>(values: T[]): { mixed: boolean; value?: T } {
@@ -68,6 +67,9 @@ export const acceptFit = (choices: ModelChoices, ids: SeatId[], fit: Fit): Model
 export const withChoice = (choices: ModelChoices, next: ModelChoices): ModelChoices =>
   ({ ...choices, ...next, ...(['model', 'effort', 'fast'].some(key => key in next) && { fits: undefined }) });
 
+// `default` says the model has no depths, so nobody chose one to keep: the new model's own is taken, as in a single role's menu.
+const keptEffort = (before?: Seat) => before?.effort === 'default' ? undefined : before?.effort;
+
 // The seat a role gets. It takes every setting or none: with another model, a depth or speed it is to keep must fit that model too.
 function chosenSeat({ info, catalog, working }: TeamDraft, role: TeamRole, choices: ModelChoices): { seat?: Seat; refusal?: Refusal } {
   const { id } = role, before = working[id], { model } = choices;
@@ -79,7 +81,7 @@ function chosenSeat({ info, catalog, working }: TeamDraft, role: TeamRole, choic
     if (placed.ok) { seat = placed.map[id]; moved = true; }
     else if (placed.reason !== 'same') return { refusal: { code: placed.reason, model } };
   }
-  const agreed = choices.fits?.[id], effort = agreed?.effort ?? choices.effort ?? (moved ? before?.effort : undefined);
+  const agreed = choices.fits?.[id], effort = agreed?.effort ?? choices.effort ?? (moved ? keptEffort(before) : undefined);
   const fast = agreed?.fast ?? choices.fast ?? (moved && before ? runningFast(info, before) : undefined);
   const refuse = (code: Refusal['code'], fit?: Fit) => ({ refusal: { code, model: seat.model, effort, ...(fit && { fit }) } });
   if (effort !== undefined) {
@@ -103,15 +105,11 @@ function chosenSeat({ info, catalog, working }: TeamDraft, role: TeamRole, choic
   return { seat: { ...seat, ultracode } };
 }
 
-type Read = { after: TeamRole[]; now: SeatMap };
 // A skipped role that follows a changed one would run with the change: it gets what it runs with now written on itself.
-function keepSkipped(skipped: TeamRole[], working: SeatMap, draft: RoutingConfig, read: (config: RoutingConfig) => Read): Read & { config: RoutingConfig } {
-  const first = read(draft), held = Object.fromEntries(skipped.flatMap(({ id }) => working[id] ? [[id, working[id]]] : []));
-  const config = updateDraftSeats(draft, first.now, held);
-  for (const { id, fresh } of skipped) {
-    if (first.after.find(role => role.id === id)?.fresh !== fresh) config.roles[id] = { ...config.roles[id], fresh };
-  }
-  return { config, ...read(config) };
+function keepSkipped(skipped: TeamRole[], working: SeatMap, draft: RoutingConfig, read: (config: RoutingConfig) => SeatMap) {
+  const held = Object.fromEntries(skipped.flatMap(({ id }) => working[id] ? [[id, working[id]]] : []));
+  const config = updateDraftSeats(draft, read(draft), held);
+  return { config, now: read(config) };
 }
 
 export function planModels(team: TeamDraft, targets: TeamRole[], choices: ModelChoices): ModelPlan {
@@ -122,15 +120,12 @@ export function planModels(team: TeamDraft, targets: TeamRole[], choices: ModelC
   }
   const taken = targets.filter(role => !skipped.some(item => item.role === role));
   const draft = updateDraftSeats(team.config, working, { ...working, ...seats });
-  if (choices.fresh !== undefined) for (const role of taken) {
-    if (!isLead(role) && role.fresh !== choices.fresh) draft.roles[role.id] = { ...draft.roles[role.id], fresh: choices.fresh };
-  }
   // Read back from the new draft, so a role that runs with another's settings tells its change as well.
-  const read = (from: RoutingConfig) => { const after = draftRoles(info, from); return { after, now: resolveDraftSeats(info.defaults, after, from, catalog) }; };
-  const { config, after, now } = keepSkipped(skipped.map(({ role }) => role), working, draft, read);
+  const read = (from: RoutingConfig) => resolveDraftSeats(info.defaults, draftRoles(info, from), from, catalog);
+  const { config, now } = keepSkipped(skipped.map(({ role }) => role), working, draft, read);
   const changes = roles.filter(role => role.enabled).flatMap(role => {
-    const fresh = after.find(item => item.id === role.id)?.fresh ?? role.fresh, before = working[role.id], seat = now[role.id];
-    return fresh === role.fresh && (before === seat || sameSeat(before, seat)) ? [] : [{ role, before: { seat: before, fresh: role.fresh }, after: { seat, fresh } }];
+    const before = working[role.id], seat = now[role.id];
+    return before === seat || sameSeat(before, seat) ? [] : [{ role, before: { seat: before }, after: { seat } }];
   });
   const picked = (id: SeatId) => targets.some(role => role.id === id);
   return { config, skipped, changed: changes.filter(({ role }) => picked(role.id)), followers: changes.filter(({ role }) => !picked(role.id)),

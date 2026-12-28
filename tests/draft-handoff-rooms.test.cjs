@@ -169,3 +169,38 @@ test('a draft for a run nobody knows keeps the run across reloads, and goes to i
     assert.deepEqual(next.all(), [EMPTY, ...left], word);
   }
 });
+
+test('a draft for a chosen copy crosses the switch by its run, beside other members and in a role’s inbox, and is only named by its number', async t => {
+  const copy = (runId, seat, name) => ({ ...BACKEND, seat, name, copy: { runId, of: 'backend', title: 'x' } });
+  const both = [copy('one', 'backend', '后端'), copy('two', 'backend#2', '后端 #2')], before = openWindow(t), { drafts } = before;
+  drafts.writeBox('t1', { text: 'box', targets: [FRONTEND, ...both] });
+  const doubted = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), text: '请核对', targets: both }, both.map(drafts.wayOf));
+  drafts.answerSend(doubted, 'run:one', 'refused'); drafts.answerSend(doubted, 'run:two', 'unknown');
+  const queued = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), text: '排队', targets: both }, both.map(drafts.wayOf)); drafts.answerSend(queued, 'run:two', 'queued');
+  const kept = before.copy();
+  assert.deepEqual(kept.rooms.map(({ seats, runs, unsure }) => [seats, runs, unsure?.seats]),
+    [[['backend', 'backend', 'frontend'], ['one', 'two'], undefined], [['backend', 'backend'], ['one', 'two'], ['run:two']], [['backend'], ['two'], undefined]]);
+  const next = openWindow(t), runs = () => { const { box, unsent } = next.drafts.draftsOf('t1');
+    return [box, ...unsent].map(({ targets }) => targets.map(target => target.copy?.runId ?? target.seat)); };
+  next.restore(kept, [TEAM[0], { ...BACKEND, lastRunId: null, running: [{ runId: 'one', seat: 'backend' }, { runId: 'two', seat: 'backend#2' }] }, FRONTEND]);
+  assert.deepEqual([runs(), next.all().map(([, names]) => names)], [[['one', 'two', 'frontend'], ['one', 'two']], [['后端', '后端 #2', '前端'], ['后端', '后端 #2']]]);
+  await next.read(entryOf(doubted.roomId, { 'run:one': 'failed', 'run:two': 'delivered' }), entryOf(queued.roomId, { 'run:two': 'failed' }));
+  assert.deepEqual(runs(), [['one', 'two', 'frontend'], ['one']], 'main’s word on one run settles that one alone; a late refusal is the room’s to say');
+});
+
+test('a chosen copy is named by its number in the draft whichever comes first: the draft, the team or the room’s records; its words and its message stay', async t => {
+  const two = { ...BACKEND, seat: 'backend#2', name: '后端 #2', copy: { runId: 'two', of: 'backend', title: 'x' } }, before = openWindow(t);
+  before.drafts.writeBox('t1', { text: '  写到一半', targets: [FRONTEND, two] });
+  const { roomId } = before.refuse([two]), kept = before.copy(), team = [TEAM[0], { ...BACKEND, lastRunId: 'two' }, FRONTEND];
+  const work = { id: 'dispatch:two', conversation: 'A', roomId: 't1', segmentId: 's1', turnId: null, at: 1, speaker: { kind: 'agent', role: 'role', seatId: 'backend#2', runId: 'two' }, blocks: [] };
+  const steps = { draft: next => next.drafts.restoreDrafts('t1', structuredClone(kept)), records: next => next.read(work),
+    team: next => { if (next.drafts.needsTeam(next.drafts.draftsOf('t1'))) next.drafts.nameTargets('t1', team); } };
+  for (const order of ['draft team records', 'draft records team', 'records draft team']) {
+    const next = openWindow(t), ids = [];
+    for (const step of order.split(' ')) { await steps[step](next); if (step !== 'records' || ids.length) ids.push(next.drafts.draftsOf('t1').box.id); }
+    const { box, unsent, rooms } = next.drafts.draftsOf('t1');
+    assert.deepEqual([box, ...unsent].map(({ text, targets }) => [text, targets.map(({ seat, name, copy }) => [seat, name, copy?.runId])]),
+      [['  写到一半', [['backend#2', '后端 #2', 'two'], ['frontend', '前端', undefined]]], ['请核对', [['backend#2', '后端 #2', 'two']]]], order);
+    assert.deepEqual([new Set(ids).size, next.drafts.needsTeam(next.drafts.draftsOf('t1')), [...rooms.keys()]], [1, false, [roomId]], order);
+  }
+});

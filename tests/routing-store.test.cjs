@@ -674,6 +674,26 @@ test('pending routing retains accepted settings and freezes launched roles throu
   assert.equal(store.seatsInfo(id).routing.layer, 'template');
 });
 
+test('a trusted file that turned a checker off stays trusted without a review, and the next save drops the key', t => {
+  const { store, projects, options } = fixture(t), project = projects[0], file = routeFile(project);
+  assert.equal(store.setRouting('project', project.id, routing({ qa: { enabled: true, ...seat('opus') } }), null).ok, true);
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  old.roles.qa.fresh = false;
+  fs.writeFileSync(file, JSON.stringify(old));
+  assert.equal(store.resolveRouting(project.id, 'apply', store.seatsInfo(project.id).routing.digest).ok, true);
+  // An earlier version also kept the key in the copy it accepted.
+  const saved = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8'));
+  saved.routing.trust[project.id].config.roles.qa.fresh = false;
+  store.close();
+  fs.writeFileSync(store.optionsFile, JSON.stringify(saved));
+  const reopened = new RoutingStore(options);
+  t.after(() => reopened.close());
+  const info = reopened.seatsInfo(project.id, null, true);
+  assert.deepEqual([info.routing.state, info.routing.layer, info.routing.review, info.fresh], ['trusted', 'file', undefined, ['qa']]);
+  assert.equal(reopened.setRouting('project', project.id, info.config, info.routing.digest).ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).roles.qa, { enabled: true, ...seat('opus') });
+});
+
 test('worker and lead seats go live in the running conversation', t => {
   const { store, projects } = fixture(t), [project] = projects, id = project.id;
   const session = { projectId: id, sessionId: 'running', confirmedLead: null };

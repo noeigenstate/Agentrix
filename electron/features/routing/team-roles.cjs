@@ -109,7 +109,8 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, reasons, names, re
   const fields = {};
   for (const key of ['enabled', 'fresh']) if (Object.hasOwn(raw, key)) {
     if (typeof raw[key] !== 'boolean') fail('invalid-role', id);
-    fields[key] = raw[key];
+    // Who checks is no setting: a role that checks always does. Only an older file's `true` on another role still counts.
+    if (key !== 'fresh' || raw.fresh) fields[key] = raw[key];
   }
   if (custom) Object.assign(fields, customFields(id, raw, entry, stored, names));
   else {
@@ -157,7 +158,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     if (stored && object(input) && legacyCopies.includes(id)) delete input.definition;
     const fields = roleConfig(id, input, entry, catalog, stored, ignored, ignoredReasons, names, remote, Object.hasOwn(saved, id) ? saved[id] : null);
     if (!fields) return [];
-    const configured = Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
+    const configured = Object.hasOwn(input, 'fresh') || Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
     delete fields[LEGACY_DEFAULT];
     const retired = retiredRole(id);
     if (retired && fields.enabled !== true && !configured) return [];

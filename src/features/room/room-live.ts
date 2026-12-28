@@ -6,6 +6,7 @@
 import { knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
   type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
+import type { AgentCall, Workspace } from '../../shared/types';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
@@ -41,7 +42,7 @@ export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: Ro
 // Main's receipt for one member, by its seat: its status and reason, when its wait for an offline member ends, the role whose file changes it queues
 // behind, why the run is read-only, and the message that sent it again since. runId: the run main names it by, where the room does not know its seat.
 export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; runId?: string }
-  & Pick<RoomDelivery, 'reason' | 'expiresAt' | 'blockedBy' | 'accessNote' | 'resentAs'>;
+  & Pick<RoomDelivery, 'reason' | 'expiresAt' | 'blockedBy' | 'receiver' | 'accessNote' | 'resentAs'>;
 // A role woke an idle colleague to ask it something: one quiet line of who asked whom; the talk itself is in the member windows.
 export type WakeItem = { kind: 'wake'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
 export type LiveItem = RunItem | SayItem | WakeItem;
@@ -62,12 +63,12 @@ export const usable = (entry: unknown): entry is LiveEntry => !!entry && typeof 
 const runsIn = ({ speaker, blocks, deliveries = [] }: LiveEntry): Array<readonly [string | null, string | null]> => {
   const agents = [speaker, ...blocks.flatMap(block => block.kind === 'role-talk' ? [block.from, block.to] : [])].flatMap(each => each.kind === 'agent' ? [[each.runId, each.seatId] as const] : []);
   return [...agents, ...blocks.flatMap(block => block.kind === 'dispatch' || block.kind === 'run-stop' ? [[block.runId, block.seat] as const] : []),
-    ...deliveries.map(({ runId, target }) => [runId, 'seat' in target ? target.seat : null] as const)];
+    ...deliveries.map(({ runId, target }) => [runId, target.runId ? null : seatOf(target)] as const)];
 };
 // An owner's message with its members each once, by their seats where they are known (room-types.ts); the same entry when it says so already.
 export function bySeat(entry: LiveEntry): LiveEntry {
   const { targets = [], deliveries = [] } = entry;
-  if (![...targets, ...deliveries.map(({ target }) => target)].some(target => 'runId' in target && seatOf(target))) return entry;
+  if (![...targets, ...deliveries.map(({ target }) => target)].some(target => !('seat' in target) && seatOf(target))) return entry;
   const people = new Map(targets.map((target): [string, RoomTarget] => { const seat = seatOf(target); return [personOf(target), seat ? { seat } : target]; }));
   return { ...entry, ...(entry.targets && { targets: [...people.values()] }), ...(entry.deliveries && { deliveries: [...perPerson(deliveries)] }) };
 }
@@ -241,9 +242,10 @@ function sayItems(entries: readonly LiveEntry[]): SayItem[] {
     const imageCount = groups.reduce((sum, { items, count, omitted }) => sum + Math.max(count ?? 0, items.length, omitted ? 1 : 0), 0);
     if (!text && !imageCount || liveBlock(entry) || entry.withLead || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
-    const to = (entry.targets ?? []).map(seatOf), deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, status, reason, expiresAt, blockedBy, accessNote, resentAs }) =>
-      ({ seat: seatOf(target), status, ...('runId' in target && seatOf(target) === null ? { runId: target.runId } : {}), ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
-        ...(blockedBy ? { blockedBy } : {}), ...(accessNote ? { accessNote } : {}), ...(resentAs ? { resentAs } : {}) })) : [];
+    const to = (entry.targets ?? []).map(seatOf);
+    const deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, status, reason, expiresAt, blockedBy, receiver, accessNote, resentAs }) =>
+      ({ seat: seatOf(target), status, ...(target.runId && seatOf(target) === null ? { runId: target.runId } : {}), ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
+        ...(blockedBy ? { blockedBy } : {}), ...(receiver ? { receiver } : {}), ...(accessNote ? { accessNote } : {}), ...(resentAs ? { resentAs } : {}) })) : [];
     return [{ kind: 'say', key: entry.id, at: entry.at, speaker, text, replyTo, to, deliveries, images, imageCount, imagesOmitted: !images.length && imageCount > 0,
       mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];
   });
@@ -260,6 +262,16 @@ export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ me
 function wakeItems(entries: readonly LiveEntry[]): WakeItem[] {
   return entries.flatMap(entry => { const talk = talkOf(entry);
     return talk?.woke === true ? [{ kind: 'wake' as const, key: `wake:${talk.askId}`, at: entry.at, from: talk.from, to: talk.to }] : []; });
+}
+
+// How a run ended badly as main's workspace says it, with the detail its saved record does not give; null once its call has left the workspace.
+export type RunFailure = NonNullable<AgentCall['items'][number]['failure']>;
+export function failureIn({ projects }: Workspace, runId: string): RunFailure | null {
+  for (const { terminals } of projects) for (const { agentUsage } of terminals) for (const call of agentUsage?.calls ?? []) {
+    const item = call.items.find(({ id }) => id === `dispatch:${runId}`);
+    if (item) return item.failure ?? null;
+  }
+  return null;
 }
 
 // Every item of a pane, in time order (one with no time last).

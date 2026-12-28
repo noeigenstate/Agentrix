@@ -3,6 +3,10 @@
    a quiet rule before the files. */
 .reading-member-mark > :first-child, .reading-mention-target > svg { flex: none; width: 16px; height: 16px; }
 .reading-member > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One of several copies at work: its task on a second line under its name, so the row is as tall as both. */
+.reading-member.is-copy { height: auto; min-height: var(--h-control); padding-block: 4px; }
+.reading-member.is-copy > span { flex-shrink: 1; line-height: 1.35; }
+.reading-member-task { display: block; overflow: hidden; text-overflow: ellipsis; }
 .reading-member-mark { position: relative; flex: none; display: inline-flex; }
 .reading-member-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg-menu); background: var(--success); }
 /* The status in words at the row's right end, grey (text-2 keeps 4.5:1 on a hovered or chosen row), cut short before the name is. The mark's

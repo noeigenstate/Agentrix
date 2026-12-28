@@ -2,6 +2,7 @@
 // all start it as `dispatch.cjs mcp`. A tool call runs Agentrix's worker engine in this process with its output collected,
 // so the model never runs the engine itself. Each role takes its seat's model, effort and fast setting from the routing.
 const fs = require('node:fs');
+const fsp = fs.promises;
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -14,8 +15,8 @@ const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArti
   RETENTION, ORPHAN_RETENTION, validInput, words, sameFile, contains } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
-const { repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { suggestScope, findScopeConflicts } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
+const { directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
+const { suggestScope, checkoutConflicts } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
 const { launchSeat, canonicalSeat, liveSeatMap, MAX_SEAT_REPLICAS, baseSeatId, replicaOfSeat, formatSeatReplica } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
@@ -450,28 +451,28 @@ function excludeDependencies(exclude) {
 }
 
 async function copyWorktreeDependencies(modules, destination) {
-  if (await fs.promises.lstat(destination).catch(error => { if (error.code !== 'ENOENT') throw error; })) return;
-  const source = await fs.promises.realpath(modules);
+  if (await fsp.lstat(destination).catch(error => { if (error.code !== 'ENOENT') throw error; })) return;
+  const source = await fsp.realpath(modules);
   const links = [];
-  await fs.promises.cp(source, destination, {
+  await fsp.cp(source, destination, {
     recursive: true,
     mode: fs.constants.COPYFILE_FICLONE,
     async filter(from, to) {
-      if (!(await fs.promises.lstat(from)).isSymbolicLink()) return true;
-      const target = await fs.promises.realpath(from).catch(error => {
+      if (!(await fsp.lstat(from)).isSymbolicLink()) return true;
+      const target = await fsp.realpath(from).catch(error => {
         if (!['ENOENT', 'ELOOP'].includes(error.code)) throw error;
       });
       if (target && contains(source, target)) {
-        links.push([to, path.join(destination, path.relative(source, target)), (await fs.promises.stat(target)).isDirectory()]);
+        links.push([to, path.join(destination, path.relative(source, target)), (await fsp.stat(target)).isDirectory()]);
       }
       return false;
     },
   });
   // Relative links remain inside this copy. Windows directory links use a private junction.
   for (const [file, target, directory] of links) {
-    if (process.platform === 'win32' && directory) await fs.promises.symlink(target, file, 'junction');
-    else if (process.platform === 'win32') await fs.promises.copyFile(target, file, fs.constants.COPYFILE_FICLONE);
-    else await fs.promises.symlink(path.relative(path.dirname(file), target) || '.', file);
+    if (process.platform === 'win32' && directory) await fsp.symlink(target, file, 'junction');
+    else if (process.platform === 'win32') await fsp.copyFile(target, file, fs.constants.COPYFILE_FICLONE);
+    else await fsp.symlink(path.relative(path.dirname(file), target) || '.', file);
   }
 }
 
@@ -482,7 +483,7 @@ async function worktreeBaseFolder(git, root, folder) {
   const [inside, sourceCommon] = source?.stdout.trim().split(/\r?\n/) ?? [];
   if (inside !== 'true' || !sourceCommon) return;
   const { stdout } = await git(['rev-parse', ...commonArgs], root);
-  const [projectGit, sourceGit] = await Promise.all([path.resolve(root, stdout.trim()), path.resolve(folder, sourceCommon)].map(dir => fs.promises.realpath(dir)));
+  const [projectGit, sourceGit] = await Promise.all([path.resolve(root, stdout.trim()), path.resolve(folder, sourceCommon)].map(dir => fsp.realpath(dir)));
   if (path.relative(projectGit, sourceGit) === '') return folder;
 }
 
@@ -520,11 +521,11 @@ async function createWorktree(cwd, suffix, folder, from, lastRoleCwd) {
   const duplicate = `Branch ${branch} already exists.`;
   if (await branchExists()) throw new Error(duplicate);
 
-  const work = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agentrix-role-worktree-'));
+  const work = await fsp.mkdtemp(path.join(os.tmpdir(), 'agentrix-role-worktree-'));
   // Reserve the ref separately so a failed checkout can only roll back its own branch.
   try { await git(['branch', '--', branch, commit], root); }
   catch (error) {
-    await fs.promises.rmdir(work).catch(() => {});
+    await fsp.rmdir(work).catch(() => {});
     const stderr = error.stderr ?? '';
     // Git can report the duplicate during its initial check or during the ref update.
     if (stderr.includes(`a branch named '${branch}' already exists`)
@@ -537,14 +538,14 @@ async function createWorktree(cwd, suffix, folder, from, lastRoleCwd) {
   }
   const modules = path.join(root, 'node_modules');
   const rollback = async () => {
-    await git(['worktree', 'remove', '--force', work], root).catch(() => fs.promises.rmdir(work).catch(() => {}));
+    await git(['worktree', 'remove', '--force', work], root).catch(() => fsp.rmdir(work).catch(() => {}));
     await git(['branch', '-D', '--', branch], root);
   };
   try {
     await git(['worktree', 'add', '--quiet', work, branch], root).catch(cause => {
       throw new Error('Git could not check out the worktree branch.', { cause });
     });
-    if ((await fs.promises.stat(modules).catch(error => { if (error.code !== 'ENOENT') throw error; }))?.isDirectory()) {
+    if ((await fsp.stat(modules).catch(error => { if (error.code !== 'ENOENT') throw error; }))?.isDirectory()) {
       const { stdout } = await git(['rev-parse', '--git-path', 'info/exclude'], work);
       excludeDependencies(path.resolve(work, stdout.trim()));
       await copyWorktreeDependencies(modules, path.join(work, 'node_modules'));
@@ -559,7 +560,7 @@ async function createWorktree(cwd, suffix, folder, from, lastRoleCwd) {
 async function readRoleAnswer(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) return null;
-  const handle = await fs.promises.open(file, 'r').catch(error => { if (error.code !== 'ENOENT') throw error; });
+  const handle = await fsp.open(file, 'r').catch(error => { if (error.code !== 'ENOENT') throw error; });
   if (!handle) return null;
   try { return sameFile(stat, await handle.stat()) ? await handle.readFile('utf8') : null; }
   finally { await handle.close(); }
@@ -574,6 +575,9 @@ async function readHandback({ id, artifacts, out }, binding) {
   if (!result) return { answer };
   return { ...roleResultFields(result), ...(answer?.trim() && { answer, answerSource: 'answer-file' }) };
 }
+
+const handedBack = (status, result) => ({ ...status, ...result,
+  ...(result?.needsApproval?.length && { outcome: roleOutcome({ ...status, ...result }) }) });
 
 function elapsedSeconds(run) {
   const end = run.endedAt ?? run.observedEndAt;
@@ -735,37 +739,23 @@ function writeOwnerImages(folder, images) {
   });
 }
 
-function checkReplicaScope(base, work, allow, active) {
-  const repo = repoFiles(work), writers = new Map();
-  // Project memory can create the team folder before the first helper creates its board.
-  let live = [];
-  try { live = projectTeam(work)?.live() ?? []; }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const physical = folder => {
-    try { return fs.realpathSync.native(folder); } catch { return path.resolve(folder); }
-  };
-  const here = physical(work), checkout = repo ? physical(repo.root) : here;
-  let root = checkout;
-  // Linked worktrees share the board. Outside Git only parents and children of this cwd can overlap.
-  for (const run of [...active, ...live]) {
-    if (run.readOnly || !run.cwd) continue;
-    const cwd = physical(run.cwd);
-    if (!contains(checkout, cwd)) {
-      if (repo || !contains(cwd, here)) continue;
-      if (contains(cwd, root)) root = cwd;
-    }
-    writers.set(run.runId ?? run.id ?? run, { ...run, cwd });
-  }
-  const rebase = (cwd, globs) => {
-    const prefix = path.relative(root, cwd);
-    return prefix ? globs.map(glob => path.join(prefix, glob.replaceAll('\\', '/'))) : globs;
-  };
-  for (const run of writers.values()) run.allow = rebase(run.cwd, run.allow);
-  const conflicts = findScopeConflicts(rebase(here, allow), [...writers.values()], { repo });
-  if (!conflicts.length) return;
-  const names = conflicts.map(r => `${r.seat} "${r.title}" (run ${r.runId || 'starting'}, paths: ${r.paths.join(', ')})`);
-  throw new Error(`Seat ${base} is busy and cannot spawn a writable replica because allow overlaps active run(s): ${names.join(', ')}. `
-    + 'Narrow allow to non-overlapping files, assign another idle seat, or wait until the conflicting run ends.');
+const named = (run, paths = '') => `${run.seat} "${run.title}" (run ${run.id || run.runId || 'starting'}${paths})`;
+
+const liveRuns = work => { try { return projectTeam(work)?.live() ?? []; } catch { return []; } };
+
+// Refuses a writer that overlaps one the lead started and returns a warning for any other. A run the owner called declares **.
+async function checkWriterScope(work, allow, active, runs) {
+  const board = await Promise.all(liveRuns(work).filter(run => !runs.has(run.id) && !run.readOnly).map(async run => {
+    // The board lists automatic tests too. The receipt keeps the declared files.
+    let argv;
+    try { ({ argv } = await detachedRuns(work).readNow(run.id)); } catch {}
+    return { ...run, allow: argv?.filter((_, i) => argv[i - 1] === '--allow') ?? run.allow };
+  }));
+  if (!active.length && !board.length) return;
+  const lists = [active.filter(run => !ownerCalled(run)), [...active.filter(ownerCalled), ...board]];
+  const [mine, theirs] = checkoutConflicts(work, allow, lists).map(list => list.map(run => named(run, ', paths: ' + run.paths.join(', '))).join(', '));
+  if (mine) throw new Error(`allow overlaps a running role's files: ${mine}. Wait until it ends or split the files.`);
+  return theirs && `A running role you did not start may change the same files: ${theirs}.`;
 }
 
 function teamSeat(liveSeats, seat) {
@@ -787,29 +777,25 @@ function runSuggestScope(args = {}, { cwd, env, ssh, openMemory }) {
     throw new Error('Invalid suggest_scope arguments');
   }
   const work = defined.cwd ?? cwd;
-  const repo = work ? repoFiles(work) : null;
-  let liveRuns = [];
-  if (work) {
-    try { liveRuns = projectTeam(work)?.live() ?? []; } catch { liveRuns = []; }
-  }
   let memory = null;
   if (!ssh && work) {
-    try { memory = openMemory(work, { env, readOnly: true, waitForLock: false }); } catch { memory = null; }
+    try { memory = openMemory(work, { env, readOnly: true, waitForLock: false }); } catch {}
   }
   try {
     return suggestScope(work, { title: defined.title, brief: defined.brief, seat: defined.seat, files: defined.files }, {
-      repo, liveRuns, memoryReader: memory?.available ? memory.reader : undefined, directTestsFor,
+      liveRuns: work ? liveRuns(work) : [], memoryReader: memory?.available ? memory.reader : undefined, directTestsFor,
     });
   } finally { memory?.close?.(); }
 }
+
+const marks = run => ({ ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }), ...(run.needsDecision && { needsDecision: true }) });
 
 function summarize(run) {
   const title = Array.from(run.title);
   return { id: run.id, seat: run.seat, title: title.length <= SUMMARY_TITLE_LIMIT ? run.title : title.slice(0, SUMMARY_TITLE_LIMIT - 1).join('') + '…',
     state: run.end ? 'ended' : 'running', seconds: elapsedSeconds(run),
     ...(run.end && { reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }) }),
-    ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
-    ...(run.needsDecision && { needsDecision: true }), refusedCount: run.refusedCount ?? run.refused?.length ?? 0 };
+    ...marks(run), refusedCount: run.refusedCount ?? run.refused?.length ?? 0 };
 }
 
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
@@ -882,6 +868,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       try { return fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.mode', 'utf8').trim() === 'conductor'; } catch { return false; }
     }
   };
+  const allRuns = () => [...runs.values()], openRuns = () => allRuns().filter(run => !run.end);
   const own = id => {
     const run = runs.get(id);
     if (!run) throw new Error(`No role run ${id} in this conversation.`);
@@ -911,8 +898,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       endedAt: end === undefined ? null : new Date(end).toISOString(),
       refused: run.refused ?? [],
       ...(run.routing && { routing: run.routing }),
-      ...(run.needsDecision && { needsDecision: true }),
-      ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
+      ...marks(run),
       ...(run.end ? { end: run.end, ...ended(run) } : { activity: run.activity ?? null }) };
   };
 
@@ -932,19 +918,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     if (localLead) await loadRuns();
     const baseSeat = canonicalSeat(claim.seat, enabled);
     const same = run => canonicalSeat(run.seat, enabled) === baseSeat;
-    const open = [...runs.values()].filter(run => !run.end);
-    await refresh(open.filter(same));
-    const active = () => [...claimingSeats, ...runs.values()].filter(run => !run.end);
+    const open = openRuns();
+    const writes = !claim.readOnly && claim.cwd, { taskId } = claim;
+    await refresh(writes || taskId ? open : open.filter(same));
+    const active = () => [...[...claimingSeats].filter(run => !runs.has(run.id)), ...openRuns()];
+    const busy = taskId && active().find(run => run.taskId === taskId);
+    if (busy) throw new Error(`This task has a role still running or stopping: ${named(busy)}. Wait until it ends.`);
     const occupied = new Map(active().filter(same).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
     if (occupied.size >= MAX_SEAT_REPLICAS) {
-      const names = [...occupied.values()].map(r => `${r.seat} "${r.title}" (run ${r.id ?? 'starting'})`);
-      throw new Error(`Seat ${baseSeat} already has ${MAX_SEAT_REPLICAS} active runs (the concurrency limit): ${names.join(', ')}. `
+      throw new Error(`Seat ${baseSeat} already has ${MAX_SEAT_REPLICAS} active runs (the concurrency limit): ${[...occupied.values()].map(run => named(run)).join(', ')}. `
         + 'Wait until one finishes or assign another idle seat.');
     }
-    if (occupied.size && !claim.readOnly && claim.cwd) {
-      await refresh(open.filter(run => !run.readOnly && !same(run)));
-      checkReplicaScope(baseSeat, claim.cwd, claim.allow, active());
-    }
+    if (writes) claim.warning = await checkWriterScope(claim.cwd, claim.allow, active().filter(run => !run.readOnly && run.cwd), runs);
     let replica = 1;
     while (occupied.has(replica)) replica++;
     claim.seat = formatSeatReplica(baseSeatId(claim.seat), replica);
@@ -984,7 +969,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   }
   function claimOwnerTurn(turn) {
     if (!turn) return () => {};
-    if (ownerTurns.has(turn.id) || [...runs.values()].some(run => run.ownerTurn === turn.id)) {
+    if (ownerTurns.has(turn.id) || allRuns().some(run => run.ownerTurn === turn.id)) {
       throw new Error('toOwner: a role already answers the owner in this turn. Start this one without toOwner.');
     }
     ownerTurns.add(turn.id);
@@ -1016,10 +1001,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return id;
   }
 
-  async function refreshGroup(folder, open, seconds, untilAny, signal) {
+  async function refreshGroup(open, seconds, untilAny, signal) {
     const observedRegistry = registry;
+    const [{ cwd: folder, receipts }] = open;
     const args = ['wait', ...open.map(run => run.id), '--cwd', folder, '--timeout', String(seconds)];
-    const { events, timing } = await call(args, { untilAny, signal });
+    const { events, timing } = await call(args, { untilAny, signal, ...(receipts && { store: detachedRuns(folder, false, receipts) }) });
     const changed = [];
     for (const run of open) {
       if (run.end) continue;
@@ -1069,24 +1055,26 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       ...(end && { end: renderDispatchLine(end), ...ended(end), ...(end.needsDecision && { needsDecision: true }) }) };
     const { roleArtifacts: artifacts, out } = receipt, { folder, token } = artifacts ?? {};
     if (!end || !artifacts) return status;
-    if (typeof folder !== 'string' || path.relative(await fs.promises.realpath(tempRoot), path.dirname(folder))
+    if (typeof folder !== 'string' || path.relative(await fsp.realpath(tempRoot), path.dirname(folder))
       || out !== path.join(folder, 'answer.md') || end.result?.out !== out) throw new Error('Invalid role result path');
     if (!fs.lstatSync(folder, { throwIfNoEntry: false })) return status;
-    return { ...status, ...await readHandback({ id, artifacts, out }, { token, project: cwd, cwd: receipt.cwd }) };
+    return handedBack(status, await readHandback({ id, artifacts, out }, { token, project: cwd, cwd: receipt.cwd }));
   }
 
   async function refresh(selected, seconds = 0, untilAny = false, cancellation) {
     const groups = new Map();
     for (const run of selected) {
       if (run.end) continue;
-      if (!groups.has(run.cwd)) groups.set(run.cwd, []);
-      groups.get(run.cwd).push(run);
+      // A role's folder can be removed while it runs, so its receipt is read where the start filed it.
+      const folder = run.receipts?.directory ?? run.cwd;
+      if (!groups.has(folder)) groups.set(folder, []);
+      groups.get(folder).push(run);
     }
     const controller = untilAny && groups.size > 1 ? new AbortController() : undefined;
     const signal = cancellation && controller ? AbortSignal.any([cancellation, controller.signal]) : cancellation ?? controller?.signal;
     try {
-      await Promise.all([...groups].map(async ([folder, open]) => {
-        if (await refreshGroup(folder, open, seconds, untilAny, signal)) controller?.abort();
+      await Promise.all([...groups.values()].map(async open => {
+        if (await refreshGroup(open, seconds, untilAny, signal)) controller?.abort();
       }));
     } finally { controller?.abort(); }
   }
@@ -1106,15 +1094,16 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
-    const lowered = choice.lowered?.fast && { lowered: loweredText(choice.lowered.fast) };
-    const claim = { seat, title, readOnly, allow, cwd: worktree === undefined ? folder || cwd : null };
+    const claim = { seat, title, readOnly, allow, taskId, cwd: worktree === undefined ? folder || cwd : null };
     let release = () => {}, checkout, trackedId;
     try {
       const slot = await withSeatReservation(() => claimSeat(claim, enabled));
+      const { warning } = claim, extra = { ...(warning && { warning }), ...(permissionNotice && { readOnly, permissionNotice }),
+        ...(choice.lowered?.fast && { lowered: loweredText(choice.lowered.fast) }) };
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
-      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
+      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(taskId && { taskId }), ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
         ...(owner.turn && { ownerRound: owner.turn.ownerRound, leadTurn: owner.turn.id, fresh: choice.fresh }) };
       const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
@@ -1132,7 +1121,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
         roleArtifacts: artifacts, signal,
-        beforeLaunch: async id => { await bind(id); const run = register(id); await launchRegistry?.save([run]); },
+        beforeLaunch: async (id, _, store) => {
+          await bind(id);
+          const run = register(id, store && { receipts: { directory: path.dirname(store.directory), board: store.board, cwd: fs.realpathSync.native(work) } });
+          await launchRegistry?.save([run]);
+        },
         ...(launched && { onLaunched: launched.resolve }),
         onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
       });
@@ -1141,7 +1134,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (launchedId) {
         preface.commit(true);
         lastRoleCwd = work;
-        return { id: launchedId, ...slot, title, state: 'starting', ...lowered, ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
+        return { id: launchedId, ...slot, title, state: 'starting', ...(taskId && { task_id: taskId }), ...extra };
       }
       const { events, timing, started, pending } = await starting;
       if (!started && !pending) throw startError(events);
@@ -1154,11 +1147,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       await launchRegistry?.save([run]);
       preface.commit(true);
       lastRoleCwd = work;
-      return { id, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting', ...(waiting && { waiting }) }), routing, ...lowered,
+      return { id, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting', ...(waiting && { waiting }) }), routing, ...extra,
         ...(started?.taskId && { task_id: started.taskId }),
         ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
         ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
-        ...(permissionNotice && { readOnly, permissionNotice }),
         ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
     } catch (error) {
       release();
@@ -1196,10 +1188,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async roles_status() {
       if (localLead) await loadRuns();
-      await refresh([...runs.values()]);
+      await refresh(allRuns());
       const cutoff = Date.now() - RECENT_END_MS;
-      const running = [...runs.values()].filter(run => !run.end);
-      const recent = [...runs.values()].reverse().filter(run => run.end && run.observedEndAt >= cutoff)
+      const running = openRuns();
+      const recent = allRuns().reverse().filter(run => run.end && run.observedEndAt >= cutoff)
         .sort((a, b) => (b.endedAt ?? b.observedEndAt) - (a.endedAt ?? a.observedEndAt) || b.observedEndAt - a.observedEndAt);
       const status = { roles: [...running.map(describe), ...recent.slice(0, RECENT_END_LIMIT).map(summarize)],
         earlierEnded: runs.size - running.length - recent.length, omittedRecentEnded: Math.max(0, recent.length - RECENT_END_LIMIT) };
@@ -1215,7 +1207,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 540) throw new Error('seconds must be an integer between 0 and 540.');
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
       if (localLead) await loadRuns();
-      const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
+      const selected = ids === undefined ? openRuns() : [...new Set(ids)].map(own);
       const before = selected.map(run => run.end);
       const timeout = ssh ? seconds : Math.min(seconds, LOCAL_WAIT_LIMIT);
       await refresh(selected, selected.some(run => run.end) ? 0 : timeout, true, signal);
@@ -1247,7 +1239,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await resultRegistry?.save([run]);
         const source = result.answerSource ?? result.source ?? 'answer-file';
         recordResultRead(id, { found: true, source, answer: result.answer });
-        return { ...status, ...result };
+        return handedBack(status, result);
       }
       if (run.end) {
         const stored = storedResult(id);
@@ -1343,15 +1335,11 @@ function memoryResultText(name, result, offset = 0) {
     const history = name === 'file_history';
     const items = result[list].slice(0, -1);
     const shortened = { ...result, [list]: items, has_more: true };
-    while (items.length) {
+    while (items.length || !history) {
       if (history) shortened.next_offset = offset + items.length;
       const candidate = JSON.stringify(shortened);
       if (fits(candidate)) return candidate;
-      items.pop();
-    }
-    if (!history) {
-      const candidate = JSON.stringify(shortened);
-      if (fits(candidate)) return candidate;
+      if (!items.pop()) break;
     }
   }
   if (name === 'my_task' && result?.task_id) {

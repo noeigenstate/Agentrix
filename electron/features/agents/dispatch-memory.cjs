@@ -14,7 +14,10 @@ const MEMORY_ADMISSION_FAILURES = new Map([
   ['memory.task_already_running', 'This task already has a running role.'],
   ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet.'],
   ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
+  ['memory.dependency_check_locked', 'The project records stayed locked, so depends_on could not be checked. Start the role again in a moment.'],
+  ['memory.dependency_check_unavailable', 'The project records could not be read, so depends_on could not be checked.'],
 ]);
+const DEPENDENCY_WAIT_MS = 15_000, DEPENDENCY_POLL_MS = 100;
 
 let loadedRunSteps;
 function loadRunSteps() {
@@ -312,6 +315,9 @@ function inReadSnapshot(db, read) {
   finally { if (db.isTransaction) db.exec('COMMIT'); }
 }
 
+// The paths a brief names. A match starts only where a word starts: tried from every character, one long word takes minutes.
+const briefFiles = text => text.match(/(?<![\p{L}\d_.-])[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [];
+
 function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
   const task = memory.reader.getMyTask({ runId: id, taskId });
   if (!task || task.available === false) return { context: '' };
@@ -321,7 +327,7 @@ function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
   const lockedOnly = ({ locked } = {}) => locked?.lines.length
     ? { contracts: locked.delivered, context: LOCKED_CONTEXT + locked.lines.join('\n') } : { context: '' };
   if (budget <= 0) return lockedOnly(teamOf(0));
-  const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
+  const files = [...options.allow, ...briefFiles(text)];
   const active = activeTasks(memory.db, taskId);
   const { others, checks } = memorySignals(memory.db, taskId, id, code_fingerprint);
   const footer = memoryFooter({ board: !!(task.parent_task_id || task.depends_on.length || active.length), checks });
@@ -479,14 +485,45 @@ function memoryRunInput(id, options, brief, head, startedAt) {
     base_commit: head?.commit ?? null, allow: options.allow, read_only: isReadOnly(options), small: !!options.small, started_at: startedAt };
 }
 
-function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, leadId, repo, notice = () => {} }) {
-  let memory;
-  try { memory = openMemory(options.cwd, { env, dispatch: true }); }
-  catch { notice('memory_write_unavailable', 'open'); }
+const isLocked = error => [5, 6].includes(error?.errcode & 255) || error?.code === 'EBUSY';
+
+// A role with depends_on starts only after createRun checked its dependencies, so its record is never queued: a locked
+// database is tried again for a bounded time, and a check that cannot run refuses the start.
+function createDependentRun(open, row, waitMs) {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    let memory, locked;
+    try {
+      memory = open();
+      if (memory.available) {
+        return { memory, run: memoryModules().createMemoryWriter(memory.db, { spoolDir: memory.dir, queue: false }).createRun(row) };
+      }
+      locked = isLocked(memory.db?.error);
+    } catch (error) {
+      if (!memoryModules()?.isStorageError(error)) { memory?.close?.(); throw error; }
+      locked = isLocked(error);
+    }
+    memory?.close?.();
+    if (!locked || performance.now() >= deadline) {
+      const cause = locked ? 'locked' : 'unavailable';
+      throw Object.assign(new Error('The check of depends_on could not run: ' + cause), { code: 'memory.dependency_check_' + cause });
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DEPENDENCY_POLL_MS);
+  }
+}
+
+function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, leadId, repo, notice = () => {}, dependencyWait = DEPENDENCY_WAIT_MS }) {
+  const open = () => openMemory(options.cwd, { env, dispatch: true });
+  const row = { ...memoryRunInput(id, options, brief.toString('utf8'), head, Date.now()), ...(leadId && { lead_id: leadId, helper_pid: process.pid }) };
+  let memory, run;
+  if (options.dependsOn?.length) ({ memory, run } = createDependentRun(open, row, dependencyWait));
+  else {
+    try { memory = open(); }
+    catch { notice('memory_write_unavailable', 'open'); }
+  }
   const writeMemory = dispatchMemoryWriter(memory, notice);
   try {
-    const row = memoryRunInput(id, options, brief.toString('utf8'), head, Date.now());
-    const run = writeMemory('createRun', { ...row, ...(leadId && { lead_id: leadId, helper_pid: process.pid }) });
+    run ??= writeMemory('createRun', row);
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
     const codeDigests = new Map();
@@ -751,6 +788,6 @@ function checkEvidenceAtHandback(binding, checks) {
   return fingerprint ? { fingerprint, indexes: checks.map((_, index) => index) } : null;
 }
 
-module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
+module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, briefFiles, dispatchMemoryContext, recordDetachedControl,
   createCheckObserver, checkRoleHandback, checkEvidenceAtHandback, LOCKED_CONTEXT, MEMORY_ADMISSION_FAILURES, createStepTracker,
   memoryChange, memoryFinalInput, saveRoleHandback, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };

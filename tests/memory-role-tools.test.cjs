@@ -100,9 +100,9 @@ test('release regression: start_role forwards optional dependencies and includes
   assert.equal(receipt.title, role.title);
   assert.equal(calls[0][calls[0].indexOf('--task-id') + 1], task);
   assert.equal(calls[0][calls[0].indexOf('--depends-on') + 1], needed);
-  // One task per seat: the developer run above is still open, so the child task goes to another seat.
-  await tools.start_role({ ...role, seat: 'reviewer', parent_task_id: parent });
-  assert.equal(calls[1][calls[1].indexOf('--parent-task-id') + 1], parent);
+  // The developer run above is still open, so the child task writes other files.
+  await tools.start_role({ ...role, seat: 'reviewer', allow: ['b.js'], parent_task_id: parent });
+  assert.equal(calls.at(-1)[calls.at(-1).indexOf('--parent-task-id') + 1], parent);
 });
 
 test('start_role with task_id records a rework run under the same task and parent_task_id links a child task', async t => {

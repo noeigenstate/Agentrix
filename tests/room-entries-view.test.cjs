@@ -584,6 +584,8 @@ test('a message waiting for an offline role says so in the quiet line with 撤�
     { targets: deliveries.map(delivery => delivery.target), deliveries });
   const waiting = owner('m6', 5, [{ target: { seat: 'frontend' }, runId: null, status: 'waiting', reason: '还没给它配模型。', expiresAt: at(50) }]);
   const queued = owner('m7', 6, [{ target: { seat: 'backend' }, runId: 'run-b', status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }]);
+  const copy = owner('m8', 7, [{ target: { seat: 'backend' }, runId: 'run-c', status: 'delivered', receiver: '后端 #2' }]);
+  assert.deepEqual(live.liveItems([copy])[0].deliveries, [{ seat: 'backend', status: 'delivered', receiver: '后端 #2' }], 'the copy that got it');
   const items = live.liveItems([waiting, queued]);
   assert.deepEqual(items.map(item => item.deliveries), [[{ seat: 'frontend', status: 'waiting', reason: '还没给它配模型。', expiresAt: at(50) }],
     [{ seat: 'backend', status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }]], 'main’s fields as main gave them');

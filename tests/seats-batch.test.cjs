@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const team = require('./fixtures/team-seats.json');
 const { roleKind, roleLocks } = require('../electron/features/routing/role-rules.mjs');
 
@@ -99,11 +100,10 @@ test('ticked roles join in one change with their numbers, named in turn, and one
   const h = open(t, { order: ['qa', 'product', 'architect', 'developer', 'designer', 'reviewer'] });
   h.press('data-routing-tab', 'library');
   assert.equal(h.find('data-tick-role', 'orchestrator'), undefined);
-  assert.equal(h.find('data-add-picked').props.disabled, true);
   h.check('data-tick-role', 'developer'); h.check('data-tick-role', 'docs');
   h.find('data-count-role', 'developer').props.onChange({ target: { value: '3' } });
   h.find('data-count-role', 'docs').props.onChange({ target: { value: '2' } });
-  assert.match(h.words('data-add-picked'), /添加 5 个角色/);
+  assert.match(h.words('data-add-picked'), /^添加所选角色（5）$/);
   h.press('data-add-picked');
   assert.equal(h.find('data-tick-role', 'developer').props.checked, false);
   assert.match(h.words('data-batch-notice'), /已加入 5 个角色：开发 2、开发 3、开发 4、文档、文档 2/);
@@ -116,13 +116,60 @@ test('ticked roles join in one change with their numbers, named in turn, and one
   assert.equal(h.find('data-batch-notice'), undefined, 'what is saved is no draft to take back');
 });
 
+test('the library has no row for adding: the filter row’s counts give way to one button while roles are ticked, and it is read out', t => {
+  const h = open(t), counts = /自定义 0 · 已启用 7/;
+  h.press('data-routing-tab', 'library');
+  const idle = () => { assert.equal(h.find('data-add-picked'), undefined); assert.match(h.words('data-library-add'), counts); };
+  idle();
+  assert.deepEqual(h.find('id', 'seats-library-panel').props.children.filter(Boolean).map(node => node.props.className), ['seats-library-tools', 'seats-library-grid']);
+  assert.match(h.find('className', 'seats-batch-tick').props.title, /勾选角色并填份数/);
+  h.check('data-tick-role', 'qa'); h.check('data-tick-role', 'docs');
+  assert.equal(h.find('data-library-add').props.role, 'status');
+  assert.equal(h.words('data-library-add'), '添加所选角色（2）', 'in place of the counts');
+  h.check('data-tick-role', 'qa'); h.check('data-tick-role', 'docs'); idle();
+  h.check('data-tick-role', 'qa'); h.press('data-add-picked');
+  assert.equal(h.find('data-add-picked'), undefined, 'gone once the batch is added');
+  assert.match(h.words('data-library-add'), /已启用 8/);
+});
+
+test('the filter row stays in view while a role is ticked, one the search hides too, and takes the same room either way', t => {
+  const h = open(t), kept = () => h.find('className', 'seats-library-tools').props['data-kept'];
+  h.press('data-routing-tab', 'library');
+  assert.equal(kept(), undefined);
+  h.check('data-tick-role', 'qa');
+  h.find('type', 'search').props.onChange({ target: { value: '写文档' } });
+  assert.equal(h.find('data-tick-role', 'qa'), undefined);
+  assert.equal(kept(), true);
+  h.press('data-add-picked');
+  assert.equal(kept(), undefined);
+  // The dialog's own library: 16px 14px 16px 20px inside, 16px under the row.
+  assertRule(readCss('src/features/agents/seats-batch.css'), '.seats-library-tools[data-kept]',
+    { position: 'sticky', background: 'var(--bg-app)', margin: '-16px -14px 0 -20px', padding: '16px 14px 16px 20px' });
+});
+
+test('a team file that still says fresh opens with nothing unsaved or marked, and the next save leaves it out', async t => {
+  const h = open(t, { roles: { qa: { fresh: true }, docs: { enabled: true, fresh: true }, 'x-qa-1': { ...own('测试 2'), from: 'qa', fresh: false }, 'x-qa-2': { ...own('测试 3'), from: 'qa' } } });
+  const page = () => h.words('className', 'seats-dialog');
+  assert.match(h.words('data-routing-status'), /已保存/);
+  assert.equal(h.find('data-save').props.disabled, true);
+  assert.doesNotMatch(page(), /实例|已改/);
+  const button = { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }), focus() {} };
+  h.find('data-pick', 'qa').props.onClick({ detail: 0, currentTarget: button });
+  assert.ok(h.find('data-effort', 'qa')); assert.equal(h.find('data-fresh'), undefined);
+  h.find('data-role-more', 'x-qa-1').props.onClick({ currentTarget: button }); h.press('data-spawn-same-role', 'x-qa-1');
+  h.press('data-routing-tab', 'library'); h.check('data-tick-role', 'qa'); h.press('data-add-picked');
+  await h.save();
+  assert.deepEqual(Object.keys(h.saves[0][2].roles).sort(), ['docs', 'x-qa-1', 'x-qa-2', 'x-qa-3', 'x-qa-4']);
+  assert.doesNotMatch(JSON.stringify(h.saves[0][2]), /fresh/);
+});
+
 test('the number box stays in 1 to 20, and Escape lets go of the ticks before it closes the dialog', t => {
   const h = open(t);
   h.press('data-routing-tab', 'library');
   h.check('data-tick-role', 'qa');
   for (const [typed, count] of [['', 1], ['0', 1], ['2.7', 2], ['500', 20]]) {
     h.find('data-count-role', 'qa').props.onChange({ target: { value: typed } });
-    assert.match(h.words('data-add-picked'), new RegExp(`添加 ${count} 个`), typed);
+    assert.match(h.words('data-add-picked'), new RegExp(`（${count}）$`), typed);
   }
   let stopped = false;
   h.find('id', 'seats-library-panel').props.onKeyDown({ key: 'Escape', stopPropagation() { stopped = true; } });

@@ -204,6 +204,7 @@ test('role wait and result return structured refusals while status summarizes th
   const result = await tools.role_result({ id: 'run-1' });
   assert.deepEqual(result.refused, refused);
   assert.match(result.answer, /^## Needs approval/);
+  assert.equal(result.outcome, 'failed'); // Plain text without finish_role is no handback.
   assert.equal(result.needsDecision, undefined);
 });
 
@@ -248,7 +249,13 @@ test('SSH role_result recovers a full handback after restart and only falls back
   assert.deepEqual([result.answer, result.outcome, result.needsDecision, result.findings, result.verification],
     [handback.answer, 'handed back', handback.needsDecision, handback.findings, handback.verification]);
   assert.deepEqual(await read(), result);
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), runId: randomUUID() }));
+  const saved = fs.readFileSync(file);
+  for (const [needsApproval, outcome] of [[[{ action: 'Push', reason: 'Refused' }], 'handed back, a step needs a decision'], [[], 'failed']]) {
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), needsApproval }));
+    await store.update(id, { ended: endEvent(id, 'permission', { result: { source: 'finish-role', out } }) });
+    assert.equal((await read()).outcome, outcome);
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), runId: randomUUID() }));
   await assert.rejects(read(), /different run/);
   fs.unlinkSync(file);
   await store.update(id, { ended: endEvent(id, 'no-result', { detail: 'Stopped early', result: { source: 'final-text', out } }) });

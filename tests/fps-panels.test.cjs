@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const LOOSE = 240, TIGHT = 150, ABOVE = 300; // the list's height at full spacing and tightened, and what lies above it
 
@@ -63,6 +64,73 @@ test('at another width, where names may wrap otherwise, it is measured again', a
   assert.ok(step({ width: 300 }).layouts > 0);
   assert.ok(tight());
   assert.deepEqual(step({ height: 480 }), { layouts: 0, writes: 0 });
+});
+
+// The card over a pane laid out as the browser does: `above` px of usage, a 40px heading with the card's padding, the rows, 8px of the pane's own padding.
+async function mountScroll(t, size) {
+  const attributes = new Set(), marks = {}, frames = [], reports = [], HEAD = 40, END = 8;
+  const full = () => attributes.has('data-compact') ? Math.ceil(size.members / 2) * 36 : size.members * 24;
+  const room = () => size.height - END - size.above - HEAD, listed = () => marks['data-scroll'] === 'list';
+  const shown = () => listed() ? Math.min(full(), room()) : full();
+  let at = 0;
+  const card = { get offsetTop() { return size.above; }, get offsetHeight() { return HEAD + shown(); },
+    setAttribute: (name, value) => { marks[name] = value; }, removeAttribute: name => { delete marks[name]; if (name === 'data-scroll') at = 0; } };
+  const pane = { children: [], scrollTop: 0, clientWidth: 340, get clientHeight() { return size.height; },
+    get scrollHeight() { return Math.max(size.height, size.above + HEAD + shown() + END); } };
+  const rows = { closest: name => name === '.activity-pane' ? pane : card, get offsetHeight() { return shown(); }, get scrollHeight() { return full(); },
+    get scrollTop() { return at; }, set scrollTop(value) { at = listed() ? Math.max(0, Math.min(value, full() - shown())) : 0; },
+    removeAttribute: name => attributes.delete(name), toggleAttribute: (name, on) => { if (on) attributes.add(name); else attributes.delete(name); return on; } };
+  let change, view;
+  const info = () => ({ roles: [{ id: 'lead', name: 'lead' }], effective: {}, catalog: [], conductor: true, lead: 'lead' });
+  class Sizes { constructor(run) { reports.push(run); } observe() {} disconnect() {} }
+  stubGlobals(t, { window: { agentrix: { routingSeats: async () => info() } }, ResizeObserver: Sizes, MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: run => frames.push(run), cancelAnimationFrame() {} }, () => view?.dispose());
+  view = hookHarness('src/features/agents/RoutingKeyCard.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text },
+    './routing-command.ts': { modelLabel: () => 'M', routingRoleName: name => name }, './routing-seats': { displayedSeat: () => ({ model: 'm', effort: 'high' }) },
+    './routing-store.ts': { followSeats: (project, terminal, give) => { change = give; give(info()); return () => {}; } },
+  }, { useRef: initial => ({ current: initial === null ? rows : initial }) });
+  const render = () => view.render('RoutingKeyCard', { terminalId: 't', sessionId: 's' });
+  render(); render();
+  const step = next => { Object.assign(size, next); reports.at(-1)(); frames.splice(0).forEach(run => run()); return marks['data-scroll'] ?? 'none'; };
+  // Main sends the team again: every status and settings change does.
+  const update = () => { change(info()); render(); return step({}); };
+  return { step, update, rows, pane, room, full };
+}
+
+test('members that do not fit are reached by scrolling the list; one that fits does not scroll', async t => {
+  const { step, rows, room, full } = await mountScroll(t, { height: 700, above: 200, members: 5 });
+  assert.equal(step({}), 'none');
+  assert.equal(step({ members: 14 }), 'none');
+  assert.equal(step({ members: 40 }), 'list');
+  rows.scrollTop = 1e6;
+  assert.equal(rows.scrollTop + room(), full(), 'the last row can be brought into view');
+  assert.equal(step({ height: 1100 }), 'none', 'a window with room for all of them shows no bar');
+});
+
+test('with no room for four rows under the usage the whole pane scrolls, never the list inside it as well', async t => {
+  const { step } = await mountScroll(t, { height: 700, above: 200, members: 40 });
+  assert.equal(step({ above: 700 - 8 - 40 - 96 }), 'list', 'four rows of 24px');
+  assert.equal(step({ above: 700 - 8 - 40 - 95 }), 'pane');
+  assert.equal(step({ above: 200 }), 'list');
+});
+
+test('a list scrolled down stays where it is when the team, the usage or the window changes', async t => {
+  const { step, update, rows } = await mountScroll(t, { height: 700, above: 200, members: 40 });
+  step({});
+  rows.scrollTop = 150;
+  assert.equal(update(), 'list');
+  assert.equal(rows.scrollTop, 150);
+  step({ above: 222 }); step({ height: 650 });
+  assert.equal(rows.scrollTop, 150);
+});
+
+test('the bar takes room the rows never had, and a wheel at the end of the list goes no further', () => {
+  const css = readCss('src/features/agents/activity-pane.css'), scroller = { overflow: 'hidden auto', 'overscroll-behavior': 'contain' };
+  // The text ends 12px from the pane's edge as ever: the app's 6px bar at the edge, then 6px free.
+  assertRule(css, '[data-scroll="list"] > .activity-routing-rows', { ...scroller, margin: '0 -12px 0 -4px', padding: '0 6px 0 4px', background: 'var(--bg-aside)' });
+  assertRule(css, '.activity-pane:has(> [data-scroll="pane"])', { ...scroller, 'padding-right': '6px' });
+  assertRule(css, '.activity-pane > [data-scroll="list"]', { flex: '0 1 auto', 'min-height': '0', 'grid-template-rows': 'auto minmax(0, 1fr)' });
 });
 
 // The settings dialog over a page of rows of 40 elements each, with the frames and timers in the test's hands.

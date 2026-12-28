@@ -7,10 +7,16 @@ import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { displayedSeat, seatSettingText } from './routing-seats';
 import { followSeats } from './routing-store.ts';
 
+// What the wheel moves: nothing, the list, or the whole pane where the cards above leave the list less than four rows (activity-pane.css).
+type Scroll = 'list' | 'pane' | '';
+// How each card shown scrolls now: kept by its element, so a team sent again finds it and a new card starts unscrolled.
+const scrolling = new WeakMap<Element, Scroll>();
+const FOUR_ROWS = 4 * 24, PANE_END = 8;
+
 // How a list was last fitted, by all that decides it: the pane's size, the heights of the cards above and the list's own words. A project gone back to is
 // fitted as it was, without a measurement. looser: what the card, the pane's last, needed below its top one step looser than it is, at which width of the
-// pane, and whether it is at its tightest.
-type Fit = { dense: boolean; compact: boolean; looser: { width: number; height: number; tightest: boolean } };
+// pane, and whether it is at its tightest. scroll: what scrolls where the tightest list still does not fit.
+type Fit = { dense: boolean; compact: boolean; scroll: Scroll; looser: { width: number; height: number; tightest: boolean } };
 const fits = new Map<string, Fit>(), FITS = 100;
 
 export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats, leadWorking }: {
@@ -42,26 +48,48 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
       if (over && card) looser = { width: pane.clientWidth, height: pane.scrollHeight - card.offsetTop, tightest };
       return over;
     };
+    const scrollNow = () => card && scrolling.get(card) || '';
+    const setScroll = (scroll: Scroll) => {
+      if (!card || scroll === scrollNow()) return;
+      scrolling.set(card, scroll);
+      if (scroll) card.setAttribute('data-scroll', scroll);
+      else card.removeAttribute('data-scroll');
+    };
+    // Reads only, the same in every state: a list that scrolls still tells its whole height.
+    const place = () => {
+      if (!card) return;
+      const room = pane.clientHeight - PANE_END - card.offsetTop - (card.offsetHeight - rows.offsetHeight);
+      setScroll(rows.scrollHeight > room ? room < FOUR_ROWS ? 'pane' : 'list' : '');
+    };
     const measure = () => {
-      if (tightened.current ? settled() : !overflows()) return;
+      if (!tightened.current && !overflows()) return;
+      if (tightened.current && settled()) return place();
+      // Measured unscrolled, then put back where the reader had it.
+      const listTop = rows.scrollTop, paneTop = pane.scrollTop;
+      setScroll('');
       // Usage and wrapped labels take their measured space before the routing list changes columns.
       rows.removeAttribute('data-compact');
       rows.removeAttribute('data-dense');
       tightened.current = rows.toggleAttribute('data-dense', tooTall(false));
-      if (tightened.current) rows.toggleAttribute('data-compact', tooTall(true));
+      if (!tightened.current) return;
+      rows.toggleAttribute('data-compact', tooTall(true));
+      place();
+      if (scrollNow() === 'list') rows.scrollTop = listTop;
+      if (scrollNow() === 'pane') pane.scrollTop = paneTop;
     };
     const fit = () => {
       const key = decides(), known = key === null ? undefined : fits.get(key);
       // Kept only once the browser reports the same sizes again: a card that changed between a report and its frame was measured with its new size.
       if (key !== null && key === last) {
         if (fits.size >= FITS) fits.clear();
-        fits.set(key, { dense: rows.hasAttribute('data-dense'), compact: rows.hasAttribute('data-compact'), looser });
+        fits.set(key, { dense: rows.hasAttribute('data-dense'), compact: rows.hasAttribute('data-compact'), scroll: scrollNow(), looser });
         return;
       }
       last = key;
       if (known) {
         tightened.current = known.dense; looser = known.looser;
         rows.toggleAttribute('data-dense', known.dense); rows.toggleAttribute('data-compact', known.compact);
+        setScroll(known.scroll);
         return;
       }
       measure();

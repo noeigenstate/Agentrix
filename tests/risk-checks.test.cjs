@@ -29,7 +29,7 @@ const reminders = h => h.sent.filter(text => text.includes('Risk check '));
 async function pane(t, readRoleReceipt) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-risk-')));
   const project = { id: 'project', kind: 'local', path: fs.mkdtempSync(path.join(directory, 'project-')) };
-  let at = 10, stream, router, tools, s, file, sealing;
+  let at = 10, stream, router, tools, s, file, sealing, fresh = ['inspect'];
   const sent = [], shown = [], arms = [], folders = new Map(), now = () => at;
   const resultFile = id => path.join(folders.get(id), 'result.json');
   function writeResult(id, value = risks) {
@@ -38,7 +38,7 @@ async function pane(t, readRoleReceipt) {
   }
   const host = { directory, now, sessions: new Map(), randomUUID, report: assert.ifError, readRoleReceipt, runBatchCheck: async () => ({ command: 'npm test', exitCode: 0, ms: 1 }),
     store: { findTerminal: () => ({ project }), expectCompletion: (_, armed) => arms.push(armed) },
-    routing: { seatsInfo: () => ({ conductor: true, fresh: ['inspect'] }) },
+    routing: { seatsInfo: () => ({ conductor: true, fresh }) },
     readLeadHandback: (session, p, id) => readLeadHandback(session, p, id, {
       readStored: () => ({ state: 'ended', source: 'finish-role', answer: 'Saved answer', seat: 'build' }),
       readArtifact: readRoleResultFile,
@@ -63,7 +63,7 @@ async function pane(t, readRoleReceipt) {
     if (source) createSwitchHost(host).retainAgentState(s, source);
     write(bootstrapFile, { projectId: 'pane', projectPath: project.path, sessionKey: s.sessionKey, controlAddress: address, controlCapability: s.controlCapability });
     fs.writeFileSync(bootstrapFile + '.mode', 'conductor\n', { mode: 0o600 });
-    write(bootstrapFile + '.seats', { build: seat, inspect: seat, other: seat });
+    write(bootstrapFile + '.seats', { build: seat, inspect: seat, other: seat, second: seat });
     const channel = bindRoleConversation(bootstrapFile, s.agent, thread, s.inheritedRoleDelivery);
     s.roleDeliveryId = channel.id;
     file = path.join(channel.root, 'risk-checks.json');
@@ -90,11 +90,12 @@ async function pane(t, readRoleReceipt) {
     await host.resumeRoleBatches(s, project);
   }
   await restart();
-  return { host, project, sent, shown, arms, restart, writeResult, saveState: value => write(file, value), get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
+  return { host, project, sent, shown, arms, restart, writeResult, saveState: value => write(file, value),
+    checkers: seats => { fresh = seats; }, get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
     begin: (source = 'system') => router.send('pane', s.nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'task' }, source),
     end(status = 'completed') { stream.publish('turn.completed', { status }); return sealing; },
-    async launch(name = 'build', wakeAlone = true) {
-      return (await tools.start_role({ seat: name, title: 'Task', brief: 'Check', readOnly: true, wakeAlone })).id;
+    async launch(name = 'build', wakeAlone = true, { brief = 'Check', readOnly = name === 'inspect' } = {}) {
+      return (await tools.start_role({ seat: name, title: 'Task', brief, readOnly, wakeAlone, ...(!readOnly && { allow: [randomUUID() + '.js'] }) })).id;
     },
     finish(id, value, fields) {
       writeResult(id, value);
@@ -559,7 +560,7 @@ test('a restart after a handback but before the turn ended sends the missing rem
   await h.host.resumeRoleBatches(h.s, h.project);
   assert.equal(h.sent.some(notice), false);
   await h.restart(); await h.restart();
-  assert.deepEqual([h.sent.filter(notice).length, !!h.state().rounds[0].wake], [1, true]);
+  assert.deepEqual([h.sent.filter(notice).length, h.state().rounds[0].risks[0].asked, h.state().wake], [1, true, undefined]);
 });
 
 test('a restart waits for the queued risk result to reach the lead before sending its reminder', async t => {
@@ -570,7 +571,7 @@ test('a restart waits for the queued risk result to reach the lead before sendin
   await h.finish(id); await h.end();
   h.host.nativeSessions.send = send;
   await h.restart();
-  assert.deepEqual([h.sent, h.state().rounds[0].wake], [[], undefined]);
+  assert.deepEqual([h.sent, h.state().wake], [[], undefined]);
   await h.finish(id); await h.begin(); await h.end(); await h.restart();
   assert.deepEqual([h.sent.map(notice), h.sent.every(text => text.includes(id)), h.shown], [[false, true], true, []]);
 });
@@ -642,4 +643,188 @@ test('old results, nonzero exits and SSH stay unchanged, and wait and risk notic
   assert.equal(createRoleTools({ env: {}, ssh: true }).list().some(tool => tool.name === 'waive_check'), false);
   const text = `[Agentrix] Role wait ${randomUUID()}: no new output.\n[Agentrix] Risk check ${randomUUID()}: send a check role.`;
   assert.deepEqual([isNoticeText(text), isNoticeText('Question: ' + text), isNoticeText(text.slice(0, -1))], [true, false, false]);
+});
+
+// Five changes of five owner rounds that no reminder could follow while another member worked.
+async function heldRounds(t) {
+  const h = await pane(t), ids = [];
+  h.s.calls.calls.set('busy', { dispatch: true });
+  for (let i = 0; i < 5; i++) {
+    await h.begin('owner');
+    ids.push(await h.launch(i % 2 ? 'other' : 'build'));
+    await h.finish(ids[i]); await h.end();
+  }
+  assert.deepEqual(h.sent.filter(notice), []);
+  h.s.calls.calls.clear();
+  return { h, ids };
+}
+
+test('reminders held back while members work go out as one that names every open run and who can check, then one warning', async t => {
+  for (const path of ['turn end', 'resume']) for (const seats of [['inspect', 'other'], []]) {
+    const { h, ids } = await heldRounds(t);
+    h.checkers(seats);
+    await h.tools.waive_check({ runIds: [ids[1]], reason: 'Covered' });
+    if (path === 'resume') await h.host.resumeRoleBatches(h.s, h.project);
+    else { await h.begin(); await h.end(); }
+    const [text, ...rest] = h.sent.filter(notice);
+    assert.deepEqual([rest, ids.map(id => text.includes(id)), isNoticeText(text)], [[], [true, false, true, true, true], true]);
+    assert.match(text, seats.length ? /readOnly check by inspect or other, or call waive_check/ : /no seat that checks: .*record another review with waive_check/);
+    await h.host.resumeRoleBatches(h.s, h.project);
+    assert.deepEqual([h.sent.filter(notice).length, h.shown], [1, []]);
+    for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }
+    await h.restart();
+    assert.deepEqual([h.sent.filter(notice).length, h.shown.length], [1, 1], path);
+  }
+});
+
+test('one check by a checking seat after the changes leaves no reminder, whatever freshness its launch recorded', async t => {
+  const { h } = await heldRounds(t);
+  write(h.s.bootstrapFile + '.seats', { build: seat, inspect: { ...seat, fresh: false }, other: seat });
+  await h.begin(); await h.finish(await h.launch('inspect'), []); await h.end();
+  await h.begin(); await h.end();
+  assert.deepEqual([h.sent.filter(notice), h.shown], [[], []]);
+});
+
+test('a reminder confirms only the runs it named: one that joins while it is queued gets its own', async t => {
+  const h = await pane(t), { host } = h, { send } = host.nativeSessions;
+  await h.begin('owner');
+  const first = await h.launch();
+  await h.finish(first);
+  let queued;
+  host.nativeSessions.send = async (id, runtime, message) => { queued ??= message; return { status: 'queued' }; };
+  await h.end();
+  assert.ok(notice(queued.text) && queued.text.includes(first));
+  host.nativeSessions.send = send;
+  await h.begin();
+  const second = await h.launch('other');
+  await h.finish(second);
+  host.roleInputEvent(h.s, { type: 'input.receipt', payload: { status: 'consumed', clientMessageId: queued.clientMessageId } });
+  assert.deepEqual(h.state().rounds.flatMap(round => round.risks).map(risk => !!risk.asked), [true, false]);
+  await h.end();
+  assert.deepEqual([h.sent.filter(notice).map(text => text.includes(second)), h.shown], [[true], []]);
+  await h.begin(); await h.end();
+  assert.equal(h.shown.length, 1);
+});
+
+test('any successful run of a checking seat settles the earlier changes of others, never its own, and no other member of that team does', async t => {
+  const h = await pane(t);
+  await h.begin('owner');
+  const first = await h.launch(), second = await h.launch('second');
+  await h.finish(first); await h.finish(second);
+  const rows = () => h.state().rounds.flatMap(round => round.risks).map(risk => [risk.id, risk.checkedBy]);
+  await h.finish(await h.launch('other', true, { readOnly: true, brief: `Check ${first}` }), []);
+  assert.deepEqual(rows(), [[first, undefined], [second, undefined]], 'the team has a seat that checks');
+  const writer = await h.launch('inspect', true, { readOnly: false });
+  await h.finish(writer);
+  assert.deepEqual(rows(), [[first, writer], [second, writer], [writer, undefined]]);
+  await h.end();
+  assert.deepEqual(h.sent.filter(notice).map(text => [first, second, writer].map(id => text.includes(id))), [[false, false, true]]);
+});
+
+test('in a team without a checking seat a read-only run settles the runs its brief names in full', async t => {
+  const h = await pane(t);
+  h.checkers([]);
+  await h.begin('owner');
+  const early = await h.launch('other', true, { readOnly: true }), first = await h.launch(), second = await h.launch('second');
+  await h.finish(first); await h.finish(second);
+  const check = async (brief, fields, readOnly = true) => {
+    await h.finish(await h.launch('other', true, { readOnly, brief }), [], fields);
+    return h.state().rounds.flatMap(round => round.risks).map(risk => !!risk.checkedBy);
+  };
+  await h.finish(early, []);
+  assert.deepEqual(await check(`Check ${first}`, {}, false), [false, false], 'a writer');
+  assert.deepEqual(await check(`Check the login change ${first.slice(0, 8)}`), [false, false], 'no full id');
+  assert.deepEqual(await check(`Check ${first}`, { reason: 'error', exitCode: 1 }), [false, false], 'failed');
+  assert.deepEqual(await check(`Check ${first}`), [true, false], 'the named run only');
+});
+
+test('a read-only run that names a change settles it although that change hands back later, but not one that ended after its start', async t => {
+  const h = await pane(t);
+  h.checkers([]);
+  await h.begin('owner');
+  const late = await h.launch(), endedAt = h.host.now(), running = await h.launch('second');
+  await h.finish(await h.launch('other', true, { readOnly: true, brief: `Check ${late} and ${running}` }), []);
+  await h.finish(late, risks, { endedAt }); await h.finish(running);
+  assert.deepEqual(h.state().rounds.flatMap(round => round.risks).map(risk => [risk.id, !!risk.checkedBy]), [[late, true], [running, false]]);
+});
+
+test('what a read-only run lists in risks opens no entry while a writer changes files, and the writer opens its own', async t => {
+  for (const name of ['inspect', 'other']) for (const filesChangedCount of [undefined, 0, 2, null]) {
+    const h = await pane(t), label = `${name} ${filesChangedCount}`;
+    await h.begin('owner');
+    const writer = await h.launch(), tester = await h.launch(name, true, { readOnly: true });
+    await h.finish(tester, risks, { filesChangedCount });
+    assert.deepEqual([h.sent.length, reminders(h)], [1, []], label);
+    await h.finish(writer, risks, { filesChangedCount });
+    await h.end();
+    assert.deepEqual(h.state().rounds.flatMap(round => round.risks).map(risk => risk.id), [writer], label);
+    assert.deepEqual(h.sent.filter(notice).map(text => [text.includes(writer), text.includes(tester)]), [[true, false]], label);
+  }
+});
+
+test('a record of 1.7.3 counts every run of a reminded round as asked, a warned one as warned, and reminds of the others', async t => {
+  for (const pending of [false, true]) {
+    const h = await pane(t), ids = Array.from({ length: 5 }, () => randomUUID()), risk = id => ({ id, endedAt: 1, sent: true });
+    await h.begin('owner'); await h.launch(); await h.end('interrupted');
+    h.saveState({ version: 1, rounds: [
+      { id: randomUUID(), risks: ids.slice(0, 2).map(risk), wake: { key: 'risk-' + ids[0], sent: true, warnedCount: 1 }, warned: true },
+      { id: randomUUID(), risks: ids.slice(2, 4).map(risk), wake: { key: 'risk-' + ids[2], sent: true } },
+      ...(pending ? [{ id: randomUUID(), risks: [risk(ids[4])], wake: { key: 'risk-' + ids[4] } }] : [])] });
+    await h.host.resumeRoleBatches(h.s, h.project);
+    assert.deepEqual(h.sent.map(text => ids.map(id => text.includes(id))), pending ? [[false, false, false, false, true]] : []);
+    for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }
+    const rows = h.state().rounds.flatMap(round => round.risks);
+    assert.deepEqual([h.sent.length, h.shown.length, rows.every(row => row.asked && row.warned)], [pending ? 1 : 0, 1, true]);
+  }
+});
+
+test('a refused reminder never silences the open changes after it, across a restart and a waiver', async t => {
+  for (const between of ['nothing', 'restart', 'waiver']) {
+    const h = await pane(t), { host } = h, { send } = host.nativeSessions;
+    let answered;
+    const answer = status => {
+      host.nativeSessions.send = async (...args) => { host.nativeSessions.send = send; answered = args[2]; return { status }; };
+    };
+    await h.begin('owner');
+    const a = await h.launch();
+    await h.finish(a);
+    answer('rejected'); await h.end();
+    await h.begin();
+    const b = await h.launch('other');
+    h.s.calls.calls.set(b, { dispatch: true });
+    await h.end();
+    h.s.calls.calls.clear();
+    answer('queued'); await h.finish(b);
+    const handback = answered;
+    if (between === 'waiver') await h.tools.waive_check({ runIds: [a], reason: 'Covered' });
+    await h.begin('owner');
+    const c = await h.launch('second');
+    await h.finish(c); await h.end();
+    const open = between === 'waiver' ? [b, c] : [a, b, c], asked = () => h.state().rounds.flatMap(round => round.risks).filter(risk => risk.asked).map(risk => risk.id);
+    // The round of A and B waits for B's handback, so the text names C alone and only C counts as asked.
+    assert.deepEqual([h.sent.filter(notice).map(text => [a, b, c].filter(id => text.includes(id))), asked()], [[[c]], [c]], between);
+    if (between === 'restart') { await h.restart(); await h.finish(b); }
+    else host.roleInputEvent(h.s, { type: 'input.receipt', payload: { status: 'consumed', clientMessageId: handback.clientMessageId } });
+    for (let i = 0; i < 4; i++) { await h.begin(i % 2 ? 'owner' : 'system'); await h.end(); }
+    await h.restart(); await h.begin(); await h.end();
+    assert.deepEqual([h.sent.filter(notice).slice(1).map(text => [a, b, c].filter(id => text.includes(id))), asked(), h.shown.length], [[open.slice(0, -1)], open, 1], between);
+    const d = await h.launch();
+    await h.finish(d);
+    for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }
+    assert.deepEqual([h.sent.filter(notice).length, h.sent.filter(notice).at(-1).includes(d), h.shown.length], [3, true, 2], between);
+  }
+});
+
+test('a damaged round or named check of the record is skipped and the other changes are still reminded about', async t => {
+  for (const damaged of [{ id: 'x' }, null, { id: 'x', risks: [null] }]) {
+    const h = await pane(t);
+    await h.begin('owner');
+    const id = await h.launch();
+    await h.finish(id);
+    h.saveState({ ...h.state(), named: [null], rounds: [damaged, ...h.state().rounds] });
+    await h.end();
+    assert.deepEqual([h.sent.filter(notice).map(text => text.includes(id)), h.state().rounds.at(-1).risks[0].asked], [[true], true]);
+    await h.begin(); await h.end();
+    assert.equal(h.shown.length, 1);
+  }
 });

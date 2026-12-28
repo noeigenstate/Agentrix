@@ -74,3 +74,20 @@ test('a live run whose task waits for the owner is waiting, and a started receip
   const [run] = await reconcileRoster([{ id: 'run-1', state: 'waiting', cwd: 'x' }], { readRun: async () => ({ started: { session: 's' } }) });
   assert.equal(run.state, 'waiting');
 });
+
+test('a role that handed back with one refused step open is done after a restart; one refused without a handback stays failed', async () => {
+  const { reconcileRoster } = require('../electron/app/room-runs.cjs');
+  const end = { reason: 'permission', exitCode: 0 }, ids = ['handed', 'refused'];
+  // The room's own line of a run holds the state its end was judged with; the run's record holds only the reason.
+  const rebuilt = rosterRuns({ session: { calls: { calls: new Map() } }, segmentId: 'segment', roles: [] },
+    [{ id: 'handed', state: 'done', endedAt: 150 }, { id: 'refused', state: 'failed', endedAt: 150 }],
+    [...ids, 'unlisted'].map(id => ({ id, seat: 'backend', calledAt: 100 })), new Map(),
+    [...ids, 'unlisted'].map(id => ({ id, startedAt: 100, endedAt: 150, ...end })));
+  assert.deepEqual(rebuilt.map(run => [run.id, run.state]), [['handed', 'done'], ['refused', 'failed'], ['unlisted', 'failed']]);
+  const receipts = { handed: 'finish-role', refused: 'final-text' };
+  for (const state of ['running', 'failed']) {
+    const runs = await reconcileRoster(ids.map(id => ({ id, state, cwd: 'x' })), {
+      readRun: async run => ({ settled: true, exitCode: 0, endedAt: 150, ended: { ...end, at: 150, result: { source: receipts[run.id] } } }) });
+    assert.deepEqual(runs.map(run => run.state), ['done', 'failed'], state);
+  }
+});

@@ -183,10 +183,12 @@ function launchNote({ conductor, remote, guidePath, roles, ownerWords = false })
 }
 
 // The seats a conductor conversation runs with now, replacing the ones it was told. `rules`: the team gained its first worker,
-// so the conductor's rules come too; a team back to the orchestrator alone is told to work directly.
+// or what it was told is not known, so the conductor's rules come too, and nothing says that the owner changed the team: a lost
+// record or new rules bring this note as well. A team back to the orchestrator alone is told to work directly.
 function routingChangeNote(roles, { remote = false, guidePath = null, rules = false, ownerWords = false } = {}) {
   const table = roleTable(roles, remote ? REMOTE_TABLE_CHARS : LOCAL_TABLE_CHARS, guidePath);
-  const head = "Agentrix: the owner changed this team's roles. These seats replace the ones you were told before, including the table in the routing guide: ";
+  const head = (rules ? 'Agentrix: this is your team as it stands now. These seats replace any you were told before, '
+    : "Agentrix: the owner changed this team's roles. These seats replace the ones you were told before, ") + 'including the table in the routing guide: ';
   if (!table) return plain(head + 'none but you. ' + soloConductorMode());
   if (rules) return plain(head + 'see below. ' + conductorText(remote, roles, guidePath, ownerWords));
   return plain(head + table + ' Start them with start_role by seat.');

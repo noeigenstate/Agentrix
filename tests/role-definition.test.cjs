@@ -546,6 +546,7 @@ test('three access tiers enforce read-only, scoped allow globs, and full-project
   assert.deepEqual(readOpts.allow, []);
   assert.equal(workerRefusal(readOpts, { operation: 'edit', paths: ['src/a.ts'] }), 'read_only');
   assert.equal(workerRefusal(readOpts, { operation: 'command', command: 'git status' }), null);
+  assert.equal(workerRefusal(readOpts, { operation: 'command', command: 'cd x; git tag | tail -5; git --no-pager diff --stat v1 HEAD' }), null);
   assert.equal(workerRefusal(readOpts, { operation: 'command', command: 'git push origin main' }), 'git_forbidden');
   assert.match(readOnlyNotice('read'), /read-only/i);
   assert.equal(readOnlyNotice('scoped'), undefined);

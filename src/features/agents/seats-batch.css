@@ -1,9 +1,13 @@
-/* Adding, removing and setting several team roles at once: the library's ticks and bar, the team's selection and its two boxes. */
+/* Adding, removing and setting several team roles at once: the library's ticks and button, the team's selection and its two boxes. */
 .seats-dialog :is(.seats-batch-tick, .seats-batch-cover) > input[type="checkbox"] { flex: none; width: 16px; min-width: 16px; height: 16px; margin: 0; accent-color: var(--text-1); cursor: pointer; }
-/* It stays in sight over a long library, on the library's own ground. */
-.seats-batch-bar { position: sticky; top: -16px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; margin-bottom: 12px;
-  background: var(--bg-app); color: var(--text-2); }
-.seats-batch-over { display: inline-flex; align-items: center; gap: 4px; color: var(--text-1); }
+/* While a role is ticked the filter row, with the button that adds them, stays over the scrolled cards. Its fill covers the library's own padding
+   (seats-dialog.css) and the gap to the cards in place of its margin, so it takes the same room either way; it stops 8px above its buttons. */
+.seats-library-tools[data-kept] { position: sticky; top: -24px; z-index: 3; margin: -16px -14px 0 -20px; padding: 16px 14px 16px 20px; background: var(--bg-app); }
+/* A card reached by the keys stops under it. */
+.seats-library:has(> .seats-library-tools[data-kept]) { scroll-padding-top: 72px; }
+.seats-batch-add { position: relative; white-space: nowrap; }
+/* One line in the 16px between the filters and the cards, so telling the limit moves nothing. */
+.seats-batch-over { position: absolute; top: 100%; right: 0; display: flex; align-items: center; gap: 4px; color: var(--text-1); font-size: var(--fs-meta); line-height: 16px; }
 .seats-batch-over > svg { flex: none; color: var(--warning); }
 /* The tick is pressed anywhere in 32px. */
 .seats-batch-tick { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin: 0 -8px; cursor: pointer; }

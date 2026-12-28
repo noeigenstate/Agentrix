@@ -195,6 +195,28 @@ test('a failure’s detail never shows a bare internal code: known codes read as
   assert.equal(failureText({ reason: 'error', detail: '磁盘已满。' }), '出错退出 · 磁盘已满。', 'main’s own sentence stays');
 });
 
+test('a member who handed back with a step open reads as handed back in the waiting colour; one refused without a result stays red', async t => {
+  const since = Date.now() + 5000, ended = { state: 'done', endedAt: since };
+  const html = await directory(t, [item('d', 'designer', { ...ended, openStep: true }),
+    item('q', 'qa', { ...ended, failure: { reason: 'permission', exitCode: 0, refusal: 'git_forbidden' } })]);
+  const cardOf = name => html.split('<li ').find(part => part.includes(`${name}</b>`));
+  assert.match(cardOf('设计师'), /^class="team-member is-awaiting is-unread"/);
+  assert.match(cardOf('设计师'), /team-member-preview">已交回，有一步等确认 · Task d</);
+  assert.doesNotMatch(cardOf('设计师'), /等你确认|未完成|出错需看/, 'the lead may settle it, so it does not claim the owner must');
+  assert.match(cardOf('测试'), /^class="team-member is-failed is-unread"/);
+  assert.match(cardOf('测试'), /未完成：尝试执行禁止的 Git 操作 · Task q/);
+});
+
+test('the called model’s row says handed back with a step open, without the failure mark', t => {
+  stubWindow(t);
+  const { callItem } = source('features/agents/AgentCalls.tsx');
+  const row = patch => renderToStaticMarkup(callItem({ row: { terminalId: 't1', number: 1, call: call([]), item: item('d', 'designer', { state: 'done', endedAt: NOW, ...patch }) },
+    now: NOW, label: false, onOpen() {} }));
+  const open = row({ openStep: true });
+  assert.match(open, /已交回，有一步等确认/); assert.match(open, /data-icon="HourglassMedium"/); assert.doesNotMatch(open, /is-failed|WarningCircle/);
+  assert.match(row({ failure: { reason: 'permission', refusal: 'git_forbidden' } }), /is-failed[^]*<\/svg>[^]*· 未完成：尝试执行禁止的 Git 操作/);
+});
+
 test('a card’s menu opens inside the window: above the point near the bottom edge, left of it near the right edge', t => {
   stubWindow(t);
   const { menuSpot } = source('features/agents/TeamDirectory.tsx'), size = { width: 182, height: 120 }, view = { width: 1024, height: 768 };

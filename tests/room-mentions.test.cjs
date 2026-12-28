@@ -195,7 +195,7 @@ test('the lead’s words carry the marks of every member sent with it, and a bub
   assert.deepEqual(leadingMark('@总指挥 @测试组长 看下', '总指挥', team), { names: ['总指挥', '测试组长'], rest: '看下' }, 'the whole name, not its start');
   assert.deepEqual(leadingMark('@总指挥 @测试', '总指挥', team), { names: ['总指挥', '测试'], rest: '' });
   for (const [words, names, rest] of [['@总指挥 @src/a.ts 看下', ['总指挥'], '@src/a.ts 看下'], ['@总指挥 @测试们 好', ['总指挥'], '@测试们 好'],
-    ['@测试 @总指挥 好', [], '@测试 @总指挥 好']]) {
+    ['@测试 @总指挥 好', [], '@测试 @总指挥 好'], ['@总指挥 @测试 #2 号问题', ['总指挥', '测试'], '#2 号问题']]) {
     assert.deepEqual(leadingMark(words, '总指挥', team), { names, rest }, words);
   }
 });

@@ -1,6 +1,7 @@
 // A local batch whose roles all ended cleanly and changed files runs the project's test script once before its last notice wakes the
 // lead, and the notice ends with the result (native-session/role-batches.cjs): an early wake runs none, and none runs while the pane
-// has another role running. Any other batch, and a check that fails, hangs or has no script, wakes the lead as before.
+// has another role running or a role of any conversation may change files in that folder: the notice says so instead. A check that
+// fails, hangs or has no script wakes the lead as well.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { waitFor } = require('../scripts/wait.mjs');
@@ -8,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { leadRunRegistry, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
+const { isNoticeText, leadRunRegistry, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { COALESCE_MS, runProjectCheck } = require('../electron/features/native-session/role-batches.cjs');
 
@@ -44,7 +45,13 @@ function nativeLead(t, { kind = 'local', runBatchCheck, autoCheckMs } = {}) {
     close() { deps.sessions.delete(s.terminalId); deps.discardRoleEnds(s.terminalId); },
     async look() { for (const look of [...looks]) await look(); },
     // The pane's own calls hold role `id` running, as agent-calls.cjs keeps a dispatch call.
-    running(id) { s.calls = { calls: new Map([[`dispatch:${id}`, { id: `dispatch:${id}`, key: id, dispatch: true }]]) }; },
+    running(id, call) { s.calls = { calls: new Map([[`dispatch:${id}`, { id: `dispatch:${id}`, key: id, dispatch: true, ...call }]]) }; },
+    // Another conversation with one role, by default a writer in this project's folder.
+    beside(id, call, local = true) {
+      const row = { key: id, dispatch: true, declaredSpelling: 'qa', role: '执行', cwd: projectPath, ...call };
+      deps.sessions.set('other', { terminalId: 'other', calls: { local, calls: new Map([[id, row]]) } });
+      return row;
+    },
     async batch(ids, cwd = () => projectPath) {
       const turn = randomUUID(), record = { spec: { sessionKey: s.sessionKey }, ownerInputs: new Map(), leadTurn: { id: turn, state: 'automatic', inputs: [] } };
       writeLeadTurn(s.bootstrapFile, record);
@@ -56,6 +63,9 @@ function nativeLead(t, { kind = 'local', runBatchCheck, autoCheckMs } = {}) {
 }
 
 const told = (...ends) => ends.map(([id, fields]) => roleEndText(end(id, fields))).join('\n\n');
+const notRun = reason => `\n\n[Agentrix] Auto-check (npm test, no result: ${reason}, 0ms): exit none (stopped)`;
+const STILL = '\nRun the tests yourself once they have ended.';
+const legacy = id => `[Agentrix] Role run ${id} has ended (exit, exit 0). Read it with role_result and report to the owner.`;
 const passing = async () => ({ command: 'npm test', exitCode: 0, ms: 1234, tail: '\u001b[32m✔ 12 tests pass\u001b[0m' });
 
 test('a batch whose roles all ended cleanly and changed files runs one check and ends its one notice with the result', async t => {
@@ -129,14 +139,15 @@ test('no check runs for a read-only batch, an unclean end, a decision, files out
   assert.deepEqual([ssh.checks, ssh.sent], [[], [told([c, wrote])]], 'an SSH lead hears its end as before');
 });
 
-test('a check that throws, returns nothing or outlives its limit still wakes the lead, without a check line', async t => {
-  const checks = { throws: async () => { throw new Error('spawn failed'); }, nothing: async () => null, hangs: () => new Promise(() => {}) };
-  for (const [name, runBatchCheck] of Object.entries(checks)) {
+test('a check that throws, returns nothing or outlives its limit still wakes the lead, and one that was due says why it gave nothing', async t => {
+  const checks = { throws: [async () => { throw new Error('spawn failed'); }, notRun('it could not run')], nothing: [async () => null, ''],
+    hangs: [() => new Promise(() => {}), notRun('it did not end in time')] };
+  for (const [name, [runBatchCheck, line]] of Object.entries(checks)) {
     const h = nativeLead(t, { runBatchCheck, autoCheckMs: 20 }), a = randomUUID();
     await h.batch([a]);
     await h.ended(a, wrote);
     assert.equal(h.checks.length, 1, `${name}: asked once`);
-    assert.deepEqual(h.sent, [told([a, wrote])], `${name}: the lead is woken all the same`);
+    assert.deepEqual(h.sent, [told([a, wrote]) + line], `${name}: the lead is woken all the same`);
   }
 });
 
@@ -201,4 +212,64 @@ test('closing the pane while its tests run leaves no process behind and tells no
   const pid = Number(fs.readFileSync(file, 'utf8'));
   await waitFor(() => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } }, 'the test script is gone');
   assert.deepEqual(h.sent, []);
+});
+
+test('no check runs while a role of another conversation may change files in the project folder, and the notice says so at once', async t => {
+  const inside = h => path.join(h.projectPath, 'packages', 'b');
+  const cases = { writer: [{}, true], 'writer in a subfolder': [h => ({ cwd: inside(h) }), true], ended: [{ done: true }, false],
+    'read-only role': [{ role: '审查' }, false], 'own worktree': [h => ({ cwd: h.projectPath + '-worktree' }), false], 'on a server': [{}, false, false] };
+  for (const [name, [call, busy, local]] of Object.entries(cases)) {
+    const h = nativeLead(t, { runBatchCheck: passing }), a = randomUUID();
+    h.beside(randomUUID(), typeof call === 'function' ? call(h) : call, local);
+    await h.batch([a]);
+    await h.ended(a, wrote);
+    assert.equal(h.checks.length, busy ? 0 : 1, name);
+    assert.equal(h.sent[0].endsWith(notRun('still at work here: qa of another conversation') + STILL), busy, name);
+    assert.ok(isNoticeText(h.sent[0]) && isNoticeText(h.sent[0].slice(h.sent[0].indexOf('[Agentrix] Auto')).replace(/^/, legacy(a) + '\n\n')), name);
+  }
+});
+
+test('a role that began changing files during the run, ended or not, is named with a result that is not this round\'s', async t => {
+  for (const done of [false, true]) for (const own of [false, true]) {
+    const gate = Promise.withResolvers(), h = nativeLead(t, { runBatchCheck: () => gate.promise }), a = randomUUID();
+    await h.batch([a]);
+    const ending = h.ended(a, wrote);
+    await waitFor(() => h.checks.length, 'the run starts');
+    if (own) h.running(randomUUID(), { declaredSpelling: 'qa', role: '执行', cwd: h.projectPath, done }); else h.beside(randomUUID(), { done });
+    gate.resolve({ command: 'npm test', exitCode: 0, ms: 5, tail: '' });
+    await ending;
+    assert.ok(h.sent[0].endsWith("\n\n[Agentrix] Auto-check (npm test, not this round's result: files here were being changed meanwhile by qa"
+      + `${own ? '' : ' of another conversation'}, 5ms): exit 0`), h.sent[0]);
+  }
+});
+
+test('a run left out for a role at work does not let the next one start beside the run before it', async t => {
+  const gates = [], h = nativeLead(t, { runBatchCheck: () => { const gate = Promise.withResolvers(); gates.push(gate); return gate.promise; } });
+  const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()], result = { command: 'npm test', exitCode: 0, ms: 1 };
+  for (const id of [a, b, c]) await h.batch([id]);
+  const one = h.ended(a, wrote);
+  await waitFor(() => gates.length === 1, 'the first run starts');
+  const writer = h.beside(randomUUID());
+  await h.ended(b, wrote);
+  assert.match(h.sent[0], /no result: still at work here/, 'told at once, while the first run goes on');
+  writer.done = true;
+  const three = h.ended(c, wrote);
+  for (let n = 0; n < 25 && gates.length === 1; n++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(gates.length, 1);
+  gates[0].resolve(result);
+  await one;
+  await waitFor(() => gates.length === 2, 'the next run starts');
+  gates[1].resolve(result);
+  await three;
+});
+
+test('a project without a test script hears nothing of the roles beside it', async t => {
+  const h = nativeLead(t), [a, b] = [randomUUID(), randomUUID()], script = test => fs.writeFileSync(path.join(h.projectPath, 'package.json'), JSON.stringify({ scripts: { test } }));
+  h.beside(randomUUID());
+  await h.batch([a]);
+  await h.ended(a, wrote);
+  script('node pass.js');
+  await h.batch([b]);
+  await h.ended(b, wrote);
+  assert.deepEqual(h.sent, [told([a, wrote]), told([b, wrote]) + notRun('still at work here: qa of another conversation') + STILL]);
 });

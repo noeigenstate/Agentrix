@@ -1,12 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { MentionFile } from '../../shared/types';
-import { CONVERSATION_LEFT, conversationIn, type RoomMember, type RoomTalkApi } from '../../shared/room-types.ts';
+import { CONVERSATION_LEFT, conversationIn, knowTeam, type RoomMember, type RoomTalkApi } from '../../shared/room-types.ts';
 import { t } from '../../shared/i18n';
 import { onWorkspaceGone, terminalGone } from '../../shared/workspace-gone.ts';
 import { insertMention, mentionHighlights, mentionToken } from './mention-tokens';
-import { memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
+import { copiesOf, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention,
+  type MemberMatch, type MentionRequest, type MentionTarget } from './room-mentions.ts';
 
-export type MentionItem = { kind: 'member'; member: RoomMember; lead: boolean } | { kind: 'file'; file: MentionFile };
+export type MentionItem = { kind: 'member' } & MemberMatch | { kind: 'file'; file: MentionFile };
 const itemId = (item: MentionItem) => item.kind === 'file' ? item.file.path : `@${item.member.seat}`;
 type Report = { readonly current: (message: string) => void };
 const NOBODY: readonly RoomMember[] = [];
@@ -24,6 +25,8 @@ function readMembers(projectId: string, terminalId: string): Promise<TeamRead> {
   const reading: Promise<TeamRead> = roomTalk()!.members!(projectId, terminalId).catch(error => ({ ok: false as const, error: problem(error) })).then(result => {
     const newest = reads.get(terminalId);
     if (newest !== reading) return newest ?? result;
+    // Whose run each copy is, before anything names the run by the member alone.
+    if (result.ok) knowTeam(result.value.flatMap(copiesOf));
     if (!result.ok) teams.delete(terminalId); else if (!terminalGone(terminalId)) teams.set(terminalId, result.value);
     // The marks of this conversation that wait for an older read hear this one: theirs may never answer.
     waiting.forEach(asked => { if (asked.terminalId === terminalId && asked.conversation === conversationIn(terminalId)) asked.hear?.(result); });
@@ -119,14 +122,15 @@ function awaitTeam(asked: Asked, reading: Promise<TeamRead>) {
 }
 const settled = (asked: Asked) => waiting.delete(asked) && conversationIn(asked.terminalId) === asked.conversation;
 // A mark shown before main answered is made anew from the answer, or taken back with the reason. One voided meanwhile is left as it is.
-function prove(terminalId: string, seat: string, { draft, mark, held, restore }: ReturnType<HoldTargets>, reading: Promise<TeamRead>, report: (message: string) => void) {
+// of: the member a copy the owner chose belongs to; the mark stays that copy's, also when it ended meanwhile, as an ended member's mark does.
+function prove(terminalId: string, seat: string, { draft, mark, held, restore }: ReturnType<HoldTargets>, reading: Promise<TeamRead>, report: (message: string) => void, of?: string) {
   const asked: Asked = { terminalId, draft, conversation: conversationIn(terminalId), held, seat };
   asked.proof = awaitTeam(asked, reading).then(result => {
     if (!settled(asked)) return false;
-    const at = result.ok ? result.value.findIndex(member => member.seat === seat) : -1;
+    const at = result.ok ? result.value.findIndex(member => member.seat === (of ?? seat)) : -1;
     if (result.ok && at >= 0) {
       const now = mentionTarget({ member: result.value[at], lead: at === 0 });
-      mark(targets => targets.map(target => target.seat === seat ? now : target));
+      if (!of) mark(targets => targets.map(target => target.seat === seat && !target.copy ? now : target));
       return true;
     }
     let dropped = false;
@@ -244,7 +248,7 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     if (item.kind === 'member') {
       const box = holdTargets();
       onTargets([...targets, mentionTarget(item)]);
-      prove(terminalId, item.member.seat, box, reads.get(terminalId) ?? readMembers(projectId, terminalId), message => reportError.current(message));
+      prove(terminalId, item.member.seat, box, reads.get(terminalId) ?? readMembers(projectId, terminalId), message => reportError.current(message), item.member.copy?.of);
     }
     pendingCaret.current = next.caret; setDismissed(null); edit(next.draft); input.current?.focus();
   };

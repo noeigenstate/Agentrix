@@ -1,7 +1,7 @@
 import { modelLabel, openSeats, routingModelName, routingRoleName } from '../../shared/routing-command.ts';
 import { createContext, Fragment, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import {
-  CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, GearSix, Record as RecordDot, Stop, WarningCircle,
+  CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, GearSix, HourglassMedium, Record as RecordDot, Stop, WarningCircle,
 } from '@phosphor-icons/react';
 import type { AgentCall, FastMode, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -15,7 +15,7 @@ import { brandIconOf } from './AgentBrandIcon';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { exactCount } from './Metric';
-import { stoppedEnd } from './member-window.ts';
+import { leftOpenStep, openStepWord, stoppedEnd } from './member-window.ts';
 import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
 import { followSeats } from './routing-store.ts';
@@ -80,8 +80,11 @@ export const CALL_STATES = {
 // A row's state word: a starting call by the member list's rule (未确认 only once main marked it), every other state by its table entry. One held
 // until the computer has room for it says that, and is drawn as one that has not begun.
 const stateWord = (item: CallRow['item']) => item.waitingFor ? resourceWords(item.waitingFor, t)
-  : t(item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word);
+  : leftOpenStep(item) ? openStepWord(t) : t(item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word);
 const drawnState = (item: CallRow['item']): RowState => item.waitingFor ? 'starting' : item.state;
+// Handed back with a step still open: the amber of waiting, not the finished check or the failure mark.
+const stateIcon = (item: CallRow['item']) => leftOpenStep(item) ? <HourglassMedium size={14} color="var(--warning)" aria-hidden="true" />
+  : CALL_STATES[drawnState(item)].icon;
 const MAX_CALL_ITEMS = 4;
 
 // One task line, the same in the Orchestrator's block and in a role group (a plain function, so the element tree stays one level): the state icon in the 16px column,
@@ -158,7 +161,8 @@ const detailText = (detail: string, spoken: boolean) => Object.hasOwn(DETAIL_WOR
   : BARE_CODE.test(detail) || !spoken && /^[a-z]+$/i.test(detail) ? null : detail;
 export function failureText(failure: FailureFacts) {
   const word = failureWord(failure), detail = failure.detail && detailText(failure.detail.trim(), failure.reason === 'no-result');
-  if (!detail) return word;
+  // Main's detail for a restart is the reason's own words: said once.
+  if (!detail || t(detail) === word) return word;
   return failure.reason === 'no-result' ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }
 
@@ -212,7 +216,7 @@ export function callItem({ row, now, label, onOpen }: { row: CallRow; now: numbe
     mode: item.declared.fast == null ? t('未报告') : fastWord(item.declared.fast, t, t('普通')) });
   const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join(t('、')) }) : null;
   const cells = <>
-    <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : CALL_STATES[state].icon}</span>
+    <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : stateIcon(item)}</span>
     <span className="activity-call-text"><p>{item.title}</p><small className="activity-call-sub">{t(item.role)} · {word}
       {item.resumed && <span className="activity-call-pill" title={t('由总指挥再次安排，接着之前的对话继续做。')}>{t('继续')}</span>}
       {item.source === 'intercepted' && <span className="activity-call-pill" title={t('由脚本自行启动，不是由总指挥安排的。')}>{t('自启动')}</span>}</small></span>
@@ -264,7 +268,7 @@ function teamCallState(item: CallRow['item']) {
   const { failure } = item;
   const state = failure ? (stoppedEnd(failure) ? 'stopped' : 'failed') : drawnState(item);
   const word = failure ? failureWord(failure) : stateWord(item);
-  const icon = state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
+  const icon = state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : stateIcon(item);
   return { state, word, icon };
 }
 

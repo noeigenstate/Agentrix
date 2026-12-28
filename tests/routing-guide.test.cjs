@@ -263,7 +263,7 @@ test('enabling concept-art moves it from the library into the team table with Co
   assert.doesNotMatch(library, /\| concept-art \|/);
 });
 
-test('rendered routing writes safe summaries and exposes role freshness changes', () => {
+test('rendered routing writes safe summaries and shows no choice of who checks', () => {
   const text = fs.readFileSync(guideFile, 'utf8');
   const { frontMatter } = require('../electron/shared/front-matter.cjs');
   const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
@@ -280,9 +280,8 @@ test('rendered routing writes safe summaries and exposes role freshness changes'
   assert.match(summary, /evil:/);
   assert.match(summary, /x-mobile/);
   assert.doesNotMatch(summary, /Mobile Team/);
-  assert.match(rendered, /\| designer \| Designer \(fresh instance\) \|/);
-  assert.match(rendered, /\| qa \| QA Tester \(may reuse an instance\) \|/);
-  assert.match(rendered, /\| x-mobile \| Mobile Team \(project role\) \(fresh instance\) \|/);
+  for (const row of ['designer | Designer', 'qa | QA Tester', 'x-mobile | Mobile Team (project role)']) assert.ok(rendered.includes(`| ${row} |`), row);
+  assert.doesNotMatch(rendered, /fresh instance|reuse an instance/);
   assert.doesNotMatch(rendered, /\| developer \|[^\r\n]+specialties:[^\r\n]+--seat performance/);
 });
 

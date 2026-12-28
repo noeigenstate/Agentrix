@@ -678,14 +678,16 @@ async function leadBatch(bootstrap, id) {
 }
 
 // The outcome follows the instruction, so the notice still starts as terminal leads already match it.
-const roleEndNotice = ({ id, reason, exitCode, stoppedBy }) => reason === 'lost'
+const roleEndNotice = ({ id, reason, exitCode, stoppedBy, answer, detail }) => reason === 'lost'
   ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
   : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`
-    + ` Outcome: ${roleOutcome({ reason, stoppedBy })}.`;
+    + ` Outcome: ${roleOutcome({ reason, stoppedBy, answer })}.`
+    // Only a start that failed: its detail is one scrubbed line (dispatch.cjs helperExit).
+    + (reason === 'unconfirmed' && detail ? ` Reason: ${detail.replaceAll('[Agentrix]', 'Agentrix')}` : '');
 
 function roleEndText(event, result, limit = Infinity) {
   if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
-  const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome(event)}`, result.answer];
+  const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`, result.answer];
   for (const item of Array.isArray(result.needsDecision) ? result.needsDecision : []) {
     parts.push([`Decision: ${item.question}`, ...(item.options ?? []).map(option => `- ${option.label}: ${option.effect}`),
       `Recommendation: ${item.recommendation}`].join('\n'));
@@ -726,7 +728,7 @@ const OUTCOMES = ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('
 const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.`,
   `\\[Agentrix\\] (?:Role wait|Risk check) ${UUID}: (?:(?!\\[Agentrix\\])[^\\r\\n])+?\\.`,
   `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`
-    + `(?: Outcome: (?:${OUTCOMES})\\.)?`,
+    + `(?: Outcome: (?:${OUTCOMES})\\.(?: Reason: (?:(?!\\[Agentrix\\])[^\\r\\n])+)?)?`,
   // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');

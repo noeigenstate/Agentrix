@@ -805,6 +805,11 @@ function listWorkerSessions(db, { agent } = {}) {
 
 const END_STATES = { exit: 'done', killed: 'stopped', superseded: 'stopped' };
 
+// A role that handed back with a refused step still open: finished work, though its end reason is that of one refused without a result
+// (the rule of agents/dispatch-events.cjs leftOpenStep, read from the run's own record).
+const leftOpenStep = run => run.end_reason === 'permission' && run.answer_source === 'finish-role'
+  && JSON.parse(run.needs_approval_json ?? 'null')?.length > 0;
+
 // What a finished run left: the files of its own diff and, per check command, whether its latest result passed.
 function runResult(db, runId) {
   const edited = db.prepare("SELECT count(DISTINCT f.file_path) AS n FROM changes c JOIN change_files f ON f.change_id=c.id WHERE c.run_id=? AND c.change_kind='worker_diff'")
@@ -833,13 +838,14 @@ function runView(db, runId) {
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
   // Only steps saved by older versions hold an 'ask' step (the retired owner-confirmation wait).
   const asking = steps.some(step => step.act === 'ask' && step.status === 'running');
-  const state = ended ? END_STATES[run.end_reason] ?? 'failed'
+  const openStep = ended && leftOpenStep(run);
+  const state = openStep ? 'done' : ended ? END_STATES[run.end_reason] ?? 'failed'
     : run.confirmed_at == null ? 'starting' : asking || run.task_status === 'waiting' ? 'waiting' : 'running';
   const result = ended ? runResult(db, runId) : null;
   const { progressOf } = runSteps();
   return {
     runId, seat: run.seat, title: run.title, agent: run.agent, model: run.observed_model === 'unreported' ? run.requested_model : run.observed_model,
-    state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: null } : null, startedAt: run.started_at, endedAt: run.ended_at,
+    state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: run.end_detail } : null, ...(openStep && { openStep }), startedAt: run.started_at, endedAt: run.ended_at,
     steps, progress: progressOf(steps, { live: !ended, failed: state === 'failed' || state === 'stopped', result }), report: run.answer_text, result,
     missing: steps.length ? null : missingSteps(db, run, kept), revision: head?.revision ?? 0, omitted: head?.omitted ?? 0,
   };

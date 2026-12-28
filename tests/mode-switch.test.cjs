@@ -91,7 +91,7 @@ test('a running conductor is told changed roles once; native mode, an unchanged 
   assert.equal(save(orchestrator, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }).ok, true);
   assert.match(store.teamChange(project, 'session', undefined).note, /reviewer = /);
   const first = store.teamChange(project, 'session', solo.team);
-  assert.match(first.note, /^Agentrix: the owner changed this team's roles\. These seats replace the ones you were told before, including the table in the routing guide: see below\. /);
+  assert.match(first.note, /^Agentrix: this is your team as it stands now\. These seats replace any you were told before, including the table in the routing guide: see below\. /);
   assert.match(first.note, /in conductor mode: forget how you used to work.*Your team \(seat = name \(permissions\): duty\): reviewer = 审查 \(read-only\): /);
   assert.doesNotMatch(first.note, /orchestrator =|claude-haiku|claude-fable/, 'the table lists workers without models');
   assert.doesNotMatch(first.note, /only the orchestrator is on this team/i);
@@ -656,7 +656,7 @@ for (const kind of ['local', 'ssh']) {
       assert.equal(f.runtime().sent.length, sent);
       await f.sendOwner('请让审查角色只回复 ok');
       const note = f.runtime().sent.at(-1).roomNote;
-      assert.match(note, /the owner changed this team's roles\. .*reviewer = 审查 \(read-only\): /);
+      assert.match(note, /this is your team as it stands now\. .*reviewer = 审查 \(read-only\): /);
       assert.match(note, /toOwner: true/, 'the first role brings the conductor rules');
       assert.match(note, /start_role/);
       assert.doesNotMatch(note, /do not call start_role/);
@@ -813,7 +813,7 @@ test('a conductor started with its roles hears a role added later', async t => {
   assert.equal(f.runtime().sent.at(-1).roomNote, undefined);
   await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
   await f.sendOwner('next');
-  assert.match(f.runtime().sent.at(-1).roomNote, /the owner changed this team's roles\. .*reviewer = /);
+  assert.match(f.runtime().sent.at(-1).roomNote, /this is your team as it stands now\. .*reviewer = /);
 });
 
 test('toggling conductor mode on then off before the first message delivers only the final native mode note once', async t => {

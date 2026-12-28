@@ -213,7 +213,7 @@ test('explicit startup failure dispatch-end preserves its reason detail and noti
   assert.equal(h.roomRows.at(-1).state, 'failed');
   assert.equal(h.roomRows.at(-1).endedAt, h.now() + 200);
   assert.equal(h.sent.length, 1);
-  assert.equal(h.sent[0].text, roleEndText({ id, reason: 'unconfirmed', exitCode: 1 }));
+  assert.equal(h.sent[0].text, roleEndText({ id, reason: 'unconfirmed', exitCode: 1, detail: 'worker ended without execution evidence' }));
 });
 
 test('start_role registers the run in lead-runs before spawning so a scoped lead still accepts fast end notices', async t => {
@@ -310,6 +310,7 @@ test('start_role toOwner records the pass-through in the lead’s signed run rec
   const seen = [];
   const { tools } = createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: projectPath, tempRoot: root,
     engine: async (argv, options) => {
+      if (argv[0] === 'wait') return 0;
       const id = randomUUID();
       seen.push({ id, argv });
       await options.beforeLaunch(id);
@@ -317,7 +318,7 @@ test('start_role toOwner records the pass-through in the lead’s signed run rec
       return 0;
     } });
   const passed = await tools.start_role({ seat: 'developer', title: 'Fix', brief: '把按钮改成蓝色。', allow: ['src/**'], toOwner: true });
-  const kept = await tools.start_role({ seat: 'frontend', title: 'Fix', brief: 'Make the button blue.', allow: ['src/**'] });
+  const kept = await tools.start_role({ seat: 'frontend', title: 'Fix', brief: 'Make the button blue.', allow: ['docs/**'] });
   assert.ok(seen[0].argv.includes('--to-owner') && !seen[1].argv.includes('--to-owner'));
   const { passThroughBinding } = require('../electron/app/room-runs.cjs');
   const session = { bootstrapFile: bootstrap, terminalId: 'pane', sessionKey };

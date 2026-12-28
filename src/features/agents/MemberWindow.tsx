@@ -25,7 +25,7 @@ import { callSources, projectCalls, useClock, type CallRow } from './subagent-sp
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, clockOf, countWords, heldFor, isLiveRow, isLiveState,
-  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
+  isRemote, leftOpenStep, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
 import { FileCards, Markdown, openLinkInPopup, openReplyLink, replyFiles, useReadingPaths, withoutDelivery } from '../reading/feed-parts';
@@ -35,6 +35,9 @@ import './member-window.css';
 // Under the popup a file card opens (.file-popup-overlay, 60): at the style sheet's 300 the file would open behind this window.
 const UNDER_POPUP = { zIndex: 59 };
 const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
+// A finished run with a step still open wears the waiting colour.
+const dotOf = (state: TaskState, open: boolean) => open && state === 'done' ? DOT.waiting : DOT[state];
+const openStepIn = (row: CallRow | null, view: RunView | null) => leftOpenStep(row?.item) || leftOpenStep(view);
 // The head's one mark on the avatar, the member list's colours (src/shared/member-state.ts); offline draws a clock instead.
 const HEAD_DOT: Record<Exclude<MemberMark, 'offline'>, string> = { awaiting: 'is-waiting', stuck: 'is-stuck', working: 'is-running', online: 'is-done' };
 // Tab's stops in the window; a table or a code block of the report is one while it scrolls sideways (Chromium's focusable scrollers).
@@ -194,13 +197,13 @@ function TaskList({ name, tasks, selected, moving, onPick }: {
   return <nav className="member-window-tasks" aria-label={t('{name} 正在做的任务', { name })}>
     <h3>{t('正在做 ({count})', { count: tasks.filter(isLiveRow).length })}</h3>
     <ul role="tablist" aria-orientation="vertical" onKeyDown={keys}>{tasks.map(row => {
-      const state = rowState(row), replica = replicaOfSeat(row.item.seat);
+      const state = rowState(row), dot = dotOf(state, leftOpenStep(row.item)), replica = replicaOfSeat(row.item.seat);
       const title = replica ? `#${replica} · ${row.item.title}` : row.item.title;
       return <li key={taskKey(row)} role="presentation">
         <button type="button" role="tab" aria-selected={row === selected} tabIndex={row === selected ? 0 : -1} className="member-window-task" title={title} onClick={() => onPick(taskKey(row))}>
-        <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{title}</span>
+        <i className={`member-window-dot ${dot}`} aria-hidden="true" /><span className="member-window-task-title">{title}</span>
         <Elapsed startedAt={heldFor(row) ? null : row.item.startedAt} endedAt={row.item.endedAt} moving={moving} />
-        <span className={`member-window-task-sub ${DOT[state]}`}>{stateText(row, state, t)}</span>
+        <span className={`member-window-task-sub ${dot}`}>{stateText(row, state, t)}</span>
       </button></li>;
     })}</ul>
   </nav>;
@@ -225,11 +228,11 @@ function RunBody({ row, runId, read, view, state, moving, origin, name, talk, pr
   // An ended run, or one whose start nobody recorded, has not just started.
   const counts = (now: number) => progress ? countWords(progress.counts, live ? now - (knownTime(startedAt) ?? 0) : Infinity, t) : [];
   // The head already says the state when it says the same word: the title's tag keeps its colour and the time only.
-  const said = stateText(row, state, t), word = said === headWords ? null : said;
+  const open = openStepIn(row, view), said = stateText(row, state, t, open), word = said === headWords ? null : said;
   return <>
     <div className="member-window-top">
       <div className="member-window-title"><h2 title={title}>{title}</h2>
-        {known && (word || knownTime(startedAt) !== null) && <span className={`member-window-tag ${DOT[state]}`}>
+        {known && (word || knownTime(startedAt) !== null) && <span className={`member-window-tag ${dotOf(state, open)}`}>
           {word}<Elapsed startedAt={startedAt} endedAt={endedAt} moving={moving} /></span>}</div>
       {origin && !!named && <p className="member-window-sub">{origin}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
@@ -295,7 +298,7 @@ function FinalReport({ report, checks, agent, projectId, onError }: {
 // What the finished run left: its reason (when it did not finish), its report, and the time it took.
 function Report({ view, row, state, time, projectId }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null; projectId: string }) {
   const [trouble, setTrouble] = useState<string | null>(null);
-  const failure = row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
+  const failure = openStepIn(row, view) ? null : row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
   if (isLiveState(state) || !reason && !view?.report) return null;
   const bad = state !== 'done';
   return <section className="member-window-report">

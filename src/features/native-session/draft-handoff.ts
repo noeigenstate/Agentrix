@@ -6,8 +6,9 @@
 // was made of, and the words typed in the box after the window's was last written (revisions).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MentionTarget, MessageQuote } from '../reading/feed-parts';
-import { anotherConversation, CONVERSATION_LEFT, deliveryTold, isPerson, isStranger, knowTeam, namedNow, personOf, ROOM_RETURNED, ROOM_TOLD, RUNS_KNOWN, STRANGER, takesPlace,
-  unlisted, wordsOn, type DeliveryTold, type RoomMember, type RoomReturned, type RoomTold } from '../../shared/room-types.ts';
+import { anotherConversation, asKnown, CONVERSATION_LEFT, copyTarget, deliveryTold, isPerson, isStranger, knowTeam, namedNow, ROOM_RETURNED, ROOM_TOLD, RUNS_KNOWN, STRANGER, takesPlace,
+  unlisted, wayTo, wordsOn, type DeliveryTold, type RoomMember, type RoomReturned, type RoomTold } from '../../shared/room-types.ts';
+import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import { onFirstWorkspace, onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
 import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import { tellBox } from './composer-state.ts';
@@ -62,7 +63,7 @@ onFirstWorkspace(dropOthers);
 export const watchDrafts = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const draftsOf = (terminalId: string) => held.get(terminalId) ?? NONE;
 
-// The lead's way; a role's is its seat, or its run where nobody knows its seat (personOf).
+// The lead's way; a role's is its seat, or a run where the owner chose one copy of it or nobody knows its seat (wayTo).
 export const LEAD = '';
 // The members of the room's message a draft stands for: none once that was said in a conversation left, so it is the owner's own message and claims no other.
 const rolesOf = ({ send, ways }: From) => send.left ? [] : ways.filter(way => way !== LEAD);
@@ -74,10 +75,18 @@ function roomsOf({ box, unsent, again }: TerminalDrafts) {
   for (const { from } of [box, ...unsent]) if (from && rolesOf(from).length) rooms.set(from.send.roomId, [...new Set([...rooms.get(from.send.roomId) ?? [], ...rolesOf(from)])]);
   return rooms;
 }
+// Every draft kept names the copies it goes to by their runs' numbers as they are known by then, whichever came first; the same draft when it does already.
+function numbered(draft: Draft): Draft {
+  const targets = draft.targets.map(asKnown);
+  return targets.some((target, index) => target !== draft.targets[index]) ? { ...draft, targets } : draft;
+}
 function keep(terminalId: string, change: (now: TerminalDrafts) => Partial<Omit<TerminalDrafts, 'rooms'>>) {
   // What comes late for a closed terminal takes nothing back.
   if (terminalGone(terminalId)) return;
-  const now = held.get(terminalId) ?? { ...NONE, box: blankDraft() }, next = { ...now, ...change(now) }, before = linksOf(now), links = linksOf(next);
+  const now = held.get(terminalId) ?? { ...NONE, box: blankDraft() }, next = { ...now, ...change(now) }, before = linksOf(now);
+  next.box = numbered(next.box);
+  if (next.unsent.some(draft => numbered(draft) !== draft)) next.unsent = next.unsent.map(numbered);
+  const links = linksOf(next);
   // The same map as long as it says the same, so a key typed in the box draws nothing of the room again.
   if (links.length !== before.length || links.some((link, index) => link !== before[index])) next.rooms = roomsOf(next);
   held.set(terminalId, next); revisions.set(terminalId, revisionOf(terminalId) + 1);
@@ -167,7 +176,7 @@ const everyDraft = (terminalId: string) => { const { box, unsent } = draftsOf(te
 const lives = (send: Sent, session = send.session) => [...send.ways.values()].some(state => state === 'pending' || state === 'queued' || state === 'unknown')
   || everyDraft(send.terminalId).some(isOf(send)) || send.ways.has(LEAD) && send.session === session;
 
-export const wayOf = (target: MentionTarget) => target.lead ? LEAD : target.seat;
+export const wayOf = ({ lead, seat, copy }: MentionTarget) => lead ? LEAD : wayTo(copy ?? { seat });
 // The members of the room's message the window sent it again to, or (here: false) no longer stands for: their draft became a message of its own.
 const sentAgain = (terminalId: string, messageId: string, people: readonly string[], here = true) => keep(terminalId, ({ again }) => {
   const others = (again.get(messageId) ?? []).filter(person => !people.includes(person)), next = new Map(again);
@@ -241,7 +250,7 @@ export function hearLead(terminalId: string, toldOf: (messageId: string) => Told
 // What its room says of the roles', by the message's id, the moment it comes (ROOM_TOLD): no view need be drawn for it.
 function catchUp(send: Sent) {
   for (const word of wordsOn(send.terminalId, send.roomId) ?? []) for (const way of [...send.ways.keys()]) {
-    if (way !== LEAD && isPerson(way, personOf(word.target))) settle(send, way, deliveryTold(word), { reason: word.reason });
+    if (way !== LEAD && isPerson(way, wayTo(word.target))) settle(send, way, deliveryTold(word), { reason: word.reason });
   }
 }
 function hearRoom(event: Event) {
@@ -263,15 +272,16 @@ export function bringBack({ terminalId, messageId, text, quote, missing, refused
 }
 const hearReturned = (event: Event) => bringBack((event as CustomEvent<RoomReturned>).detail);
 // The runs a draft was kept for, with nobody known for them, are somebody's now (RUNS_KNOWN): it goes to those members from then on, and is the one way to send them
-// the message again. Where the window has it in hand for them already, or main says they have it, nothing is left to keep.
+// the message again. Where the window has it in hand for them already, or main says they have it, nothing is left to keep. A chosen copy's number may be known only now too.
 function recognise() {
+  for (const terminalId of [...held.keys()]) if (everyDraft(terminalId).some(draft => numbered(draft) !== draft)) keep(terminalId, () => ({}));
   for (const terminalId of [...held.keys()]) for (const draft of everyDraft(terminalId)) {
-    const { from, nobody, ...known } = draft, seats = [...new Set(from?.ways.map(namedNow))];
-    if (!from || !nobody || seats.some(isStranger)) continue;
+    const { from, nobody, ...known } = draft;
+    if (!from || !nobody || from.ways.some(way => isStranger(namedNow(way)))) continue;
     const { send } = from, { nobody: _, ...sent } = send.draft, others = everyDraft(terminalId).flatMap(other => other !== draft && other.from?.send.roomId === send.roomId ? rolesOf(other.from) : []);
-    const inHand = [...draftsOf(terminalId).again.get(send.roomId) ?? [], ...others], left = seats.filter(seat => !inHand.some(name => isPerson(name, seat)));
-    send.ways = new Map(left.map(seat => [seat, 'refused'])); send.draft = { ...sent, targets: left.map(unlisted) };
-    swapDraft(terminalId, draft, standing(send, known, left, Object.fromEntries(from.ways.map(way => [namedNow(way), draft.why?.[way] ?? '']))));
+    const inHand = [...draftsOf(terminalId).again.get(send.roomId) ?? [], ...others], left = from.ways.filter(way => !inHand.some(name => isPerson(name, way)));
+    send.ways = new Map(left.map(way => [way, 'refused'])); send.draft = { ...sent, targets: left.map(way => copyTarget([], { runId: way.slice(STRANGER.length) })) };
+    swapDraft(terminalId, draft, standing(send, known, left, draft.why));
     catchUp(send);
   }
 }
@@ -363,15 +373,16 @@ function recall(terminalId: string) {
   const copy = held.has(terminalId) || terminalGone(terminalId) ? null : readCopy<KeptCopy>(terminalId);
   if (!copy) return;
   const back = copy.sends.map(({ ways, answered, ...send }): Sent => ({ ...send, terminalId, showing: showingOf(terminalId), ways: new Map(ways), answered: new Set(answered), cut: true }));
-  const draft = ({ from, ...rest }: KeptDraft): Draft => from ? { ...rest, from: { send: back[from.send], ways: from.ways } } : rest;
+  const draft = ({ from, ...rest }: KeptDraft): Draft => numbered(from ? { ...rest, from: { send: back[from.send], ways: from.ways } } : rest);
   const drafts = { ...NONE, box: draft(copy.box), unsent: copy.unsent.map(draft), hidden: new Set(copy.hidden), again: new Map(copy.again) };
   sends.set(terminalId, back.filter(({ left }) => !left)); held.set(terminalId, { ...drafts, rooms: roomsOf(drafts) }); revisions.set(terminalId, copy.revision); recalled.add(terminalId);
 }
 
 // ── The copy main takes ──
 // text, images and undelivered are the lead's inputs, as main gives them to it: the box's, and the messages it never got, the cards among them. A draft that is
-// more than its words and pictures is one entry of rooms, which main keeps and gives back as it is. key: its short id; seats: the roles it goes to; withLead:
-// whether it goes to the lead, alone or as well (neither: nobody can tell whom it was for; runs: the runs main names them by); resendOf: the room's message it
+// more than its words and pictures is one entry of rooms, which main keeps and gives back as it is. key: its short id; seats: the roles it goes to; runs: the run
+// of each copy the owner chose, whose member's seat stands at the same place among the seats, before all others; withLead:
+// whether it goes to the lead, alone or as well (neither, and no seat: nobody can tell whom it was for; runs: the runs main names them by); resendOf: the room's message it
 // still is; missingImages: how many of its pictures were not kept; box: it was in the message box; unsure: those of them who may have it already.
 export type RoomDraft = { key: string; text: string; quote?: MessageQuote; seats: string[]; withLead: boolean; runs?: string[]; resendOf?: string; images: string[];
   missingImages?: number; box?: true; unsure?: { seats: string[]; withLead: boolean } };
@@ -389,13 +400,15 @@ export function forMain(terminalId: string, { box, unsent }: TerminalDrafts, ref
   const asRoom = (draft: Draft): RoomDraft => {
     const { id, text, quote, targets, images, missing, nobody, from } = draft, again = resendOf(terminalId, draft), doubts = doubtsOf(draft);
     const key = (targets.length === 1 && targets[0].lead ? LEAD_MARK : '') + id.slice(0, SHORT_ID);
-    return { key, text, ...(quote && { quote }), ...rolesIn(nobody ? [] : targets.length ? targets.map(wayOf) : [LEAD]),
-      ...(nobody && from && { runs: from.ways.map(way => way.slice(STRANGER.length)) }), ...(again && { resendOf: again }), images, ...(missing && { missingImages: missing }),
+    const chosen = targets.flatMap(({ copy }) => copy ?? []), others = rolesIn(nobody ? [] : targets.length ? targets.filter(({ copy }) => !copy).map(wayOf) : [LEAD]);
+    const runs = nobody ? from?.ways.map(way => way.slice(STRANGER.length)) : chosen.length ? chosen.map(({ runId }) => runId) : undefined;
+    return { key, text, ...(quote && { quote }), seats: [...chosen.map(({ of }) => of), ...others.seats], withLead: others.withLead, ...(runs && { runs }),
+      ...(again && { resendOf: again }), images, ...(missing && { missingImages: missing }),
       ...(draft === box && { box: true as const }), ...(doubts.length && { unsure: rolesIn(doubts) }) };
   };
   const queued = sendsOf(terminalId).flatMap(({ roomId, draft, ways }) => {
-    const seats = [...ways].flatMap(([way, state]) => way !== LEAD && state === 'queued' ? [way] : []);
-    return seats.length ? [{ ...asRoom(draft), key: QUEUED_MARK + roomId, seats, withLead: false }] : [];
+    const targets = draft.targets.filter(target => !target.lead && ways.get(wayOf(target)) === 'queued');
+    return targets.length ? [{ ...asRoom({ ...draft, targets }), key: QUEUED_MARK + roomId }] : [];
   });
   const { text, images } = plainly(box) ? box : blankDraft();
   const offer: DraftOffer = { text, images, ...(queued.length && { queued }), undelivered: [...plainly(box) ? [] : [asRoom(box)],
@@ -431,9 +444,11 @@ function joinCopies(terminalId: string, words: string, newer: boolean, undeliver
   if (missed.length) setAside(terminalId, missed);
 }
 function restored(terminalId: string, { key, text, quote, seats, withLead, runs = [], resendOf: again, images, missingImages, unsure }: RoomDraft): Draft | null {
-  const roles = [...new Set(seats)], nobody = !roles.length && !withLead, ways = nobody ? runs.map(run => STRANGER + run) : [...withLead ? [LEAD] : [], ...roles];
+  const chosen = seats.length ? runs.map((runId, index) => copyTarget([], { runId, of: seats[index] })) : [];
+  const members = [...chosen, ...[...new Set(seats.slice(chosen.length))].map(unlisted)], roles = members.map(wayOf);
+  const nobody = !roles.length && !withLead, ways = nobody ? runs.map(run => STRANGER + run) : [...withLead ? [LEAD] : [], ...roles];
   const marked = withLead && (roles.length || key.startsWith(LEAD_MARK));
-  const draft: Draft = { ...blankDraft(), text, images, quote: quote ?? null, targets: [...marked ? [{ ...unlisted('lead'), lead: true as const }] : [], ...roles.map(unlisted)],
+  const draft: Draft = { ...blankDraft(), text, images, quote: quote ?? null, targets: [...marked ? [{ ...unlisted('lead'), lead: true as const }] : [], ...members],
     ...(missingImages && { missing: missingImages }), ...(nobody && { nobody }) };
   if (key.startsWith(QUEUED_MARK)) {
     const send = recordOf(terminalId, '', draft, roles, key.slice(QUEUED_MARK.length));
@@ -447,10 +462,12 @@ function restored(terminalId: string, { key, text, quote, seats, withLead, runs 
   return standing(send, draft, ways);
 }
 // Whether a draft is for a member that goes by its seat, or for a run nobody is known for, so the team has to be read for it.
-export const needsTeam = ({ box, unsent }: TerminalDrafts) => [box, ...unsent].some(({ targets, nobody }) => nobody || targets.some(({ name, seat }) => name === seat));
+export const needsTeam = ({ box, unsent }: TerminalDrafts) => [box, ...unsent].some(({ targets, nobody }) => nobody || targets.some(({ name, seat, copy }) =>
+  name === (copy ? formatReplicaName(copy.of, replicaOfSeat(seat)) : seat)));
 export function nameTargets(terminalId: string, team: readonly RoomMember[]) {
   knowTeam(team);
-  const named = (draft: Draft) => ({ ...draft, targets: draft.targets.map(target => ({ ...target, ...(target.lead ? team[0] : team.find(({ seat }) => seat === target.seat)) })) });
+  const named = (draft: Draft) => ({ ...draft, targets: draft.targets.map(target => ({ ...target,
+    ...(target.lead ? team[0] : target.copy ? copyTarget(team, target.copy) : team.find(({ seat }) => seat === target.seat)) })) });
   keep(terminalId, ({ box, unsent }) => ({ box: named(box), unsent: unsent.map(named) }));
 }
 // A card nobody offers a draft for (the raw terminal has no message box) hands over this one, so its switch is never left waiting for a draft.

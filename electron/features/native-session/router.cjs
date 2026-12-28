@@ -82,7 +82,7 @@ const INTERNAL_ENVELOPES = [
   new RegExp("^Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
     + 'Agentrix runs this session in (?:native|conductor) mode[:,] [^\\r\\n]+$'),
   // A team change, in its current words and in those of earlier releases, whose conversations can still be replayed.
-  new RegExp("^Agentrix: the owner changed (?:this team's roles|model routing)\\. These seats replace the ones you were told before, "
+  new RegExp("^Agentrix: (?:the owner changed (?:this team's roles|model routing)|this is your team as it stands now)\\. These seats replace (?:the ones|any) you were told before, "
     + 'including the table in the routing guide: [^\\r\\n]+$'),
 ];
 const isInternalEnvelope = text => isNoticeText(text) || typeof text === 'string' && INTERNAL_ENVELOPES.some(pattern => pattern.test(text.trim()));

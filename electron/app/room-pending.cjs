@@ -357,19 +357,18 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       if (original?.speaker?.kind !== 'owner' || original.roomId !== room.terminalId || original.id.toLowerCase() !== id
         || !hasSegment(room, original.segmentId) || !Array.isArray(original.deliveries)) return save();
       // Resolve the old and new addresses against the same roster under the original message's lock.
-      const targets = entry.targets, addresses = targets.map(target => recipientOf(room, target));
-      const received = new Map();
-      for (const item of original.deliveries) {
-        if (item?.target && ['delivered', 'started', 'resumed'].includes(item.status)) received.set(recipientOf(room, item.target), item.runId ?? null);
-      }
-      const recipients = new Set(addresses.filter(address => !received.has(address)));
-      if (!recipients.size) {
-        const deliveries = targets.map((target, i) => ({ target, runId: received.get(addresses[i]), status: 'delivered' }));
+      const { targets } = entry;
+      // A run chosen from several copies is that run alone: another copy of its seat that has the message says nothing of it.
+      const same = (item, target) => item?.target && (target.runId && (item.target.runId ?? item.runId)
+        ? target.runId === (item.target.runId ?? item.runId) : recipientOf(room, item.target) === recipientOf(room, target));
+      const received = targets.map(target => original.deliveries.findLast(item => ['delivered', 'started', 'resumed'].includes(item?.status) && same(item, target)));
+      if (received.every(Boolean)) {
+        const deliveries = targets.map((target, i) => ({ target, runId: received[i].runId ?? null, status: 'delivered' }));
         return { messageId: original.id, deliveries };
       }
-      const matches = item => item?.target && recipients.has(recipientOf(room, item.target));
+      const left = targets.filter((_, i) => !received[i]), matches = item => left.some(target => same(item, target));
       if (original.deliveries.some(item => item?.resentAs && matches(item))) throw new Error('留言编号重复。');
-      entry.targets = targets.filter((_, i) => recipients.has(addresses[i]));
+      entry.targets = left;
       const refused = item => ['failed', 'unknown'].includes(item?.status) && matches(item);
       if (!original.deliveries.some(refused)) return save();
       const mark = item => refused(item) ? { ...item, resentAs: entry.id } : item;

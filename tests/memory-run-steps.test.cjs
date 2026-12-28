@@ -193,12 +193,12 @@ test('a finished run counts edits and checks from its handback records; old, uns
     startRun(db, 'run-old', { started: since - 60_000 });
     startRun(db, 'run-waiting', { confirm: false });
     const failed = startRun(db, 'run-failed');
-    failed.finalizeRun({ run_id: 'run-failed', reason: 'error', ended_at: T + 20 });
+    failed.finalizeRun({ run_id: 'run-failed', reason: 'error', end_detail: 'credits_required', ended_at: T + 20 });
     const reader = createMemoryReader(db);
     assert.equal(reader.runView('run-old').missing, 'not-kept');
     assert.deepEqual([reader.runView('run-waiting').missing, reader.runView('run-waiting').state], ['not-started', 'starting']);
     assert.deepEqual([reader.runView('run-failed').state, reader.runView('run-failed').failure, reader.runView('run-failed').missing],
-      ['failed', { reason: 'error', detail: null }, null]);
+      ['failed', { reason: 'error', detail: 'credits_required' }, null]);
     assert.equal(reader.runView('no-such-run'), null);
   } finally { db.close(); }
 });

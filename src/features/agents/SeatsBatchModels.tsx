@@ -135,8 +135,7 @@ function Skipped({ skipped, label, accept }: { skipped: ModelPlan['skipped']; la
 function Changes({ plan, team, label, idle, accept }: { plan: ModelPlan; team: TeamDraft; label: BatchModelsProps['label']; idle: boolean; accept: Accept }) {
   const { changed, followers, skipped, same } = plan;
   if (idle) return <p className="seats-batch-idle" role="status" data-batch-idle>{t('选好要改的设置后，这里会列出每个角色从什么改到什么。')}</p>;
-  const words = ({ seat, fresh }: ModelChange['before']) => [seat ? seatSettingText({ ...seat, fast: runningFast(team.info, seat) }, label(seat.model), t) : t('未设置'),
-    fresh && t('新实例')].filter(Boolean).join(' · ');
+  const words = ({ seat }: ModelChange['before']) => seat ? seatSettingText({ ...seat, fast: runningFast(team.info, seat) }, label(seat.model), t) : t('未设置');
   const list = (changes: ModelChange[]) => <ul>{changes.map(({ role, before, after }) => <li key={role.id} data-batch-change={role.id}>
     <b>{roleName(role)}</b><span>{words(before)} → {words(after)}</span></li>)}</ul>;
   return <>
@@ -160,8 +159,6 @@ function Settings({ team, targets, choices, set, plan }: { team: TeamDraft; targ
       note={row && !row.fast ? t(FAST_REASONS[row.fastReason ?? 'unsupported']) : fastNotesOf(plan).map(note => t(note)).join(' ')} choose={fast => set({ fast })} />
     <Setting name="ultracode" label="Ultracode" now={nowWords([!!(lead && working[lead.id]?.ultracode)], onOff)} options={offered.ultracode} value={choices.ultracode} word={onOff}
       note={t('只对总指挥生效。每个任务都用多代理工作流，消耗更多')} choose={ultracode => set({ ultracode })} />
-    <Setting name="fresh" label={t('新实例')} now={nowWords(targets.filter(role => role.kind !== 'lead').map(role => role.fresh), onOff)} options={offered.fresh}
-      value={choices.fresh} word={onOff} choose={fresh => set({ fresh })} />
   </>;
 }
 
@@ -181,7 +178,7 @@ export function BatchModels(props: BatchModelsProps) {
   };
   useEffect(button, []);
   const working = [...plan.changed, ...plan.followers].filter(({ role }) => role.kind !== 'lead' && busy[role.id]).map(({ role }) => roleName(role)), count = plan.changed.length;
-  const idle = [choices.model, choices.effort, choices.fast, choices.ultracode, choices.fresh].every(value => value === undefined);
+  const idle = [choices.model, choices.effort, choices.fast, choices.ultracode].every(value => value === undefined);
   return <div className="seats-role-scrim seats-batch-scrim">
     <div ref={box} className="seats-batch-confirm is-models" role="dialog" aria-modal="true" aria-labelledby="seats-batch-title" data-batch-models-box
       onKeyDown={boxKeys(box, () => { if (open) closeList(); else cancel(); })}>

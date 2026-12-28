@@ -16,7 +16,7 @@ const notices = ['[Agentrix] Role run ', '[Agentrix] CI watch ', '[Agentrix] Rol
 const hex = count => '[0-9a-fA-F]'.repeat(count);
 const uuid = `${hex(8)}-${hex(4)}-${hex(4)}-${hex(4)}-${hex(12)}`;
 const OUTCOMES = ['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner',
-  'stopped because the SSH connection went away', 'stopped', 'failed'].map(text => `'${text}'`).join(', ');
+  'stopped because the SSH connection went away', 'stopped', 'failed', 'handed back, a step needs a decision'].map(text => `'${text}'`).join(', ');
 const echoed = `CASE WHEN instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), '<pasted_content')=1
   AND instr(body, '>' || char(10))=instr(body, '>') THEN substr(body, instr(body, '>') + 2) ELSE COALESCE(body, '') END`;
 const untagged = `CASE WHEN e GLOB '[[]Agentrix notice ${uuid}] *' THEN substr(e, 56) ELSE e END`;

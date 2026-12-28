@@ -1,5 +1,5 @@
 const fs = require('node:fs/promises');
-const { lstatSync, realpathSync } = require('node:fs');
+const { lstatSync, readFileSync, realpathSync } = require('node:fs');
 const { StringDecoder } = require('node:string_decoder');
 const path = require('node:path');
 const { claudePrompt, TranscriptTail } = require('../../agent-actions.cjs');
@@ -9,6 +9,7 @@ const { agentSettings } = require('./agent-settings.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { containedFile } = require('../../session-files.cjs');
 const { SubagentFeeds, stateOf, shownModel, time, rootValue } = require('./subagent-feed.cjs');
+const { leftOpenStep, readRoleResult } = require('./dispatch-events.cjs');
 const { agentDescription, callSeat, declaredSeat, seatExpectation } = require('./call-seat.cjs');
 const { LOST_WORK_TIMEOUT } = require('../../completion-work.cjs');
 const { processAlive } = require('../team/run-liveness.cjs');
@@ -38,7 +39,7 @@ const rememberFinished = (set, id) => {
   if (set.size > FINISHED_ID_LIMIT) set.delete(set.values().next().value);
 };
 const TOOL_ID = /^[A-Za-z0-9_-]{1,160}$/;
-const CALL_FILE_LIMIT = 256 * 1024;
+const CALL_FILE_LIMIT = 256 * 1024, RESULT_LIMIT = 4 * 1024 * 1024;
 const UNKNOWN_PLANNER = Object.freeze({ kind: 'planner', agent: null, model: null });
 const regularArtifact = stat => stat.isFile() && stat.nlink === 1n;
 const sameFile = (left, right) => regularArtifact(right) && left.dev === right.dev && left.ino === right.ino;
@@ -59,6 +60,18 @@ function bindArtifact(filename, pinIdentity) {
     const identity = lstatSync(file, { bigint: true });
     return regularArtifact(identity) ? { file, identity } : { code: 'refused' };
   } catch (error) { return { code: artifactError(error) }; }
+}
+
+// What a local role handed back, from the result file its helper settles beside the brief before it sends the end; null when it cannot be read.
+function savedResult(call) {
+  const brief = call.artifacts?.brief?.file;
+  if (!brief) return null;
+  try {
+    const file = path.join(path.dirname(brief), 'result.json'), stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > RESULT_LIMIT) return null;
+    const result = readRoleResult(readFileSync(file, 'utf8'));
+    return result.runId === call.key ? result : null;
+  } catch { return null; }
 }
 
 const accountingId = (call, id = call.id) => call.generation ? `${id}:continue:${call.generation}` : id;
@@ -426,6 +439,7 @@ class AgentCalls {
         ...callSeat(call, route.model), ...(call.cwd ? { worktree: call.worktree || call.cwd } : {}),
         ...(call.dispatch ? { brief: !!call.artifacts?.brief, log: !!call.artifacts?.log } : {}),
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
+        ...(call.openStep ? { openStep: true } : {}),
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
@@ -538,7 +552,9 @@ class AgentCalls {
       : call.meter.totals(call.model, event.outputTokens, event.activeMs, event.endedAt);
     const refusal = event.reason === 'permission' ? (event.refusal ?? event.refused?.[0]?.reason) : undefined;
     const stoppedBy = event.reason === 'killed' && ['lead', 'owner', 'connection'].includes(event.stoppedBy) ? event.stoppedBy : undefined;
-    call.failure = event.reason === 'exit' && event.exitCode === 0 ? null
+    // Handed back with a refused step still open: finished work, never a failure.
+    call.openStep = event.reason === 'permission' && leftOpenStep({ ...savedResult(call), ...event });
+    call.failure = call.openStep || event.reason === 'exit' && event.exitCode === 0 ? null
       : { reason: event.reason === 'exit' ? 'error' : event.reason, exitCode: event.exitCode,
         ...(refusal ? { refusal } : {}), ...(event.detail ? { detail: event.detail } : {}),
         ...(stoppedBy ? { stoppedBy } : {}),

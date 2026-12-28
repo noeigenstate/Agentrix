@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
-const { cleanConfig, compactConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, V1_DEFAULT_SEATS } = require('../electron/features/routing/team-roles.cjs');
+const { buildSeatSnapshot, cleanConfig, compactConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, V1_DEFAULT_SEATS } = require('../electron/features/routing/team-roles.cjs');
 const { roleIds } = require('../electron/features/routing/role-defaults.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
@@ -44,17 +44,29 @@ test('Ultracode is a boolean choice for the Claude orchestrator only', () => {
   assert.deepEqual(modelSeats.resolveSeat({ ...orchestrator, model: 'gpt-6.2-sol' }, null, installed, catalog, true), seat('gpt-6.2-sol'));
 });
 
-test('legacy copies inherit the source model and use their own resolved permissions and freshness', () => {
+test('legacy copies inherit the source model and use their own resolved permissions, and a reviewer copy always checks', () => {
   const roles = { developer: { enabled: true }, reviewer: { enabled: false }, 'x-review': copy('reviewer', 'Review Lead', { fresh: false, ...seat('gpt-peer') }),
     frontend: { enabled: true }, 'x-app': copy('frontend', 'Application'), qa: { enabled: false } };
   const value = config(roles), team = resolve(value);
   assert.ok(team.seats.indexOf('x-app') === team.seats.indexOf('frontend') + 1);
-  assert.deepEqual(team.reviewers, []);
-  assert.equal(team.roles.find(role => role.id === 'x-review').kind, 'member');
-  assert.ok(!team.fresh.includes('x-review'), 'a reviewer copy may turn fresh instances off');
+  assert.deepEqual(team.reviewers, ['x-review']);
+  assert.deepEqual(team.fresh, ['x-review'], 'a stored false does not take a checker away');
   assert.deepEqual(team.authors, ['developer', 'frontend', 'x-app']);
   assert.equal(validateTeam(team), null);
   assert.equal(validateTeam(resolve(config({ reviewer: { enabled: false } }))), null, 'a team without a reviewer is the conductor\'s choice');
+});
+
+test('who checks is no setting: a stored false is ignored and dropped, a stored true on another role still counts', () => {
+  const stored = config({ qa: { enabled: true, fresh: false }, 'x-qa-1': copy('qa', 'QA Two', { fresh: false }), security: { fresh: false },
+    designer: { enabled: true, fresh: true }, 'x-look': copy('designer', 'Look Two', { fresh: false }), architect: { enabled: true, fresh: false } });
+  const { config: clean, ignored } = cleanConfig(stored, entry, catalog, { stored: true, file: true }), team = resolveTeam(entry, clean, defaults);
+  assert.deepEqual([ignored, [...team.fresh].sort()], [[], ['designer', 'qa', 'security', 'x-look', 'x-qa-1']]);
+  const map = buildSeatSnapshot(team.effective, catalog, team.roles);
+  assert.deepEqual(['qa', 'x-qa-1', 'architect'].map(id => map[id].fresh), [true, true, false]);
+  const { roles } = compactConfig(entry, clean);
+  assert.deepEqual(Object.keys(roles).filter(id => Object.hasOwn(roles[id], 'fresh')), ['designer']);
+  assert.deepEqual(cleanConfig({ roles }, entry, catalog, { stored: true, file: true }).config.roles.designer.fresh, true);
+  assert.throws(() => cleanConfig(config({ qa: { fresh: 'no' } }), entry, catalog), { code: 'invalid-role' });
 });
 
 test('copies follow their number in a project nobody saved again, and a saved order stays', () => {

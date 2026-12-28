@@ -29,7 +29,7 @@ import {
   type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, memberRequest, roomMention, seatModel, stuckChange,
   teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
-import { openMemberWindow } from './member-window.ts';
+import { leftOpenStep, openMemberWindow, openStepWord } from './member-window.ts';
 import { StuckDialog, stuckReason } from './StuckDialog';
 import './team-directory.css';
 
@@ -84,6 +84,15 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
   return <Mark size={16} />;
 }
 
+// The unread run an otherwise idle member handed back with a step still open: its card waits in amber and opens that run.
+const openStepRow = (member: Member) => member.status === 'idle' && member.unread && leftOpenStep(member.finished?.item) ? member.finished : null;
+
+// What the card and its menu open: the run with the open step, so its answer shows; any other member as memberRequest says.
+function windowRequest(projectId: string, member: Member, trigger: HTMLElement | null) {
+  const open = openStepRow(member);
+  return { ...memberRequest(projectId, member, trigger), ...(open && { last: open }) };
+}
+
 function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
   const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
   // The reason alone, never cut (it wraps): the owner decides from it. Its minutes are at the right. The task it is stuck on is in the tooltip and the dialog.
@@ -91,6 +100,7 @@ function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
   if (row && failure) return [failureText(failure), row.item.title].join(' · ');
   if (row?.item.waitingFor) return `${resourceWords(row.item.waitingFor, t)} · ${row.item.title}`;
   if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
+  if (member.unread && finished && leftOpenStep(finished)) return `${openStepWord(t)} · ${finished.title}`;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
   if (member.status === 'offline' && member.presence) return offlineWords(member.presence, t);
   const model = seatModel(info, member.seat) ?? (member.finished && callModelName(member.finished.call));
@@ -104,7 +114,7 @@ function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
     : seat ? [modelLabel(info?.catalog ?? [], seat.model), effortWord(seat.effort), fastWord(info ? runningFast(info, seat) : seat.fast, t), seat.ultracode && 'Ultracode'] : [];
   const rate = rateValue(row?.call.rate);
   const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join(t('、')) : '';
-  return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), stuckTask(member), terminals]
+  return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, openStepRow(member) ? openStepWord(t) : t(STATUS_WORDS[member.status]), stuckTask(member), terminals]
     .filter(Boolean).join('\n');
 }
 
@@ -127,16 +137,18 @@ function MentionButton({ member, act }: { member: Member; act: Actions }) {
 function MemberCard({ member, info, now, labels, act, projectId }: {
   member: Member; info: SeatsInfo | null; now: number; labels: boolean; act: Actions; projectId: string;
 }) {
+  const open = openStepRow(member);
   const onOpen = (trigger: HTMLElement) => {
+    const request = windowRequest(projectId, member, trigger);
     markSeen(projectId, member);
-    if (member.status === 'stuck') act.stuck(member, trigger); else openMemberWindow(memberRequest(projectId, member, trigger));
+    if (member.status === 'stuck') act.stuck(member, trigger); else openMemberWindow(request);
   };
   const preview = memberPreview(member, info, now);
   // The label has no indicator, so a stuck member's reason keeps its minutes there.
   const said = member.status === 'stuck' && member.stuck ? stuckWords(member.stuck.stuck, now, t) : preview;
-  // The line of a held member says the wait itself, and why.
-  const word = member.status !== 'resources' && t(STATUS_WORDS[member.status]);
-  return <Card avatar={memberAvatar(member, info)} status={member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
+  // The line of a held member says the wait itself, and why; that of an open step says it was handed back.
+  const word = member.status !== 'resources' && !open && t(STATUS_WORDS[member.status]);
+  return <Card avatar={memberAvatar(member, info)} status={open ? 'awaiting' : member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
     label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), said, stuckTask(member)].filter(Boolean).join(t('，'))}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
@@ -218,7 +230,7 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: spot.x, top: spot.y }} onKeyDown={keys}>
     <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在群聊里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
-      onClick={pick(() => { markSeen(projectId, member); openMemberWindow(memberRequest(projectId, member, menu.opener)); })}><Eye size={16} />{t('看它在做什么')}</button>
+      onClick={pick(() => { const request = windowRequest(projectId, member, menu.opener); markSeen(projectId, member); openMemberWindow(request); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
   </div>;
 }

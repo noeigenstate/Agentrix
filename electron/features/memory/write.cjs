@@ -1595,7 +1595,8 @@ const PRECHECKS = {
   invalidateEntry: (proof, input) => { entryOwnerEvidence(proof, 'invalidate'); entryReason(input?.reason); },
 };
 
-function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning } = {}) {
+// With queue false a write the database cannot take now is thrown, not queued: the caller needs its checks to have run.
+function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning, queue = true } = {}) {
   const writer = { proposeRule() { fail('owner_confirmation_required', 'Rule proposals require owner confirmation before storage'); } };
   for (const op of Object.keys(operations)) {
     writer[op] = (...args) => {
@@ -1620,6 +1621,7 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
         if (!isStorageError(error) && !(spoolDir && error.code === 'memory.run_link_pending')) throw error;
         if (isCorruption(error)) Object.assign(db, { available: false, reason: 'memory_db_corrupt', error });
         if (error.code === 'memory.db_replaced') Object.assign(db, { available: false, reason: 'memory_db_replaced', error });
+        if (!queue) throw error;
         return buffered(spoolDir, op, payload, db, error, onWarning);
       }
     };

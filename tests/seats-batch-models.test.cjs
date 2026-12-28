@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const team = require('./fixtures/team-seats.json');
 const { roleKind, roleLocks } = require('../electron/features/routing/role-rules.mjs');
-const { cleanDraft, draftRoles, resolveDraftSeats } = require('../src/features/agents/routing-seats.ts');
+const { assignModel, cleanDraft, draftRoles, resolveDraftSeats } = require('../src/features/agents/routing-seats.ts');
 const { batchOf, copyId, renamedBatch, roomFor, undoBatch, undoLosses } = require('../src/features/agents/seats-batch.ts');
 const { maxSeatSnapshotBytes, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
 const { SEAT_BYTES } = require('../electron/features/agents/call-seat.cjs');
@@ -52,6 +52,19 @@ test('another model keeps each role’s own depth and speed, or leaves the role 
   assert.deepEqual(d.plan(['developer'], { model: 'sonnet', fast: false }).config.roles.developer, { model: 'sonnet', effort: 'high', fast: false, ultracode: false });
 });
 
+test('a role whose model has no depths moves to another model and gets the depth its own menu would pick', () => {
+  const flat = row('haiku', 'claude', { efforts: ['default'] }), mini = row('gpt-6.1-mini', 'codex', { efforts: ['low', 'medium'] });
+  const d = draft({ designer: { model: 'haiku', effort: 'default' }, architect: { model: 'opus', effort: 'low' } });
+  d.value.catalog = d.value.info.catalog = [...catalog, flat, mini, row('flat-2', 'claude', { efforts: ['default'] })];
+  for (const model of ['gpt-6.2-sol', 'gpt-6.1-mini', 'sonnet', 'gemini-4-neon', 'flat-2']) {
+    const plan = d.plan(['designer', 'architect'], { model }), menu = assignModel(d.value.working, 'designer', model, d.value.catalog).map.designer;
+    assert.equal(plan.config.roles.designer.model, model);
+    assert.equal(plan.config.roles.designer.effort, menu.effort, model);
+    if (model !== 'flat-2') assert.equal(plan.config.roles.architect.effort, 'low', 'a depth both models have stays');
+  }
+  assert.equal(d.plan(['designer'], { model: 'sonnet', effort: 'max' }).config.roles.designer.effort, 'max', 'a depth picked for all is taken');
+});
+
 test('a skipped role is told the one change that would fit it, and takes it only when asked', () => {
   const d = draft({ designer: { model: 'opus', effort: 'max', fast: true }, qa: { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' } }), choices = { model: 'sonnet' };
   const team = [...MIXED, 'qa'], first = d.plan(team, choices);
@@ -65,7 +78,7 @@ test('a skipped role is told the one change that would fit it, and takes it only
   assert.deepEqual(d.plan(['designer'], both).skipped[0].refusal.fit, { fast: false }, 'the speed is a question of its own');
   assert.equal(d.plan(['designer'], acceptFit(both, ['designer'], { fast: false })).config.roles.designer.effort, 'high');
   assert.equal(withChoice(agreed, { model: 'gemini-4-neon' }).fits, undefined, 'another model asks again');
-  assert.deepEqual(withChoice(agreed, { fresh: true }).fits, agreed.fits);
+  assert.deepEqual(withChoice(agreed, { ultracode: true }).fits, agreed.fits);
   assert.equal(d.plan(['architect', 'reviewer'], { model: undefined, fast: 'ultrafast' }).skipped[0].refusal.fit, undefined, 'a speed picked for all is not turned down');
   assert.deepEqual([['medium', ['low', 'high']], ['ultra', DEEP], ['high', ['default']], ['adaptive', DEEP]].map(([effort, offered]) => closestEffort(effort, offered)),
     ['low', 'max', 'default', undefined]);
@@ -73,7 +86,7 @@ test('a skipped role is told the one change that would fit it, and takes it only
 
 test('only what the picked model takes is offered; without one, what any of the roles can take', () => {
   const d = draft(), roles = d.pick(...MIXED), lead = d.pick('orchestrator');
-  assert.deepEqual(choicesFor(d.value, roles, {}), { efforts: DEEP, speeds: [false, true, 'ultrafast'], ultracode: [], fresh: [true, false] });
+  assert.deepEqual(choicesFor(d.value, roles, {}), { efforts: DEEP, speeds: [false, true, 'ultrafast'], ultracode: [] });
   assert.deepEqual(choicesFor(d.value, roles, { model: 'gpt-6.2-sol' }).efforts, DEEP.slice(0, 4));
   assert.deepEqual(choicesFor(d.value, roles, { model: 'sonnet' }).speeds, [false]);
   assert.deepEqual(choicesFor(d.value, roles, { model: 'gemini-4-neon' }).efforts, ['low', 'high']);
@@ -82,18 +95,17 @@ test('only what the picked model takes is offered; without one, what any of the 
   assert.deepEqual([commonOf(['a', 'a']), commonOf(['a', 'b'])], [{ mixed: false, value: 'a' }, { mixed: true }]);
 });
 
-test('Ultracode reaches the Orchestrator alone, 新实例 the others, and a role that runs with a changed one is told too', () => {
+test('Ultracode reaches the Orchestrator alone, and a role that runs with a changed one is told too', () => {
   const d = draft({ docs: { enabled: true } });
-  const plan = d.plan(['orchestrator', 'developer'], { ultracode: true, fresh: true, effort: 'low' });
-  assert.equal(plan.config.roles.orchestrator.ultracode, true); assert.equal(plan.config.roles.orchestrator.fresh, undefined);
-  assert.deepEqual([plan.config.roles.developer.ultracode, plan.config.roles.developer.fresh], [false, true]);
+  const plan = d.plan(['orchestrator', 'developer'], { ultracode: true, effort: 'low' });
+  assert.deepEqual([plan.config.roles.orchestrator.ultracode, plan.config.roles.developer.ultracode], [true, false]);
   assert.deepEqual([ids(plan.followers), plan.followers[0].after.seat.effort], [['docs'], 'low']);
   const ultra = draft({ orchestrator: { model: 'opus', effort: 'high', ultracode: true } });
   assert.equal(ultra.plan(['orchestrator'], { model: 'gpt-6.2-sol' }).skipped[0].refusal.code, 'ultracode');
 });
 
 test('one step takes the whole pick back and keeps a later change of another role', () => {
-  const before = { designer: { model: 'opus', effort: 'low' } }, d = draft(before), plan = d.plan(MIXED, { effort: 'medium', fresh: true });
+  const before = { designer: { model: 'opus', effort: 'low' } }, d = draft(before), plan = d.plan(MIXED, { effort: 'medium' });
   const batch = batchOf('set', [], d.value, plan.config);
   assert.deepEqual(undoBatch({ ...plan.config, roles: { ...plan.config.roles, qa: { enabled: false } } }, batch).roles, { ...before, qa: { enabled: false } });
 });
@@ -112,9 +124,9 @@ test('copies past nine follow their number in main and in the window, and only a
 
 test('a skipped role that follows a changed one keeps what it runs with, written on itself, and one step takes that back too', () => {
   const roles = { 'x-qa-1': own('测试 2', { from: 'qa', model: 'opus', effort: 'high', fast: true }), 'x-qa-2': own('测试 3', { from: 'qa' }) }, d = draft(roles);
-  const plan = d.plan(['qa', 'x-qa-1'], { model: 'sonnet', fresh: true });
+  const plan = d.plan(['qa', 'x-qa-1'], { model: 'sonnet', effort: 'low' });
   assert.deepEqual([ids(plan.changed), ids(plan.skipped), ids(plan.followers)], [['qa'], ['x-qa-1'], ['x-qa-2']]);
-  assert.deepEqual(plan.config.roles['x-qa-1'], { ...roles['x-qa-1'], fresh: false });
+  assert.deepEqual(plan.config.roles['x-qa-1'], roles['x-qa-1']);
   const entry = { seats: team.seats, roles: team.roles, authors: ['developer'], fresh: [] };
   const inMain = config => { const { team: rows } = resolveTeam(entry, config, team.defaults), { row, seat } = rows.find(item => item.row.id === 'x-qa-1'); return { seat, fresh: row.fresh, kind: row.kind }; };
   assert.deepEqual(inMain(cleanDraft(d.value.info, plan.config)), inMain({ roles }));
@@ -145,7 +157,7 @@ test('the room the library tells is the most main saves, on this computer and ov
 
 test('an added role given another id still goes with its batch; a shipped one that joined keeps what was set on it since', () => {
   const d = draft(), added = { roles: { docs: { enabled: true }, 'x-qa-1': own('测试 2', { from: 'qa' }) } }, batch = renamedBatch(batchOf('add', [], d.value, added), 'x-qa-1', 'x-check');
-  const later = { roles: { docs: { enabled: true, model: 'opus', effort: 'low' }, 'x-check': { ...added.roles['x-qa-1'], fresh: true } }, order: ['x-check', 'qa'] };
-  assert.deepEqual(undoLosses(later, batch), [{ name: '测试 2', fields: ['fresh'] }]);
+  const later = { roles: { docs: { enabled: true, model: 'opus', effort: 'low' }, 'x-check': { ...added.roles['x-qa-1'], enabled: false } }, order: ['x-check', 'qa'] };
+  assert.deepEqual(undoLosses(later, batch), [{ name: '测试 2', fields: ['enabled'] }]);
   assert.deepEqual(undoBatch(later, batch), { roles: { docs: { model: 'opus', effort: 'low' } }, order: ['qa'] });
 });

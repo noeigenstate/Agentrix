@@ -112,6 +112,12 @@ export function ageChange(at: number | null, now: number) {
 
 export const configFor = (info: SeatsInfo, scope: Scope): RoutingConfig =>
   scope === 'template' ? info.template : info.config ?? info.template;
+// What a scope is edited against. The template belongs to this computer, also beside an SSH project, whose own answer tells of its server.
+export const infoFor = (info: SeatsInfo, scope: Scope): SeatsInfo => scope === 'template' && info.thisComputer
+  ? { ...info, ...info.thisComputer, config: null, remoteRefusals: {}, routing: { ...info.routing, remote: false } } : info;
+// The template as it was just written, for a window whose next read has not come.
+export const withTemplate = (info: SeatsInfo, template: RoutingConfig): SeatsInfo =>
+  ({ ...info, template, ...(info.thisComputer && { thisComputer: { ...info.thisComputer, template } }) });
 export const startScope = (_info: SeatsInfo, projectId?: string): Scope => projectId ? 'project' : 'template';
 // The saved version a draft of this scope starts from: the project file's digest, or main's digest of the template or an SSH project's settings.
 type SavedInfo = SeatsInfo & { savedDigests?: Partial<Record<Scope, string>> };

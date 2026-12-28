@@ -1533,7 +1533,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
       }
       reserved = true;
     }
-    await beforeLaunch?.(id, options);
+    await beforeLaunch?.(id, options, store);
     const now = Date.now();
     if (now - (prunedAt.get(store.directory) ?? 0) >= PRUNE_INTERVAL) {
       prunedAt.set(store.directory, now);
@@ -1850,7 +1850,7 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'intervene') return interveneWorker(argv, emit, { env, stdin: deps.stdin });
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
-      if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
+      if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal, store: deps.store });
       // A role outlives the conversation that starts it.
       const outside = launch === spawn && require(controlFile).outsideLauncher(env, __dirname);
       try { return await startDetached(argv, { env, emit, launch: outside.launch ?? launch, source, onTiming, signal, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched }); }

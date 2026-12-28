@@ -159,6 +159,9 @@ const WATCHED_ROUTING_POLL_MS = 30_000;
 const ROUTING_WATCH_DEBOUNCE_MS = 25;
 const RENDERED_TOUCH_MS = 24 * 60 * 60 * 1000;
 const SEATS_CACHE_LIMIT = 64;
+// What the template is edited against (SeatsInfo.thisComputer).
+const THIS_COMPUTER = ['roles', 'shippedOrder', 'defaults', 'template', 'effective', 'issues', 'catalog', 'installed', 'cliStates',
+  'catalogAt', 'catalogErrors', 'catalogPending'];
 const SEATS_RACY_NS = 2_000_000_000n;
 
 function isRelevantWatchName(filename, watchingRoot, root) {
@@ -736,6 +739,11 @@ class RoutingStore {
     const cached = stamp ? this.seatsCache.get(cacheKey) : null;
     if (cached && cached.options === this.options && cached.stamp === stamp) return cached.value;
     const value = this.seatsInfoWithContext(project, review, this.routingContext(project), usedSeats ?? undefined);
+    // The window edits the template beside an SSH project too: it gets the answer it has without a project, made from what was read already.
+    if (value && review && project?.kind === 'ssh') {
+      const own = this.projectSeats(null, true);
+      value.thisComputer = Object.fromEntries(THIS_COMPUTER.map(key => [key, own[key]]));
+    }
     if (stamp && value) {
       this.seatsCache.delete(cacheKey);
       this.seatsCache.set(cacheKey, { options: this.options, stamp, value });

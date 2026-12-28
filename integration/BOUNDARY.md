@@ -14,10 +14,13 @@ its own; a program that left the group cannot be told from the owner's and is le
 
 The helper pins the run's model, effort and fast settings.
 Model, effort and fast setting shown as running come from worker records; an effort Claude does not report stays the requested one, unverified.
-Scoped builds on idle seats can register alongside overlapping runs. Removed roundtable commands fail before launch, and the legacy skip flag is ignored.
+Removed roundtable commands fail before launch, and the legacy skip flag is ignored.
 `start_role` and `start_roles` assign each enabled worker up to four runs at once, using the lowest free slot (the seat itself, then `#2`, `#3`, `#4`).
-On a busy seat, another writer in the same checkout needs an allow list disjoint from all active and starting writers, including files yet to be created.
-Read-only runs share the same four slots and reserve no files. See `tests/seat-replicas.test.cjs` and `tests/dispatch-scope.test.cjs`.
+A writer in the same checkout needs an allow list disjoint from all active and starting writers of its conversation, whatever their seats and including files yet to be created; overlap with a writer of another conversation, or with a run the owner called directly (it declares `**`), only adds a `warning` to the start. Added test files do not count.
+Names that differ only in letter case are one file on Windows and macOS. In Git, a pattern of a role in a subfolder counts from that folder and from the root of its own checkout.
+A worktree, submodule or repository nested in the project is a checkout of its own: it shares only files an outer pattern such as `vendor/**` reaches, whichever role starts first.
+A run records at its start where its receipt is filed and its folder's real path (`receipts`), so a folder removed while the role runs neither loses the role nor frees its files; a run saved without it is read through its folder.
+Read-only runs share the same four slots and reserve no files. See `tests/writer-overlap.test.cjs`, `tests/seat-replicas.test.cjs` and `tests/dispatch-scope.test.cjs`.
 Legacy events retain their role and meeting metadata for call history.
 The local and SSH native launches keep a separate baseline next to the live sidecar as the fallback when the live seat map cannot be read.
 The lead file carries model, effort, fast flag, seat-map JSON and an optional fifth line, `ultracode`.
@@ -184,7 +187,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `dispatchAccount` (`electron/features/agents/dispatch-events.cjs`) — a Codex worker's dispatch-account report (its own app-server's account kind, observation time, account name and merged quota, read afresh for each report, sent only between dispatch-start and dispatch-end; an accepted report makes main send `agents:usage-changed` for the project) rebuilt from known fields as the limits payload an account read gives; acceptDispatch takes it only for a running Codex call and hands it to main's per-project store. The pane's Codex section uses it only when the project has no running Codex session and its own account read named no account, or named the same one; a report past two account intervals reads as stale. The name is made in the helper with main's account key, which the control registration gives only to local runs: without it (no control channel, an SSH run) the report names no account; account identifiers never leave the helper — test: `tests/dispatch-codex-usage.test.cjs` › "a dispatched Codex worker reports its app-server account and quota, and the pane shows them without a native session"
 - `shellEvent` (`integration/agent-event.cjs`) — a Bash terminal's own reports, as bash-integration.bash sends them: shell-ready and shell-prompt, with whether codex is on PATH, CODEX_HOME and the folder
 - `readRoleResult` (`electron/features/agents/dispatch-events.cjs`) — reads a versioned result object from JSON text or a parsed value. Also exports readSessionMode and readLeadSeat for shell text.
-- `suggestScope` (`electron/features/agents/dispatch-scope.cjs`) — suggests editable globs and direct tests. Exports `globsOverlap` and `findScopeConflicts` for checks before dispatch.
+- `suggestScope` (`electron/features/agents/dispatch-scope.cjs`) — suggests editable globs and direct tests. Exports `globsOverlap`, `findScopeConflicts` and `checkoutConflicts` (writers of the same files, whatever their folders) for checks before dispatch.
 
 ## May import
 - `electron/features/agents/token-rate.cjs`

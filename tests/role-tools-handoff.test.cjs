@@ -13,7 +13,7 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const receipt = (root, id) => path.join(root, 'workers', `${id}.json`);
-const assignment = (title, seat = 'developer') => ({ seat, title, brief: 'Fixture work', allow: ['src/**'] });
+const assignment = (title, seat = 'developer') => ({ seat, title, brief: 'Fixture work', allow: [`src/${title}/**`] });
 const timeout = 15000 * (Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const retainedMs = 30 * 60 * 1000;
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowCounterClockwise, Warning } from '@phosphor-icons/react';
 import type { RoleConfig, SeatId, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
@@ -17,25 +17,21 @@ const withShift = (event: ChangeEvent<HTMLInputElement>) => (event.nativeEvent a
 
 type PicksProps = { picks: LibraryPicks; setPicks: (picks: LibraryPicks) => void };
 
-// room: how many of the picked ones the team still takes.
-type BarProps = PicksProps & { roles: TeamRole[]; room: (picks: RolePick[]) => number; add: (picks: RolePick[]) => void };
-export function LibraryBatchBar({ roles, picks, setPicks, room, add }: BarProps) {
+// room: how many of the picked ones the team still takes. children: what stands in the button's place while nothing is ticked.
+type AddProps = PicksProps & { roles: TeamRole[]; children: ReactNode; room: (picks: RolePick[]) => number; add: (picks: RolePick[]) => void };
+export function LibraryAdd({ roles, picks, setPicks, children, room, add }: AddProps) {
   const picked = pickedRoles(roles, picks), total = picked.reduce((sum, { count }) => sum + count, 0), fits = room(picked), over = fits < total;
-  return <div className="seats-batch-bar" role="group" aria-label={t('批量添加角色')} data-library-batch>
-    <span role="status">{total ? t('已勾选 {count} 个', { count: picked.length }) : t('勾选角色并填份数，可以一次加完')}</span>
-    <span role="status">{over && <span id="seats-batch-over" className="seats-batch-over" data-over-limit><Warning size={16} aria-hidden="true" />
-      {t('超过团队上限，这次最多还能加 {count} 个', { count: fits })}</span>}</span>
-    <span className="seats-grow" />
-    {total > 0 && <button type="button" className="seats-btn" data-clear-picks onClick={() => setPicks(NO_PICKS)}>{t('清空')}</button>}
-    <button type="button" className={`seats-btn${total ? ' is-primary' : ''}`} data-add-picked disabled={!total || over}
-      aria-describedby={over ? 'seats-batch-over' : undefined}
-      onClick={() => { add(picked); setPicks(NO_PICKS); }}>{total ? t('添加 {count} 个角色', { count: total }) : t('添加所选角色')}</button>
+  return <div className="seats-batch-add" role="status" data-library-add>
+    {total ? <button type="button" className="seats-btn is-primary" data-add-picked disabled={over} aria-describedby={over ? 'seats-batch-over' : undefined}
+      onClick={() => { add(picked); setPicks(NO_PICKS); }}>{t('添加所选角色（{count}）', { count: total })}</button> : children}
+    {over && <span id="seats-batch-over" className="seats-batch-over" data-over-limit><Warning size={16} aria-hidden="true" />
+      {t('超过团队上限，这次最多还能加 {count} 个', { count: fits })}</span>}
   </div>;
 }
 
 export function LibraryTick({ role, visible, picks, setPicks }: PicksProps & { role: TeamRole; visible: TeamRole[] }) {
   if (!canAdd(role)) return null;
-  return <label className="seats-batch-tick"><input type="checkbox" data-tick-role={role.id} aria-label={t('勾选 {seat}', { seat: roleName(role) })}
+  return <label className="seats-batch-tick" title={t('勾选角色并填份数，可以一次加完')}><input type="checkbox" data-tick-role={role.id} aria-label={t('勾选 {seat}', { seat: roleName(role) })}
     checked={Object.hasOwn(picks.counts, role.id)}
     onChange={event => setPicks(tickRoles(picks, visible.filter(canAdd).map(item => item.id), role.id, withShift(event)))} /></label>;
 }
@@ -143,7 +139,7 @@ const NOTICES = {
 };
 // What a change made after the batch is called; a field without a word of its own belongs to the role's text.
 const FIELDS: Partial<Record<keyof RoleConfig, string>> = {
-  name: '名称', model: '模型设置', effort: '模型设置', fast: '模型设置', ultracode: '模型设置', fresh: '新实例', enabled: '停用',
+  name: '名称', model: '模型设置', effort: '模型设置', fast: '模型设置', ultracode: '模型设置', enabled: '停用',
 };
 const lossText = ({ name, fields }: Loss) => name + t('（{reason}）', { reason: listed([...new Set(fields.map(field => t(FIELDS[field] ?? '说明和权限')))]) });
 

@@ -53,6 +53,28 @@ test('workers can run tests and Unity, and refuse explicit Git operations inside
   }
 });
 
+test('a plain line whose tag and stash commands only read passes; every other form stays refused', () => {
+  const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
+  const reads = ['git tag', 'git tag -l', "git tag --list 'v1*' v2*", 'git tag -n', 'git tag -n3 v1', 'git tag --contains HEAD', 'git tag --merged main v1',
+    'git tag --no-merged', 'git tag --points-at HEAD~1', 'git tag --sort=-v:refname', "git tag --format='%(refname:short) %(objectname)' -l",
+    'git --no-pager -C nested tag -l', 'git tag 2>/dev/null', 'git tag -l 2>&1 | tail -5', 'git stash list', 'git stash show -p stash@{1}', 'git stash show',
+    'cd x; git tag | tail -5; git --no-pager diff --stat v1 HEAD', 'git tag | grep git', 'git tag | xargs -n1 git show', 'git branch -a; git tag'];
+  const refused = ['git tag v9', 'git tag v9 HEAD', 'git tag -a v9', 'git tag -m note v9', 'git tag -f v9', 'git tag -d v1', 'git tag -s v9', 'git tag -l -d v1',
+    'git tag --sort=refname v9', "git tag --format='%(refname)' v9", 'git tag --sort -l v9', "git tag '2>&1'", 'git tag 2>&1 v9', 'git tag &>/dev/null v9',
+    'git tag >| out v9', 'git tag *> -l', 'git tag v9 # -l', 'git tag v9 <# -l #>', 'git tag -l *', 'git tag (Get-Content VERSION)', 'git tag $(cat VERSION)',
+    'git tag --contains HEAD^\ngit tag v9', 'git tag -l; echo `date`\ngit stash', 'git tag -l\ngit tag v9', 'cmd /c "git tag ;v9"', 'pwsh -c "git tag" v9',
+    'git stash', 'git stash push', 'git stash pop', 'git stash drop', 'git stash list --output=x', 'git stash show \\--output=x', 'git clean -n',
+    'git clean -fd # -n', 'git tag -l; git push', 'git tag -l | xargs git tag -d', 'git tag; if true; then git stash; fi', "git tag -l; eval 'git tag -d v1'",
+    "git tag -l; git -c alias.z='!git tag -d v1' z", 'git stash list; git submodule foreach git stash', 'git branch --format --sort -D v9',
+    'git branch --sort x -D v9', 'git branch --sort -D{,} v9', 'git tag "',
+    'git tag \u3000', 'git tag \u00a0', 'git tag -l; git tag \u2003'];
+  for (const readOnly of [false, true]) {
+    const check = command => workerRefusal({ readOnly }, { operation: 'command', command });
+    for (const command of reads) assert.equal(check(command), null, command);
+    for (const command of refused) assert.equal(check(command), 'git_forbidden', command);
+  }
+});
+
 test('file approval checks every path against the working tree and allowed patterns', t => {
   const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-worker-policy-'));

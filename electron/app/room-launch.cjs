@@ -41,13 +41,13 @@ function roomSeatName(room, seat, frozen) {
 }
 
 // A message to the parent seat can join a live replica.
-// `stateOf` gives a live run's state ('starting' until its worker confirmed its start) or nothing for a run that has ended.
+// `stateOf` gives a live run's state ('starting' until its worker confirmed its start) and the session it goes on with, or nothing for a run that has ended.
 async function liveSeatRun(runs, room, seat, stateOf) {
   const ids = room.roles.map(role => role.id);
   for (const run of runs) {
     if (run.end || seatOf(run.seat, ids) !== seat || room.includesRun?.(run) === false) continue;
-    const state = await stateOf(run).catch(() => null);
-    if (state) return { id: run.id, seat, title: run.title, state };
+    const live = await stateOf(run).catch(() => null);
+    if (live) return { id: run.id, seat, title: run.title, ...live };
   }
   return null;
 }
@@ -208,7 +208,7 @@ async function launchRemoteRole(room, role, request, deps) {
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
   // A resume continues the run its caller found stopped (the roster may still list it as running); any other live run holds the seat.
   const busyRun = await liveSeatRun((room.runs ?? []).filter(run => run.id !== prev?.id), room, role.id,
-    async run => ['starting', 'running', 'waiting'].includes(run.state) && run.state);
+    async ({ state, session }) => ['starting', 'running', 'waiting'].includes(state) && { state, ...(session && { session }) });
   if (busyRun) return { busyRun };
   const runId = randomUUID(), started = now();
   const prepared = await prepareRemoteImages(room, role, runId, { images, imageIds }, deps);
@@ -254,7 +254,9 @@ async function localSeatRun(dispatch, runs, room, role) {
     const location = await locateTeam(run.cwd, { details: true });
     if (!['found', 'outside_git'].includes(location.status)) return null;
     const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env });
-    return receipt && !receipt.ended && !receipt.settled ? (receipt.started ? 'running' : 'starting') : null;
+    if (!receipt || receipt.ended || receipt.settled) return null;
+    const { started, argv = [] } = receipt, session = started?.session ?? argv[argv.indexOf('--resume') + 1 || argv.length];
+    return { state: started ? 'running' : 'starting', ...(session && { session }) };
   });
 }
 

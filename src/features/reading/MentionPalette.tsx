@@ -31,10 +31,11 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
     const word = held ? resourceWords(held, t) : mark === 'offline' && member.presence ? offlineWords(member.presence, t) : t(MARK_WORDS[mark]);
     // The mark is a div, not a span: the list's label rule (`.reading-command > span`, reading.css) grows and clips every span in the row.
     // data-state: the same words, drawn grey at the row's right end (room-mentions.css); a screen reader hears them once, as the mark's label.
-    return <div {...option} data-state={word} className={`reading-command reading-member is-${held ? 'resources' : mark}`}>
+    // One of several copies at work has its task on a second line.
+    return <div {...option} data-state={word} className={`reading-command reading-member is-${held ? 'resources' : mark}${member.copy ? ' is-copy' : ''}`}>
       <div className="reading-member-mark" role="img" aria-label={word} title={word}><AgentMark agent={member.agent} model={member.model} />
         {mark === 'offline' ? <Clock className="reading-member-clock" size={9} weight="bold" /> : <i className="reading-member-dot" />}</div>
-      <span>{memberLabel(member, t)}</span>
+      <span>{memberLabel(member, t)}{member.copy?.title && <span className="reading-member-task" title={member.copy.title}>{member.copy.title}</span>}</span>
     </div>;
   }
   const { file } = item, matched = new Set(mentionHighlights(file.path, mentions.query)), Icon = file.kind === 'dir' ? Folder : File;

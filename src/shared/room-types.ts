@@ -2,6 +2,7 @@ import type { AgentProvider } from './agent-events';
 import type { ResourceWait, Result } from './types';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
 import { onWorkspaceGone } from './workspace-gone.ts';
+import { baseSeatId, formatReplicaName, replicaOfSeat } from './role-steps.ts';
 
 export type RoomAgent = AgentProvider;
 
@@ -101,7 +102,8 @@ export type RoomHistoryPage = {
 };
 
 // What a message box asks main's room for (contract: the room's @ and role-speech agreement): the team it can @, and a message to some of them.
-export type RoomTarget = { seat: string } | { runId: string };
+// A runId is the one copy of a member the owner chose. As the window holds main's words, such a target has its seat too, once that is known: it says the name alone.
+export type RoomTarget = { seat: string; runId?: string } | { runId: string };
 // One seat of the team, the lead first: its name, the model and CLI it runs, and the runs it has going now. billing: an account plan, the API, or the
 // allowance of a CLI that is not Claude's.
 export type RoomMember = {
@@ -133,6 +135,8 @@ export type RoomDelivery = {
   expiresAt?: number;
   blockedBy?: { seat: string; name: string };
   accessNote?: 'scope_required';
+  // Main's name of the copy that got it, while several copies of the member worked.
+  receiver?: string;
   // The message that sent it to this member again after it refused this one.
   resentAs?: string;
 };
@@ -177,22 +181,30 @@ const ranBy = new Map<string, string>();
 export const RUNS_KNOWN = 'agentrix:runs-known';
 export function knowRuns(runs: Iterable<readonly [runId: string | null | undefined, seat: string | null | undefined]>) {
   let learned = false;
-  for (const [runId, seat] of runs) if (runId && seat && !ranBy.has(runId)) { ranBy.set(runId, seat); learned = true; }
+  for (const [runId, seat] of runs) {
+    const known = runId && ranBy.get(runId);
+    // A run heard of by its member alone is told its own number once that is said.
+    if (runId && seat && (!known || !replicaOfSeat(known) && replicaOfSeat(seat))) { ranBy.set(runId, seat); learned = true; }
+  }
   if (learned) globalThis.window?.dispatchEvent?.(new CustomEvent(RUNS_KNOWN));
 }
-type TeamRuns = Pick<RoomMember, 'seat' | 'running'> & { lastRunId?: string | null };
-export const knowTeam = (team: readonly TeamRuns[]) => knowRuns(team.flatMap(({ seat, running, lastRunId }) => [lastRunId, ...running.map(run => run.runId)].map(runId => [runId, seat] as const)));
-export const seatOf = (target: RoomTarget): string | null => 'seat' in target ? target.seat : ranBy.get(target.runId) ?? null;
+type TeamRuns = Pick<RoomMember, 'seat'> & { running: ReadonlyArray<{ runId: string; seat?: string }>; lastRunId?: string | null };
+export const knowTeam = (team: readonly TeamRuns[]) => knowRuns(team.flatMap(({ seat, running, lastRunId }) =>
+  [[lastRunId, seat] as const, ...running.map(run => [run.runId, run.seat ?? seat] as const)]));
+export const seatOf = (target: RoomTarget): string | null => (target.runId && ranBy.get(target.runId)) ?? ('seat' in target ? target.seat : null);
 // One person by name: the seat, or `run:<id>` for a run nobody knows. A name kept since is read as it is known now (namedNow): by the seat, once the run has one.
 export const STRANGER = 'run:';
 export const isStranger = (person: string) => person.startsWith(STRANGER);
 export const namedNow = (person: string) => isStranger(person) ? ranBy.get(person.slice(STRANGER.length)) ?? person : person;
-export const isPerson = (name: string, person: string) => namedNow(name) === person;
+// Two runs are two people, whatever their names: a copy's number goes to the next task.
+export const isPerson = (name: string, person: string) => name === person || !(isStranger(name) && isStranger(person)) && namedNow(name) === namedNow(person);
 export const personOf = (target: RoomTarget): string => seatOf(target) ?? STRANGER + ('runId' in target ? target.runId : '');
-export const samePerson = (a: { target: RoomTarget }, b: { target: RoomTarget }) => personOf(a.target) === personOf(b.target);
+// A target by what main knows it by: the run where the owner chose a copy, else the seat.
+export const wayTo = (target: RoomTarget): string => target.runId ? STRANGER + target.runId : 'seat' in target ? target.seat : STRANGER;
+export const samePerson = (a: { target: RoomTarget }, b: { target: RoomTarget }) => isPerson(wayTo(a.target), wayTo(b.target));
 // A message's members each once, by their seats where they are known: the words on one person's seat and run are one word, and who has it has it.
 export const perPerson = (deliveries: readonly RoomDelivery[]): readonly RoomDelivery[] => mergeWords([], deliveries.map(word => {
-  const seat = seatOf(word.target); return 'seat' in word.target || !seat ? word : { ...word, target: { seat } }; }), samePerson);
+  const seat = seatOf(word.target); return 'seat' in word.target || !seat ? word : { ...word, target: { seat, runId: word.target.runId } }; }), samePerson);
 
 // Main's newest word on each member of each of the owner's messages to them, by the message's id. Its one place is here, whoever sent the message: what the room
 // pushes or answers to a read goes in, and so does the answer to the send (answer), which is as much main's record of who has it and whose its run is. The
@@ -200,13 +212,17 @@ export const perPerson = (deliveries: readonly RoomDelivery[]): readonly RoomDel
 const words = new Map<string, Map<string, readonly RoomDelivery[]>>();
 export const wordsOn = (terminalId: string, messageId: string) => words.get(terminalId)?.get(messageId);
 export function hearWords(terminalId: string, messageId: string, came: readonly RoomDelivery[], answer = false) {
-  knowRuns(came.map(({ runId, target }) => [runId, 'seat' in target ? target.seat : null] as const));
+  knowRuns(came.map(({ runId, target }) => [runId, target.runId ? null : seatOf(target)] as const));
   const messages = words.get(terminalId) ?? new Map<string, readonly RoomDelivery[]>();
   const now = mergeWords(perPerson(messages.get(messageId) ?? []), perPerson(came), samePerson, answer);
   words.set(terminalId, messages.set(messageId, now));
   for (const { resentAs } of came) if (resentAs && !messages.has(resentAs)) messages.set(resentAs, []);
   return now;
 }
+
+// The run a message to this person went to by main's record of it, where the owner chose one copy: what goes to them again, or is taken back, names it.
+export const runOf = (terminalId: string, messageId: string, person: string) =>
+  wordsOn(terminalId, messageId)?.find(({ target }) => isPerson(wayTo(target), person))?.target.runId;
 
 // What main's room says, told in the window (the event ROOM_TOLD) the moment it comes, before the room's own items change and whatever view is drawn: main's
 // words on the owner's messages to members, by the message's id. What it says of a message of another conversation is never told.
@@ -217,9 +233,27 @@ export type RoomTold = { terminalId: string; messages: ReadonlyArray<{ messageId
 // with main's reason.
 export const ROOM_RETURNED = 'agentrix:room-returned';
 export type RoomReturned = { terminalId: string; messageId: string; text: string; quote: { who: string; excerpt: string } | null; missing: number;
-  refused: ReadonlyArray<{ person: string; member: RoomMember | null; reason?: string }> };
+  refused: ReadonlyArray<{ person: string; member: RoomMember & { copy?: RoomCopy } | null; reason?: string }> };
 // A member the team does not list, or cannot be read for, goes by its seat.
 export const unlisted = (seat: string): RoomMember => ({ seat, name: seat, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' });
+// One copy of a member the owner chose: runId is whom a message to it goes to, of its member's seat, title its task. Its seat and name (开发 #2) are only shown.
+export type RoomCopy = { runId: string; of: string; title: string };
+export function copyTarget(team: readonly RoomMember[], { runId, of = '', title = '' }: Pick<RoomCopy, 'runId'> & Partial<RoomCopy>): RoomMember & { copy: RoomCopy } {
+  const seat = ranBy.get(runId) ?? of, [head, specialty] = baseSeatId(seat).split('/'), listed = (id: string) => team.find(member => member.seat === id);
+  const found = head === 'developer' && listed(specialty) || listed(head), member = found ?? unlisted(head);
+  return { ...member, seat, name: found ? formatReplicaName(found.name, replicaOfSeat(seat)) : head, running: [{ runId, title }], lastRunId: runId,
+    copy: { runId, of: member.seat, title } };
+}
+// Whoever goes by a chosen copy's seat and name (a mark, a bubble's member, a receipt) by its run's number as it is known by now; the same one when it says so already.
+export function asKnown<T extends { seat?: string | null; name: string; copy?: { runId: string } }>(member: T): T {
+  const known = member.copy && ranBy.get(member.copy.runId), before = replicaOfSeat(member.seat);
+  // A run heard of by its member alone takes no number back.
+  const seat = known && (replicaOfSeat(known) || !before) ? known : member.seat;
+  if (!member.copy || !seat) return member;
+  const number = formatReplicaName('', before), plain = number && member.name.endsWith(number) ? member.name.slice(0, -number.length) : member.name;
+  const name = formatReplicaName(plain, replicaOfSeat(seat));
+  return seat === member.seat && name === member.name ? member : { ...member, seat, name };
+}
 
 // ── The conversation a terminal is in ──
 // Main names it with all it says of the room (nowIn), and each of the owner's messages names its own: one of another conversation is offered, drafted and heard

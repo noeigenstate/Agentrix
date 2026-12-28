@@ -126,7 +126,35 @@ function someCommand(input, visit, depth = 0, { text = false, fresh: first = tru
   return flush();
 }
 
-const gitMutationInCommand = input => someCommand(input, (program, args) => program === 'git' && gitMutation(args));
+// The forms of `git tag` and `git stash` that only read, as the literal text of one command. Names follow an option that makes `tag` a
+// list: `git tag --sort=refname v9` creates a tag. An unquoted name starts with a letter or digit, so no wildcard becomes an option.
+const NAME = String.raw`(?:\w[\w.*/~-]*|'[\w*][\w.*/~-]*'|"[\w*][\w.*/~-]*")`;
+const FORMAT = String.raw`--format=(?:'(?:%\([\w:]+\) ?)+'|"(?:%\([\w:]+\) ?)+")`;
+const STASH = String.raw`stash@\{\d+\}`;
+const SHAPE = String.raw`--sort=-?[\w:]+|${FORMAT}`;
+const LIST = String.raw`-l|--list|-n\d{0,3}|--contains|--merged|--no-merged|--points-at`;
+const TAG = `tag(?: (?:${SHAPE}))*(?: (?:${LIST})(?: (?:${LIST}|${SHAPE}|${NAME}))*)?`;
+const STASHES = `stash (?:list|show(?: (?:-p|--stat))?(?: (?:${STASH}|'${STASH}'|"${STASH}"))?)`;
+const READ = new RegExp(String.raw`^git(?: --no-pager| -C [\w./~][\w.:/~-]*)* (?:${TAG}|${STASHES})(?: 2>(?:/dev/null|&1))*$`);
+// What the reader may see differently from a shell: comments, escapes, substitutions, blocks, here-documents, splatting, `&>` and
+// blanks a shell keeps in a word (a full-width space).
+const NOT_PLAIN = /[#`^\\$<(){}@]|&>|[^\S \t\r\n]/;
+const PLAIN_PARTS = new RegExp(`${STASH}|${FORMAT}`, 'g');
+function plain(input) {
+  const text = input.replace(PLAIN_PARTS, '');
+  return !NOT_PLAIN.test(text) && !/['"]/.test(text.replace(/'[^']*'|"[^"]*"/g, '')); // No quote left open.
+}
+// A change named anywhere in a command that hands Git to another program (`xargs git tag -d`, `eval 'git stash'`).
+const HANDED_ON = new RegExp(String.raw`\bgit\b[^]*\b(?:${[...blocked, 'reset', 'branch'].join('|')})\b`, 'i');
+const READABLE_LENGTH = 4000; // Keeps the search for a change handed on quick; a longer line stays refused.
+
+// A refused command line passes after all when it is plain text and its tag and stash commands only read.
+function gitMutationInCommand(input) {
+  const refused = someCommand(input, (program, args) => program === 'git' && gitMutation(args));
+  if (!refused || input.length > READABLE_LENGTH || !plain(input)) return refused;
+  return someCommand(input, (program, args, { words, line }) => !READ.test(line)
+    && (program === 'git' && gitMutation(args) || HANDED_ON.test((program === 'git' ? args : words).join(' '))));
+}
 
 function isolatedRoot(cwd, knownRoot) {
   try {

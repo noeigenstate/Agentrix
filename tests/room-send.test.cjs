@@ -422,7 +422,7 @@ test('direct roles follow their access tier and reserve the writer', async t => 
       assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session, images });
       // One task per role: while the run lives a new message joins it; once its receipt settles the seat is free.
       const again = await launch(room, role, { messageId: randomUUID(), text: '再看', images: [] });
-      assert.deepEqual(again.busyRun, { id: result.runId, seat: role.id, title: `${role.name} · 回答主人`, state: 'starting' });
+      assert.deepEqual(again.busyRun, { id: result.runId, seat: role.id, title: `${role.name} · 回答主人`, state: 'starting', ...(session && { session }) });
       await receipts.update(result.runId, { settled: true, exitCode: 0 });
     }
   }

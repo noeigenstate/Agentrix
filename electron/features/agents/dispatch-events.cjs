@@ -37,12 +37,17 @@ const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'e
 // A stop's source: the lead, the owner, or (SSH) the connection the run's worker went away with (remote-worker.py hang_up).
 const STOP_SOURCES = Object.freeze(['lead', 'owner', 'connection']);
 const ROLE_OUTCOMES = Object.freeze(['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner',
-  'stopped because the SSH connection went away', 'stopped', 'failed']);
-function roleOutcome({ reason, stoppedBy }) {
+  'stopped because the SSH connection went away', 'stopped', 'failed', 'handed back, a step needs a decision']);
+// A role that handed back and left a refused step open ends with the reason permission, as one refused without a result does.
+// Its saved result tells them apart; an SSH end names no source and carries an answer only when the role gave one.
+const leftOpenStep = ({ reason, source, answer, needsApproval }) => reason === 'permission'
+  && (source === undefined ? !!answer?.trim() : source === 'finish-role' && needsApproval?.length > 0);
+function roleOutcome(end) {
+  const { reason, stoppedBy } = end;
   if (reason === 'exit') return ROLE_OUTCOMES[0];
   if (reason === 'no-result') return ROLE_OUTCOMES[1];
   if (reason === 'killed') return stoppedBy === 'connection' ? ROLE_OUTCOMES[4] : ['lead', 'owner'].includes(stoppedBy) ? `stopped by the ${stoppedBy}` : 'stopped';
-  return 'failed';
+  return leftOpenStep(end) ? ROLE_OUTCOMES[7] : 'failed';
 }
 const dispatchDirectory = bootstrapFile => path.join(path.dirname(bootstrapFile), 'dispatch-outbox', path.basename(bootstrapFile));
 const dispatchKeyId = key => createHash('sha256').update(key).digest('hex');
@@ -516,5 +521,5 @@ function readLeadSeat(text) {
 module.exports = {
   SEAT_REPLICA_PATTERN,
   REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, admitDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
-  WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
+  WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, leftOpenStep, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

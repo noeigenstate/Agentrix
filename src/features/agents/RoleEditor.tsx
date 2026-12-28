@@ -109,10 +109,10 @@ function spawnName(from: TeamRole, id: string, roles: TeamRole[]) {
 }
 
 // One enabled copy of the role with its whole definition; `seat` is the model it passes on, without one the copy inherits.
-export function spawnRole(id: string, from: TeamRole, roles: TeamRole[], seat?: Seat & { fresh?: boolean }): RoleConfig {
+export function spawnRole(id: string, from: TeamRole, roles: TeamRole[], seat?: Seat): RoleConfig {
   const parent = from.source === 'custom' ? from.from : from.id;
   return { ...(parent && { from: parent }), name: spawnName(from, id, roles), definition: roleDefinition(from), enabled: true,
-    ...copiedRun(seat), fresh: seat?.fresh ?? from.fresh };
+    ...copiedRun(seat) };
 }
 
 function nameIssue(text: string) {
@@ -269,7 +269,7 @@ function useChecks(form: Form, { existing, roles, taken, id }: EditorProps) {
   const { id: roleId, value } = form, definition = value.definition;
   const name = normalizeRoleText('name', value.name) ?? '';
   const candidate: TeamRole = { id: roleId, name, duty: '', detail: '', outputs: '', source: 'custom', locked: [],
-    kind: definition.access === 'read' ? 'member' : 'author', enabled: value.enabled !== false, fresh: !!value.fresh };
+    kind: definition.access === 'read' ? 'member' : 'author', enabled: value.enabled !== false, fresh: false };
   const others = roles.filter(role => role.id !== existing?.id);
   const description = descriptionIssue(definition.description, value.name ?? '', definition.access);
   const errors: Partial<Record<Shown | 'id', string>> = { name: nameIssue(value.name ?? ''), description: description && descriptionWords(description) };
@@ -304,7 +304,7 @@ function copiedForm(previous: Form, source: TeamRole | undefined, id: string, pr
   if (!source) return { ...previous, source: '', value: { ...kept, ...run } };
   const { name, definition, enabled, ...copied } = copyRole(id, { from: source, roles, models });
   const keepName = !!kept.name?.trim() && (!prior || kept.name !== copyName(prior, previous.id, roles));
-  return { ...previous, id, source: source.id, value: { ...kept, ...copied, ...run, name: keepName ? kept.name : name, definition: definition!, fresh: source.fresh } };
+  return { ...previous, id, source: source.id, value: { ...kept, ...copied, ...run, name: keepName ? kept.name : name, definition: definition! } };
 }
 
 function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null>) {
@@ -365,8 +365,7 @@ function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<H
 }
 
 function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; props: EditorProps }) {
-  const { value } = editor.form, { catalog, models, roles, idLocked } = props;
-  const parent = roles.find(role => role.id === value.from);
+  const { value } = editor.form, { catalog, models, idLocked } = props;
   const seat = seatOf(value, false, catalog);
   const updateSeat = (next: Seat | undefined, told?: string[]) => {
     const { model, effort, fast, ultracode, ...rest } = value;
@@ -375,17 +374,14 @@ function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; 
   return <section className="seats-role-section" aria-labelledby="role-section-run" data-role-section="run">
     <div className="seats-role-section-head">
       <h4 id="role-section-run">{t('运行设置')}</h4>
-      <p className="seats-role-hint">{t('用哪个模型、是否加入团队、是否每次都用全新会话。')}</p>
+      <p className="seats-role-hint">{t('用哪个模型、是否加入团队。')}</p>
     </div>
     <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} kept={editor.kept} told={editor.form.told} update={updateSeat} />
     {props.listNotes}
     <div className="seats-role-model">
       <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled
         onChange={event => editor.setValue({ ...value, enabled: event.target.checked })} />{t('启用')}</label>
-      <label className="seats-check"><input type="checkbox" checked={value.fresh ?? !!parent?.fresh} data-role-fresh
-        onChange={event => editor.setValue({ ...value, fresh: event.target.checked })} />{t('新实例')}</label>
     </div>
-    <p className="seats-role-hint">{t('新实例：每次派发都用全新的会话，不带之前的记忆；审查类角色建议打开。')}</p>
     <Advanced editor={editor} idLocked={idLocked} />
   </section>;
 }

@@ -10,7 +10,7 @@ const { run, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
-const { globsOverlap, findScopeConflicts } = require('../electron/features/agents/dispatch-scope.cjs');
+const { globsOverlap, findScopeConflicts, checkoutConflicts } = require('../electron/features/agents/dispatch-scope.cjs');
 
 test('scope overlap matches whole directories and partial names even before the files exist', () => {
   for (const [a, b, expected] of [
@@ -21,6 +21,35 @@ test('scope overlap matches whole directories and partial names even before the 
     ['**a.ts', 'x/y/a.ts', true], ['src/a**b.ts', 'src/a/x/b.ts', true], ['src/a**b.ts', 'src/a/*/b.*', true],
     ['src/**a.ts', 'src/xa.ts', false], ['src/a**b.ts', 'src/ax*b.ts', false], ['src/foo**', 'src/bar/**', false],
   ]) assert.deepEqual([globsOverlap(a, b), globsOverlap(b, a)], [expected, expected], a + ' vs ' + b);
+});
+
+test('names that differ only in letter case are one file on Windows and macOS and two on Linux', () => {
+  const run = { runId: 'peer', seat: 'backend', title: 'Case', allow: ['src/A.js'] };
+  for (const [platform, same] of [['win32', true], ['darwin', true], ['linux', false]]) {
+    for (const [a, b] of [['src/a.js', 'SRC/A.js'], ['src/A*.js', 'src/ab.js'], ['Src/**/x*', 'src/*/Xy']]) assert.equal(globsOverlap(a, b, platform), same, `${platform}: ${a}`);
+    for (const files of [[], ['src/A.js']]) {
+      assert.deepEqual(findScopeConflicts(['src/a.js'], [run], { repo: { files }, platform }).map(found => found.paths), same ? [['src/A.js']] : []);
+    }
+  }
+});
+
+test('a checkout nested in the project shares only the files a pattern of the outer one reaches, whichever starts first', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-nested-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const at = folder => path.join(root, folder);
+  for (const folder of ['lib', 'vendor/repo/src', 'vendor/module/src', 'plain/src']) fs.mkdirSync(at(folder), { recursive: true });
+  const git = folder => execFileSync('git', ['init', '--quiet', '--template='], { cwd: at(folder), windowsHide: true });
+  git(''); git('vendor/repo');
+  // A linked worktree and a submodule have a .git file.
+  fs.writeFileSync(at('vendor/module/.git'), `gitdir: ${at('vendor/repo/.git')}\n`);
+  const paths = async (a, b) => (await checkoutConflicts(at(a[0]), [a[1]], [[{ id: 'peer', seat: 'backend', title: 'Peer', cwd: at(b[0]), allow: [b[1]] }]]))[0].length;
+  for (const inner of ['vendor/repo', 'vendor/module']) {
+    for (const [a, b, found] of [
+      [[inner, 'src/a.js'], ['', 'src/a.js'], 0], [[inner + '/src', 'a.js'], ['', 'src/a.js'], 0], [[inner + '/src', 'src/a.js'], [inner, 'src/a.js'], 1],
+      [[inner, 'src/a.js'], ['', 'vendor/**'], 1], [[inner + '/src', 'a.js'], ['lib', 'vendor/**'], 1], [[inner, 'src/a.js'], ['lib', 'src/**'], 0],
+      [['vendor/repo', 'src/a.js'], ['vendor/module', 'src/a.js'], 0], [['plain', 'src/a.js'], ['', 'src/a.js'], 1],
+    ]) assert.deepEqual([await paths(a, b), await paths(b, a)], [found, found], `${a} vs ${b}`);
+  }
 });
 
 test('a non-Git writer conflicts on a future file, while a reader and a finished run do not', () => {

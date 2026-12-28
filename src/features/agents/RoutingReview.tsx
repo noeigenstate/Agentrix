@@ -80,7 +80,13 @@ export function resolveRouting(api: Pick<Window['agentrix'], 'resolveRouting'>, 
 
 const groups = { added: '新增角色', removed: '移除或停用的角色', changed: '修改的角色' } as const;
 
-const roleFields = { model: '模型', effort: '强度', fast: '快速', ultracode: 'Ultracode', fresh: '新实例', enabled: '启用', from: '基于' } as const;
+const roleFields = { model: '模型', effort: '强度', fast: '快速', ultracode: 'Ultracode', enabled: '启用', from: '基于' } as const;
+
+// A file may still hold a role's old fresh setting, which the dialog no longer shows: a role that differs in it alone is no change to review.
+function isShown({ before, after }: RoutingRoleChange) {
+  const [from, to] = [before, after].map(state => state && JSON.stringify({ ...state, fresh: undefined }));
+  return from !== to;
+}
 
 function RoleSettingsDiff({ before, after }: Pick<RoutingRoleChange, 'before' | 'after'>) {
   // Fast keeps its yes/no; ultrafast is named.
@@ -167,7 +173,7 @@ export function RoutingReview({ source, roles = [], busy, refreshed, act, close,
   close?: () => void; rawOpen: boolean; toggleRaw: () => void;
   roles?: readonly SeatRole[];
 }) {
-  const review = source.review;
+  const review = source.review && { ...source.review, roleChanges: source.review.roleChanges.filter(isShown) };
   const reason = t(review?.reason === 'new-on-machine' ? '首次在此电脑打开' : '文件在 Agentrix 之外被修改（git、编辑器或代理）');
   return <section className="seats-routing-review" aria-labelledby="routing-review-heading" data-routing-review={source.state}>
     <div className="seats-review-main">
@@ -175,7 +181,7 @@ export function RoutingReview({ source, roles = [], busy, refreshed, act, close,
       {source.error && <p>{routingError(source.error)}</p>}
       {!!review?.flags.length && <RiskSummary flags={review.flags} />}
       <div className="seats-review-scroll" role="region" aria-label={t('与当前配置的差异')} tabIndex={0}>
-        {review && <ReviewTable review={review} roles={roles} />}
+        {!!review?.roleChanges.length && <ReviewTable review={review} roles={roles} />}
         {review && <OtherRisks review={review} roles={roles} />}
         {!!review?.ignored.length && <div className="seats-review-ignored"><h4>{t('忽略的条目')}</h4>
           <ul>{review.ignored.map(entry => <li key={entry}>{entry}</li>)}</ul>

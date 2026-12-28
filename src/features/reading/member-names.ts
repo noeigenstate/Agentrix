@@ -4,7 +4,8 @@
 // address and anything in code keep theirs. Pure, so what is copied and quoted is the text that is drawn.
 import english from '../../../electron/locales/en.json' with { type: 'json' };
 import { routingRoleName } from '../../shared/routing-command.ts';
-import type { TeamName } from './room-mentions.ts';
+import { splitQuote } from './message-quote.ts';
+import { leadMarked, memberLabel, type RoomSent, type TeamName } from './room-mentions.ts';
 
 // The words as they are drawn, copied and quoted. marked: their HTML with the names that open a paragraph or an item as marks; key: which names those are.
 export type PlainNames = ((text: string, growing: boolean) => string) & { marked: (html: string) => string; key: string };
@@ -122,4 +123,11 @@ export function plainNames(members: readonly TeamName[]): PlainNames | undefined
     return growing ? settled(out) : out;
   };
   return Object.assign(plain, { marked: markedBy(names), key: names.join('\n') });
+}
+
+// The lead's words of a send (RoomSent.lead) as its bubble shows them: the members' marks by the names they go by now, and the copies among them (leadingMark).
+export function leadShown(text: string, { said = [], to, seats, copies = [] }: Pick<RoomSent, 'said' | 'to' | 'seats' | 'copies'>, t: (key: string) => string) {
+  const { rest } = splitQuote(text), marks = ` ${leadMarked(said, '')}`, at = said.length && rest.startsWith('@') ? rest.indexOf(marks) : -1;
+  return { to: to.flatMap((name, index) => copies[index] ? [memberLabel({ seat: seats[index], name }, t)] : []),
+    text: at < 0 ? text : `${text.slice(0, text.length - rest.length + at)} ${leadMarked(to, '')}${rest.slice(at + marks.length)}` };
 }

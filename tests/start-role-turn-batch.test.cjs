@@ -25,11 +25,11 @@ const SEAL_MS = 120_000;
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const end = id => ({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0 });
 const told = (...ids) => ids.map(id => roleEndText(end(id))).join('\n\n');
-// These roles share a write scope, so each takes its own seat.
+// Each role takes its own seat and its own files.
 const SEATS = { A: 'developer', B: 'reviewer', C: 'frontend', D: 'backend', E: 'qa' };
 const seatOf = title => SEATS[title] ?? `seat-${title.toLowerCase()}`;
 const EXTRA = ['F', 'G', 'H', 'I', 'L', 'O', 'P', 'R', 'S', 'T', 'V', 'W', 'X', 'Check'].map(seatOf);
-const role = (title, fields) => ({ seat: seatOf(title), title, brief: `Part ${title}`, allow: ['src/shared/**'], ...fields });
+const role = (title, fields) => ({ seat: seatOf(title), title, brief: `Part ${title}`, allow: [`parts/${title}/**`], ...fields });
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
 
 // A role engine: each launch waits until `expect(count)` launches have begun, so starts made one after another never get there;
@@ -296,6 +296,7 @@ test('a stopped turn lists its batch too; a start saved after that joins none, a
   const pendingB = lead.tools.start_role(role('B'));
   const pendingLate = lead.tools.start_role(role('L'));
   await waitFor(() => lead.launches.length === 3, 'every start has begun', SOON);
+  await waitFor(() => readLeadRolesSync(lead.bootstrap, { recovery: true, terminalId: 'pane' }).some(run => run.title === 'B'), 'B is saved', SOON);
   // Another tool process of the lead records A's end, and this one reloads the list, while B still starts.
   const other = createRoleTools({ env: lead.env, cwd: lead.projectPath, tempRoot: lead.artifacts,
     engine: async (args, { onEvent }) => { if (args[0] === 'wait' && args.includes(a.id)) onEvent(ended(a.id)); } });

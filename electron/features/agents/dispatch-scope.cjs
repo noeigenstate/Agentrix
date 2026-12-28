@@ -374,8 +374,11 @@ function globStates(pattern) {
   return states;
 }
 
-function globsOverlap(a, b) {
-  const left = normPath(a), right = normPath(b);
+// Windows and macOS take names that differ only in letter case as one file.
+const foldCase = platform => text => ['win32', 'darwin'].includes(platform) ? text.toLowerCase() : text;
+
+function globsOverlap(a, b, platform = process.platform) {
+  const [left, right] = [a, b].map(normPath).map(foldCase(platform));
   if (!left || !right) return false;
   if (!left.includes('*') && !right.includes('*')) return left === right;
   if (!left.includes('*')) return globRegExp(right).test(left);
@@ -397,26 +400,61 @@ function globsOverlap(a, b) {
   return false;
 }
 
-function findScopeConflicts(allow, runs, { repo } = {}) {
+function findScopeConflicts(allow, runs, { repo, platform = process.platform } = {}) {
   const patterns = dedupe(allow.map(normPath)), writers = activeWritableRuns(runs);
   if (!patterns.length || !writers.length) return [];
-  const allowRegex = compileGlobs(patterns);
-  const allowFiles = (repo?.files ?? []).filter(file => matchesAny(allowRegex, file));
+  const fold = foldCase(platform), allowRegex = compileGlobs(patterns.map(fold));
+  const allowFiles = (repo?.files ?? []).filter(file => matchesAny(allowRegex, fold(file)));
   const conflicts = [];
   for (const run of writers) {
-    const runRegex = compileGlobs(run.allow);
-    let paths = allowFiles.filter(file => matchesAny(runRegex, file));
+    const runRegex = compileGlobs(run.allow.map(fold));
+    let paths = allowFiles.filter(file => matchesAny(runRegex, fold(file)));
     if (!paths.length) {
       // A shared file may not exist yet. Prefer the concrete name when either side supplies one.
       const overlaps = new Set();
       for (const pattern of patterns) for (const peer of run.allow) {
-        if (globsOverlap(pattern, peer)) overlaps.add(peer.includes('*') ? pattern : peer);
+        if (globsOverlap(pattern, peer, platform)) overlaps.add(peer.includes('*') ? pattern : peer);
       }
       paths = [...overlaps];
     }
     if (paths.length) conflicts.push({ runId: run.runId, seat: run.seat, title: run.title, paths });
   }
   return conflicts;
+}
+
+const contains = (folder, inner) => {
+  const relative = path.relative(folder, inner);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+};
+
+// Where a role's files lie: its folder, and the root of its own checkout. A linked worktree and a submodule have a .git file there.
+function placeOf(folder) {
+  let cwd = path.resolve(folder);
+  try { cwd = fs.realpathSync.native(folder); } catch { /* A removed folder keeps its name. */ }
+  let checkout = cwd;
+  while (!fs.existsSync(path.join(checkout, '.git'))) {
+    const parent = path.dirname(checkout);
+    if (parent === checkout) return { cwd, checkout: cwd };
+    checkout = parent;
+  }
+  return { cwd, checkout };
+}
+
+// For each list of runs, the writers whose files overlap `allow` of a role in `work`, whichever of the two started first.
+function checkoutConflicts(work, allow, lists) {
+  const here = placeOf(work);
+  let root = here.checkout;
+  const placed = lists.map(list => list.map(run => {
+    // A folder removed while its role runs no longer leads to the files; what was recorded at its start does.
+    const place = placeOf(run.receipts?.cwd ?? run.cwd);
+    if (contains(place.checkout, root)) root = place.checkout;
+    return { run, place };
+  }));
+  // A role in a subfolder may name its files from there or from the root of its checkout, so both count.
+  const rebase = ({ cwd, checkout }, globs) => [cwd, checkout]
+    .flatMap(folder => globs.map(glob => path.join(path.relative(root, folder), glob.replaceAll('\\', '/'))));
+  return placed.map(list => findScopeConflicts(rebase(here, allow), list.filter(({ place }) => contains(root, place.cwd))
+    .map(({ run, place }) => ({ ...run, allow: rebase(place, run.allow) }))));
 }
 
 function searchMemoryFallback(memoryReader, task, keywords, repoIndex, prefixes, globalTests) {
@@ -522,4 +560,4 @@ function suggestScope(cwd, task = {}, options = {}) {
   return { allow, directTests, modules, conflicts, sharedWarnings, confidence, advice };
 }
 
-module.exports = { suggestScope, globsOverlap, findScopeConflicts };
+module.exports = { suggestScope, globsOverlap, findScopeConflicts, checkoutConflicts };

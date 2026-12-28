@@ -66,14 +66,14 @@ function fixture(t, { ssh = false, launch } = {}) {
 
 const task = (title, file, seat = 'developer') => ({ seat, title, brief: title, ...(file ? { allow: [file] } : { readOnly: true }) });
 
-test('only a writable replica refreshes other seats before checking their files', async t => {
+test('a writer of any seat asks every running role for its state before checking their files, a reader only its own seat', async t => {
   const { tools, waited, finished } = fixture(t);
   const peer = await tools.start_role(task('Peer', 'a.js', 'x-editor'));
-  const first = await tools.start_role(task('First', 'b.js'));
+  await tools.start_role(task('Reader'));
   assert.deepEqual(waited, []);
   finished.add(peer.id);
-  await tools.start_role(task('Replica', 'a.js'));
-  assert.deepEqual(waited, [first.id, peer.id]);
+  await tools.start_role(task('Next', 'a.js', 'x-editor'));
+  assert.ok(waited.includes(peer.id));
 });
 
 for (const git of [true, false]) test(`replica scopes compare parent and child paths in both directions (git=${git})`, async t => {
@@ -82,8 +82,12 @@ for (const git of [true, false]) test(`replica scopes compare parent and child p
   fs.mkdirSync(sub);
   await tools.start_role(task('Root', 'sub/a.js'));
   await assert.rejects(tools.start_role({ ...task('Conflict', 'a.js'), cwd: sub }), /Root.*paths: sub\/a\.js/);
-  await tools.start_role({ ...task('Child', 'sub/a.js'), cwd: sub });
-  await assert.rejects(tools.start_role(task('Conflict', 'sub/sub/a.js')), /Child.*paths: sub\/sub\/a\.js/);
+  await tools.start_role({ ...task('Child', 'sub/b.js'), cwd: sub });
+  await assert.rejects(tools.start_role(task('Conflict', 'sub/sub/b.js')), /Child.*paths: sub\/sub\/b\.js/);
+  // In Git the child's pattern may also mean the repository root. Outside Git there is none.
+  const fromRoot = tools.start_role(task('From root', 'sub/b.js'));
+  if (git) await assert.rejects(fromRoot, /Child.*paths: sub\/b\.js/);
+  else await fromRoot;
 });
 
 test('concurrent writers take distinct slots before the first board exists and a new lead reuses the lowest released slot', async t => {
@@ -116,18 +120,17 @@ test('a starting writer blocks overlapping files outside Git and a failed start 
   assert.deepEqual([other.seat, retried.seat], ['developer#2', 'developer']);
 });
 
-test('a writable replica checks other seats on the checkout board and mentions each run only once', async t => {
+test('a writer is refused by its own conversation only, and each run is mentioned once', async t => {
   const { tools, cwd } = fixture(t);
   initMemoryTestGit(cwd);
   const first = await tools.start_role(task('First', 'a.js')), team = projectTeam(cwd, true);
   const writer = { cwd, role: '执行', agent: 'codex', model: 'gpt-6.2-sol', allow: ['a.js'] };
   team.register({ ...writer, seat: first.seat, title: first.title }, first.id);
-  const peer = randomUUID();
-  team.register({ ...writer, seat: 'backend', title: 'Peer', allow: ['b.js'] }, peer);
+  const second = await tools.start_role(task('Second', 'b.js', 'x-editor'));
+  team.register({ ...writer, seat: 'backend', title: 'Foreign', allow: ['c.js'] }, randomUUID());
   await assert.rejects(tools.start_role(task('Blocked', '*.js')), { message:
-    'Seat developer is busy and cannot spawn a writable replica because allow overlaps active run(s): '
-    + 'developer "First" (run ' + first.id + ', paths: a.js), backend "Peer" (run ' + peer + ', paths: b.js). '
-    + 'Narrow allow to non-overlapping files, assign another idle seat, or wait until the conflicting run ends.' });
+    'allow overlaps a running role\'s files: developer "First" (run ' + first.id + ', paths: a.js), x-editor "Second" (run ' + second.id
+    + ', paths: b.js). Wait until it ends or split the files.' });
 });
 
 test('over SSH, readers share the developer pool with fallback specialties while custom members get their own slots and model', async t => {

@@ -390,6 +390,9 @@ export type SeatsInfo = {
   catalogPending?: Partial<Record<AgentProvider, boolean>>;
   // In an SSH project, why the server cannot run a CLI whose seats it checks (Claude Code), in the server's words.
   remoteRefusals?: Partial<Record<AgentProvider, string>>;
+  // Beside an SSH project's own answer, what the template is edited against: this computer's.
+  thisComputer?: Pick<SeatsInfo, 'roles' | 'shippedOrder' | 'defaults' | 'template' | 'effective' | 'issues' | 'catalog' | 'installed' | 'cliStates'
+    | 'catalogAt' | 'catalogErrors' | 'catalogPending'>;
   // Seats whose default moved to a newer model, reported once.
   defaultsMoved?: { seat: string; from: string; to: string }[];
 };

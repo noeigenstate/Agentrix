@@ -908,3 +908,16 @@ test('the member window whose code came in while idle is mounted itself, not thr
   ui.draw();
   assert.ok(ui.find(node => node.props.role === 'dialog'), 'open in the same draw');
 });
+
+test('a run handed back with a step open shows its report as any handback, tagged in the waiting colour; a refused one keeps its reason', async t => {
+  const ended = { endedAt: NOW, report: '都做完了。' };
+  const runs = { open: view('open', [], { ...ended, state: 'done', openStep: true }),
+    refused: view('refused', [], { ...ended, state: 'failed', failure: { reason: 'permission', detail: null } }) };
+  const handed = await open(t, { items: [], runs, runId: 'open' }), tag = handed.ui.byClass('member-window-tag')[0];
+  assert.match(tag.props.className, /is-waiting/); assert.match(handed.ui.text(tag), /^已交回，有一步等确认/);
+  const report = handed.ui.text(handed.ui.byClass('member-window-report')[0]);
+  assert.match(report, /^最终汇报都做完了。/); assert.equal(handed.ui.byClass('member-window-reason').length, 0);
+  const refused = await open(t, { items: [], runs, runId: 'refused' });
+  assert.match(refused.ui.byClass('member-window-tag')[0].props.className, /is-failed/);
+  assert.match(refused.ui.text(refused.ui.byClass('member-window-report')[0]), /^最终汇报 · 没做完未完成：操作被拒绝/);
+});

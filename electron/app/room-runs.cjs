@@ -7,7 +7,10 @@ const { roomSeatName, missingCli, authFailure, permissionFailure } = require('./
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 // A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
 const isStoppedFailure = failure => failure?.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
-const settledState = end => isStoppedFailure(end) ? 'stopped' : end.exitCode || end.reason && end.reason !== 'exit' ? 'failed' : 'done';
+// The rule of agents/dispatch-events.cjs leftOpenStep, read from a receipt: it names the result's source, and with a finish_role
+// result the helper ends a run with permission only when that result asks for an approval (dispatch.cjs endReason).
+const leftOpenStep = end => end?.reason === 'permission' && end.result?.source === 'finish-role';
+const settledState = end => isStoppedFailure(end) ? 'stopped' : leftOpenStep(end) ? 'done' : end.exitCode || end.reason && end.reason !== 'exit' ? 'failed' : 'done';
 
 function teamFor(room, routing, memberPresence = info => info) {
   const info = memberPresence(routing?.seatsInfo(room.project.id, room.terminalId), room.project.id, room.terminalId), session = room.session;
@@ -95,8 +98,9 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
   for (const run of trusted.values()) {
     const projection = runs.get(run.id), saved = savedById.get(run.id);
     const end = saved?.endedAt ? saved : run.end ? run : null;
+    // The record holds the reason alone. A line saved as done under permission was judged with the role's result (agent-calls.cjs).
     const state = end
-      ? settledState(end)
+      ? end.reason === 'permission' && projection?.state === 'done' ? 'done' : settledState(end)
       : projection?.state ?? (run.confirmedAt || run.startedAt ? 'running' : 'starting');
     runs.set(run.id, { ...run, ...projection, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? projection?.startedAt ?? run.startedAt ?? run.calledAt,
       state, endedAt: end?.endedAt ?? end?.observedEndAt ?? projection?.endedAt ?? null, session: saved?.session ?? projection?.session ?? null });
@@ -111,7 +115,7 @@ async function reconcileRoster(runs, { readRun }) {
     const receipt = await readRun(run);
     if (!receipt) return run;
     const session = receipt.started?.session ?? run.session;
-    if (!active) return { ...run, session };
+    if (!active) return { ...run, session, ...(leftOpenStep(receipt.ended) && { state: 'done' }) };
     if (receipt.ended || receipt.settled) {
       return { ...run, session, stuck: undefined, waitingFor: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
         state: settledState(receipt.ended ?? { exitCode: receipt.exitCode }) };

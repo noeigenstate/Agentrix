@@ -24,7 +24,7 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
 import type { LeadReceipts } from '../room/RoomLive';
-import { conversationIn, deliveryTold, personOf, type RoomMember } from '../../shared/room-types.ts';
+import { conversationIn, copyTarget, deliveryTold, isPerson, personOf, runOf, type RoomMember } from '../../shared/room-types.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -142,7 +142,7 @@ function withMembers(model: NativeModel, entries: ConversationEntry[], receipts:
   if (!receipts.size) return entries;
   return entries.map(entry => {
     const id = entry.role === 'user' ? model.items[entry.id]?.content.clientMessageId : undefined, deliveries = typeof id === 'string' ? receipts.get(id) : undefined;
-    return deliveries ? { ...entry, deliveries } : entry;
+    return deliveries ? { ...entry, ...deliveries.withLead?.shown?.(entry.text ?? ''), deliveries } : entry;
   });
 }
 
@@ -547,12 +547,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const talk = async (sending: Sent, words: string, pictures: string[], roles: readonly MentionTarget[], withLead = false) => {
     const { error: problem, deliveries, missed } = await sendToRoom({ projectId, terminalId, messageId: sending.roomId, text: words, images: pictures, targets: roles, withLead,
       lead: withLead ? sending.messageId : undefined, resendOf: sending.resendOf });
-    for (const { seat } of roles) {
-      const said = deliveries.find(delivery => delivery.seat === seat);
-      answerSend(sending, seat, said ? deliveryTold(said) : null, said?.reason ?? problem ?? undefined);
+    const ways = roles.map(wayOf);
+    for (const way of ways) {
+      const said = deliveries.find(({ seat }) => seat && isPerson(way, seat));
+      answerSend(sending, way, said ? deliveryTold(said) : null, said?.reason ?? problem ?? undefined);
     }
-    const unsaid = missed.filter(({ seat }) => !seat || !refusedOnDraft(sending, seat));
-    if (problem ? roles.some(({ seat }) => !refusedOnDraft(sending, seat)) : unsaid.length) setError(problem ?? missedWords(unsaid));
+    const unsaid = missed.filter(({ seat }) => !seat || !ways.some(way => isPerson(way, seat) && refusedOnDraft(sending, way)));
+    if (problem ? ways.some(way => !refusedOnDraft(sending, way)) : unsaid.length) setError(problem ?? missedWords(unsaid));
     return deliveries.some(({ status }) => status !== 'failed');
   };
   // The room's 重新发送, there only for members the window has not in hand (rooms): a send of its own to them, recorded as any other, and they are in hand from
@@ -563,14 +564,18 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     owed: (team: readonly RoomMember[]) => readonly DeliveryNote[] = () => failed) => {
     const conversation = conversationIn(terminalId), team = await mentions.readTeam();
     if (!team || conversationIn(terminalId) !== conversation) return;
-    const left = owed(team), words = unquoted(message.text), gone = left.filter(({ seat }) => seat && !team.some(member => member.seat === seat));
+    const left = owed(team), words = unquoted(message.text);
+    // A copy the owner chose is sent it again by its run, as main's record of the message names it.
+    const copies = left.flatMap(({ seat }) => { const runId = seat && runOf(terminalId, messageId, seat); return runId ? [copyTarget(team, { runId })] : []; });
+    const to = [...team.filter(({ seat }) => left.some(note => note.seat === seat) && !runOf(terminalId, messageId, seat)), ...copies.filter(({ copy }) => team.some(({ seat }) => seat === copy.of))];
+    const gone = left.filter(({ seat }) => seat && !to.some(target => isPerson(wayOf(target), seat)));
     bringBack({ terminalId, messageId, ...words, missing: message.images.length,
       refused: left.flatMap(({ seat, runId = '', reason }) => seat ? [] : [{ person: personOf({ runId }), member: null, reason }]) });
-    const seats = standFor(terminalId, messageId, team.map(({ seat }) => seat).filter(seat => left.some(note => note.seat === seat))), roles = team.filter(({ seat }) => seats.includes(seat));
+    const ways = standFor(terminalId, messageId, to.map(wayOf)), roles = to.filter(target => ways.includes(wayOf(target)));
     if (gone.length || roles.length) setError(gone.length ? missedWords(gone) : null);
     if (!roles.length) return;
     const draft = { ...blankDraft(), ...words, images: [...message.images], targets: roles };
-    await talk(sendOut(terminalId, sessionId, draft, seats, messageId), message.text, draft.images, roles);
+    await talk(sendOut(terminalId, sessionId, draft, ways, messageId), message.text, draft.images, roles);
   });
   const resendable = useMemo(() => ({ recorded: rooms, send: resendRoom }), [rooms, resendRoom]);
   // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " and the roles' marks before the words, as
@@ -611,7 +616,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const { box: draft } = draftsOf(terminalId), lead = draft.targets.some(target => target.lead), roles = draft.targets.filter(target => !target.lead);
     const words = quoted({ quote: draft.quote, text: value });
     const marked = quoted({ quote: draft.quote, text: leadMarked(lead ? [...draft.targets.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
-    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)], reading = reads.current.get(draft.id);
+    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(wayOf)], reading = reads.current.get(draft.id);
     if (reading) setAside(terminalId, [draft]);
     emptyBox(terminalId); settle(); setError(null);
     // A picture still being read goes with the message it was attached to, which waits for it among the unsent ones, and stays there when it cannot be read

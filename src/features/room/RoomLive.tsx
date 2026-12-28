@@ -5,12 +5,13 @@
 // 重新发送 only where this window has no draft of it for that member and did not send it again; where the message itself is drawn elsewhere, RefusedLine says it).
 // The roles' talk among themselves is in their member windows (RoomTalk.tsx);
 // only its words that call the owner (@主人) are said here, as the role's own message, and one quiet line when a role woke an idle colleague to ask it.
-// A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
+// A small card shows only the newest item in progress and a role's answers to the owner (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Robot } from '@phosphor-icons/react';
+import { Bell, Robot, WarningCircle } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
-import { deliveryTold, isPerson, isStranger, personOf, ROOM_RETURNED, unlisted, type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
-import type { Phase } from '../../shared/types';
+import { copyTarget, deliveryTold, isPerson, isStranger, personOf, ROOM_RETURNED, runOf, unlisted, wayTo,
+  type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
+import type { Phase, RemoteRunView, RunView } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
 import { modelName } from '../../shared/model-name.ts';
@@ -20,15 +21,17 @@ import { roleName } from '../../shared/role-steps.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
+import { failureText } from '../agents/AgentCalls';
+import { leftOpenStep } from '../agents/member-window.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
 import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, roomSent,
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from '../reading/feed-parts';
-import { withoutMark } from '../reading/member-names.ts';
-import { paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type SeatDelivery,
+import { leadShown, withoutMark } from '../reading/member-names.ts';
+import { failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type WakeItem } from './room-live';
 import { nameOf, wordsOf } from './RoomTalk';
-import { RoomReport } from './RoomReport';
+import { LastWords, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
 import { useRunWait } from './run-waits';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
@@ -174,11 +177,57 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
   </>;
 }
 
+// How a run that ended badly did: the room's own record says only that it failed (nothing at all of a run the owner started, which has no dispatch), so
+// why is read from the workspace, which has main's detail, else from the run's saved record, which outlives it and tells the role's words from main's.
+// Listened for only until the reason is known.
+function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem) {
+  const [failure, setFailure] = useState<RunFailure | null>(null), [view, setView] = useState<RunView | RemoteRunView | null>(null);
+  const asked = dispatch ? dispatch.state === 'failed' : !!handback;
+  useEffect(() => {
+    const api = window.agentrix as Partial<Window['agentrix']> | undefined;
+    if (!asked || !api) return;
+    let live = true, off: (() => void) | undefined;
+    const stop = () => { live = false; off?.(); };
+    const take = (workspace: Parameters<typeof failureIn>[0]) => { const found = live ? failureIn(workspace, runId) : null; if (found) { setFailure(found); off?.(); } };
+    off = api.onState?.(take);
+    void api.getState?.().then(result => { if (result.ok) take(result.value); }, () => {});
+    void api.runView?.(projectId, runId).then(read => {
+      if (!live) return;
+      setView(read);
+      if (read && 'state' in read && read.state !== 'failed') off?.();
+    }, () => {});
+    return stop;
+  }, [projectId, runId, asked]);
+  const saved = view && 'state' in view ? view : null, why = failure ?? saved?.failure ?? null;
+  // Handed back with a step still open is no failure, whatever an older record of the room says.
+  return { failed: asked && !leftOpenStep(saved) && (dispatch?.state === 'failed' || !!why), why, spoke: saved ? !!saved.report?.trim() : null };
+}
+
+// A run that failed, and why in words where main says it.
+const RoomFailed = ({ reason }: { reason: string | null }) => <p className="room-failed" role="note"><WarningCircle size={14} weight="fill" aria-hidden="true" />
+  <span>{[t('失败'), reason].filter(Boolean).join(' · ')}</span></p>;
+
+// Ends of a role that finished what it was doing: what it said is its report all the same.
+const REPORTED = new Set(['scope', 'permission']);
+// A failed run: why, then what the role said last. A run with no words of the role's has main's own sentence in their place: it stands for the reason
+// where main knows no other, or where it tells the owner what to do (a role that never started), and is never drawn as the role's.
+function FailedRun({ item, name, end: { why, spoke }, team, projectId, onError }: { item: RunItem; name: string; end: ReturnType<typeof useRunEnd>; team: Team }
+  & Omit<Props, 'terminalId'>) {
+  const report = reportTo(item, team), main = spoke === false ? report.words.trim() : '';
+  const reason = main && (!why || why.reason === 'unconfirmed') ? main
+    : why && failureText(why.reason === 'no-result' && spoke ? { ...why, detail: null } : why);
+  const failed = <RoomFailed reason={reason} />, shared = { item, name, projectId, onError, failed };
+  return spoke !== false && (item.handback!.block.needsDecision > 0 || why && REPORTED.has(why.reason))
+    ? <RoomReport {...shared} {...report} onOpen={openMember(projectId, item)} />
+    : <LastWords {...shared} words={spoke === false ? '' : report.words} names={report.names} own={spoke === true} />;
+}
+
 // A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended, or the
 // conversation's note of the change when it was stopped midway. The lead's
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
 function RunEntry({ item, projectId, onError, paused, pauseSignal }: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
+  const end = useRunEnd(projectId, item);
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
@@ -188,9 +237,10 @@ function RunEntry({ item, projectId, onError, paused, pauseSignal }: { item: Run
       {dispatch && <RunLine item={item} dispatch={dispatch} projectId={projectId} paused={paused} pauseSignal={pauseSignal} />}
       {item.question && <Question item={item} name={name} team={team} projectId={projectId} onError={onError} />}
     </TimelineStep>
-      : <TimelineStep {...step} status={head} state={dispatch?.state === 'failed' ? 'failed' : null} look={item.handback ? 'report' : undefined}>
-        {item.handback ? <RoomReport item={item} name={name} {...reportTo(item, team)} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />
-          : <>{words && <p className="room-run-said">{t(words)}</p>}<Facts item={item} /></>}
+      : <TimelineStep {...step} status={head} state={end.failed ? 'failed' : null} look={item.handback ? 'report' : undefined}>
+        {item.handback && end.failed ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
+          : item.handback ? <RoomReport item={item} name={name} {...reportTo(item, team)} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />
+          : <>{end.failed && end.why ? <RoomFailed reason={failureText(end.why)} /> : words && <p className="room-run-said">{t(words)}</p>}<Facts item={item} /></>}
       </TimelineStep>}
   </>;
 }
@@ -217,7 +267,7 @@ function useWithdraw(projectId: string, terminalId: string, onError: (message: s
   report.current = onError;
   return useMemo(() => (messageId: string, delivery: DeliveryNote) => {
     const conversation = roomConversation(terminalId);
-    if (delivery.seat) void withdrawFromRoom({ projectId, terminalId, messageId, seat: delivery.seat })
+    if (delivery.seat || delivery.runId) void withdrawFromRoom({ projectId, terminalId, messageId, seat: delivery.seat, runId: delivery.runId })
       .then(error => { if (error && roomConversation(terminalId) === conversation) report.current(error); });
   }, [projectId, terminalId]);
 }
@@ -233,7 +283,8 @@ async function giveBack({ key, text, imageCount }: SayItem, { projectId, termina
   const conversation = roomConversation(terminalId), room = window.agentrix.room as Partial<RoomHistoryApi> | undefined;
   const answer = await room?.members?.(projectId, terminalId).catch(() => null), team = answer?.ok ? answer.value : [];
   if (roomConversation(terminalId) !== conversation) return;
-  const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said);
+  const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said), runId = runOf(terminalId, roomKey(key), person);
+    if (runId && !isStranger(person)) return { person: wayTo({ runId }), member: copyTarget(team, { runId }), reason: said.reason };
     return { person, member: isStranger(person) ? null : team.find(member => member.seat === person) ?? unlisted(person), reason: said.reason }; });
   const { quote, who, rest } = splitQuote(text);
   // A quote of the owner's names who said it; one that names nobody is a line they wrote by hand.
@@ -291,8 +342,9 @@ type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Pro
 // language: the one it is drawn in, given only so that a new one draws every item again.
 const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal; language: string }) {
   const enter = useInsertEnter(), current = item.kind === 'run' && item.current;
-  // A run the lead passed through answers the owner in the lead's place: its report shows on a small card as the lead's own reply would.
-  const answer = item.kind === 'run' && !!item.handback && item.dispatch?.toOwner === true;
+  // What answers the owner shows on a small card as the lead's own reply would: a role's answer to the owner's message, and the report of a run the lead
+  // passed through.
+  const answer = item.kind === 'run' ? !!item.handback && item.dispatch?.toOwner === true : item.kind === 'say' && item.speaker.kind === 'agent' && !!item.replyTo;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}`} data-room-entry={item.key} data-enter={enter}>
     <InsertEnter.Provider value={undefined}>
       {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} paused={paused} pauseSignal={pauseSignal} />
@@ -373,10 +425,11 @@ export function useRoomInserts(projectId: string, terminalId: string, onError: (
 export type LeadReceipts = ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>>;
 function useLeadReceipts(projectId: string, terminalId: string, onError: (message: string) => void, sent: ReturnType<typeof roomSent>): LeadReceipts {
   const withdraw = useWithdraw(projectId, terminalId, onError);
-  const leadRows = useStable(paneKey(projectId, terminalId), useMemo(() => sent.flatMap(({ lead, messageId, deliveries }) =>
-    lead && deliveries.length ? [{ lead, messageId, deliveries, hasWithdraw: canWithdraw() }] : []), [sent]));
-  return useMemo(() => new Map(leadRows.map(({ lead, messageId, deliveries, hasWithdraw }) => [lead, Object.assign([...deliveries],
-    { withLead: { onWithdraw: hasWithdraw ? (delivery: DeliveryNote) => withdraw(messageId, delivery) : undefined } })] as const)), [leadRows, withdraw]);
+  const leadRows = useStable(paneKey(projectId, terminalId), useMemo(() => sent.flatMap(({ lead, messageId, deliveries, copies, said, to, seats }) =>
+    lead && (deliveries.length || copies) ? [{ lead, messageId, deliveries, hasWithdraw: canWithdraw(), marks: copies && { copies, said, to, seats } }] : []), [sent]));
+  return useMemo(() => new Map(leadRows.map(({ lead, messageId, deliveries, hasWithdraw, marks }) => [lead, Object.assign([...deliveries],
+    { withLead: { onWithdraw: hasWithdraw ? (delivery: DeliveryNote) => withdraw(messageId, delivery) : undefined,
+      ...(marks && { shown: (text: string) => leadShown(text, marks, t) }) } })] as const)), [leadRows, withdraw]);
 }
 
 // What a view takes from the room as it changes; nothing until there is something, so a view the room has nothing for is not drawn again for it.

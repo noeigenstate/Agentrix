@@ -4,7 +4,8 @@ const { validImages } = require('../features/native-session/validate.cjs');
 const { workerOf } = require('../features/cli-adapters/workers.cjs');
 const { createRoomPending, hasSegment, messageIdPattern, OFFLINE_TTL, token, validTargets } = require('./room-pending.cjs');
 const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
-const { seatOf } = require('./room-launch.cjs');
+const { replicaOfSeat } = require('../features/routing/seat-rules.mjs');
+const { seatOf, roomSeatName } = require('./room-launch.cjs');
 
 const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
 const switched = '窗格已切换到新的对话。';
@@ -13,6 +14,10 @@ const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 const seatIn = (room, seat) => seatOf(seat, room.roles.map(role => role.id));
 const roleRuns = (room, seat, runs = room.runs) => runs.filter(run => seatIn(room, run.seat) === seat)
   .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+// The copies of a seat at work (开发, 开发 #2). First the one a plain "@开发" goes to: the copy with the plain name, else the newest.
+const copiesAtWork = (room, seat, runs) => roleRuns(room, seat, runs).filter(active)
+  .filter((run, i, all) => all.findIndex(other => other.seat === run.seat) === i)
+  .sort((a, b) => Number(!!replicaOfSeat(a.seat)) - Number(!!replicaOfSeat(b.seat)));
 const SSH_MAX_IMAGES = 4;
 const SSH_MAX_RAW_BYTES = 4 * 1024 * 1024;
 const SSH_MAX_DATA_URL_BYTES = 5_600_000;
@@ -46,11 +51,13 @@ function checkSshImages(images) {
     if (totalRawBytes > SSH_MAX_RAW_BYTES) throw new Error('远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。');
   }
 }
+// A chosen copy is its run, whatever number it had: that number goes to the next task.
 function targetRun(room, target, runs = room.runs) {
   if (target.runId) return runs.find(run => run.id === target.runId);
-  const candidates = roleRuns(room, target.seat, runs);
-  return candidates.find(active) ?? candidates[0];
+  return copiesAtWork(room, target.seat, runs)[0] ?? roleRuns(room, target.seat, runs)[0];
 }
+// Two marks can reach one run (groups): the message then stays with the one that chose it.
+const chosenIn = (targets, groups, index) => targets.find(({ runId }) => runId && runId === groups?.[index]) ?? targets[index];
 
 function recipientOf(room, target) {
   const run = target.runId && targetRun(room, target);
@@ -148,6 +155,9 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
   const seat = seatIn(room, run.seat);
   const check = () => checkTarget?.(room, seat, run.id) ?? room;
   const fail = reason => failed(target, translate(reason), run.id);
+  // While several copies of the seat work, the receipt names the one that got the message.
+  const copies = copiesAtWork(room, seat), one = copies.length > 1 && copies.find(copy => copy.id === run.id);
+  const receiver = one ? { receiver: roomSeatName(room, one.seat) } : {};
   if (room.project.kind !== 'ssh' && images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
     return fail('发给运行中角色的附件合计不得超过 2 MB。');
   }
@@ -189,10 +199,10 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
     const refusal = reason => fail(reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'));
     if (receipt.status === 'rejected' || receipt.status === 'failed') return refusal(receipt.reason);
     keepProof = true;
-    const delivered = { target, runId: run.id, status: 'delivered' };
+    const delivered = { target, runId: run.id, status: 'delivered', ...receiver };
     if (['delivered', 'consumed'].includes(receipt.status)) return delivered;
-    const item = receipt.status === 'unknown' ? { target, runId: run.id, status: 'unknown', ...(receipt.reason && { reason: receipt.reason }) }
-      : { target, runId: run.id, status: 'queued' };
+    const item = receipt.status === 'unknown' ? { target, runId: run.id, status: 'unknown', ...receiver, ...(receipt.reason && { reason: receipt.reason }) }
+      : { target, runId: run.id, status: 'queued', ...receiver };
     if (receipt.late) item.late = receipt.late.then(async result => {
       if (result?.status === 'rejected') {
         await revoke(proofRoom, messageId, run.id);
@@ -211,7 +221,7 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
 }
 
 function createRoomDelivery(deps) {
-  const { launch, uploadRemoteImages, now, translate } = deps;
+  const { launch, uploadRemoteImages, now, translate, continued, conversationOf } = deps;
   const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
   return async function deliver(room, target, prior, text, messageId, images, strictResume = false, batch = {}) {
     const wait = reason => ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
@@ -259,10 +269,13 @@ function createRoomDelivery(deps) {
         return strictResume ? fail(target, reason, prior?.id) : wait(reason);
       }
       // A resume continues its own conversation only: a message for it never lands in another task of the seat.
-      if (result.busyRun && strictResume) return fail(target, '这个角色正在做另一项任务，没能接着上次的对话。', prior?.id);
+      // So does one for a copy the owner chose, which ended meanwhile, unless the run at work goes on with that very conversation.
+      const other = target.runId && result.busyRun?.id !== prior.id && conversationOf(result.busyRun ?? prior) !== conversationOf(prior);
+      if (result.busyRun && (strictResume || other)) return fail(target, '这个角色正在做另一项任务，没能接着上次的对话。', prior?.id);
       if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch, upload);
       if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
       if (!result.runId) return fail(target, result.reason || '角色启动失败。', result.failedRunId);
+      if (prior) continued.set(result.runId, conversationOf(prior));
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
@@ -273,12 +286,15 @@ function createRoomDelivery(deps) {
 }
 
 function memberOf(room, role) {
-  const runs = roleRuns(room, role.id);
+  const runs = roleRuns(room, role.id), copies = copiesAtWork(room, role.id);
   const running = runs.filter(active), stuck = runs.find(run => run.stuck)?.stuck;
   const waitingFor = running.every(run => run.waitingFor) && running[0]?.waitingFor;
   const presence = running.some(run => run.state !== 'starting') ? { state: 'online' } : role.presence;
   return { seat: role.id, name: role.name, model: role.model, agent: role.agent, billing: role.billing ?? role.agent,
-    running: running.map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null,
+    // Several copies at work are each told by their own seat, name and state; one is the member itself.
+    running: copies.length > 1 ? copies.map(run => ({ runId: run.id, title: run.title, seat: run.seat, name: roomSeatName(room, run.seat),
+      ...(run.state === 'waiting' && { awaiting: true }), ...(run.stuck && { stuck: run.stuck }), ...(run.waitingFor && { waitingFor: run.waitingFor }) }))
+      : running.map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null,
     ...(runs.some(run => run.state === 'waiting') && { awaiting: true }),
     ...(stuck && { stuck }), ...(waitingFor && { waitingFor }), ...(presence && { presence }) };
 }
@@ -289,8 +305,11 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, roomClosed,
   translate = defaultTranslate }) {
   const resuming = new Set(), sending = new Map(), sendingIds = new Map();
+  // The conversation each run started here goes on with: the roster has its session only once the run has reported it.
+  const continued = new Map(), conversationOf = run => continued.get(run.id) ?? run.session ?? run.id;
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
-  const deliver = createRoomDelivery({ intervene, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom });
+  const deliver = createRoomDelivery({ intervene, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom,
+    continued, conversationOf });
   const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
     report, translate, sent, saved, latest, settled, recovered, recipientOf,
     validate({ entry, images }) {
@@ -298,8 +317,9 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       checkSendBase({ text: entry.blocks[0].text, images, targets: entry.targets }, entry.blocks[1]?.count);
       checkSendImages(images);
     },
-    retry(room, item, { entry, images }, claim) {
-      return deliverToRoom({ ...room, submittedSegmentId: entry.segmentId }, item.target, targetRun(room, item.target), entry.blocks[0].text, entry.id, images, { item, claim });
+    retry(room, item, { entry, images, groups }, claim) {
+      const target = chosenIn(entry.targets, groups, entry.deliveries.indexOf(item));
+      return deliverToRoom({ ...room, submittedSegmentId: entry.segmentId }, target, targetRun(room, target), entry.blocks[0].text, entry.id, images, { item, claim });
     },
   });
   // Only unrecorded turns can be cancelled. A lead switch or a reconnect keeps the old segment in the chain.
@@ -362,7 +382,10 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
       if (!latest) return batch.item ? null : failed(target, translate('这个席位或运行在本窗格中不可用。'));
       if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
-      const run = targetRun(latest, target);
+      const chosen = targetRun(latest, target);
+      // An ended copy is answered by the run that goes on with its conversation, if one does.
+      const run = target.runId && chosen && !active(chosen)
+        ? latest.runs.find(other => active(other) && conversationOf(other) === conversationOf(chosen)) ?? chosen : chosen;
       if (batch.item) return latest.conductor ? retryDelivery(latest, target, run, text, messageId, images, batch) : null;
       return deliver(latest, target, run, text, messageId, images, false, batch);
     }, submitted.promise);
@@ -456,7 +479,8 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const key = groups[index];
       if (!seen.has(key)) {
         const claim = stage && (({ candidateRunId }) => stage.claim(index, candidateRunId));
-        const delivery = sendTo(room, target, targetRun(room, target), entry.blocks[0].text, messageId, images, { shared, claim });
+        const own = chosenIn(entry.targets, groups, index);
+        const delivery = sendTo(room, own, targetRun(room, own), entry.blocks[0].text, messageId, images, { shared, claim });
         seen.set(key, delivery);
         if (stage && groups.length > 1) await stage.settle(index, await delivery);
       }

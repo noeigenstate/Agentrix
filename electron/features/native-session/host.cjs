@@ -5,13 +5,14 @@ const { readJson, writeJson } = require('./storage.cjs');
 const { roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof, forgetRemoteScope } = require('./host-inputs.cjs');
 const { registerIpc } = require('./ipc.cjs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
+const { launchNote } = require('../routing/mode-notes.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnostics.cjs');
 const { createStartGate } = require('./start-gate.cjs');
 const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadRunFile, readLeadRoles, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
-const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.cjs');
+const { createRoleBatches, runProjectCheck, testScript, noCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -275,16 +276,40 @@ function joinHeld(prior, next) {
     release: replay => { prior.release?.(replay); next.release?.(replay); } };
 }
 
+const boardOf = (deps, id) => deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id);
+
 // The pane's own stuck check of a running role (agent-calls.cjs observeDispatchActivity), or nothing.
 function roleStuck(deps, id, runId) {
-  const call = (deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id))?.byId?.(`dispatch:${runId}`);
+  const call = boardOf(deps, id)?.byId?.(`dispatch:${runId}`);
   return call && !call.done ? call.stuck ?? null : null;
 }
 
-// Whether the pane's own calls hold a role run not done other than `finishedIds` (a role the lead started since, maybe on an idle seat).
-function roleRunning(deps, id, finishedIds) {
-  const calls = (deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id))?.calls;
-  return [...calls?.values() ?? []].some(call => call.dispatch && !call.done && !finishedIds.includes(call.key));
+// Whether the pane's own calls hold a role run not done.
+function roleRunning(deps, id) {
+  const calls = boardOf(deps, id)?.calls;
+  return [...calls?.values() ?? []].some(call => call.dispatch && !call.done);
+}
+
+// The roles that always leave files alone (dispatch.cjs roleReadOnly).
+const READING_ROLES = new Set(['审查', '调查']);
+const within = (folder, inner) => {
+  const relative = path.relative(folder, inner);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+};
+// Who else is at work beside a test run in `cwd` (role-batches.cjs rolesBeside): this pane's other roles, and the roles of every other
+// conversation in the project folder that holds `cwd`, or in `cwd` itself when it is a worktree of its own.
+function rolesBeside(deps, id, project, cwd, finishedIds) {
+  const root = project.path && within(project.path, cwd) ? project.path : cwd;
+  const panes = (deps.store?.projects ?? []).flatMap(item => [item.id, ...(item.terminals ?? []).map(terminal => terminal.id)]);
+  return [...new Set([id, ...deps.sessions.keys(), ...panes])].flatMap(paneId => {
+    const own = paneId === id, board = boardOf(deps, paneId);
+    if (!own && board?.local === false) return [];
+    return [...board?.calls?.values() ?? []].flatMap(call => {
+      const here = !!call.cwd && (within(root, call.cwd) || within(call.cwd, root));
+      if (!call.dispatch || finishedIds.includes(call.key) || !own && !here) return [];
+      return [{ id: call.key, seat: call.declaredSpelling || 'a role', own, done: !!(call.done || call.reviewed), writes: here && !READING_ROLES.has(call.role) }];
+    });
+  });
 }
 
 const CHANNEL_ID = /^[a-f\d]{64}$/;
@@ -304,7 +329,7 @@ function leadRunState(bootstrap, terminalId, session) {
 }
 
 function createRoleDelivery(deps) {
-  const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
+  const risks = createRiskChecks(deps, id => roleRunning(deps, id));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
   const absentWatch = new Map();
   let absentStop = null;
@@ -360,7 +385,7 @@ function createRoleDelivery(deps) {
     bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
     // A local batch's one check; role-batches.cjs never asks it for an SSH project. Once a repo's test script times out, skip it for this session.
     runBatchCheck: deps.runBatchCheck === undefined ? async (cwd, members, signal) => {
-      if (slowCheckCwds.has(cwd)) return null;
+      if (slowCheckCwds.has(cwd)) return await testScript(cwd) ? noCheck('these tests took too long before') : null;
       const result = await runProjectCheck(cwd, { signal });
       // A check stopped because its pane closed says nothing about how long the repo's tests take.
       if (result && result.exitCode === null && !signal?.aborted) {
@@ -369,7 +394,8 @@ function createRoleDelivery(deps) {
       }
       return result;
     } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs, coalesceMs: deps.roleBatchCoalesceMs,
-    hasActiveRoles: (id, finishedIds) => roleRunning(deps, id, finishedIds),
+    rolesBeside: (id, project, cwd, finishedIds) => rolesBeside(deps, id, project, cwd, finishedIds),
+    hasTests: deps.runBatchCheck === undefined ? testScript : undefined,
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every },
   (id, notice) => resume(id, notice, false));
@@ -907,7 +933,7 @@ function createRoleDelivery(deps) {
       const directory = pending?.directory ?? roleInputDirectory(deps, id);
       if (directory && !deps.quitting) {
         try {
-          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope', 'lowered']) {
+          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope', 'lowered', 'told-team']) {
             try { fs.rmSync(path.join(directory, name), { force: true }); } catch (error) { deps.report(error); }
           }
         } catch (error) { deps.report(error); }
@@ -1430,10 +1456,13 @@ function withProjectOverview(base, facts) {
 // A written prompt can still be refused. Only consumption confirms its rules and supersedes
 // earlier submissions, even when their receipts arrive later.
 const MAX_ROUTING_NOTES = 256;
-function noticeHistory() {
+// `changed` runs after each step that can move what the conversation surely knows (`settled`).
+function noticeHistory(changed) {
   const notes = [];
   let priorDelivery, earlier;
   return {
+    // What it was told last, or nothing while the fate of a note is open.
+    get settled() { return notes.length || priorDelivery || earlier ? undefined : this.confirmed; },
     get last() { return notes.findLast(note => note.delivered)?.state ?? priorDelivery?.state ?? earlier ?? this.confirmed; },
     get expected() { return notes.at(-1)?.state ?? this.last; },
     mayKnow(matches) {
@@ -1450,7 +1479,8 @@ function noticeHistory() {
       }
       const note = { state, delivered: false };
       notes.push(note);
-      return status => {
+      changed();
+      const settle = status => {
         if (status === 'delivered') { note.delivered = true; return; }
         const index = notes.indexOf(note);
         if (index < 0 && note !== priorDelivery) return;
@@ -1464,6 +1494,48 @@ function noticeHistory() {
           else notes.splice(index, 1);
         }
       };
+      return status => { settle(status); changed(); };
+    },
+  };
+}
+
+// What the pane's conversation was told of its team, kept beside the pane's other records so that an app restart repeats nothing.
+// Without a record, or with one of another conversation, the team counts as untold and is told once. `rules` names the conductor's
+// rules of that time: after an update that changed them only the mode is known, so the new rules are told with the team.
+function createToldTeam(deps) {
+  const fileOf = id => {
+    const directory = roleInputDirectory(deps, id);
+    return directory && path.join(directory, 'told-team');
+  };
+  const rulesOf = spec => scopeId(launchNote({ conductor: true, remote: spec?.kind === 'ssh', ownerWords: spec?.kind !== 'ssh' }));
+  return {
+    read(spec, key) {
+      const file = fileOf(spec.terminalId);
+      try {
+        const row = file && readJson(file, null);
+        if (row?.key !== key || typeof row.conductor !== 'boolean' || row.team !== null && typeof row.team !== 'string'
+          || typeof row.settings !== 'object') return;
+        return { conductor: row.conductor, team: row.rules === rulesOf(spec) ? row.team : undefined, settings: row.settings };
+      } catch (error) { deps.report(error); }
+    },
+    // A conversation opened in another pane is told there from now on: the record it left behind would be believed after a restart.
+    claim(spec, key) {
+      const own = fileOf(spec.terminalId);
+      if (!own) return;
+      const panes = path.dirname(path.dirname(own));
+      for (const pane of fs.existsSync(panes) ? fs.readdirSync(panes) : []) {
+        const file = path.join(panes, pane, 'told-team');
+        try { if (file !== own && fs.existsSync(file) && readJson(file, null)?.key === key) fs.rmSync(file, { force: true }); }
+        catch (error) { deps.report(error); }
+      }
+    },
+    save(spec, key, state) {
+      const file = fileOf(spec.terminalId);
+      try {
+        if (!file) return;
+        if (state?.team === undefined) fs.rmSync(file, { force: true });
+        else writeJson(file, { key, ...state, rules: rulesOf(spec) });
+      } catch (error) { deps.report(error); }
     },
   };
 }
@@ -1472,16 +1544,23 @@ const MAX_ROUTING_CONVERSATIONS = 256;
 // The provider's conversation outlives the pane binding, the channel and the frozen launch files.
 // Some providers first name a new conversation in a later event, after its first input.
 function createRoutingHistory(deps) {
-  const conversations = new Map();
+  const conversations = new Map(), told = createToldTeam(deps);
+  // Only the conversation its pane holds now writes the pane's record: a late receipt of an earlier one changes nothing there.
+  function save(history) {
+    const s = deps.sessions.get(history.terminalId);
+    if (history.key && s?.routingHistory === history) told.save({ terminalId: s.terminalId, kind: s.nativeSpec?.kind }, history.key, history.settled);
+  }
   function identify(s, providerId) {
     if (!providerId || !s.routingHistory || s.routingHistory.providerId) return;
     const key = JSON.stringify([s.projectId, s.agent, providerId]);
     s.routingHistory.providerId = providerId;
+    s.routingHistory.key = key;
     const existing = conversations.get(key);
     if (existing) {
       conversations.delete(key);
       conversations.set(key, existing);
       s.routingHistory = existing.history;
+      s.routingHistory.terminalId = s.terminalId;
       return;
     }
     conversations.set(key, { projectId: s.projectId, history: s.routingHistory });
@@ -1491,9 +1570,18 @@ function createRoutingHistory(deps) {
     const s = deps.sessions.get(spec.terminalId);
     if (!s || s.nativeRuntimeSessionId !== spec.runtimeSessionId || !deps.routing?.noticeState) return;
     s.trackModeNotice = trackModeNotice;
-    s.routingHistory = noticeHistory();
+    const opened = s.routingHistory = noticeHistory(() => save(opened));
+    opened.terminalId = s.terminalId;
     identify(s, providerId);
-    if (!fresh) return;
+    const history = s.routingHistory;
+    if (fresh) confirmLaunch(s, spec);
+    else if (history.key) {
+      told.claim(spec, history.key);
+      history.confirmed ??= told.read(spec, history.key);
+    }
+    save(history);
+  }
+  function confirmLaunch(s, spec) {
     const launch = deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId || spec.sessionId);
     const info = spec.kind === 'ssh' && s.remoteConnection?.appliedRouting?.roles ? s.remoteConnection.appliedRouting : launch;
     if (info) s.routingHistory.confirmed = deps.routing.noticeState(spec.projectId, spec, info);
@@ -1512,7 +1600,13 @@ function createRoutingHistory(deps) {
   function forgetProject(projectId) {
     for (const [key, entry] of conversations) if (entry.projectId === projectId) conversations.delete(key);
   }
-  return { identify, bindRouting, claimRoomNote, forgetProject, clear: () => conversations.clear() };
+  // A provider that names its conversation after the first input: from then on it can be told apart after a restart.
+  function named(s, providerId) {
+    if (s.routingHistory?.key) return;
+    identify(s, providerId);
+    if (s.routingHistory?.key) save(s.routingHistory);
+  }
+  return { identify: named, bindRouting, claimRoomNote, forgetProject, clear: () => conversations.clear() };
 }
 
 // The reports that already tell of a difference in words of their own.

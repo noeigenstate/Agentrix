@@ -236,6 +236,19 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
   display: inline-block; margin-inline-start: 4px; vertical-align: middle;
 }
 
+/* Members that do not fit even so (RoutingKeyCard.tsx says when): the list scrolls under its heading, or the whole pane where the usage leaves it less than
+   four rows, never one inside the other. The bar stands in the pane's own padding, so no column moves as it comes, and the wheel stops at the end.
+   The list's own colour keeps its words sharp and starts where the pane's edge shade ends. */
+.activity-pane > [data-scroll="list"] { flex: 0 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+[data-scroll="list"] > .activity-routing-rows {
+  overflow: hidden auto; overscroll-behavior: contain; margin: 0 -12px 0 -4px; padding: 0 6px 0 4px; background: var(--bg-aside);
+}
+.activity-pane:has(> [data-scroll="pane"]) { overflow: hidden auto; overscroll-behavior: contain; padding-right: 6px; }
+/* Reached by Tab where it scrolls: the ring lies inside, clear of the words. */
+[data-scroll="list"] > .activity-routing-rows:focus-visible, .activity-pane:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control);
+}
+
 /* In a narrow pane (a zoomed or small window) the label columns give the models' names the room they need, all by the same width so they stay in line;
    the word for fast becomes its icon, as in a compact row. */
 @container activity (max-width: 280px) {

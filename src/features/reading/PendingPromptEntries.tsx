@@ -62,12 +62,12 @@ export const RoomTo = ({ names }: { names: readonly string[] }) => names.length 
 const showable = (src: string) => !!src && src !== omittedPicture && src !== unavailablePicture;
 // to: whom a message to the room went to; lead: the lead's name, whose mark the owner's words to it begin with ("@总指挥 帮我看下"), followed by the
 // marks of the members (members: the team's names) the same message went to ("@总指挥 @测试 帮我看下"). All are drawn as marks at the start of the
-// words, under the quote; a message of pictures alone shows its marks on a line of their own.
+// words, under the quote, with the number after a name only where to names that copy; a message of pictures alone shows its marks on a line of their own.
 export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members }: {
   text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly TeamName[];
 }) {
   const { quote, who, rest } = splitQuote(text), shown = withPictures(rest, images);
-  const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members);
+  const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members, to);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
   return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
@@ -108,9 +108,9 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
   onOpenTerminal?: () => void; receipts?: (prompt: PendingPrompt) => Receipts | undefined;
 }) {
   return prompts.map(prompt => {
-    const lost = undelivered(prompt), waiting = queued(prompt), said = receipts(prompt);
+    const lost = undelivered(prompt), waiting = queued(prompt), said = receipts(prompt), words = said?.withLead?.shown?.(prompt.text) ?? { text: prompt.text };
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
-      <UserMessage text={prompt.text} images={prompt.images} lead={lead} members={members} />
+      <UserMessage {...words} images={prompt.images} lead={lead} members={members} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
       {said && <DeliveryNotes deliveries={said} members={members} />}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
@@ -132,6 +132,8 @@ const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送�
   waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达', unknown: '送达状态未知' };
 // Why main lets a role called directly only read this time, by main's code.
 const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
+// The same where several copies of the member worked: which one got it.
+const RECEIVED_WORDS: Partial<Record<RoomDeliveryStatus, string>> = { delivered: '已送达 {name}', queued: '已排队 {name}' };
 // The member's name as shown; a note that knows no seat has only the name it came with.
 const noteName = ({ name, seat }: Pick<DeliveryNote, 'name' | 'seat'>) => seat ? memberLabel({ seat, name }, t) : name;
 // The role a receipt queues behind, as shown. A recorded receipt has only its name: one the team (members) shows by main's own word stays as it is.
@@ -140,13 +142,14 @@ const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: rea
 // The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits (with
 // its day when that is not today); a queued role behind another role's file changes names that role; why the run is read-only follows.
 const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
-  const { status, reason, expiresAt, blockedBy, accessNote } = note, name = noteName(note), blocker = blockedBy ? blockerName(note, members) : '';
+  const { status, reason, expiresAt, blockedBy, accessNote, receiver } = note, name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : status === 'failed' && reason ? t('未送达：{reason}', { reason })
-      : status === 'queued' && blocker ? t(/\d$/.test(blocker) ? '排队中：{who} 正在改文件' : '排队中：{who}正在改文件', { who: blocker }) : t(DELIVERY_WORDS[status]);
+      : status === 'queued' && blocker ? t(/\d$/.test(blocker) ? '排队中：{who} 正在改文件' : '排队中：{who}正在改文件', { who: blocker })
+        : receiver && !named && RECEIVED_WORDS[status] ? t(RECEIVED_WORDS[status], { name }) : t(DELIVERY_WORDS[status]);
   const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: dayClock(expiresAt, Date.now()) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
   const said = facts.filter(Boolean).join(' · ');
-  return named && status !== 'waiting' ? `${name} ${said}` : said;
+  return (named || receiver && !RECEIVED_WORDS[status]) && status !== 'waiting' ? `${name} ${said}` : said;
 };
 // The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
 export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join(t('；'));
@@ -155,8 +158,9 @@ export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(deliv
 // members it never reached. Only a view that can do it passes it.
 export type ReceiptActions = { onWithdraw?: (delivery: DeliveryNote) => void; onResend?: (failed: readonly DeliveryNote[]) => void };
 // The receipts of a message's members. Those of a message the lead got as well are drawn on the lead's bubble, which the feed draws with no actions of its
-// own: they carry the owner's 撤回 (withLead), and each names its member, since the bubble is the lead's too.
-export type Receipts = readonly DeliveryNote[] & { withLead?: Pick<ReceiptActions, 'onWithdraw'> };
+// own: they carry the owner's 撤回 (withLead), and each names its member, since the bubble is the lead's too. shown: the lead's words with the copies the owner
+// chose by their names now (leadShown), where there is one.
+export type Receipts = readonly DeliveryNote[] & { withLead?: Pick<ReceiptActions, 'onWithdraw'> & { shown?: (text: string) => { text: string; to: string[] } } };
 
 // Main's receipt for each member a message went to, in the pending bubbles' own words and colours: delivered, queued (and behind whom), started,
 // resumed, waiting for an offline member to come online and withdrawn in the quiet status line, and in the warning colour with main's reason when one

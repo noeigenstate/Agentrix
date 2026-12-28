@@ -572,7 +572,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "90b513e375767409565d661bd92914e0e024e94a1b0f344566d6c8ec611980dd",
+      "digest": "fe0f88d079ba8fc24f244eb8619241811ff240c8cc489f7ffef8eabdafa84db0",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -588,14 +588,14 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "d47b2d245fdadd55565d41700003d29cd82ee4354cb46058d0175e4072209617"
+      "digest": "39463440bdd1d33800b7b64c22f942dbef1609ee69e23327e5a6565d226ddca9"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "d04061ee0bf226a1b156c039e759b4f19728e94e438c19c3c4270b9d9ffafe80"
+      "digest": "e38d9aa39faa9554d116398a2fc3dc80137a66d5555817a838cf9a769ebd33cc"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -660,7 +660,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "987fd5e18fdf51aa5429d3c4b15c95a90a5758ad4160eabd2358a9fa07dd6d74",
+      "digest": "65677fe98d221bc941f01dee285dce1fa45971a447f5574957012566b8993780",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -752,7 +752,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "a9c0a204d7080bfb8a2eda4501d2647e9ad2abe5bb3261efa9ac1e8c5fd14a6a",
+      "digest": "2425b760c90b12a5a432e947a2c5f4946361b56f1a2801a0c43aeb70ede38cb3",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

@@ -44,9 +44,6 @@ function teamRows(shipped, library, roles, spec, summary) {
     if (!seat) return old ? [old] : [];
     const model = modelWords(seat), launch = launchWords(id, lead, specialties);
     summary.push((role.source === 'custom' ? id : name) + ' ' + model);
-    const changedFresh = role.defaultFresh !== undefined && role.fresh !== role.defaultFresh;
-    const freshness = changedFresh || role.source === 'custom' && role.fresh
-      ? role.fresh ? ' (fresh instance)' : ' (may reuse an instance)' : '';
     const shipped = (old ?? definitions.get(id))?.split('|').slice(2, 5).map(value => value.trim());
     const label = role.deprecated ? retiredRole(id).name.en + ' (retired; use ' + role.deprecated.replacement + ')'
       : role.source === 'custom' ? cell(name) + ' (project role)' : shipped?.[0] ?? cell(name);
@@ -54,7 +51,7 @@ function teamRows(shipped, library, roles, spec, summary) {
     const cells = definition ? definitionCells(definition) : shipped?.slice(1);
     if (cells && id === lead) cells[1] = 'full access';
     const title = current ? `${label} (${current.cli})` : label;
-    return cells ? ['| ' + [id, title + freshness, ...cells, model, launch].join(' | ') + ' |'] : [];
+    return cells ? ['| ' + [id, title, ...cells, model, launch].join(' | ') + ' |'] : [];
   });
   const enabled = new Set(ids);
   const head = shipped.filter(line => line.startsWith('|') && !enabled.has(rowId(line)) && !/^\| [a-z][a-z0-9-]* \|/.test(line));

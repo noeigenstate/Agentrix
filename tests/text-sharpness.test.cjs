@@ -13,6 +13,7 @@ const painted = {
   'src/features/files/file-popup.css': ['.file-popup-folder'],
   'src/features/git/git.css': ['.git-panel', '.git-diff-body', '.git-hunk-lines'],
   'src/features/settings/settings.css': ['.settings-dialog', '.settings-pane', '.beta-agreement-text'],
+  'src/features/agents/activity-pane.css': ['[data-scroll="list"] > .activity-routing-rows'],
   'src/features/agents/member-window.css': ['.member-window-tasks', '.member-window-log'],
   'src/features/agents/team-directory.css': ['.team-directory-members', '.stuck-said'],
   'src/features/agents/seats-dialog.css': ['.seats-strip', '.seats-chart', '.seats-menu-list', '.seats-groups', '.seats-library', '.seats-review-control',
@@ -27,6 +28,7 @@ const paintedBy = { '.seats-body:has(.seats-chart) .seats-strip': '.seats-strip'
 // A scroller left as it is, and why.
 const leftOut = {
   '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups': 'it keeps a gutter aside for its scrollbar, where a colour of its own would not reach',
+  '.activity-pane:has(> [data-scroll="pane"])': 'the side panel, painted with its edge shade by workspace.css',
   '.terminal-grid.has-splits': 'a terminal style; its colour is the split lines between terminals',
   '.image-viewport': 'a picture only', '.file-popup-picture.is-full': 'a picture only',
   '.room-question-body .reading-markdown pre': 'a code block of the conversation, painted by reading.css',

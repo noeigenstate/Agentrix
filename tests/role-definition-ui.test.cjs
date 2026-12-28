@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
 const seatsLib = require('../src/features/agents/routing-seats.ts');
 const definitionLib = require('../src/features/agents/role-definition.ts');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
@@ -131,8 +132,8 @@ test('a new role shows the copy choice, name, one description, the three access 
   assert.equal(attr('data-role-rules').props['aria-expanded'], false, 'the shared rules start folded');
   assert.equal(attr('data-role-rules-list'), undefined);
   assert.equal(attr('data-role-id'), undefined, 'the role ID stays inside 高级 until it is opened');
-  assert.ok(attr('data-role-enabled') && attr('data-role-fresh'));
-  for (const gone of ['data-role-preview', 'data-role-template', 'data-role-tool', 'data-role-peers', 'data-role-list']) assert.equal(attr(gone), undefined, gone);
+  assert.ok(attr('data-role-enabled'));
+  for (const gone of ['data-role-fresh', 'data-role-preview', 'data-role-template', 'data-role-tool', 'data-role-peers', 'data-role-list']) assert.equal(attr(gone), undefined, gone);
 });
 
 test('save is pressable only with a name and a description, and the line beside it says what is missing', t => {
@@ -231,7 +232,6 @@ test('copying from an existing role is optional, brings its description and acce
   const { attr } = view(handle);
   assert.equal(attr('data-role-text', 'description').props.value, REVIEWER.description);
   assert.match(attr('data-role-text', 'name').props.value, /^Reviewe? copy$/, 'the copy name fits the 12-character limit');
-  assert.equal(attr('data-role-fresh').props.checked, true);
   assert.equal(save(handle).props.disabled, false, 'a copy can be saved as it is');
   type(attr('data-role-text', 'description'), 'Review the docs.');
   assert.equal(roles().find(role => role.id === 'reviewer').definition.description, REVIEWER.description, 'the source role is not changed');
@@ -240,7 +240,7 @@ test('copying from an existing role is optional, brings its description and acce
   assert.equal(id, 'x-reviewer-1');
   assert.equal(value.from, 'reviewer');
   assert.deepEqual(value.definition, { description: 'Review the docs.', access: 'read' });
-  assert.ok(!('duty' in value) && !('outputs' in value));
+  assert.ok(!('duty' in value) && !('outputs' in value) && !('fresh' in value));
   const copied = editor(t, { id: 'x-reviewer-1', initial: { from: 'reviewer', name: 'Reviewer copy', definition: REVIEWER, enabled: true } }).render();
   assert.equal(find(copied, node => node.type?.name === 'Select' && node.props.className === 'seats-role-copy').props.value, 'reviewer',
     'a copy started from another role names its source');
@@ -362,6 +362,17 @@ test('description checks follow the contract: non-empty, up to 256 KiB role card
   assert.equal(definitionLib.descriptionIssue('line one\nline two'), undefined);
   assert.deepEqual(definitionLib.normalizeDefinition({ description: ' a\r\nb ', access: 'all' }), { description: 'a\nb', access: 'all' });
   assert.deepEqual(definitionLib.ACCESS_TIERS.map(tier => tier.id), ['read', 'scoped', 'all']);
+});
+
+test('the review of a changed file names no role that differs in the old fresh setting alone', () => {
+  const { RoutingReview } = compile('RoutingReview.tsx', {}), state = { enabled: true, fresh: false, fast: false, model: 'opus', effort: 'high' };
+  const html = (...changed) => renderToStaticMarkup(React.createElement(RoutingReview, { busy: false, act() {}, rawOpen: false, toggleRaw() {},
+    source: { layer: 'file', state: 'pending', remote: false, path: '.agentrix/routing.json', digest: 'one', actions: [], review: { digest: 'one', reason: 'changed', config: { roles: {} },
+      changes: [], flags: [], ignored: [], roleChanges: changed.map(([role, after]) => ({ role, source: 'builtin', status: 'changed', before: state, after: { ...state, ...after } })) } } }));
+  const both = html(['qa', { fresh: true }], ['designer', { fresh: true, effort: 'max' }]);
+  assert.deepEqual(both.match(/data-review-role="[^"]+"/g), ['data-review-role="designer"']);
+  assert.doesNotMatch(both, /instance/i);
+  assert.doesNotMatch(html(['qa', { fresh: true }]), /<table/, 'no empty table is left');
 });
 
 test('draft roles keep a role made without copying, take its kind from its access and keep it in the saved file', () => {

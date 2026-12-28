@@ -17,7 +17,7 @@ import {
   paletteGroups, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   allowedEffortsFor, changedSeats, defaultEffortFor, firstRefusal, getSlot, isAvailable, issuesOf, modelRow, rowFor, seatOf,
   sameSeat, saveSeats, setEffort, setFast, startScope, swapSlots, agentOfModel, allowsUltracode, withSlot, moveRole,
-  displayedSeat, seatSettingText, keepSeat, listReadFailed, refusedEffort, runningFast, savedDigest, unreadSpeed, withSavedDigest, type Edit, type Scope, type SlotId,
+  displayedSeat, seatSettingText, keepSeat, listReadFailed, refusedEffort, runningFast, savedDigest, unreadSpeed, withSavedDigest, infoFor, withTemplate, type Edit, type Scope, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOf, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
@@ -28,7 +28,7 @@ import { checkTeamRules, nextRoleId } from '../../../electron/features/routing/r
 import { accessSummary, blankDefinition, FAST_REASONS, fitNotes, roleColon, roleDefinition, roleName, RoleEditor, sameRoleConfig, spawnRole } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
-import { BatchNotice, BatchRemove, LibraryBatchBar, LibraryCount, LibraryTick, TeamPick, TeamSelectBar, type Asking, type TeamSelection } from './SeatsBatch';
+import { BatchNotice, BatchRemove, LibraryAdd, LibraryCount, LibraryTick, TeamPick, TeamSelectBar, type Asking, type TeamSelection } from './SeatsBatch';
 import { BatchModels, CustomModel, type CustomText } from './SeatsBatchModels';
 import type { ModelPlan } from './seats-batch-models.ts';
 import { batchOf, copyId, pickRange, renamedBatch, roomFor, undoBatch, undoLosses, withoutRoles, type Batch, type LibraryPicks, type RolePick } from './seats-batch';
@@ -194,7 +194,7 @@ type Write = { scope: Scope; config: RoutingConfig; base: string | null; digest?
 // A missing read or an incomplete file snapshot cannot supply a new base. Keep a newer watch result, including a deletion,
 // or use the config and digest from the write together.
 function afterWrite(now: SeatsInfo, next: SeatsInfo | null, { scope, config, base, digest }: Write): SeatsInfo {
-  if (scope === 'template') return next ?? withSavedDigest({ ...now, template: config }, scope, digest);
+  if (scope === 'template') return next ?? withSavedDigest(withTemplate(now, config), scope, digest);
   if (!digest || now.routing.remote) return next ?? withSavedDigest({ ...now, config }, scope, digest);
   if (next && (next.routing.digest || next.routing.state === 'absent' || next.routing.notice === 'file-deleted')) return next;
   if (now.routing.digest !== base && (now.routing.digest || now.routing.notice === 'file-deleted')) return now;
@@ -225,6 +225,7 @@ function listNotes({ info, catalog, remoteRefusals }: ReturnType<typeof useCatal
 
 function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [scope, setScope] = useState<Scope>(() => startScope(given, projectId));
   const [refreshed, setRefreshed] = useState<SeatsInfo | null>(null);
   const [refreshing, setRefreshing] = useState<'dialog' | 'manual' | null>(null);
 
@@ -259,13 +260,14 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   }, []);
   useEffect(() => { setRefreshed(null); rememberMoved(given); }, [given]);
 
-  const info = refreshed ?? given;
+  // whole: main's answer for the project. info: the same as the edited scope sees it.
+  const whole = refreshed ?? given, info = infoFor(whole, scope);
   // What the dialog shows now, for a save that ends after the render that started it.
-  const latest = useRef(info);
-  latest.current = info;
+  const latest = useRef(whole);
+  latest.current = whole;
 
   const catalog = pickableCatalog(info);
-  const roles = info.roles ?? [];
+  const roles = whole.roles ?? [];
   const label = (model: string) => modelLabel(catalog, model);
 
   const refresh = async (opening = false) => {
@@ -295,7 +297,7 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
     }
   };
   useListAge(info.catalogAt);
-  return { info, latest, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo,
+  return { info, whole, scope, setScope, latest, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo,
     remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
@@ -361,6 +363,15 @@ function unsavedIn(info: SeatsInfo, draft?: ScopeDraft, sending?: RoutingConfig)
   return differences(cleanDraft(info, draft.config), sending ?? cleanDraft(info, draft.base.config));
 }
 
+// An older team file may still hold a role's fresh setting: the draft starts without it, so it is no change and the next save leaves it out.
+function editedConfig(info: SeatsInfo, scope: Scope): RoutingConfig {
+  const config = configFor(info, scope), roles = Object.entries(config.roles).flatMap(([id, role]) => {
+    const { fresh, ...rest } = role as RoleConfig & { fresh?: boolean };
+    return Object.keys(rest).length ? [[id, rest] as const] : [];
+  });
+  return { ...config, roles: Object.fromEntries(roles) };
+}
+
 // The editor still holds the displayed role even if the rest of the draft just finished saving. A batch that undid itself (roles added, then
 // removed) changes nothing to save and can still be taken back.
 function keepDraft(info: SeatsInfo, draft: ScopeDraft) {
@@ -417,7 +428,7 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     }
     setConflict(scope, changed);
     // Edits made while the save ran are weighed against the settings main answered with, not those on screen when it began.
-    const info = loaded ?? latest.current;
+    const info = infoFor(loaded ?? latest.current, scope);
     setDrafts(previous => {
       const current = previous[scope];
       if (!current) return previous;
@@ -433,11 +444,10 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
 }
 
 function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps) {
-  const { info, catalog, alive, setNotice, loadInfo } = source;
-  const [scope, setScope] = useState<Scope>(() => startScope(info, props.projectId));
+  const { info, whole, scope, setScope, catalog, alive, setNotice, loadInfo } = source;
   const [drafts, setDrafts] = useState<Drafts>({});
   const { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding } = useSave(source, setDrafts, props);
-  const original = configFor(info, scope);
+  const original = editedConfig(info, scope);
   const current = drafts[scope] ?? { config: original, base: { config: original, digest: savedDigest(info, scope) } };
   const { config } = current;
   // A watch can see our own write before its reply identifies the new digest.
@@ -449,7 +459,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const enabled = roles.filter(role => role.enabled), live = Object.fromEntries(enabled.flatMap(role => working[role.id] ? [[role.id, working[role.id]]] : []));
   const team = enabled.filter(role => role.kind !== 'lead').map(role => role.id);
   const clean = cleanDraft(info, config);
-  const changes = (key: Scope) => unsavedIn(info, drafts[key], sending?.scope === key ? sending.config : undefined);
+  const changes = (key: Scope) => unsavedIn(infoFor(whole, key), drafts[key], sending?.scope === key ? sending.config : undefined);
   const unsaved = { project: changes('project'), template: changes('template') };
   const count = unsaved[scope], dirty = count > 0;
   const teamError = checkTeamRules(roles);
@@ -724,7 +734,7 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   // A removed role can come back: no new one takes its id.
   const taken = [...new Set([
-    ...Object.keys(draft.config.roles), ...Object.keys(draft.batch?.before ?? {}), ...Object.keys(source.info.template.roles), ...Object.keys(source.info.config?.roles ?? {}),
+    ...Object.keys(draft.config.roles), ...Object.keys(draft.batch?.before ?? {}), ...Object.keys(source.info.template.roles), ...Object.keys(source.whole.config?.roles ?? {}),
     ...(source.info.currentRoles ?? []).map(role => role.id),
   ])];
   const open = (next: EditorState) => {
@@ -757,7 +767,7 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
   const copied = (config: RoutingConfig, from: TeamRole, after: SeatId) => {
     const id = copyId(from, [...taken, ...Object.keys(config.roles)]), own = config.roles[from.id];
     const seat = from.source === 'custom' ? seatOf(own, false, source.catalog) : undefined;
-    const value = spawnRole(id, from, draftRoles(source.info, config), seat && { ...seat, fast: runningFast(source.info, seat), fresh: own?.fresh });
+    const value = spawnRole(id, from, draftRoles(source.info, config), seat && { ...seat, fast: runningFast(source.info, seat) });
     const at = config.order?.indexOf(after) ?? -1;
     const order = at < 0 ? config.order : [...config.order!.slice(0, at + 1), id, ...config.order!.slice(at + 1)];
     return { id, name: value.name ?? id, config: { ...config, roles: { ...config.roles, [id]: value }, ...(order && { order }) } };
@@ -1004,7 +1014,7 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
   const { startDrag, dragged } = state.drag;
   const slot = role.id, seat = getSlot(working, slot), model = seat?.model;
   const name = model ? label(model) : t('未设置');
-  const summary = seat ? [effortWord(seat.effort, t), fastWord(runningFast(info, seat), t), seat.ultracode && 'Ultracode', role.fresh && t('新实例')].filter(Boolean).join(' · ') : '';
+  const summary = seat ? [effortWord(seat.effort, t), fastWord(runningFast(info, seat), t), seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ') : '';
   return <button type="button" className="seats-gem" data-pick={slot} data-ultracode-on={seat?.ultracode || undefined} aria-haspopup="menu"
     aria-expanded={menu?.slot === slot && menu.kind === 'model'} title={[name, summary].filter(Boolean).join(' · ')}
     aria-label={t('{seat}：选择模型（{model}）', { seat: seatName(slot), model: [name, summary].filter(Boolean).join(' · ') })}
@@ -1072,7 +1082,7 @@ function RoleLibrary({ state }: DialogPart) {
     setPicks({ counts: {}, anchor: null });
   };
   return <section className="seats-library" id="seats-library-panel" role="tabpanel" aria-labelledby="seats-library-tab" onKeyDown={keys}>
-    <div className="seats-library-tools">
+    <div className="seats-library-tools" data-kept={roles.some(role => Object.hasOwn(picks.counts, role.id)) || undefined}>
       <div className="seats-library-filters" role="group" aria-label={t('筛选角色')}>
         {Object.entries({ '': '所有角色', builtin: '内置角色', library: '专业方向', custom: '自定义', enabled: '已启用' }).map(([id, title]) =>
           <button key={id} type="button" className="seats-btn" aria-pressed={filter === id} onClick={() => setFilter(id)}>{t(title)}</button>)}
@@ -1080,10 +1090,10 @@ function RoleLibrary({ state }: DialogPart) {
       <label className="seats-search"><input type="search" aria-label={t('搜索角色')} placeholder={t('搜索角色')}
         value={query} onChange={event => setQuery(event.target.value)} /></label>
       <span className="seats-grow" />
-      <span>{t('自定义 {custom} · 已启用 {enabled}', { custom: customCount, enabled: enabled.length })}</span>
+      <LibraryAdd roles={roles} picks={picks} setPicks={setPicks} room={state.roles.room} add={state.roles.addMany}>
+        {t('自定义 {custom} · 已启用 {enabled}', { custom: customCount, enabled: enabled.length })}</LibraryAdd>
       <button type="button" className="seats-btn" data-new-role onClick={() => state.roles.create()}>{t('新建角色')}</button>
     </div>
-    <LibraryBatchBar roles={roles} picks={picks} setPicks={setPicks} room={state.roles.room} add={state.roles.addMany} />
     <div className="seats-library-grid">{visible.map(role => {
       const duty = role.source === 'custom' ? role.duty : t(role.detail || role.duty);
       return <article className="seats-library-card" data-library-role={role.id} data-enabled={role.enabled} key={role.id}>
@@ -1153,7 +1163,6 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
         {mark && stateMark(mark)}
       </div>
     </div>
-    {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
     {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
       aria-pressed={!!state.draft.config.conductor}
       onClick={() => state.draft.setConfig({ ...state.draft.config, conductor: !state.draft.config.conductor })}>
@@ -1302,7 +1311,7 @@ function PaneSwitches({ state }: DialogPart) {
 }
 
 function DialogHeader({ state }: DialogPart) {
-  const { info } = state.source, { close } = state.panels;
+  const { whole: info } = state.source, { close } = state.panels;
   const { scope, changeScope, saving, dirty, canReset, createFile, mayOverwrite, refusal, teamError, stale, save, unsaved } = state.draft;
   const { projectId } = state.props;
   const { routing } = info;
@@ -1373,7 +1382,7 @@ function DialogToolbar({ state }: DialogPart) {
 }
 
 function ConversationChoices({ state }: DialogPart) {
-  const { info, label } = state.source;
+  const { whole: info } = state.source, label = (model: string) => modelLabel(info.catalog, model);
   const { nowBox, setNowOpen, nowButton } = state.panels;
   const { terminalId } = state.props;
   const seatTags = info.current && info.roles.filter(role => role.enabled !== false).map(role => {
@@ -1465,8 +1474,6 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
     {showUltracode && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.ultracode} data-ultracode={slot}
       aria-describedby="seats-ultracode-note"
       onClick={() => edit({ ok: true, map: withSlot(working, slot, { ...seat, ultracode: !seat.ultracode }) }, slot)}>Ultracode<i /></button>}
-    {role.kind !== 'lead' && <button type="button" className="seats-switch" role="switch" aria-checked={role.fresh} data-fresh={slot}
-      onClick={() => state.roles.change(role, { fresh: !role.fresh })}>{t('新实例')}<i /></button>}
     {fastNote && fastNote !== ultracodeNote && <small className="seats-menu-note" data-fast-note>{fastNote}</small>}
     {ultracodeNote && <small className="seats-menu-note" id="seats-ultracode-note">{ultracodeNote}</small>}
   </div>;
@@ -1548,8 +1555,8 @@ function DialogMenu({ state }: DialogPart) {
 
 // The box open over the team's selection.
 function SelectionBox({ state }: DialogPart) {
-  const { selection, source, draft, props } = state, { info, catalog, label } = source, { enabled, scope, config, roles, working } = draft;
-  const picked = enabled.filter(role => selection.ids.includes(role.id)), live = !!props.projectId && (scope === 'project' || !info.config);
+  const { selection, source, draft, props } = state, { info, whole, catalog, label } = source, { enabled, scope, config, roles, working } = draft;
+  const picked = enabled.filter(role => selection.ids.includes(role.id)), live = !!props.projectId && (scope === 'project' || !whole.config);
   const projectId = live ? props.projectId : undefined;
   if (selection.asking === 'remove') return <BatchRemove roles={picked} team={draft.team} projectId={projectId} cancel={selection.cancel}
     remove={() => { state.roles.removeMany(picked); selection.toggle(); }} />;

@@ -15,9 +15,10 @@
 // A receipt that cannot be read at a look keeps the watch, and a batch whose ends were let go early is watched anew for the rest.
 // A local batch whose members all ended cleanly (exit, nothing to decide, approve or refuse, no file out of scope) and changed files in
 // one folder runs the project's test script once before its last notice wakes the lead (runProjectCheck), its result at the notice's
-// end: what each member's end was is kept across the batch's early notices (batchHistory), and no check runs while the pane has
-// another role running (hasActiveRoles), whose work may still change the files. The check stops its own process tree after
-// AUTO_CHECK_MS; a check that fails, hangs or has no script still wakes the lead.
+// end: what each member's end was is kept across the batch's early notices (batchHistory). No check runs while the pane has another
+// role running or a role of any conversation may change files in that folder (rolesBeside), and nothing waits for them: with one of
+// another conversation the notice says at once that no check ran. One that began changing files while the check ran is named with the result, which is then not this
+// batch's. The check stops its own process tree after AUTO_CHECK_MS; a check that is due and gives no result says why.
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -103,6 +104,13 @@ async function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now,
 
 const checkLine = ({ command, exitCode, ms, tail }) =>
   `[Agentrix] Auto-check (${command}, ${ms}ms): exit ${exitCode ?? 'none (stopped)'}${tail ? `\n${tailOf(tail)}` : ''}`;
+// A check that was due and gave no result, in the words of any other (lead-runs.cjs AUTO_CHECK reads both back as Agentrix's own).
+const noCheck = (reason, tail) => ({ command: `npm test, no result: ${reason}`, exitCode: null, ms: 0, tail });
+const NAMED_ROLES = 3;
+function roleNames(roles) {
+  const names = roles.slice(0, NAMED_ROLES).map(role => role.seat + (role.own ? '' : ' of another conversation'));
+  return names.join(', ') + (roles.length > NAMED_ROLES ? ` and ${roles.length - NAMED_ROLES} more` : '');
+}
 
 function once(release) {
   let called = false;
@@ -140,8 +148,10 @@ function runningNote(running, stuck) {
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
 // stop function. Optional runBatchCheck(cwd, members, signal) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced
-// against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
-// replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
+// against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional
+// rolesBeside(terminalId, project, cwd, finishedIds) lists the pane's other roles and those of any conversation in the check's folder,
+// each { id, seat, own (the pane's), done, writes (may change files there) }; hasTests(cwd) says whether a check there has anything to
+// run, and coalesceMs replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
   // checks: the abort controllers of each pane's checks still running; buckets: shared timers by poll interval.
   // lanes: the end of each folder's last test run, so that two never run there at once.
@@ -368,37 +378,52 @@ function createRoleBatches(deps, send) {
     if (!ends.every(end => end?.clean)) return null;
     const changed = batch.members.filter((member, index) => ends[index].changed);
     if (!changed.length || !changed[0].cwd || changed.some(member => member.cwd !== changed[0].cwd)) return null;
-    if (deps.hasActiveRoles?.(terminalId, batch.members.map(member => member.id))) return null;
-    return runTests(terminalId, changed[0].cwd, changed);
+    const { cwd } = changed[0], ids = batch.members.map(member => member.id);
+    return runTests(terminalId, cwd, changed, () => deps.rolesBeside?.(terminalId, project, cwd, ids) ?? []);
   }
 
-  // One test run in its folder's turn.
-  function inLane(cwd, changed, signal) {
+  // One test run in its folder's turn. `roles` reads who else is at work there: before the run, and again once it has ended.
+  function inLane(cwd, changed, signal, roles) {
+    const working = () => roles().filter(role => !role.done && (role.own || role.writes));
     const folder = path.resolve(cwd), key = process.platform === 'win32' ? folder.toLowerCase() : folder, prior = lanes.get(key);
     const run = (async () => {
-      if (prior) await prior;
+      if (prior && !working().length) await prior;
       if (signal.aborted) return null;
-      return deps.runBatchCheck(cwd, changed, signal);
+      const before = roles(), busy = working();
+      if (busy.length) {
+        // The lead knows its own roles are at work: only others' are news to it.
+        const others = busy.filter(role => !role.own);
+        if (!others.length || deps.hasTests && !await deps.hasTests(cwd)) return null;
+        return noCheck(`still at work here: ${roleNames(others)}`, 'Run the tests yourself once they have ended.');
+      }
+      const result = await deps.runBatchCheck(cwd, changed, signal);
+      const begun = roles().filter(role => role.writes && !before.some(({ id }) => id === role.id));
+      return result && begun.length
+        ? { ...result, command: `${result.command}, not this round's result: files here were being changed meanwhile by ${roleNames(begun)}` } : result;
     })();
-    const lane = run.catch(() => {}).then(() => { if (lanes.get(key) === lane) lanes.delete(key); });
+    // A run given up at once leaves the one before it running, so the next still waits for both.
+    const lane = Promise.allSettled([prior, run]).then(() => { if (lanes.get(key) === lane) lanes.delete(key); });
     lanes.set(key, lane);
     return run;
   }
 
-  // The project's tests in `cwd`: { command, exitCode, ms, tail }, or null for a run that throws or outlives its limit,
-  // the wait for another run in that folder included.
-  async function runTests(terminalId, cwd, changed) {
+  // The project's tests in `cwd`: { command, exitCode, ms, tail }, or null without a test script. A run that throws or outlives its
+  // limit, the wait for another run in that folder included, says so (noCheck).
+  async function runTests(terminalId, cwd, changed, roles) {
     let timer;
-    const limit = new Promise(resolve => { timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, null); timer.unref?.(); });
+    const limit = new Promise(resolve => {
+      timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, noCheck('it did not end in time'));
+      timer.unref?.();
+    });
     const controller = new AbortController(), running = checks.get(terminalId) ?? checks.set(terminalId, new Set()).get(terminalId);
     const stopped = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
     running.add(controller);
     try {
-      const result = await Promise.race([Promise.resolve().then(() => inLane(cwd, changed, controller.signal)), limit, stopped]);
+      const result = await Promise.race([Promise.resolve().then(() => inLane(cwd, changed, controller.signal, roles)), limit, stopped]);
       // Only a discarded pane aborts the signal before the cleanup below does.
       if (controller.signal.aborted) return PANE_GONE;
       return result;
-    } catch (error) { deps.report?.(error); return controller.signal.aborted ? PANE_GONE : null; }
+    } catch (error) { deps.report?.(error); return controller.signal.aborted ? PANE_GONE : noCheck('it could not run'); }
     finally {
       // A check that lost the race to its limit is stopped; one that ended has already let its signal go.
       clearTimeout(timer); controller.abort();
@@ -464,4 +489,4 @@ function createRoleBatches(deps, send) {
   };
 }
 
-module.exports = { createRoleBatches, runProjectCheck, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };
+module.exports = { createRoleBatches, runProjectCheck, testScript, noCheck, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };

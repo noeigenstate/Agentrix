@@ -4,7 +4,7 @@
 // and data. A complete 【交付】 block that closes the words is not shown, as in the lead's reply.
 // The pictures the whole report names, that block's too, show as small thumbnails and its pages as one short name each.
 // The words are never rewritten: they are the role's own Markdown, and only the first paragraph is cut, after its opening.
-import { useMemo, type MouseEvent } from 'react';
+import { useMemo, type MouseEvent, type ReactNode } from 'react';
 import { t } from '../../shared/i18n';
 import { Message } from '../reading/ConversationFeed';
 import { FileCards, Markdown, replyFiles, withoutDelivery } from '../reading/feed-parts';
@@ -38,12 +38,26 @@ function copiedWords(words: string, item: RunItem, names?: PlainNames) {
   return `${words}\n\n${text ? `${head}${t('：')}\n${text}` : head}`;
 }
 
-export function RoomReport({ item, name, words: written, to, names, projectId, onOpen, onError }: Props) {
+// What a role that never handed back said last: its own words, to nobody, with no opening, checks or decision. own: main's record holds them as the
+// role's; where it cannot tell (an SSH run, or not read yet) they may be main's own sentence, so nothing calls them the role's.
+export function LastWords({ item, name, words, names, own, failed, projectId, onError }: Omit<Props, 'to' | 'onOpen'> & { own: boolean; failed: ReactNode }) {
+  const files = useMemo(() => replyFiles(words), [words]);
+  return <div className="reading-turn"><div className="room-report">
+    {failed}
+    {own && words && <p className="room-last-label">{t('最后说的话')}</p>}
+    {words && <Message id={`${item.key}:handback`} className="room-report-body room-last-words" text={words} who={name} onError={onError}>
+      <Markdown text={words} ownerAsk={item.handback!.mentionsOwner} paths="short" names={names} /></Message>}
+    {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}
+  </div></div>;
+}
+
+export function RoomReport({ item, name, words: written, to, names, projectId, onOpen, onError, failed }: Props & { failed?: ReactNode }) {
   const { block: { needsDecision, summary, checks }, mentionsOwner } = item.handback!;
   const words = useMemo(() => withoutDelivery(written), [written]), named = useMemo(() => replyFiles(summary), [summary]);
   const report = <ReportWords text={words} to={to} names={names} ownerAsk={mentionsOwner} checks={checks} onChecks={onOpen}
     decision={needsDecision > 0 && <Decision item={item} names={names} />} />;
   return <div className="reading-turn"><div className="room-report">
+    {failed}
     {words ? <Message id={`${item.key}:handback`} className="room-report-body" text={copiedWords(words, item, names)} who={name} onError={onError}>{report}</Message> : report}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}
   </div></div>;
