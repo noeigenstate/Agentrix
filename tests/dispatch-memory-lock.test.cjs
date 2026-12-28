@@ -12,7 +12,7 @@ function fixture(t) {
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-dispatch-lock-'))), env = dispatchEnvironment();
   initMemoryTestGit(cwd);
   const memory = openDispatchMemory(cwd, { env });
-  t.after(() => { memory.close(); fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); });
+  t.after(async () => { memory.close(); await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 3 }); });
   const dependency = memory.writer.createRun({ title: 'First part', description: 'Still at work' });
   let opens = 0;
   // Starts a role; `beforeOpen` sees the number of each attempt to open the records.
