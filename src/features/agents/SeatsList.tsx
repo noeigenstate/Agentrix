@@ -9,7 +9,7 @@ import { agentOfModel, changedSeats, getSlot, rowFor, runningFast } from './rout
 import { canCopy, NO_PICKS, type LibraryPicks } from './seats-batch';
 import { LibraryAdd, LibraryCount, LibraryTick, TeamPick, TeamSelectBar } from './SeatsBatch';
 import { roleDefinition, roleName } from './RoleEditor';
-import { ChangedMark, englishName, RetiredTag, roleDuty, slotState, StateMark } from './SeatsDetails';
+import { ChangedMark, englishName, RetiredTag, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
 import type { DialogPart } from './SeatsDialog';
 
 // The team dialog's left side: the owner, the lead and the members as tiles, or the role library as rows. A pressed member shows in the right column (SeatsDetails).
@@ -169,9 +169,11 @@ function LibraryRow({ state, role, visible, picks, setPicks }: DialogPart & Pick
 const FILTERS = { '': '所有角色', builtin: '内置角色', library: '专业方向', custom: '自定义', enabled: '已启用' };
 
 export function RoleLibrary({ state }: DialogPart) {
-  const { roles, enabled } = state.draft;
+  const { roles, enabled, renamed } = state.draft;
   // The library's own search and filter: a key typed draws the library, not the dialog.
   const [query, setQuery] = useState(''), [filter, setFilter] = useState(''), [picks, setPicks] = useState<LibraryPicks>(NO_PICKS);
+  useRenamed(renamed, now => setPicks(({ counts, anchor }) =>
+    ({ counts: Object.fromEntries(Object.entries(counts).map(([id, count]) => [now(id), count])), anchor: anchor && now(anchor) })));
   const search = query.trim().toLocaleLowerCase(), customCount = roles.filter(role => role.source === 'custom').length;
   // Every role Agentrix ships is built in, the library's included; only the owner's own roles are not.
   const matches = (role: TeamRole) => !filter || filter === 'enabled' && role.enabled

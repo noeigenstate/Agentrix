@@ -4552,5 +4552,10 @@
   "你的改动还在，尚未保存": "Your edits are kept and not saved yet",
   "你和别处同时改了：{names}。其他角色的改动已能并到一起，这几个用哪边的？": "Changed both here and elsewhere: {names}. The other changes can be combined. Which version should these use?",
   "保留我的": "Keep mine",
-  "用别处的": "Use theirs"
+  "用别处的": "Use theirs",
+  "（别处：{changes}）": " (elsewhere: {changes})",
+  "权限改为{access}": "Access set to {access}",
+  "已移除": "Removed",
+  "模型设置已改": "Model settings changed",
+  "说明已改": "Description changed"
 }

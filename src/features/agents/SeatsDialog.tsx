@@ -11,7 +11,8 @@ import { t, currentLanguage } from '../../shared/i18n';
 import {
   ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   firstRefusal, getSlot, isAvailable, mergeDraft, modelRow, seatOf, sameRoleConfig, saveSeats, startScope, swapSlots, agentOfModel, moveRole,
-  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, type Edit, type Scope, type SlotId,
+  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges,
+  type DraftMerge, type Edit, type RoleChange, type Scope, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead } from '../../../electron/features/cli-adapters/capabilities.mjs';
@@ -20,11 +21,12 @@ import { checkTeamRules, nextRoleId } from '../../../electron/features/routing/r
 import { blankDefinition, fitNotes, roleColon, roleDefinition, roleName, RoleEditor, spawnRole } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
+import { accessLabel } from './role-definition.ts';
 import { BatchNotice, BatchRemove, listed, type TeamSelection } from './SeatsBatch';
 import type { CustomText } from './SeatsBatchModels';
 import type { ModelPlan } from './seats-batch-models.ts';
-import { batchOf, copyId, pickRange, renamedBatch, roomFor, undoBatch, undoLosses, withoutRoles, type Batch, type RolePick } from './seats-batch';
-import { catalogError, DetailsColumn, ListNote } from './SeatsDetails';
+import { batchOf, batchWithout, copyId, pickRange, renamedBatch, roomFor, undoBatch, undoLosses, withoutRoles, type Batch, type RolePick } from './seats-batch';
+import { catalogError, DetailsColumn, ListNote, useRenamed, type Renamed } from './SeatsDetails';
 import { ROLE_CARDS, RoleActions, RoleLibrary, TeamRoster } from './SeatsList';
 import './seats-dialog.css';
 
@@ -241,6 +243,9 @@ type Sending = { scope: Scope; config: RoutingConfig; result: ReturnType<typeof 
 const changedText = (info: SeatsInfo, scope: Scope) => scope === 'template' || info.routing.remote
   ? t('这份设置已在别处改过，请重新载入后再改。') : routingError({ code: 'file-changed' });
 
+const ELSEWHERE = { removed: '已移除', disabled: '已停用', enabled: '已启用', model: '模型设置已改', name: '已重命名', text: '说明已改' };
+const elsewhereText = (change: RoleChange) => change.code === 'access' ? t('权限改为{access}', { access: accessLabel(change.access, t) }) : t(ELSEWHERE[change.code]);
+
 // How many roles, with the mode and the order, differ between two cleaned drafts.
 function differences(a: RoutingConfig, b: RoutingConfig) {
   const ids = new Set([...Object.keys(a.roles), ...Object.keys(b.roles)]);
@@ -338,30 +343,40 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
 
 // The team saved from elsewhere, by the Orchestrator or another window, under unsaved edits: its changes are taken over and the edits stay. A role both
 // changed differently is asked about, and the save waits for the answer. An open role editor is let be: its role is weighed once it closes.
-type MergeProps = { draft?: ScopeDraft; theirs: RoutingConfig; saving: boolean; setDrafts: (change: (previous: Drafts) => Drafts) => void; settled: () => void };
+type MergeProps = { draft?: ScopeDraft; theirs: RoutingConfig; saving: boolean; setDrafts: (change: (previous: Drafts) => Drafts) => void; settled: (merged: DraftMerge) => void };
 function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { draft, theirs, saving, setDrafts, settled }: MergeProps) {
   const digest = savedDigest(info, scope), read = scope === 'template' || info.routing.remote || info.routing.state === 'trusted';
   const moved = draft && !draft.editing && !saving && read && digest && draft.base.digest !== digest ? draft : undefined;
   const merge = (keep?: 'mine' | 'theirs') => moved && mergeDraft(info, { base: moved.base.config, mine: moved.config, theirs }, keep);
   const clashes = merge()?.clashes ?? [];
-  const names = (ids: SeatId[]) => {
-    const roles = [theirs, ...(moved ? [moved.base.config] : [])].flatMap(config => draftRoles(info, config));
-    return listed(ids.map(id => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id; }));
+  const nameIn = (configs: RoutingConfig[]) => {
+    const roles = configs.flatMap(config => draftRoles(info, config));
+    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id; };
+  };
+  // Each role by the name the owner knows, with what the other save did to it: keeping one's own undoes just that.
+  const asked = ({ config, base }: ScopeDraft) => {
+    const name = nameIn([config, base.config]);
+    return listed(clashes.map(id => {
+      const changes = roleChanges(info, id, base.config, theirs).map(elsewhereText).join(t('；'));
+      return name(id) + (changes && t('（别处：{changes}）', { changes }));
+    }));
   };
   const settle = (keep: 'mine' | 'theirs') => {
     const merged = merge(keep);
     if (!moved || !merged) return;
-    const batch = merged.renamed.reduce<Batch | null | undefined>((kept, [from, to]) => kept && renamedBatch(kept, from, to), moved.batch);
+    const own = moved.batch && batchWithout(moved.batch, merged.followed);
+    const batch = merged.renamed.reduce((kept, [from, to]) => kept && renamedBatch(kept, from, to, merged.config.roles[to].name), own);
     const kept = keepDraft(info, { config: merged.config, base: { config: theirs, digest }, batch });
     setDrafts(previous => previous[scope] === moved ? { ...previous, [scope]: kept } : previous);
-    settled();
-    const told = [merged.taken.length ? t('团队刚在别处改过，已并入：{names}', { names: names(merged.taken) }) : t('团队刚在别处改过，已并入'),
+    settled(merged);
+    const taken = listed(merged.taken.map(nameIn([theirs, moved.base.config])));
+    const told = [taken ? t('团队刚在别处改过，已并入：{names}', { names: taken }) : t('团队刚在别处改过，已并入'),
       ...merged.renamed.map(([from, to]) => t('同时新加的 {from} 改叫 {to}', { from: moved.config.roles[from].name ?? from, to: merged.config.roles[to].name ?? to })),
       ...(kept ? [t('你的改动还在，尚未保存')] : [])];
     setNotice({ kind: 'info', text: told.join(t('；')) });
   };
   useLayoutEffect(() => { if (moved && !clashes.length) settle('mine'); });
-  return clashes.length ? { names: names(clashes), settle } : null;
+  return moved && clashes.length ? { names: asked(moved), settle } : null;
 }
 
 function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps) {
@@ -373,8 +388,15 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const { config } = current;
   // A watch can see our own write before its reply identifies the new digest.
   const stale = !!conflicts[scope] || sending?.scope !== scope && current.base.digest !== savedDigest(info, scope);
-  const clash = useMerge(source, { draft: drafts[scope], theirs: original, saving: sending?.scope === scope, setDrafts, settled: () => setConflict(scope, false) });
-  const held = useRef<Partial<Record<Scope, Record<SlotId, Seat[]>>>>({});
+  const held = useRef<Partial<Record<Scope, Record<SlotId, Seat[]>>>>({}), [renamed, setRenamed] = useState<Renamed>(() => new Map());
+  // A role now as the other save left it forgets the models it held here; an own role goes on under its new id everywhere.
+  const settled = (merged: DraftMerge) => {
+    const ids: Renamed = new Map(merged.renamed), kept = Object.entries(held.current[scope] ?? {}).filter(([id]) => !merged.followed.includes(id));
+    held.current[scope] = Object.fromEntries(kept.map(([id, seats]) => [ids.get(id) ?? id, seats]));
+    if (ids.size) setRenamed(ids);
+    setConflict(scope, false);
+  };
+  const clash = useMerge(source, { draft: drafts[scope], theirs: original, saving: sending?.scope === scope, setDrafts, settled });
   const roles = draftRoles(info, config), working = resolveDraftSeats(info.defaults, roles, config, catalog), baseline = baselineFor(info, scope);
   // The seats main judged: its issues are the project's, never the template's beside it.
   const accepted = scope === 'project' ? baseline : baselineFor(info, 'project');
@@ -424,7 +446,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     if ((dirty || createFile) && !stale && !refusal && !teamError && !sending && mayOverwrite) await send(scope, clean, current);
   };
   return {
-    baseline, accepted, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
+    baseline, accepted, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, renamed, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
@@ -492,9 +514,10 @@ function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }
 const ITEMS = ':is([role="menuitemradio"], [role="menuitem"]):not(:disabled)';
 
 // The role menu of a ⋯, and the member whose details show beside the list.
-function useMenu({ setNowOpen, dialog }: ReturnType<typeof usePanels>) {
+function useMenu({ setNowOpen, dialog }: ReturnType<typeof usePanels>, renamed: Renamed) {
   const [menu, setMenu] = useState<Menu | null>(null), [chosen, setChosen] = useState<SlotId | null>(null);
   const [custom, setCustom] = useState<CustomText | null>(null), [modelFolds, setModelFolds] = useState<Record<string, boolean>>({}), [, redraw] = useState(0);
+  useRenamed(renamed, now => { setMenu(open => open && { ...open, slot: now(open.slot) }); setChosen(slot => slot && now(slot)); });
   const menuBox = useRef<HTMLDivElement>(null), opener = useRef<HTMLElement | null>(null), detailsBox = useRef<HTMLElement>(null);
   // What the next draw does with the model the member runs: brings it into view, and with the keyboard into focus.
   const wanted = useRef<'look' | 'focus' | null>('look');
@@ -655,6 +678,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
   return { over, ghost, ghostBox, pointer, startDrag, dragged };
 }
 
+const namesOf = (roles: TeamRole[]): Batch['names'] => Object.fromEntries(roles.map(role => [role.id, roleName(role)]));
 type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole };
 
 function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>) {
@@ -706,37 +730,37 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     draft.setConfig(config);
     source.setNotice({ kind: 'info', text: t('草稿 · 已派遣 {seat}', { seat: name }) });
   };
-  const setBatch = (kind: Batch['kind'], names: string[], config: RoutingConfig) => {
+  const setBatch = (kind: Batch['kind'], names: Batch['names'], config: RoutingConfig) => {
     source.setNotice(null);
     draft.setConfig(config, false, batchOf(kind, names, draft, config));
   };
   // The library's ticked roles in one change: a role that is off joins the team itself, the rest of its number are copies.
   const addMany = (picks: RolePick[]) => {
-    const names: string[] = [];
+    const names: Batch['names'] = {};
     let { config } = draft;
     for (const { role, count } of picks) {
       let after = role.id;
       if (!role.enabled) {
         config = { ...config, roles: { ...config.roles, [role.id]: { ...config.roles[role.id], enabled: true } } };
-        names.push(roleName(role));
+        names[role.id] = roleName(role);
       }
       for (let left = role.enabled ? count : count - 1; left > 0; left--) {
         const copy = copied(config, role, after);
         config = copy.config; after = copy.id;
-        names.push(copy.name);
+        names[copy.id] = copy.name;
       }
     }
-    if (names.length) setBatch('add', names, config);
+    if (Object.keys(names).length) setBatch('add', names, config);
   };
   const room = (picks: RolePick[]) => roomFor(picks, { enabled: draft.enabled, working: draft.working, catalog: source.catalog, taken,
     remote: draft.scope === 'project' && source.info.routing.remote });
   const removeMany = (roles: TeamRole[]) => {
     const gone = roles.filter(role => !role.locked.includes('enabled'));
-    if (gone.length) setBatch('remove', gone.map(roleName), withoutRoles(draft.config, gone));
+    if (gone.length) setBatch('remove', namesOf(gone), withoutRoles(draft.config, gone));
   };
   const setModels = ({ changed, config }: ModelPlan) => {
     draft.hold(changed.map(({ role }) => role.id));
-    setBatch('set', changed.map(({ role }) => roleName(role)), config);
+    setBatch('set', namesOf(changed.map(({ role }) => role)), config);
   };
   const undo = () => {
     if (!draft.batch) return;
@@ -769,8 +793,9 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
 type Selecting = { ids: SeatId[]; anchor: SeatId | null; asking: boolean };
 
 // 选择: the members picked to go or be set together. It ends when the team is out of sight; the orchestrator is never among them.
-function useTeamSelection({ team, config }: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>, shown: boolean): TeamSelection {
+function useTeamSelection({ team, config, renamed }: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>, shown: boolean): TeamSelection {
   const [selecting, setSelecting] = useState<Selecting | null>(null);
+  useRenamed(renamed, now => setSelecting(held => held && { ...held, ids: held.ids.map(now), anchor: held.anchor && now(held.anchor) }));
   const on = !!selecting && shown && !!config.conductor && team.length > 0;
   const ids = on ? team.filter(id => selecting.ids.includes(id)) : [], asking = on && ids.length > 0 && selecting.asking;
   const step = asking ? 2 : on ? 1 : 0, before = useRef(step);
@@ -838,7 +863,7 @@ function useDialogState(props: SeatsDialogProps) {
   const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved };
   const switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
-  const panels = usePanels(draft), popup = useMenu(panels);
+  const panels = usePanels(draft), popup = useMenu(panels, draft.renamed);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
   useEffect(() => {
     if (!review.visible) return;

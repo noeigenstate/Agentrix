@@ -215,33 +215,42 @@ const agents = [['Claude', '<dl class="api-usage"><div class="api-row"><dt>通�
   ['Codex', `<dl class="api-usage"><div class="api-row"><dt>通道</dt><dd>原生模式</dd></div></dl><div class="activity-metrics"><div class="activity-metric activity-tokens">
     <span class="activity-metric-label">额度</span>
     <small>未知</small></div><div class="activity-metric activity-limit"><span class="activity-metric-label">5 小时额度</span><span class="activity-meter"></span><b>100%</b></div></div>`]];
+// The routing card as RoutingKeyCard.tsx draws it: each model once, its members below, two short ones to a line.
+const member = (name, effort, { fast = false, working = false } = {}) => `<li class="activity-routing-row${fast ? ' is-wide' : ''}">
+  <span class="activity-routing-role">${name}</span><span class="activity-routing-setting">${effort}${fast ? `<span class="activity-routing-fast"> · 快速</span>
+  <svg class="activity-routing-fast-icon" width="14" height="14"></svg>` : ''}</span>${working ? '<svg class="activity-routing-hammer" width="14" height="14"></svg>' : ''}</li>`;
+const group = (model, family, members) => `<div class="activity-routing-group"><p class="activity-routing-model"><i class="activity-routing-mark" data-family="${family}"></i>
+  <strong class="activity-routing-model-name">${model}</strong></p><ul class="activity-routing-members">${members.join('')}</ul></div>`;
 const pane = `<div class="project-panel has-activity" style="position:relative;height:700px">
   <aside class="activity-pane"><section class="activity-card activity-api"><div class="api-agents">${agents.map(([name, rows]) =>
   `<section class="api-agent"><h4 class="api-agent-title">${name}</h4>${rows}</section>`).join('')}</div></section><section class="activity-card activity-routing-key">
-  <span class="activity-routing-rows">
-  <span class="activity-routing-row"><span class="activity-routing-role">产品经理</span><strong class="activity-routing-model"><span class="activity-routing-model-name">GPT-6.2-Sol</span>
-  <svg class="activity-routing-hammer" width="14" height="14"></svg></strong>
-  <span class="activity-routing-setting">high<span class="activity-routing-fast"> · Fast</span><svg class="activity-routing-fast-icon" width="14" height="14"></svg></span>
-  </span></span></section></aside></div>`;
+  <p class="activity-card-title activity-routing-title">模型路由</p><div class="activity-routing-rows">
+  ${group('GPT-6.2-Sol', 'codex', [member('产品经理', '高', { fast: true, working: true }), member('前端', '超高', { working: true }), member('后端', '超高', { working: true })])}
+  ${group('Claude Opus 5.5', 'claude', [member('审查', '高'), member('测试', '中')])}</div></section></aside></div>`;
 
 test('drawn: the activity pane shows a working role’s model whole from its narrowest, in a wider font too, its columns stay in line and its rows one distance apart', browserTest, async t => {
   const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
-  // macOS draws the routing row's letters about 1px wider than Windows, and Linux has a wide font too: on Windows the spacing stands in for them, elsewhere the font is their own.
+  // macOS draws the routing card's letters about 1px wider than Windows, and Linux has a wide font too: on Windows the spacing stands in for them, elsewhere the font is their own.
   for (const spacing of process.platform === 'win32' ? ['normal', '1px'] : ['normal']) for (const width of [1100, 800, 760]) {
     const drawn = await page.evaluate(([size, spacing]) => {
       const panel = document.querySelector('.project-panel'); panel.style.width = `${size}px`;
-      document.querySelector('.activity-routing-row').style.letterSpacing = spacing;
-      const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)];
-      const left = [...all('.api-row dd'), document.querySelector('.activity-tokens small'),
-        document.querySelector('.activity-meter'), document.querySelector('.activity-routing-model')].map(node => Math.round(box(node).left));
-      const tops = all('.api-agent').map(agent => [...agent.querySelectorAll('.api-agent-title, .api-row, .activity-metric')].map(row => box(row).top))
-        .map(rows => rows.slice(1).map((top, at) => Math.round(top - rows[at])));
-      return { pane: Math.round(box(document.querySelector('.activity-pane')).width), cut:
+      document.querySelector('.activity-routing-rows').style.letterSpacing = spacing;
+      const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)], lefts = nodes => new Set(nodes.map(node => Math.round(box(node).left))).size;
+      const steps = tops => tops.slice(1).map((top, at) => Math.round(top - tops[at])), pane = box(document.querySelector('.activity-pane'));
+      const rows = all('.activity-routing-row'), half = rows.filter(row => !row.matches('.is-wide')), part = (row, name) => box(row.querySelector(name));
+      return { pane: Math.round(pane.width), cut:
         all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name, .activity-routing-setting')
           .filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
-        columns: new Set(left).size, tops, end: Math.round(box(document.querySelector('.activity-routing-setting')).right - box(document.querySelector('.activity-routing-row')).right) };
+        columns: [[...all('.api-row dd'), document.querySelector('.activity-tokens small'), document.querySelector('.activity-meter')], all('.activity-routing-model-name'),
+          [...rows.filter(row => row.matches('.is-wide')), ...half.filter((_, at) => at % 2 === 0)], half.filter((_, at) => at % 2)].map(lefts),
+        tops: all('.api-agent').map(agent => steps([...agent.querySelectorAll('.api-agent-title, .api-row, .activity-metric')].map(row => box(row).top))),
+        routing: steps([...new Set(all('.activity-routing-model, .activity-routing-row').map(row => box(row).top))]),
+        hammers: rows.filter(row => row.querySelector('.activity-routing-hammer')).map(row =>
+          part(row, '.activity-routing-setting').right <= part(row, '.activity-routing-hammer').left && part(row, '.activity-routing-hammer').right <= box(row).right),
+        past: all('.activity-pane *').filter(node => box(node).right > pane.right - 11).map(node => node.className) };
     }, [width, spacing]);
-    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: 1, tops: [[24, 22], [24, 22, 22]], end: 0 }, `a ${drawn.pane}px pane, letter spacing ${spacing}`);
+    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: [1, 1, 1, 1], tops: [[24, 22], [24, 22, 22]], routing: [24, 24, 32, 24],
+      hammers: [true, true, true], past: [] }, `a ${drawn.pane}px pane, letter spacing ${spacing}`);
   }
   assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 260, 'the last was the narrowest');
 });

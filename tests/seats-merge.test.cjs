@@ -1,7 +1,7 @@
 // The team changed by someone else while the dialog holds unsaved edits: what is taken over, what stays and what is asked.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mergeDraft } = require('../src/features/agents/routing-seats.ts');
+const { mergeDraft, roleChanges } = require('../src/features/agents/routing-seats.ts');
 const team = require('./fixtures/team-seats.json');
 const { roleKind, roleLocks } = require('../electron/features/routing/role-rules.mjs');
 
@@ -45,4 +45,16 @@ test('the mode and the order stay as the draft set them, else follow the other s
   assert.deepEqual([set.order, set.conductor], [order, true]);
   const followed = merge({ roles: {}, conductor: true }, { roles: {}, conductor: true }, { roles: {}, order: other }).config;
   assert.deepEqual([followed.order, followed.conductor], [other, undefined]);
+  const off = merge({ roles: {}, order }, { roles: { developer: { enabled: false } }, order }, { roles: {}, order: other }).config;
+  assert.deepEqual(off.order, other, 'a role switched off is no order of the owner’s own');
+});
+
+test('what another save did to a role: gone, off or on, its access, then the rest', () => {
+  const as = value => ({ roles: { 'x-a': { ...copy('甲'), ...value } } }), access = tier => ({ definition: { description: 'Builds.', access: tier } });
+  const told = (base, theirs, id = 'x-a') => roleChanges(info, id, base, theirs);
+  assert.deepEqual(told(as(), { roles: {} }), [{ code: 'removed' }]);
+  assert.deepEqual(told(as(), as({ enabled: false, ...access('all'), ...seat('opus') })), [{ code: 'disabled' }, { code: 'access', access: 'all' }, { code: 'model' }]);
+  assert.deepEqual(told(as({ enabled: false }), as({ name: '乙' })), [{ code: 'enabled' }, { code: 'name' }]);
+  assert.deepEqual(told(as(), as({ definition: { description: 'Tests.', access: 'scoped' } })), [{ code: 'text' }]);
+  assert.deepEqual(told({ roles: {} }, { roles: { qa: { enabled: false } } }, 'qa'), [{ code: 'disabled' }]);
 });

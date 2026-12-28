@@ -1,7 +1,7 @@
 import type { CallRow } from './subagent-splits.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import type {
-  FastMode, RoleConfig, RoleDefinition, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
+  FastMode, RoleAccess, RoleConfig, RoleDefinition, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
   SeatRole, SeatsInfo, SeatsSaveError, TeamRole,
 } from '../../shared/types';
 import { aliasTarget } from '../../shared/routing-command.ts';
@@ -285,16 +285,17 @@ function freeName(name: string, used: ReadonlySet<string>) {
 
 // Unsaved edits (`mine`, made on `base`) put on what someone else saved since (`theirs`). A role only one side changed is as that side left it.
 // clashes: the roles both changed differently, which stay as the draft has them unless `keep` says otherwise: the owner is asked. taken: what the
-// other save changed beside them. Two roles made under one ID are no clash: the draft's goes on under a new ID and name (`renamed`).
-export type DraftMerge = { config: RoutingConfig; clashes: SeatId[]; taken: SeatId[]; renamed: [SeatId, SeatId][] };
+// other save changed beside them. followed: every changed role that now is as the other save left it. Two roles made under one ID are no clash: the
+// draft's goes on under a new ID and name (`renamed`).
+export type DraftMerge = { config: RoutingConfig; clashes: SeatId[]; taken: SeatId[]; followed: SeatId[]; renamed: [SeatId, SeatId][] };
 export function mergeDraft(info: SeatsInfo, { base, mine, theirs }: Record<'base' | 'mine' | 'theirs', RoutingConfig>, keep: 'mine' | 'theirs' = 'mine'): DraftMerge {
   const [was, own, other] = [base, mine, theirs].map(config => cleanDraft(info, config));
-  const roles = { ...theirs.roles }, clashes: SeatId[] = [], taken: SeatId[] = [], renamed: [SeatId, SeatId][] = [];
+  const roles = { ...theirs.roles }, clashes: SeatId[] = [], taken: SeatId[] = [], followed: SeatId[] = [], renamed: [SeatId, SeatId][] = [];
   for (const id of new Set([was, own, other].flatMap(config => Object.keys(config.roles)))) {
     const [before, here, there] = [was, own, other].map(config => config.roles[id]);
     const changedThere = !sameRoleConfig(before, there);
-    if (sameRoleConfig(before, here)) { if (changedThere) taken.push(id); continue; }
-    if (sameRoleConfig(here, there)) continue;
+    if (sameRoleConfig(before, here)) { if (changedThere) { taken.push(id); followed.push(id); } continue; }
+    if (sameRoleConfig(here, there)) { followed.push(id); continue; }
     if (changedThere && !before && here && validCustomRoleId(id)) {
       const next = nextRoleId(id.replace(/^x-|-\d+$/g, ''), Object.keys({ ...mine.roles, ...roles }));
       const name = here.name && freeName(here.name, new Set(Object.values({ ...theirs.roles, ...mine.roles }).flatMap(role => role.name ?? [])));
@@ -302,12 +303,30 @@ export function mergeDraft(info: SeatsInfo, { base, mine, theirs }: Record<'base
       renamed.push([id, next]);
       continue;
     }
-    if (changedThere) { clashes.push(id); if (keep === 'theirs') continue; }
+    if (changedThere) { clashes.push(id); if (keep === 'theirs') { followed.push(id); continue; } }
     if (mine.roles[id]) roles[id] = mine.roles[id]; else delete roles[id];
   }
-  const ids = new Map(renamed), order = String(was.order ?? '') === String(own.order ?? '') ? theirs.order : mine.order?.map(id => ids.get(id) ?? id);
+  // A role that is off has no place in a clean order: only the order as the draft holds it tells whether the owner moved one.
+  const sameOrder = (a: RoutingConfig, b: RoutingConfig) => String(a.order ?? '') === String(b.order ?? '');
+  const ids = new Map(renamed), order = sameOrder(base, mine) || sameOrder(was, own) ? theirs.order : mine.order?.map(id => ids.get(id) ?? id);
   const conductor = !!was.conductor === !!own.conductor ? theirs.conductor : mine.conductor;
-  return { config: { roles, ...(order && { order }), ...(conductor && { conductor }) }, clashes, taken, renamed };
+  return { config: { roles, ...(order && { order }), ...(conductor && { conductor }) }, clashes, taken, followed, renamed };
+}
+
+// What another save did to one role since `base`, what the owner's own version would undo first.
+export type RoleChange = { code: 'removed' | 'disabled' | 'enabled' | 'model' | 'name' | 'text' } | { code: 'access'; access: RoleAccess };
+export function roleChanges(info: SeatsInfo, id: SeatId, base: RoutingConfig, theirs: RoutingConfig): RoleChange[] {
+  const [was, now] = [base, theirs].map(config => draftRoles(info, config).find(role => role.id === id));
+  if (!was || !now) return was ? [{ code: 'removed' }] : [];
+  const [before, after] = [base, theirs].map(config => seatOf(config.roles[id], now.kind === 'lead', info.catalog));
+  const access = now.definition?.access, text = (role: TeamRole) => JSON.stringify([role.duty, role.outputs, role.definition?.description]);
+  return [
+    ...(was.enabled !== now.enabled ? [{ code: now.enabled ? 'enabled' : 'disabled' } as const] : []),
+    ...(access && access !== was.definition?.access ? [{ code: 'access', access } as const] : []),
+    ...((before || after) && !sameSeat(before, after) ? [{ code: 'model' } as const] : []),
+    ...(was.name !== now.name ? [{ code: 'name' } as const] : []),
+    ...(text(was) !== text(now) ? [{ code: 'text' } as const] : []),
+  ];
 }
 
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {

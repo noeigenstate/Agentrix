@@ -142,7 +142,7 @@ const lossText = ({ name, fields }: Loss) => name + t('（{reason}）', { reason
 // losses: what was changed on the added roles since. Taking them back says so first, and goes on only when told to.
 export function BatchNotice({ batch, losses, undo }: { batch: Batch; losses: Loss[]; undo: () => void }) {
   const [asking, setAsking] = useState<Batch | null>(null), given = useRef(false), keep = useRef<HTMLButtonElement>(null), start = useRef<HTMLButtonElement>(null);
-  const names = listed(batch.names), values = { count: batch.names.length, names }, asked = asking === batch && losses.length > 0;
+  const all = Object.values(batch.names), names = listed(all), values = { count: all.length, names }, asked = asking === batch && losses.length > 0;
   const cancel = () => { given.current = true; setAsking(null); };
   useEffect(() => {
     if (asked) keep.current?.focus({ preventScroll: true }); else if (given.current) start.current?.focus({ preventScroll: true });

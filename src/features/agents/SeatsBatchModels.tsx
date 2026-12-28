@@ -53,6 +53,8 @@ export type BatchModelsProps = {
   roles: TeamRole[]; lead?: TeamRole; team: TeamDraft; label: (model: string) => string;
   // The project whose running conversation and roles these settings reach; none for a template beside a project.
   projectId?: string; live: boolean;
+  // What was picked so far, and what it is set to.
+  picked: ModelChoices; setPicked: (change: (previous: ModelChoices) => ModelChoices) => void;
   models: (selected: string | undefined, pick: (model: string) => void) => ReactNode;
   menuKeys: (event: KeyboardEvent<HTMLDivElement>) => void; refusal: (result: Extract<Edit, { ok: false }>, model: string) => string | null;
   // leave: gives the focus back to the bar over the members.
@@ -164,8 +166,8 @@ function Settings({ team, targets, choices, set, plan }: { team: TeamDraft; targ
 }
 
 export function BatchModels(props: BatchModelsProps) {
-  const { roles, lead, team, label, projectId, live, leave, apply } = props;
-  const [picked, setPicked] = useState<ModelChoices>({}), [withLead, setWithLead] = useState(false), [open, setOpen] = useState(false);
+  const { roles, lead, team, label, projectId, live, picked, setPicked, leave, apply } = props;
+  const [withLead, setWithLead] = useState(false), [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null), busy = useBusyRoles(projectId, team.roles.map(role => role.id));
   const targets = withLead && lead ? [lead, ...roles] : roles, choices = offeredChoices(team, targets, picked), plan = planModels(team, targets, choices);
   const set = (next: ModelChoices) => setPicked(previous => withChoice(previous, next));
@@ -179,7 +181,7 @@ export function BatchModels(props: BatchModelsProps) {
   };
   const working = [...plan.changed, ...plan.followers].filter(({ role }) => role.kind !== 'lead' && busy[role.id]).map(({ role }) => roleName(role)), count = plan.changed.length;
   const idle = [choices.model, choices.effort, choices.fast, choices.ultracode].every(value => value === undefined);
-  const cancel = () => { leave(); setOpen(false); setPicked({}); };
+  const cancel = () => { leave(); setOpen(false); setPicked(() => ({})); };
   const keys = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return;
     event.stopPropagation();

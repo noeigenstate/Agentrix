@@ -74,21 +74,30 @@ export function withoutRoles(config: RoutingConfig, removed: readonly TeamRole[]
   return { ...config, roles };
 }
 
-// The draft's last batch, kept with the draft until it is saved or taken back: each role it changed as it was before and after, and the seats, the
-// team and the order it was made in.
+// The draft's last batch, kept with the draft until it is saved or taken back: the names it is told by, each role it changed as it was before and
+// after, and the seats, the team and the order it was made in.
 type Entries = Record<SeatId, RoleConfig | undefined>;
 export type Batch = {
-  kind: 'add' | 'remove' | 'set'; names: string[]; before: Entries; after: Entries; seats: SeatMap; team: SeatId[]; order: { before?: SeatId[]; after?: SeatId[] };
+  kind: 'add' | 'remove' | 'set'; names: Record<SeatId, string>; before: Entries; after: Entries; seats: SeatMap; team: SeatId[]; order: { before?: SeatId[]; after?: SeatId[] };
 };
-export function batchOf(kind: Batch['kind'], names: string[], draft: { config: RoutingConfig; working: SeatMap; team: SeatId[] }, next: RoutingConfig): Batch {
+export function batchOf(kind: Batch['kind'], names: Batch['names'], draft: { config: RoutingConfig; working: SeatMap; team: SeatId[] }, next: RoutingConfig): Batch {
   const { config, working, team } = draft, ids = Object.keys({ ...config.roles, ...next.roles }).filter(id => config.roles[id] !== next.roles[id]);
   const held = ({ roles }: RoutingConfig) => Object.fromEntries(ids.map(id => [id, roles[id]]));
   return { kind, names, before: held(config), after: held(next), seats: working, team, order: { before: config.order, after: next.order } };
 }
-// The editor gave one of its roles another id.
-export function renamedBatch(batch: Batch, from: SeatId, to: SeatId): Batch {
+// A merge gave one of its roles another id and name: the name is no change of the owner's own.
+export function renamedBatch(batch: Batch, from: SeatId, to: SeatId, name?: string): Batch {
   const now = (id: SeatId) => id === from ? to : id, moved = <T,>(map: Record<SeatId, T>) => Object.fromEntries(Object.entries(map).map(([id, value]) => [now(id), value]));
-  return { ...batch, before: moved(batch.before), after: moved(batch.after), seats: moved(batch.seats), team: batch.team.map(now) };
+  const entries = (map: Entries): Entries => { const next = moved(map); return name && next[to] ? { ...next, [to]: { ...next[to], name } } : next; };
+  const names = moved(batch.names), { before, after } = batch.order;
+  return { ...batch, names: name && names[to] ? { ...names, [to]: name } : names, before: entries(batch.before), after: entries(batch.after),
+    seats: moved(batch.seats), team: batch.team.map(now), order: { before: before?.map(now), after: after?.map(now) } };
+}
+// Roles that now are as another save left them are no longer the batch's to take back. None left: no batch.
+export function batchWithout(batch: Batch, ids: readonly SeatId[]): Batch | null {
+  if (!ids.some(id => Object.hasOwn(batch.before, id))) return batch;
+  const left = <T,>(map: Record<SeatId, T>) => Object.fromEntries(Object.entries(map).filter(([id]) => !ids.includes(id))), names = left(batch.names);
+  return Object.keys(names).length ? { ...batch, names, before: left(batch.before), after: left(batch.after) } : null;
 }
 
 type Field = keyof RoleConfig;

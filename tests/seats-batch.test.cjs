@@ -67,12 +67,13 @@ const own = name => ({ from: 'developer', name, definition: { description: 'Buil
 
 function open(t, { roles = {}, order, calls = [], reply, catalog = [], language = 'zh' } = {}) {
   const config = { conductor: true, roles, ...(order && { order }) }, saves = [], closed = [];
+  let listener;
   let info = { seats: team.seats, roles: [...team.roles.map(role => shipped(role)), shipped({ id: 'docs', name: '文档', duty: '写文档', detail: '写文档', outputs: '' }, 'library')],
     lead: 'orchestrator', authors: ['developer'], leadAgent: 'claude', leads: {}, fresh: [], defaults: { ...team.defaults, docs: team.defaults.developer },
     template: { roles: {} }, config, effective: team.defaults, current: null, currentRoles: null, catalog, installed: { claude: true, codex: true }, issues: [],
     routing: { layer: 'file', state: 'trusted', remote: false, path: '.agentrix/routing.json', digest: 'one', actions: [] } };
   const workspace = { projects: [{ id: 'p1', terminals: [{ id: 't1', agentUsage: { calls: [{ items: calls }] } }] }] };
-  const api = { routingSeats: async () => info, onRouting: () => () => {}, getState: async () => ({ ok: true, value: workspace }), onState: () => () => {},
+  const api = { routingSeats: async () => info, onRouting: run => { listener = run; return () => {}; }, getState: async () => ({ ok: true, value: workspace }), onState: () => () => {},
     saveRouting: async (...args) => {
       saves.push(args);
       if (reply) return reply;
@@ -92,7 +93,9 @@ function open(t, { roles = {}, order, calls = [], reply, catalog = [], language 
     cards: () => all().filter(node => node.type === 'article' && node.props['data-seat']).map(node => node.props['data-seat']),
     selected: () => all().filter(node => node.props['data-select-role'] && node.props.checked).map(node => node.props['data-select-role']),
     escape: () => find('className', 'seats-dialog').props.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} }),
-    save: async () => { press('data-save'); await settle(); } };
+    save: async () => { press('data-save'); await settle(); },
+    // The team saved from elsewhere while the dialog is open.
+    elsewhere: async (roles, digest = 'elsewhere') => { info = { ...info, config: { ...config, roles }, routing: { ...info.routing, digest } }; listener(); await settle(); all(); } };
 }
 const menuOf = (h, name, value) => h.find(name, value).props.onClick({ detail: 0, currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } });
 // One choice of a role's ⋯ menu.
@@ -380,4 +383,76 @@ test('more copies than the team holds are refused in the library, with how many 
   assert.equal(h.find('data-add-picked').props.disabled, true); assert.ok(room > 20 && room < 120, room);
   for (const id of START.slice(2)) h.check('data-tick-role', id);
   assert.equal(h.find('data-over-limit'), undefined); assert.equal(h.find('data-add-picked').props.disabled, false);
+});
+
+const claude = ['opus', 'sonnet', 'haiku'].map(model => ({ model, label: model, family: 'claude', efforts: ['low', 'high', 'max'], fast: false, rank: 3, available: true }));
+const sonnetFor = (h, ...ids) => { setting(h, ...ids); h.press('data-batch-model'); h.press('data-assign', 'sonnet'); h.press('data-batch-apply'); };
+
+test('once the version from elsewhere is taken, taking the batch back leaves that role alone, and the notice no longer names it', async t => {
+  const opus = { model: 'opus', effort: 'max' }, theirs = { model: 'sonnet', effort: 'low' }, h = open(t, { catalog: claude, roles: { qa: opus, architect: opus } });
+  sonnetFor(h, 'qa', 'architect');
+  await h.elsewhere({ qa: theirs, architect: opus }); h.press('data-clash-theirs');
+  assert.match(h.words('data-batch-notice'), /已改 1 个角色的模型设置：架构师/);
+  h.press('data-batch-undo');
+  assert.equal(h.find('data-save').props.disabled, true, 'nothing of the owner’s is left to save');
+  // Set back by hand before the other save: no question then, and still not the batch's to change.
+  sonnetFor(h, 'qa', 'architect'); lone(h, 'qa', 'data-pop-effort', 'high'); lone(h, 'qa', 'data-pop-effort', 'low');
+  await h.elsewhere({ qa: { model: 'haiku', effort: 'low' }, architect: theirs }, 'later'); h.press('data-clash-theirs');
+  assert.equal(h.find('data-batch-notice'), undefined, 'none of the batch is left to take back');
+  assert.equal(h.find('data-save').props.disabled, true);
+});
+
+test('a model held before the version from elsewhere was taken no longer brings its old depth back', async t => {
+  const h = open(t, { catalog: claude, roles: { qa: { model: 'opus', effort: 'max' } } });
+  lone(h, 'qa', 'data-assign', 'sonnet');
+  await h.elsewhere({ qa: { model: 'haiku', effort: 'low' } }); h.press('data-clash-theirs');
+  lone(h, 'qa', 'data-assign', 'opus'); await h.save();
+  assert.deepEqual([h.saves[0][2].roles.qa.model, h.saves[0][2].roles.qa.effort], ['opus', 'low']);
+});
+
+const COPY = 'x-developer-1', RENAMED = 'x-developer-2', leads = { [COPY]: { ...own('开发 2'), definition: { description: 'Leads.', access: 'read' }, model: 'opus', effort: 'high' } };
+const withCopy = t => { const h = open(t, { catalog: claude }); h.press('data-pick', 'developer'); inMenu(h, 'developer', 'data-spawn-same-role'); return h; };
+
+test('an own new role renamed by a merge stays the one shown, with its menu and the models it held', async t => {
+  const h = withCopy(t);
+  lone(h, COPY, 'data-assign', 'opus'); h.press('data-pop-effort', 'max'); h.press('data-assign', 'haiku');
+  menuOf(h, 'data-role-more', COPY);
+  await h.elsewhere(leads);
+  assert.equal(h.find('data-details').props['data-details'], RENAMED);
+  assert.match(h.find('className', 'seats-menu is-role').props['aria-label'], /开发 3/);
+  h.press('data-assign', 'opus'); await h.save();
+  const { roles } = h.saves[0][2];
+  assert.deepEqual([roles[COPY], roles[RENAMED].model, roles[RENAMED].effort], [leads[COPY], 'opus', 'max']);
+});
+
+test('the question before a removal and the library’s ticks follow an own new role that a merge renames', async t => {
+  const h = withCopy(t);
+  h.press('data-team-select'); h.check('data-select-role', COPY); h.press('data-batch-remove');
+  await h.elsewhere(leads);
+  assert.match(h.words('data-batch-deleted'), /：开发 3$/); assert.deepEqual(h.selected(), [RENAMED]);
+  h.press('data-batch-confirmed'); h.press('data-pick', 'qa'); lone(h, 'qa', 'data-assign', 'haiku'); await h.save();
+  assert.deepEqual(Object.keys(h.saves[0][2].roles).sort(), ['qa', COPY]); assert.deepEqual(h.saves[0][2].roles[COPY], leads[COPY]);
+  const library = withCopy(t);
+  library.press('data-routing-tab', 'library'); library.check('data-tick-role', COPY);
+  await library.elsewhere(leads);
+  assert.deepEqual([library.find('data-tick-role', COPY).props.checked, library.find('data-tick-role', RENAMED).props.checked], [false, true]);
+});
+
+test('the notice of added roles names one that a merge renamed by its new name, and takes back only that one', async t => {
+  const h = open(t);
+  h.press('data-routing-tab', 'library'); h.check('data-tick-role', 'developer'); h.press('data-add-picked');
+  await h.elsewhere(leads);
+  assert.match(h.words('data-batch-notice'), /已加入 1 个角色：开发 3/);
+  h.press('data-batch-undo'); h.press('data-routing-tab', 'team');
+  assert.deepEqual([h.cards().includes(COPY), h.cards().includes(RENAMED)], [true, false]);
+});
+
+test('the question says what the other save did to each role: off, removed, its access, or its settings', async t => {
+  const definition = access => ({ description: 'Builds.', access }), roles = { 'x-a': own('甲'), 'x-b': own('乙'), 'x-c': own('丙') };
+  const theirs = { qa: { enabled: false }, 'x-b': { ...own('乙'), definition: definition('read') }, 'x-c': { ...own('丙'), model: 'opus', effort: 'low' } };
+  const h = open(t, { catalog: claude, roles });
+  for (const id of ['qa', 'x-a', 'x-b', 'x-c']) lone(h, id, 'data-assign', 'sonnet');
+  await h.elsewhere(theirs);
+  const asked = h.words('data-clash');
+  for (const words of ['测试（别处：已停用）', '甲（别处：已移除）', '乙（别处：权限改为只看不改）', '丙（别处：模型设置已改）']) assert.ok(asked.includes(words), `${words} in ${asked}`);
 });

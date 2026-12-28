@@ -257,10 +257,12 @@ async function runtimeSmoke(output, stages) {
         await memoryTab.press('ArrowRight');
         assert.equal(await seats.getByRole('tab').count(), 3);
         assert.equal(await teamTab.getAttribute('aria-selected'), 'true');
-        await seats.locator('[data-pick="orchestrator"]').click();
-        await seats.getByRole('menu').waitFor();
+        // By keyboard a member leads into its models beside the list; Escape goes back to the member, then closes the dialog.
+        const lead = seats.locator('[data-pick="orchestrator"]'), focused = control => control.evaluate(node => node.contains(document.activeElement));
+        await lead.press('Enter');
+        await waitFor(() => focused(seats.locator('[data-details="orchestrator"]').getByRole('menu')), 'the member’s models take the focus');
         await page.keyboard.press('Escape');
-        await seats.getByRole('menu').waitFor({ state: 'detached' });
+        await waitFor(() => focused(lead), 'Escape goes back to the member');
         await page.keyboard.press('Escape');
         await seats.waitFor({ state: 'detached' });
       });
@@ -519,37 +521,40 @@ async function panelStage({ app, page, view, box, emit, event, output, checks, a
   checks.push('result panel: every command, loading, failure, toast and narrow captured and measured');
 }
 
-// The dialog and its menu open with a short scale (.97 to 1): their controls have their size once it has ended.
+// The dialog opens with a short scale (.97 to 1): its controls have their size once it has ended.
 const opened = surface => surface.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished)); });
 
+// Each member is chosen in the list; its models, depth, speed and ⋯ stand in the details column.
 async function checkRoutingCardControls(dialog, count) {
   await opened(dialog);
   const cards = await dialog.locator('[data-seat]').all();
   assert.equal(cards.length, count);
   assert.equal(await dialog.locator('[data-pick]').count(), count);
-  // The type scale (typography.css): what a seat runs reads at 14 px, every button and menu row at 13 px.
-  const check = async (control, font = '13px') => {
+  // The type scale (typography.css): a member's name reads at 14 px, the model it runs, every button and every model row at 13 px.
+  const check = async control => {
     await control.scrollIntoViewIfNeeded();
-    assert.equal(await control.evaluate((node, font) => {
+    const found = await control.evaluate(node => {
       const { left, top, width, height } = node.getBoundingClientRect();
       const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-      return node.contains(hit) && width >= 32 && height >= 32 && getComputedStyle(node).fontSize === font;
-    }, font), true, `a routing control is reachable at its centre, at least 32×32, and uses ${font} text`);
+      return { reached: node.contains(hit), large: width >= 32 && height >= 32, font: getComputedStyle(node).fontSize };
+    });
+    assert.deepEqual(found, { reached: true, large: true, font: '13px' },
+      `a routing control is reachable at its centre, at least 32×32, and uses 13px text: ${await control.evaluate(node => node.outerHTML.slice(0, 160))}`);
   };
   for (const card of cards) {
-    const picker = card.locator('[data-pick]');
-    await check(picker, '14px');
-    await check(card.locator('[data-role-more]'));
+    const id = await card.getAttribute('data-seat'), picker = card.locator('[data-pick]');
+    await check(picker);
+    assert.equal(await picker.locator('.seats-tile-name > b').evaluate(node => getComputedStyle(node).fontSize), '14px', `the name of ${id}`);
     await picker.click();
-    const menu = dialog.locator('[data-model-picker-menu]');
-    await menu.waitFor();
-    await opened(menu);
-    const efforts = await menu.locator('[data-tile-effort] [data-pop-effort]').all();
-    assert.ok(efforts.length, 'the opened picker contains effort choices');
-    for (const effort of efforts) await check(effort);
-    await check(menu.locator('[data-tile-fast]'));
-    await menu.locator('[data-menu-close]').click();
-    await menu.waitFor({ state: 'detached' });
+    const details = dialog.locator(`[data-details="${id}"]`);
+    await details.waitFor();
+    await check(details.locator('[data-role-more]'));
+    const models = await details.locator('[data-assign]').all(), efforts = await details.locator('[data-tile-effort] [data-pop-effort]').all();
+    assert.ok(models.length, `the details of ${id} list models`);
+    assert.ok(efforts.length, `the details of ${id} contain effort choices`);
+    const speeds = await details.locator('button[data-tile-fast], [data-tile-fast] [data-pop-fast]').all();
+    assert.ok(speeds.length, `the details of ${id} contain the speed`);
+    for (const control of [...models, ...efforts, ...speeds]) await check(control);
   }
 }
 

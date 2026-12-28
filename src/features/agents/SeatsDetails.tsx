@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowsClockwise, DotsThree, LockSimple, MagnifyingGlass, Warning, X } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { FastMode, SeatIssue, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import type { FastMode, SeatId, SeatIssue, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { effortWord, fastTiers, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { aliasTarget, modelLabel } from '../../shared/routing-command.ts';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -16,6 +16,7 @@ import { EFFORT } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { accessSummary, FAST_REASONS, roleDefinition, roleName } from './RoleEditor';
 import { BatchModels, CustomModel } from './SeatsBatchModels';
+import type { ModelChoices } from './seats-batch-models.ts';
 import type { DialogPart, DialogState } from './SeatsDialog';
 
 // The team dialog's right column: the chosen member with its models and settings, the picked members' shared settings, or the 模型盘. It draws the state
@@ -350,16 +351,33 @@ function ModelPalette({ state }: DialogPart) {
   </aside>;
 }
 
-// The picked members' shared settings, or what to do first while none is picked.
-function SelectionDetails({ state }: DialogPart) {
-  const { selection, source, draft, props } = state, { info, whole, catalog, label } = source, { enabled, scope, config, roles, working } = draft;
-  const picked = enabled.filter(role => selection.ids.includes(role.id)), live = !!props.projectId && (scope === 'project' || !whole.config);
-  if (!picked.length) return <aside className="seats-side" id="seats-details" aria-label={t('批量修改或移除成员')}>
-    <p className="seats-side-hint" data-batch-hint>{t('选中要一起改的成员，这里会出现它们共用的模型设置。')}</p></aside>;
+// The draft's own new roles a merge gave another id, from the old one to the new.
+export type Renamed = ReadonlyMap<SeatId, SeatId>;
+// Whatever a component holds by a role's id goes on meaning the same role: `follow` changes it before anything is drawn with the old id.
+export function useRenamed(renamed: Renamed, follow: (now: (id: SeatId) => SeatId) => void) {
+  const [seen, setSeen] = useState(renamed);
+  if (seen === renamed) return;
+  setSeen(renamed);
+  follow(id => renamed.get(id) ?? id);
+}
+
+// The picked members' shared settings. What is chosen for them lasts while any is picked.
+function PickedModels({ state, roles: picked }: DialogPart & { roles: TeamRole[] }) {
+  const { selection, source, draft, props } = state, { info, whole, catalog, label } = source, { enabled, scope, config, roles, working, renamed } = draft;
+  const [choices, setChoices] = useState<ModelChoices>({}), live = !!props.projectId && (scope === 'project' || !whole.config);
+  useRenamed(renamed, now => setChoices(({ fits, ...rest }) => ({ ...rest, fits: fits && Object.fromEntries(Object.entries(fits).map(([id, fit]) => [now(id), fit])) })));
   return <BatchModels roles={picked} lead={enabled.find(role => role.kind === 'lead')} team={{ info, catalog, config, roles, working }} label={label}
-    projectId={live ? props.projectId : undefined} live={live} menuKeys={state.popup.menuKeys} refusal={state.edits.refusalText} leave={selection.toBar}
+    projectId={live ? props.projectId : undefined} live={live} picked={choices} setPicked={setChoices} menuKeys={state.popup.menuKeys} refusal={state.edits.refusalText} leave={selection.toBar}
     models={(selected, pick) => <TeamModelOptions state={state} selected={selected} pick={pick} lead={false} />}
     apply={plan => { state.roles.setModels(plan); selection.toggle(); }} />;
+}
+
+// Their settings, or what to do first while none is picked.
+function SelectionDetails({ state }: DialogPart) {
+  const { selection, draft } = state, picked = draft.enabled.filter(role => selection.ids.includes(role.id));
+  if (!picked.length) return <aside className="seats-side" id="seats-details" aria-label={t('批量修改或移除成员')}>
+    <p className="seats-side-hint" data-batch-hint>{t('选中要一起改的成员，这里会出现它们共用的模型设置。')}</p></aside>;
+  return <PickedModels state={state} roles={picked} />;
 }
 
 export function DetailsColumn({ state }: DialogPart) {

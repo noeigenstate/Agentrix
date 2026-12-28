@@ -70,7 +70,7 @@ function setup(t, roles = {}) {
   h.torn = async (act, opened = () => {}) => {
     const { renameSync } = fs, files = [h.recordFile, h.store.optionsFile];
     let left;
-    fs.renameSync = (from, to) => { if (to !== h.file) return renameSync(from, to); left = files.map(file => fs.readFileSync(file)); throw new Error('crash'); };
+    fs.renameSync = (from, to) => { if (path.basename(to) !== path.basename(h.file)) return renameSync(from, to); left = files.map(file => fs.readFileSync(file)); throw new Error('crash'); };
     try { await act().catch(() => {}); } finally { fs.renameSync = renameSync; }
     files.forEach((file, index) => fs.writeFileSync(file, left[index]));
     h.openStore();
