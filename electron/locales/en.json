@@ -4557,5 +4557,7 @@
   "权限改为{access}": "Access set to {access}",
   "已移除": "Removed",
   "模型设置已改": "Model settings changed",
-  "说明已改": "Description changed"
+  "说明已改": "Description changed",
+  "团队更快更省": "Faster, cheaper team",
+  "每处有风险的改动只查一次，修好后用测试证明，不再反复检查；会丢数据的问题再少见也会修。": "Each risky change is checked once and its repair proved by a test instead of repeated checks; a loss of data is always repaired, however rare."
 }

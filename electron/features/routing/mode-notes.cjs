@@ -79,7 +79,7 @@ const OWN_TASK = 'Do a task yourself without start_role if (1) one thing or up t
   + `(2) clear without design or repo-wide search, (3) no risk: ${RISKS}; `
   + '(4) its tests suffice, no GUI or independent check, no role or model named or requested. '
   + 'If (1) or (3) fails later, hand off progress to roles. '
-  + 'Split by size even within one section (service and CLI). One role per module or ~300 new lines. Never bundle large modules. '
+  + 'Split by size even within one section (service and CLI). One role per module or ~300 new lines. '
   + 'A seat takes up to 4 parallel runs (automatic replicas); any seat that may write takes more parts. Give writers disjoint allow paths. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message, the turn's own or in
@@ -120,33 +120,35 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + "Start parts with written interfaces and separate files together, dependencies included. Fake dependencies briefly in each part's tests. "
   + 'Split batches only when a brief needs earlier results (depends_on rejects running roles). '
   + `Give each shared registry, index or router one owner (you or a role). Others use export names in ${ownerWords ? 'shared' : 'their briefs'} and edit their files only. `
-  + 'Do not explore before dispatching unless the split needs it. '
+  + 'Explore before dispatching only if the split needs it. '
   + 'In the shared group chat, after any other start, give each assigned role a line opening with @ and its name '
   + '(e.g. @前端, @Frontend) with its task in one or two sentences, then end the turn at once. Elsewhere, no @ on names. '
   + 'You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files. '
   + 'End only processes you started, by their noted process id, never by program name (Agentrix refuses taskkill /IM, pkill, killall), '
   + "even a final check's server. "
   + 'CLI sub-agents are off. start_role is the only way to get a helper. '
-  + 'Delegate multistep investigations and long commands; never wait or poll just to keep a turn open. '
+  + 'Delegate long investigations and commands; never wait or poll to keep a turn open. '
   // A local lead is woken soon after any role ends, so it can give remaining tasks to the idle roles; once the whole batch
   // has ended and no role runs, Agentrix runs the project's tests once and quotes the result in the wake.
   // A lead that wrote a large part itself while its roles ran kept the turn open and left the seats that ended waiting.
   + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts. With no idle seat, do one part '
     + 'within (1) yourself, end the turn at once and give the rest to the seats a wake frees. '
-    + 'Agentrix wakes you soon after any role ends (ends close together merge briefly; urgent or last ends at once): '
+    + 'Agentrix wakes you soon after any role ends: '
     + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
     + 'wakeAlone: true makes a start wake you alone. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
     + "At each handback, check its exports, error types, behaviour and Findings against the owner's message and return "
-    + 'a mismatch; report only when every part of that message was built and handed back. '
+    + 'a mismatch or stated departure; report only when every part of that message was built and handed back. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'For GitHub Actions CI, call watch_ci and end the turn. ')
   + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing and no overlapping files, "
   + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
   + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
-  + 'Send one independent check only for a risk in (3) or when the owner asks, as soon as that part is back, several side by side; '
+  + 'Send one independent check only for a risk in (3) or when the owner asks, per risky part once it is back, several side by side; '
   + 'its brief: this change and those risks only, no full rerun. '
-  + "Return to the builder only what loses data or breaks the owner's words; list the rest as open items. "
+  + "Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items. "
+  // Rechecks of repairs took most of the time of small tasks and only found ever rarer cases; optional fixes brought new faults.
+  + (remote ? '' : 'A test of the finding proves its repair: waive_check. ')
   + 'In role_result, decide each needsDecision and continue or restart the role; do a needsApproval yourself if allowed, '
   + 'else ask the owner once and restart the role wider if approved. '
   // Roles have no channel to each other, so a builder that meets an open design question hands it back instead of guessing.

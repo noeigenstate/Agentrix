@@ -3,6 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "团队更快更省", text: "每处有风险的改动只查一次，修好后用测试证明，不再反复检查；会丢数据的问题再少见也会修。", highlight: true },
   { title: "对话里建角色", text: "直接告诉总指挥想要什么角色，它就能新建、修改或停用；没有你的话不会改，给出完全权限前一定先问你，改动可以撤销。", highlight: true },
   { title: "团队设置新样子", text: "团队和模型的设置重新排过：左边是角色，右边是所选角色的全部设置，更好找也更好看。", highlight: true },
   { title: "新对话先问你", text: "还有成员在工作时开始新对话，会先问你要不要停止他们，不会再有成员在看不见的地方继续做。", highlight: true },

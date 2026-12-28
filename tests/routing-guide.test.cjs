@@ -171,12 +171,12 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /only in the owner's turn|write the task into each brief/);
     assert.match(note, /While roles run, write no large code: end the turn after the starts\. With no idle seat, do one part within \(1\) yourself, end the turn at once /);
     assert.match(note, /and give the rest to the seats a wake frees\. Agentrix wakes you soon/);
-    assert.match(note, /At each handback, check its exports, error types, behaviour and Findings against the owner's message and return a mismatch; /);
+    assert.match(note, /At each handback, check its exports, error types, behaviour and Findings against the owner's message and return a mismatch or stated departure; /);
     assert.match(note, /report only when every part of that message was built and handed back\. /);
     assert.match(note, /Give only the part, interfaces and exact allowed files\. Use 2-3 lines, never copy the owner's words\./);
     assert.match(note, /Assign separate test files\. Omit test commands\. Forbid reading peers' files\./);
     assert.match(note, /start_role is the only way to get a helper\./);
-    assert.match(note, /Agentrix wakes you soon after any role ends \(ends close together merge briefly; urgent or last ends at once\): /);
+    assert.match(note, /Agentrix wakes you soon after any role ends: /);
     assert.match(note, /start any remaining task on the idle roles at once without waiting for slower ones, and end the turn\. wakeAlone: true makes a start wake you alone\./);
     assert.doesNotMatch(note, /once when all have ended|held over 5 minutes/);
     // A clean batch's automatic test run stands in for the lead's one command.
@@ -187,11 +187,11 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name \(e\.g\. @前端, @Frontend\)/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
     assert.match(note, /Start parts with written interfaces and separate files together, dependencies included/);
-    assert.match(note, /edit their files only\. Do not explore before dispatching unless the split needs it\./);
+    assert.match(note, /edit their files only\. Explore before dispatching only if the split needs it\./);
     assert.match(note, /Once every role has handed back with tests passing and no overlapping files, run at most one command /);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\. Run it first; no doc or usage lookups/);
-    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, as soon as that part is back, several side by side;/);
-    assert.match(note, /as soon as that part is back, several side by side; its brief: this change and those risks only, no full rerun\./);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, per risky part once it is back, several side by side;/);
+    assert.match(note, /per risky part once it is back, several side by side; its brief: this change and those risks only, no full rerun\./);
     assert.match(note, /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
     assert.match(note, /payment; concurrency, locks, atomic writes or crash recovery no test covers;/);
     assert.doesNotMatch(note, /cross-module|clearly larger/, 'a written interface alone calls for no independent check');
@@ -202,10 +202,10 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\. Elsewhere, no @ on names\./);
     assert.match(note, /no changed files, retold handbacks, launches or model settings;/);
     assert.doesNotMatch(note, /tell the owner what you launched/);
-    assert.match(note, /Delegate multistep investigations and long commands; /);
-    assert.match(note, /never wait or poll just to keep a turn open\./);
+    assert.match(note, /Delegate long investigations and commands; /);
+    assert.match(note, /never wait or poll to keep a turn open\./);
     assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
-    assert.match(note, /Return to the builder only what loses data or breaks the owner's words; list the rest as open items\./);
+    assert.match(note, /Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {

@@ -25,7 +25,7 @@ function load(file) {
 function prompt(ids, seats) {
   const waive = `waive_check with runIds${ids.length > WAIVE_LIMIT ? ` (at most ${WAIVE_LIMIT} a call)` : ''} and a reason.`;
   return `[Agentrix] Risk check ${ids[0]}: high-risk changes are neither checked nor waived, runs ${ids.join(', ')}. `
-    + (seats.length ? `Start one readOnly check by ${seats.join(' or ')}, or call ${waive}`
+    + (seats.length ? `For what the runs' own tests show or the task does not ask for, call ${waive} Give the rest to a readOnly check by ${seats.join(' or ')}.`
       : `This team has no seat that checks: name these ids in full in another readOnly role's brief, or record another review with ${waive}`);
 }
 function hasFile(session, name) {
@@ -153,13 +153,14 @@ function createRiskChecks(deps, running) {
   function waiveCheck(session, project, { runIds, reason }) {
     const ctx = session?.cliActive && hasRiskFile(session) ? open(session, project) : null;
     const selected = new Set(runIds), rows = ctx ? risksOf(ctx.state).filter(risk => selected.has(risk.id)) : [];
-    if (!ctx || rows.length !== selected.size || rows.some(risk => !pending(risk) && risk.reason !== reason.trim())) {
-      return { available: false, reason: 'risk_check_not_pending' };
-    }
-    for (const risk of rows) risk.reason = reason.trim();
+    // One that a check or an earlier waiver settled meanwhile does not hold up the others of the same call.
+    const waivable = rows.filter(risk => pending(risk) || risk.reason === reason.trim());
+    if (rows.length !== selected.size || !waivable.length) return { available: false, reason: 'risk_check_not_pending' };
+    for (const risk of waivable) risk.reason = reason.trim();
     settle(ctx.state);
     writeJson(ctx.file, ctx.state);
-    return { available: true, runIds: [...selected] };
+    const waived = waivable.map(risk => risk.id), left = [...selected].filter(id => !waived.includes(id));
+    return { available: true, runIds: waived, ...(left.length && { notPending: left }) };
   }
 
   // The open risks of every round whose handbacks have all reached the lead.

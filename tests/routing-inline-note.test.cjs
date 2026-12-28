@@ -110,7 +110,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.doesNotMatch(launch.note, /read and follow|Before any task/);
   assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
-  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, dependencies included/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
+  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, dependencies included/, /Explore before dispatching only if/, /You hold commits, pushes, releases and secrets/,
     /start_role is the only way to get a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
     /Ask the owner only about irreversible or outward-facing actions/, /no changed files, retold handbacks/]) assert.match(launch.note, rule);
 });
@@ -163,7 +163,7 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     assert.match(note, /Start 2\+ parts with one start_roles, heaviest first, one part with start_role; each starts at once\. /, name);
     assert.match(note, /each starts at once\. ownerMessage: true in any turn for each role that builds or checks part of the owner's spec /, name);
     assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. ownerSections \(# to ### titles\)/, name);
-    assert.match(note, /Agentrix wakes you soon after any role ends .* wakeAlone: true makes a start wake you alone\. /, name);
+    assert.match(note, /Agentrix wakes you soon after any role ends: .* wakeAlone: true makes a start wake you alone\. /, name);
     assert.match(note, /wake you alone\. A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report if no \(3\) check is due\. /, name);
     assert.match(note, /Use 2-3 lines, never copy the owner's words\. Assign separate test files\. Omit test commands\. Forbid reading peers' files\./, name);
   }
@@ -195,7 +195,7 @@ test('a conductor with roles does a small safe task itself first and gives parts
       /payment; concurrency, locks, atomic writes or crash recovery no test covers;/,
       /\(4\) its tests suffice, no GUI or independent check, no role or model named or requested\./,
       /If \(1\) or \(3\) fails later, hand off progress to roles\. /,
-      /Split by size even within one section \(service and CLI\)\. One role per module or ~300 new lines\. Never bundle large modules\./,
+      /Split by size even within one section \(service and CLI\)\. One role per module or ~300 new lines\./,
       /A seat takes up to 4 parallel runs \(automatic replicas\); any seat that may write takes more parts\. Give writers disjoint allow paths\. $/])
       assert.match(own, condition, name);
     assert.doesNotMatch(note, /any number at once|once when all have ended/, name);
@@ -203,7 +203,7 @@ test('a conductor with roles does a small safe task itself first and gives parts
     assert.match(rules, /Pass a task through to a named or clearly better suited role\. Use one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
     assert.equal(note.match(/atomic writes/g).length, 1, name);
-    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, as soon as that part is back, several side by side; its brief: this change and those risks only/, name);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, per risky part once it is back, several side by side; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
     assert.match(note, /End only processes you started, by their noted process id, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }
