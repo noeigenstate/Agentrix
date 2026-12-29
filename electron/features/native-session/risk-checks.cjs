@@ -8,7 +8,7 @@ const { roleConversation, readLeadRolesSync, readLeadTurn, completedLeadTurn } =
 const { baseSeatId } = require('../routing/seat-rules.mjs');
 
 const CHANNEL_ID = /^[a-f\d]{64}$/;
-const LAST_ROUND_LIMIT = 256, NAMED_CHECK_LIMIT = 256, WAIVE_LIMIT = 100, WHY_LIMIT = 100, DETAIL_LIMIT = 3000;
+const LAST_ROUND_LIMIT = 256, NAMED_CHECK_LIMIT = 256, WAIVE_LIMIT = 100;
 const RUN_ID = /\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/gi;
 const pending = risk => !risk.reason && !risk.checkedBy;
 const risksOf = state => state.rounds.flatMap(round => round.risks);
@@ -21,41 +21,12 @@ function load(file) {
   const named = [state.named ?? []].flat().filter(run => Array.isArray(run?.runIds));
   return { ...state, rounds: state.rounds.filter(readable), named };
 }
-// A role's words inside a notice: one short line without the brackets and quotes that could end it or start another.
-function quotable(text) {
-  const line = Array.from(text.replace(/[\s\p{C}]+/gu, ' ').replace(/[[\]]/g, '').replaceAll('"', "'").trim());
-  return line.length > WHY_LIMIT ? line.slice(0, WHY_LIMIT - 1).join('') + '…' : line.join('');
-}
-// Every kind a run flagged, each with its first reason and how many more it has, so a grave kind is never cut off.
-function flagsOf(risks) {
-  const flags = new Map();
-  for (const { kind, why } of risks) {
-    if (flags.has(kind)) flags.get(kind).more++;
-    else flags.set(kind, { kind, why: quotable(why), more: 0 });
-  }
-  return [...flags.values()];
-}
-// A record of 1.7.5-beta.5 or earlier has no flags: its run is named alone. Past DETAIL_LIMIT a run lists its kinds only.
-function runList(risks) {
-  let room = DETAIL_LIMIT;
-  return risks.map(({ id, flags }) => {
-    const known = Array.isArray(flags) ? flags.filter(flag => typeof flag?.kind === 'string' && typeof flag.why === 'string') : [];
-    if (!known.length) return id;
-    const full = known.map(({ kind, why, more }) => `${kind} "${why}"${more ? ` +${more} more` : ''}`).join('; ');
-    const detail = full.length <= room ? full : known.map(flag => flag.kind).join('; ');
-    room -= detail.length;
-    return `${id} (${detail})`;
-  }).join(', ');
-}
 // One line that ends with a full stop: lead-runs.cjs knows Agentrix's own notices by that form.
-function prompt(risks, seats) {
-  const ids = risks.map(risk => risk.id);
+function prompt(ids, seats) {
   const waive = `waive_check with runIds${ids.length > WAIVE_LIMIT ? ` (at most ${WAIVE_LIMIT} a call)` : ''} and a reason.`;
-  return `[Agentrix] Risk check ${ids[0]}: high-risk changes are neither checked nor waived, runs ${runList(risks)}. `
+  return `[Agentrix] Risk check ${ids[0]}: high-risk changes are neither checked nor waived, runs ${ids.join(', ')}. `
     + (seats.length ? `For what the runs' own tests show or the task does not ask for, call ${waive} Give the rest now, without waiting for other parts, to a readOnly check by ${seats.join(' or ')}.`
-      : `This team has no seat that checks: name these ids in full in another readOnly role's brief, or record another review with ${waive}`)
-    + ' Without a check, what was in the code before this task and nobody changed in it, or plain text escaping without a trust boundary, may also be waived; '
-    + 'overwriting or deleting data and effects across modules may not.';
+      : `This team has no seat that checks: name these ids in full in another readOnly role's brief, or record another review with ${waive}`);
 }
 function hasFile(session, name) {
   if (!session?.bootstrapFile || !CHANNEL_ID.test(session.roleDeliveryId)) return false;
@@ -76,7 +47,7 @@ function settle(state) {
   }
 }
 
-function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, flags }) {
+function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky }) {
   let round = state.rounds.find(row => row.id === roundId), changed = false;
   if (!round) state.rounds.push(round = { id: roundId, risks: [] });
   const checked = Number.isSafeInteger(startedAt) && startedAt <= endedAt;
@@ -88,8 +59,8 @@ function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, f
     state.named = [...state.named, { id, startedAt, runIds }].slice(-NAMED_CHECK_LIMIT);
     changed = true;
   }
-  if (flags && !round.risks.some(item => item.id === id)) {
-    round.risks.push({ id, endedAt, flags });
+  if (risky && !round.risks.some(item => item.id === id)) {
+    round.risks.push({ id, endedAt });
     changed = true;
   }
   if (changed) settle(state);
@@ -164,8 +135,7 @@ function createRiskChecks(deps, running) {
     state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? lastRounds.get(s.roleDeliveryId) ?? run.leadTurn ?? event.id;
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
-    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds,
-      flags: risky ? flagsOf(result.risks) : null };
+    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky };
     if (recordEnd(state, id, end)) writeJson(ctx.file, state);
     return risky ? () => mark(ctx.file, [event.id], 'sent') : undefined;
   }
@@ -176,7 +146,7 @@ function createRiskChecks(deps, running) {
     if (!ids.length || !hasRiskFile(s)) return [];
     try {
       const ctx = open(s, project), due = ctx ? risksOf(ctx.state).filter(risk => pending(risk) && ids.includes(risk.id)) : [];
-      return due.length ? [prompt(due, checkers(project))] : [];
+      return due.length ? [prompt(due.map(risk => risk.id), checkers(project))] : [];
     } catch (error) { deps.report(error); return []; }
   }
 
@@ -217,10 +187,7 @@ function createRiskChecks(deps, running) {
         if (next.length) remind(ctx, project, next);
         return true;
       },
-      get text() {
-        const ctx = current(), risks = ctx ? risksOf(ctx.state) : [];
-        return ctx ? prompt(ids.map(id => risks.find(risk => risk.id === id) ?? { id }), checkers(project)) : '';
-      },
+      get text() { return current() ? prompt(ids, checkers(project)) : ''; },
     });
   }
 

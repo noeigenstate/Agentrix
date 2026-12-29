@@ -30,7 +30,9 @@ quality and speed below hold. Say in the report what was decided and why.
   changes team rules, prompts, dispatch or models, and of every stable candidate, on the same six tasks:
   `node scripts/mode-speed-check.mjs 02 03 05 08 10 14 --mode both --repeat 2 --app <Agentrix.exe> --out <folder>`, on an
   otherwise idle computer, then `--compare` with the version before. First requirements met and data kept, then time as a
-  share of a single model, then fresh input. A lower first number blocks the release; a slower or costlier result needs a
+  share of a single model, then fresh input. The hidden tests alone do not show quality: grade a copy of every finished
+  project of tasks 10 and 14 with that task's `strict/` suite too (copied in as `hidden/`,
+  `node --test hidden/acceptance.test.js`, one project of a task at a time). A lower first number blocks the release; a slower or costlier result needs a
   repair or a stated reason. Record the numbers with the version in the development log.
 - **Check, commit, build, tag.** Run the task-authorized local checks (step 4), commit (step 6), push `beta` (no
   automatic build), then dispatch `build-windows.yml` on `beta` with `build_only=true`. Wait for that exact commit's
