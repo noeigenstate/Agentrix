@@ -309,7 +309,7 @@ for (const ending of ['scope', 'failure', 'stop', 'reopen']) test(`N6: a deferre
   if (ending === 'scope') fs.writeFileSync(path.join(f.repo, 'outside.txt'), 'scope violation');
   if (ending === 'failure') f.sdk.fail();
   else { f.sdk.finish('First result', 1); f.sdk.end(); }
-  assert.equal(await f.result, ['scope', 'stop'].includes(ending) ? 0 : 1);
+  assert.equal(await f.result, ending === 'scope' ? 0 : 1);
   await f.endEvent;
   const receipts = f.events.filter(entry => entry.type === 'dispatch-receipt' && entry.id === f.id);
   const queued = receipts.find(entry => entry.status === 'queued'); assert.ok(queued);

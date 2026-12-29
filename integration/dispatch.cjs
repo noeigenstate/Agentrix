@@ -2013,9 +2013,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     recordRunFact({ type: 'control-receipt', ...receipt });
   }
   function rejectDeferredControls() {
-    for (const messageId of controlInputs.keys()) {
-      if (['queued', 'delivered'].includes(controlReceipts.get(messageId)?.status)) recordReceipt(messageId, 'rejected', 'worker_ended_without_resume');
-    }
+    const unread = [...controlInputs.keys()].filter(id => ['queued', 'delivered'].includes(controlReceipts.get(id)?.status));
+    for (const id of unread) recordReceipt(id, 'rejected', 'worker_ended_without_resume');
+    return unread.length;
   }
   function queueUnreadControls() {
     for (const [messageId, text] of controlInputs) {
@@ -2804,7 +2804,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try { if (team && teamIsGit) await team.locked(restore); else restore(); }
       catch (error) { notice('scope_restore_failed', oneLine(error.message)); }
       const outOfScope = attributable ? observedOutOfScope : null;
-      rejectDeferredControls();
+      const unread = rejectDeferredControls();
       const route = output.routing();
       let answer = '';
       try { answer = fs.readFileSync(options.out, 'utf8'); } catch {}
@@ -2816,43 +2816,46 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       } catch (error) {
         notice('role_result_unavailable', oneLine(error.code || 'write_error'));
       }
-      const finalAnswer = roleResult?.source === 'finish-role' ? roleResult.answer : answer;
-      const hasResult = roleResult?.source === 'finish-role' || Boolean(finalAnswer.trim());
+      const handedBack = roleResult?.source === 'finish-role';
+      const finalAnswer = handedBack ? roleResult.answer : answer;
+      const hasResult = handedBack || Boolean(finalAnswer.trim());
       // A normal end_turn alone has no verdict; a saved handback confirms that the role finished.
-      if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && roleResult?.source === 'finish-role'
+      if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && handedBack
           && !unconfirmed && !stoppedOnRequest() && !spawnError && !output.failed && !output.capacity && !result.killedBy) result.code = 0;
-      const approvalBlocked = roleResult?.source === 'finish-role'
+      const approvalBlocked = handedBack
         ? roleResult.needsApproval.length > 0 : !send.conversation && hasApprovalHeading(finalAnswer);
+      // A stop cuts off no completed turn, unless input was unread or the stop failed.
+      const stopped = stoppedOnRequest() && (result.code !== 0 || unread || spawnError);
       const reason = endReason({
-        unconfirmed, stopped: stoppedOnRequest(), spawnError, capacity: output.capacity, killedBy: result.killedBy,
+        unconfirmed, stopped, spawnError, capacity: output.capacity,
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
-        hasResult, approvalBlocked, handedBack: artifacts ? roleResult?.source === 'finish-role' : undefined,
+        hasResult, approvalBlocked, handedBack: artifacts ? handedBack : undefined,
       });
-      const detail = hungUp ?? (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
+      const detail = stopped && hungUp || (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
         : nativeFail ?? result.detail ?? (result.killedBy ? `signal ${result.killedBy}`
           : result.outcome === 'unknown' ? 'The provider ended the turn without confirming its outcome.'
             : result.outcome === 'interrupted' ? 'The provider interrupted the turn without a stop request.' : undefined));
       const legacyDecision = !send.conversation && !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
-      if (memoryRun && roleResult?.source === 'finish-role') {
+      if (memoryRun && handedBack) {
         try { codeState = (await artifacts.readRoleCheckState(roleFolder, roleResult))?.fingerprint ?? null; } catch { /* Missing evidence remains unknown. */ }
       }
       const resultSource = roleResult?.source ?? (legacyDecision ? 'legacy-heading' : 'final-text');
       if (needsDecision) detached?.needsDecision?.();
-      const findings = resultSource === 'finish-role' ? roleResult.findings : undefined;
+      const findings = handedBack ? roleResult.findings : undefined;
       const checks = roleResult ? artifacts.roleChecks(roleResult) : null;
       const header = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${options.title} · ${options.agent} ${route.model} · session ${resumeSession || output.sessionId || 'unreported'}`;
       const bookkeeping = await recordTeam({ answer: finalAnswer, findings, header });
       if (!team) { try { teams.recordFindings(options, findings ?? finalAnswer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, teamIsGit);
       const audit = changed && !options.readOnly ? changeAudit(before, after, changed, options) : null;
-      const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
+      const exitCode = Number.isInteger(result.code) ? result.code || (unconfirmed || stopped ? 1 : 0) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
       finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision, detail, stoppedBy, changed }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
-      const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
+      const endStoppedBy = reason === 'killed' && stoppedBy || undefined;
       const ownerMention = detectOwnerMention(finalAnswer);
       const refusal = reason === 'permission' ? refused[0]?.reason : undefined;
       const endedAt = Date.now();
@@ -3290,7 +3293,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (options) {
       const reason = unconfirmed ? 'unconfirmed' : stoppedOnRequest() ? 'killed' : 'error';
       const stopFailure = stopFailureFor(reason);
-      const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
+      const endStoppedBy = reason === 'killed' && stoppedBy || undefined;
       const bookkeeping = await recordTeam({ answer: '', header: '' });
       const detail = hungUp ?? oneLine(error?.message).slice(0, 300);
       finishMemory({ answer: '', reason, detail, stoppedBy: endStoppedBy }, null, null, 1);

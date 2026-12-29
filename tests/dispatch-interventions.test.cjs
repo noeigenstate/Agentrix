@@ -6,6 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const { run, argumentsOf, briefOf, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { reportRules, ROLE_ANSWER_RULE, roleDefinitionText } = require('../electron/features/agents/role-definition.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
@@ -23,7 +25,7 @@ async function until(predicate) {
 }
 
 const fakeWorker = `
-const fs = require('node:fs'), path = require('node:path'), {spawn} = require('node:child_process');
+const fs = require('node:fs'), path = require('node:path'), {spawn, execFileSync} = require('node:child_process');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 (async () => {
   const fixture = JSON.parse(fs.readFileSync(process.env.OWNER_FIXTURE, 'utf8'));
@@ -39,6 +41,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       // Renamed into place, so the test never reads half of it.
       fs.writeFileSync(path.join(fixture.root, 'steer.tmp'), JSON.stringify(p.input));
       fs.renameSync(path.join(fixture.root, 'steer.tmp'), path.join(fixture.root, 'steer.json'));
+      if (fixture.steers) return rpc({id:request.id,result:{turnId:'fixture-turn'}});
       return rpc({id:request.id,error:{code:-32602,message:'Turn ended'}});
     }
     if (request.method === 'turn/interrupt') rpc({method:'turn/completed',params:{threadId:fixture.session,turn:{id:'fixture-turn',status:'interrupted'}}});
@@ -78,6 +81,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   }
   for (const end = Date.now() + 15000; !fs.existsSync(path.join(fixture.root, 'release-' + round)) && Date.now() < end;) await pause(20);
   if (round === 1 && fixture.outsideScope) fs.writeFileSync('outside.txt', 'Synthetic unauthorized change');
+  if (fixture.handBack) {
+    const server = threadRequest.params.config.mcp_servers.agentrix_role;
+    execFileSync(server.command, server.args, { env: { ...process.env, ...server.env }, windowsHide: true, input: JSON.stringify({ jsonrpc: '2.0', id: 1,
+      method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Handed back.', deadEnds: [], risks: [] } } }) + '\\n' });
+  }
   rpc({method:'item/completed',params:{threadId:id,turnId:'fixture-turn',item:{id:'input',type:'userMessage',clientId:turnRequest.params.clientUserMessageId,content:turnRequest.params.input}}});
   rpc({method:'item/completed',params:{threadId:id,turnId:'fixture-turn',item:{id:'answer',type:'agentMessage',text:'done '+round,phase:'final_answer'}}});
   fs.writeFileSync(path.join(fixture.root, 'completed-' + round), 'done ' + round);
@@ -85,7 +93,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 })().catch(error => {process.stderr.write(String(error));process.exitCode=1;});
 `;
 
-async function fixture(t, { descendant = false, badSession = false, outsideScope = false, readOnly = false, closeWithSignal = false, briefText = 'Original synthetic scope.' } = {}) {
+async function fixture(t, { descendant = false, badSession = false, outsideScope = false, readOnly = false, closeWithSignal = false,
+  handBack = false, steers = false, briefText = 'Original synthetic scope.' } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-dispatch-'))), main = path.join(root, 'repo');
   fs.mkdirSync(path.join(main, 'src'), { recursive: true }); fs.writeFileSync(path.join(main, '.gitignore'), '.dispatch/\n'); fs.writeFileSync(path.join(main, 'src/a.js'), 'base');
   const git = args => execFileSync('git', args, { cwd: main, stdio: 'ignore', windowsHide: true });
@@ -100,7 +109,7 @@ async function fixture(t, { descendant = false, badSession = false, outsideScope
   const worker = path.join(root, 'worker.cjs'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');
   fs.mkdirSync(path.dirname(out)); fs.writeFileSync(worker, fakeWorker); fs.writeFileSync(brief, briefText);
   const session = randomUUID(), config = path.join(root, 'fixture.json'), bootstrap = path.join(root, 'bootstrap.json');
-  fs.writeFileSync(config, JSON.stringify({ root, session, otherSession: randomUUID(), descendant, badSession, outsideScope,
+  fs.writeFileSync(config, JSON.stringify({ root, session, otherSession: randomUUID(), descendant, badSession, outsideScope, handBack, steers,
     rollout: fs.readFileSync(path.join(__dirname, 'fixtures/codex-dispatch-rollout.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) }));
   fs.writeFileSync(bootstrap, JSON.stringify({pipeName:server.address,projectId:'synthetic-terminal',sessionKey:'synthetic-owner-fixture'}));
   const home = path.join(root, 'home'); fs.mkdirSync(home);
@@ -280,6 +289,54 @@ test('stop CLI accepts reason and no-resume, never launches a worker itself, and
   assert.equal(await run(['stop', f.id, '--cwd', f.repo], {stdout:{write(){}},launch:()=>assert.fail('ended stop launched')}), 1);
   for (const suffix of [['--unknown'], ['--reason'], ['--reason',' '], ['--no-resume','--no-resume']]) assert.throws(() => argumentsOf(['stop', f.id, ...suffix]));
   assert.throws(() => argumentsOf(['stop', '../outside']));
+});
+
+for (const [when, { message, steers, midTurn, reason }] of Object.entries({
+  'right after the answer is written ends as exit 0': { reason: 'exit' },
+  'in the middle of the turn ends as killed, not 0': { midTurn: true, reason: 'killed' },
+  'with a message still queued ends as killed, not 0': { message: true, reason: 'killed' },
+  'with a message delivered but not read ends as killed, not 0': { message: true, steers: true, reason: 'killed' },
+})) test(`a stop ${when}`, async t => {
+  const f = await fixture(t, { handBack: true, steers }), write = fs.writeFileSync;
+  await until(() => f.captures().length === 1);
+  if (message) {
+    await f.api.interveneAgent('terminal', f.target.callId, 'One more thing.');
+    await until(() => steers ? f.events.some(event => event.type === 'dispatch-receipt' && event.status === 'delivered') : f.stdout().includes('One more thing.'));
+  }
+  let stopped = false;
+  const stop = () => { stopped = true; process.emit('SIGTERM'); };
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => { write(file, ...rest); if (file === f.out && !stopped) stop(); });
+  if (midTurn) stop(); else f.release(1);
+  const code = await f.result;
+  assert.equal(stopped, true); assert.equal(f.captures().length, 1);
+  assert.equal(code === 0, reason === 'exit', f.stdout());
+  assert.ok(f.stdout().includes(` · exit ${code} reason ${reason}`), f.stdout());
+  await until(() => f.events.some(event => event.type === 'dispatch-end'));
+  const end = f.events.find(event => event.type === 'dispatch-end'), memory = openDispatchMemory(f.repo, { readOnly: true });
+  try {
+    const saved = memory.reader.getEntry({ entity_type: 'run', entity_id: f.id }).data;
+    assert.deepEqual([[end.reason, end.exitCode], [saved.end_reason, saved.exit_code]], [[reason, code], [reason, code]]);
+  } finally { memory.close(); }
+});
+
+test('a stop whose processes could not be ended is killed, not 0, and says why, though the CLI then exits with 0', { skip: process.platform !== 'win32' }, async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-stop-failed-')), brief = path.join(cwd, 'brief.md'), frames = [];
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.writeFileSync(brief, 'Synthetic role task');
+  const code = await run(['claude', '--role', 'review', '--title', 'Stop fixture', '--model', 'claude-sonnet-5-5', '--effort', 'high',
+    '--cwd', cwd, '--brief', brief, '--out', path.join(cwd, 'answer.md'), '--permission', 'plan'], {
+    env: dispatchEnvironment(), resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }), labMeter: async frame => { frames.push(frame); return true; },
+    stdout: { write: line => { if (line.startsWith('[dispatch] started ')) process.emit('SIGTERM'); } },
+    launchTreeStop: () => { const killer = new EventEmitter(); queueMicrotask(() => killer.emit('error', new Error('Synthetic access denied'))); return killer; },
+    launch: () => {
+      const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      child.stdin.once('finish', () => child.stdout.write(fs.readFileSync(path.join(__dirname, 'fixtures/claude-dispatch-stream.jsonl'))));
+      child.kill = () => queueMicrotask(() => { child.emit('exit', 0); child.stdout.end(); child.stderr.end(); child.emit('close', 0); });
+      return child;
+    },
+  });
+  const end = frames.find(frame => frame.type === 'dispatch-end');
+  assert.deepEqual([code, end.exitCode, end.reason, end.treeStopFailure], [1, 1, 'killed', 'Synthetic access denied']);
 });
 
 test('scope violations stop queued continuation and a resumed session mismatch fails visibly', async t => {

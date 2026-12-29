@@ -20,6 +20,9 @@ const LOOK_MS = 1000;
 const DESCRIBE_MS = 5000, STARTED_MS = 5000;
 // How long a hung helper the system does not describe in time is asked about again, once its role's time to stop is over.
 const IDENTIFY_MS = 60_000;
+// How long a stop waits for the list of what the member started (macOS, Linux); how often in a row that list may fail before the
+// helper is ended without it; and how many lists one ending goes through for what is started meanwhile.
+const LIST_MS = 500, LIST_FAILS = 3, END_ROUNDS = 5;
 // A run no helper has claimed yet counts as at work this long: the helper's own start window (integration/dispatch.cjs).
 const START_MS = 120_000;
 
@@ -31,7 +34,7 @@ async function within(promise, ms) {
 
 // A process id alone may be another program's by now: the run's own socket answers with the token of its receipt.
 function answersAsHelper({ helperPid, lease }) {
-  if (!Number.isSafeInteger(helperPid) || helperPid <= 0 || !Number.isInteger(lease?.port) || !lease.token) return Promise.resolve(false);
+  if (!Number.isSafeInteger(helperPid) || helperPid <= 1 || !Number.isInteger(lease?.port) || !lease.token) return Promise.resolve(false);
   return new Promise(resolve => {
     const socket = net.createConnection({ host: '127.0.0.1', port: lease.port });
     let text = '';
@@ -42,13 +45,13 @@ function answersAsHelper({ helperPid, lease }) {
 }
 
 // When a process started and its command line, as the system has them; null without such a process, undefined when it did not answer in time.
-function describe(pid, run) {
-  const windows = process.platform === 'win32';
+function describe(pid, { platform, query }) {
+  const windows = platform === 'win32';
   const [file, args] = windows ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
     + `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') + ' ' + $p.CommandLine }`]]
     : ['ps', ['-ww', '-p', String(pid), '-o', 'lstart=,command=']];
   return new Promise(resolve => {
-    run(file, args, { windowsHide: true, encoding: 'utf8', timeout: DESCRIBE_MS, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+    query(file, args, { windowsHide: true, encoding: 'utf8', timeout: DESCRIBE_MS, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
       if (error?.killed) return resolve(undefined);
       const [, started, command] = (windows ? /^(\S+) ([^]*)/ : /^\s*(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+([^]*)/).exec(error ? '' : stdout) ?? [];
       resolve(started ? { startedAt: Date.parse(started), command } : null);
@@ -58,19 +61,83 @@ function describe(pid, run) {
 
 // A helper whose event loop is blocked answers nothing: its number, its start and the run id it was started with prove it together.
 // Undefined when the system did not say.
-async function hungHelper(id, { helperPid, helperStartedAt }, run) {
-  if (!Number.isSafeInteger(helperPid) || helperPid <= 0 || !Number.isSafeInteger(helperStartedAt)) return false;
-  const found = await describe(helperPid, run);
+async function hungHelper(id, { helperPid, helperStartedAt }, system) {
+  if (!Number.isSafeInteger(helperPid) || helperPid <= 1 || !Number.isSafeInteger(helperStartedAt)) return false;
+  const found = await describe(helperPid, system);
   return found && found.command.includes(id) && Math.abs(found.startedAt - helperStartedAt) <= STARTED_MS;
 }
 
-function endTree(pid, { hung = false } = {}) {
-  if (process.platform !== 'win32') {
-    if (!hung) return void process.kill(pid, 'SIGTERM');
-    // A blocked helper runs no signal handler. It leads a process group (dispatch.cjs startDetached).
-    try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); }
-    return;
+// What a member started (macOS, Linux), by number and start time: a command whose parent is gone has no link to it left, and a
+// number alone may be another program's by now. The CLI and the commands it runs lead process groups of their own.
+function trackTree({ kill, query }) {
+  const known = new Map(), ended = new Set(), nameOf = row => `${row.pid} ${row.started}`;
+  let missed = 0;
+  // Null when the system did not list the processes. The numbers 0 and 1 are never a member's.
+  async function list() {
+    const text = await new Promise(resolve => {
+      query('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: DESCRIBE_MS, env: { ...process.env, LC_ALL: 'C' } },
+        (error, stdout) => resolve(error ? '' : stdout));
+    }).catch(() => '');
+    const rows = [...text.matchAll(/^ *(\d+) +(\d+) +(\d+) +(\S.*?) *$/gm)]
+      .map(([, pid, parent, group, started]) => ({ pid: Number(pid), parent: Number(parent), group: Number(group), started })).filter(row => row.pid > 1);
+    missed = rows.length ? 0 : missed + 1;
+    return rows.length ? rows : null;
   }
+  // The known processes the list still shows and all below them, which are known from now on.
+  function follow(rows) {
+    const tree = new Set(rows.filter(row => known.get(row.pid) === row.started));
+    // A set's loop also visits what is added during it.
+    for (const { pid } of tree) for (const row of rows) if (row.parent === pid) tree.add(row);
+    for (const row of tree) known.set(row.pid, row.started);
+    return tree;
+  }
+  // Remembers what is below the helper. `prove` is asked after the list, so the helper had its number when that was made.
+  async function look(helperPid, prove) {
+    const rows = await list(), helper = rows?.find(row => row.pid === helperPid);
+    if (!helper || known.get(helperPid) !== helper.started && !await prove()) return;
+    known.set(helperPid, helper.started);
+    follow(rows);
+  }
+  function cut(target) {
+    try { kill(target, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') return error; }
+  }
+  // Ends at once what is left of the tree, with `helperPid` that of a helper just proved. False when the system did not list it yet.
+  async function end(helperPid) {
+    if (helperPid && missed >= LIST_FAILS) {
+      // It leads a process group (dispatch.cjs startDetached).
+      try { kill(-helperPid, 'SIGKILL'); } catch { kill(helperPid, 'SIGKILL'); }
+      return true;
+    }
+    let failure;
+    for (let round = 0; round < END_ROUNDS; round++) {
+      const rows = await list();
+      if (!rows || helperPid && !known.has(helperPid)) return false;
+      const tree = follow(rows), left = [...tree].filter(row => !ended.has(nameOf(row))), sent = new Map();
+      if (!left.length) return true;
+      failure = undefined;
+      for (const row of left) {
+        // A group led from outside the tree holds others too: of that one only the process itself is ended.
+        const leader = rows.find(({ pid }) => pid === row.group), target = (leader ? tree.has(leader) : known.has(row.group)) ? -row.group : row.pid;
+        if (!sent.has(target)) sent.set(target, cut(target));
+        if (sent.get(target)) failure = sent.get(target); else ended.add(nameOf(row));
+      }
+    }
+    throw failure ?? new Error('What it started keeps starting more.');
+  }
+  // Ends what the helper, gone by now, left running.
+  async function finish() {
+    while (!known.size || await end() === false) {
+      if (!missed) return;
+      if (!known.size || missed >= LIST_FAILS) throw new Error('The system did not list the processes, so what it started may still be running.');
+      await delay(RETRY_MS);
+    }
+  }
+  return { look, end, finish };
+}
+
+// Asks a helper to end by a signal it handles or, with `cut`, ends it at once with all it started. Windows always does the latter.
+function endTree(pid, { cut, platform, kill, tree }) {
+  if (platform !== 'win32') return cut ? tree.end(pid) : void kill(pid, 'SIGTERM');
   const file = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
   return new Promise((resolve, reject) => {
     execFile(file, ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: GONE_MS }, error => error ? reject(error) : resolve());
@@ -83,7 +150,7 @@ function handedBack({ ended, out, roleArtifacts }) {
 }
 
 // Stops one role: `local` with its helper on this computer, `remote` through its server.
-function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) {
+function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
   function log(run, error) {
     const reason = (error?.message || String(error)) + (error?.cause ? ` (${error.cause.message})` : '');
     host.diagnosticLog?.record({ event: 'role_stop_failed', terminalId: run.terminalId, runId: run.id, reason });
@@ -132,40 +199,62 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
       ended: host.loadDispatch().detachedEnd(run.id, { reason: 'killed', out }) }, { unlessEnded: true });
   }
 
+  // Lists what the member started before something can make it stop, which waits no longer than LIST_MS and goes on without a list.
+  function remember(run, receipt, tree) {
+    const prove = async () => await answersAsHelper(receipt) || hungHelper(run.id, receipt, system);
+    return within(tree.look(receipt.helperPid, prove).catch(() => {}), LIST_MS);
+  }
+
   // Ends the helper once it is known to be this run's. False when it is not, undefined when that is not known yet;
-  // what ending it reported otherwise, if anything.
-  async function force(run, receipt) {
-    const hung = !await answersAsHelper(receipt);
-    const proved = !hung || await hungHelper(run.id, receipt, query);
+  // otherwise whether it was cut off, and what ending it reported, if anything. A blocked helper runs no signal handler, and the
+  // handler of one that answers can wait for the team's lock: `again` cuts that one off.
+  async function force(run, receipt, again, tree) {
+    if (tree) await remember(run, receipt, tree);
+    const hung = !await answersAsHelper(receipt), cut = hung || again || system.platform === 'win32';
+    const proved = !hung || await hungHelper(run.id, receipt, system);
     if (!proved) return proved === undefined ? undefined : false;
-    try { await end(receipt.helperPid, { hung }); return {}; } catch (error) { return { error }; }
+    try { return await end(receipt.helperPid, { cut, tree, ...system }) === false ? undefined : { cut }; } catch (error) { return { cut, error }; }
+  }
+
+  // A helper that ended its run by itself still writes and releases things before it is gone, so it gets the time for that.
+  async function sweep(run, tree, helperPid) {
+    for (const until = Date.now() + GONE_MS; host.AgentCalls.alive(helperPid) && Date.now() < until;) await delay(RETRY_MS);
+    await tree.finish().catch(error => log(run, error));
   }
 
   async function local(run, project) {
     const until = Date.now() + stopMs;
-    let at = await look(run, project), asking = null, refused, forced;
+    const tree = system.platform === 'win32' ? null : trackTree(system);
+    let at = await look(run, project), asking = null, listed = !tree, refused, forced;
     if (!atWork(run, at)) return;
     // A run its helper has not begun is ended by its receipt: that helper can no longer begin it.
     if (at.receipt?.fenced && !at.store.decided(run.id) && at.store.decide(run.id, 'settled')) return void await settle(run, at.store);
     for (; atWork(run, at); await delay(RETRY_MS), at = await look(run, project).catch(() => at)) {
       if (forced && Date.now() < forced.at + GONE_MS) continue;
-      if (forced) throw new Error('Its helper is still running.', { cause: forced.error });
+      if (forced?.cut) throw new Error('Its helper is still running.', { cause: forced.error });
+      if (at.team && !listed && at.receipt?.helperPid) { listed = true; await remember(run, at.receipt, tree); }
       // Never waited for: the team's lock can keep it longer than the role has. An inbox opens just after the role begins.
-      if (at.team) asking ??= ask(run, project, undefined, at.cwd).catch(error => { if (error.code !== 'worker_unavailable') refused = error; else if (!error.closing) asking = null; });
+      if (at.team && !forced) asking ??= ask(run, project, undefined, at.cwd).catch(error => { if (error.code !== 'worker_unavailable') refused = error; else if (!error.closing) asking = null; });
       const late = Date.now() >= until;
       // Outside Git a role has no inbox: it is ended at once, unless it is finishing by itself.
-      if (!late && (at.team || handedBack(at.receipt ?? {}))) continue;
-      const result = await force(run, at.receipt ?? run);
+      if (!forced && !late && (at.team || handedBack(at.receipt ?? {}))) continue;
+      const result = await force(run, at.receipt ?? run, !!forced, tree);
       // No answer proves nothing about the helper: it is asked about again, and may end by itself meanwhile.
       if (result === undefined && Date.now() < until + IDENTIFY_MS) continue;
       if (!result) {
         // It can have ended by itself meanwhile.
-        if (atWork(run, at = await look(run, project))) throw new Error('Its helper could not be identified.', { cause: refused });
+        if (atWork(run, at = await look(run, project))) {
+          // Its number can be another program's by now, with what it started still there.
+          await tree?.finish().catch(error => log(run, error));
+          throw new Error('Its helper could not be identified.', { cause: refused });
+        }
         break;
       }
+      const first = !forced;
       forced = { at: Date.now(), ...result };
-      if (late) log(run, `It did not stop in time${refused ? ` (${refused.message})` : ''}, so its helper was ended.`);
+      if (late && first) log(run, `It did not stop in time${refused ? ` (${refused.message})` : ''}, so its helper was ended.`);
     }
+    if (tree) await sweep(run, tree, at.receipt?.helperPid);
     if (at.receipt?.helperPid) await settle(run, at.store);
   }
 
@@ -178,8 +267,9 @@ function createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }) 
 }
 
 // host: the app shell, read on every call. Its controlMemory records each stop, as for one the owner asks for on a role's card.
-function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree, execFile: query = execFile } = {}) {
-  const stops = createStops(host, { stopMs, remoteMs, endTree: end, execFile: query }), { log } = stops;
+function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree, execFile: query = execFile,
+  platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) } = {}) {
+  const stops = createStops(host, { stopMs, remoteMs, endTree: end, query, platform, kill }), { log } = stops;
   // SSH panes whose connection still carries their roles' stops, each with what closes it.
   const closing = new Map();
   // What the lists held of the panes' sessions that went without a close: a start that failed leaves the pane no list to read.

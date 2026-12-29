@@ -68,7 +68,7 @@ Wait returns full details for roles whose lifecycle changed during the call, inc
 The helper retains up to 20 worker refusals in receipts and the authenticated end event. A run that exits cleanly with a result and without self-reported approval blocks ends with reason `exit` while retaining its refusals; a run blocked from finishing (failed without a result, exit 0 without a result, or self-reported approval block) ends with reason `permission` and its refusal category.
 The owner's shells report only their prompt (shell-ready, shell-prompt) and, from an SSH terminal, the typed `agentrix` (open-view, the request for the Agentrix view); no wrapper, hook or redirect stands in front of claude, codex or agy there.
 SDK bookkeeping denials stay in the policy audit. Only denied work is included in the run’s refusal list.
-An accepted stop keeps reason `killed` with any bounded tree-stop failure in the end line and authenticated event. Artifact settlement requires worker exit evidence.
+An accepted stop has reason `killed` and never exit code 0, unless the turn had completed with no input unread and the stop itself did not fail. It carries any bounded tree-stop failure in the end line and authenticated event. Artifact settlement requires worker exit evidence.
 The end line includes the count and first action. Role status, wait and result expose the structured list.
 The signed end event also carries the role's finish_role checks as counts by result (`checks`), for the dashboard.
 Handing back is the completion signal: a role that had finish_role, did not call it and would otherwise end with `exit`

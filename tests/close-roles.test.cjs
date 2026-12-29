@@ -6,6 +6,7 @@ const { execFile, execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { createCloseRoles } = require('../electron/app/close-roles.cjs');
@@ -21,6 +22,8 @@ const { waitFor } = require('../scripts/wait.mjs');
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const SLOW = { timeout: 60000 };
+// Start times as ps gives them.
+const BORN = 'Mon Dec 28 10:00:00 2026', LATER = 'Mon Dec 28 10:00:09 2026';
 const ROLE_TEXT = '{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。';
 // The synthetic Codex, holding its turn unless ROLE_MODE says otherwise, with a program of its own that detached itself.
 const CLI = `if (!process.argv.includes('--version')) {
@@ -31,9 +34,13 @@ const CLI = `if (!process.argv.includes('--version')) {
 process.env.SYNTHETIC_CODEX_MODE = process.env.ROLE_MODE || 'hold';
 require(${JSON.stringify(require.resolve('./fixtures/codex-app-server.cjs'))});`;
 
-const HELPER = `const server = require('node:net').createServer(socket => socket.end(process.argv[2]));
-server.listen(0, '127.0.0.1', () => process.send({ port: server.address().port, startedAt: Date.now() - Math.floor(process.uptime() * 1000) },
-  () => { while (process.argv[3]); }));`;
+// The mode 'stubborn' ignores the signal that asks it to end, and has a program in a process group of its own.
+const HELPER = `const program = process.argv[3] === 'stubborn' && require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'],
+  { stdio: 'ignore', windowsHide: true, detached: true });
+if (program) process.on('SIGTERM', () => {});
+const server = require('node:net').createServer(socket => socket.end(process.argv[2]));
+server.listen(0, '127.0.0.1', () => process.send({ port: server.address().port, startedAt: Date.now() - Math.floor(process.uptime() * 1000), program: program.pid },
+  () => { while (process.argv[3] === 'hung'); }));`;
 // Ends the process and then reports what taskkill does when part of the tree was gone before it.
 const endedYetFailed = async pid => { process.kill(pid, 'SIGKILL'); throw new Error('There is no running instance of the task.'); };
 
@@ -88,13 +95,14 @@ function app(t, { git = true, kind = 'local', extra = {}, closing } = {}) {
     return { id, run, receipt, helper: child.pid, program: waits ? null : started.at(-1) };
   }
   // A run whose helper is a bare process: it answers with its token, or hangs with its event loop blocked.
-  async function helper({ hung = false, ...fields } = {}) {
+  async function helper({ hung = false, stubborn = false, ...fields } = {}) {
     const id = randomUUID(), token = randomUUID();
-    const child = spawn(process.execPath, ['-e', HELPER, id, token, hung ? 'hung' : ''], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
+    const child = spawn(process.execPath, ['-e', HELPER, id, token, hung ? 'hung' : stubborn ? 'stubborn' : ''], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
     lifetime.child(child);
-    const [{ port, startedAt }] = await once(child, 'message');
+    const [{ port, startedAt, program }] = await once(child, 'message');
+    if (program) lifetime.defer('end program', () => { if (alive(program)) process.kill(program, 'SIGKILL'); });
     store().create({ id, argv: [], source: 'dispatch', cwd: repo, createdAt: Date.now(), helperPid: child.pid, helperStartedAt: startedAt, lease: { port, token }, ...fields });
-    return { id, pid: child.pid, receipt: () => store().readNow(id) };
+    return { id, pid: child.pid, program, receipt: () => store().readNow(id) };
   }
   return { lifetime, root, repo, runtime, host, project, sessions, logs, events, store, team, pane, role, helper };
 }
@@ -233,10 +241,113 @@ for (const left of ['removed', 'emptied']) {
   });
 }
 
+test('off Windows, a helper that answers but does not end when asked is proved again, then ended with what it started in a group of its own', SLOW, async t => {
+  const sent = [], pids = {};
+  // Elsewhere the real signals and the real process list; Windows has neither, so there they are stood in for.
+  const kill = (pid, signal) => { sent.push([pid, signal]); if (process.platform !== 'win32') process.kill(pid, signal); else if (signal === 'SIGKILL') process.kill(Math.abs(pid), signal); };
+  const list = (_file, _args, _options, done) => done(null, [[process.pid, 1, process.pid], [pids.program, pids.helper, pids.program], [pids.helper, process.pid, process.pid]]
+    .filter(([pid]) => alive(pid)).map(row => `${row.join(' ')} ${BORN}\n`).join(''));
+  const f = app(t, { git: false, closing: { kill, ...(process.platform === 'win32' && { platform: 'linux', execFile: list }) } });
+  const role = await f.helper({ stubborn: true });
+  Object.assign(pids, { helper: role.pid, program: role.program });
+  await f.pane('a', { shown: [role.id] });
+  f.host.disposeTerminal('a');
+  await waitFor(async () => (await role.receipt()).settled && !alive(role.pid) && !alive(role.program), 'the helper and its program gone', 20000);
+  assert.deepEqual([sent[0], sent.slice(1).sort(), f.logs], [[role.pid, 'SIGTERM'], [[-role.program, 'SIGKILL'], [role.pid, 'SIGKILL']].sort(), []]);
+  assert.deepEqual([(await role.receipt()).ended.reason, (await role.receipt()).exitCode], ['killed', 1]);
+});
+
+// A member outside Git whose processes exist only as rows [pid, parent, group, start], its helper 5000. As the real one does, the helper
+// ends its CLI 5001 when it is asked to end, which leaves the CLI's command 5003 without its parent; `asked` says what else happens then.
+async function closeFaked(t, { rows = [], asked = () => {}, killed = () => {}, stays, answers = true, list = answer => answer() }) {
+  let table = [[0, 0, 0, BORN], [1, 0, 1, BORN], [900, 1, 900, BORN], [5000, 1, 5000, BORN], [5001, 5000, 5001, BORN], [5003, 5001, 5003, BORN], ...rows], lists = 0;
+  const sent = [], id = randomUUID(), token = randomUUID(), has = pid => table.some(row => row[0] === pid);
+  const world = { sent, has, add: (...row) => table.push(row), drop: (...pids) => {
+    table = table.filter(([pid]) => !pids.includes(pid)).map(([pid, parent, ...rest]) => [pid, pids.includes(parent) ? 1 : parent, ...rest]);
+  } };
+  const kill = (target, signal) => {
+    sent.push([target, signal]);
+    if (signal === 'SIGTERM') { world.drop(5001); return asked(world); }
+    world.drop(...table.filter(([pid, , group]) => target < 0 ? group === -target : pid === target).map(([pid]) => pid).filter(pid => pid !== stays));
+    killed(world, target);
+  };
+  const execFile = (_file, args, _options, done) => args.includes('-A')
+    ? list(() => done(null, table.map(row => `${row.join(' ')}\n`).join('')), done, ++lists) : done(new Error('no such process'), '');
+  const server = net.createServer(socket => socket.end(has(5000) && (answers || !sent.length) ? token : ''));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const f = app(t, { git: false, closing: { platform: 'linux', kill, execFile }, extra: { AgentCalls: Object.assign(Object.create(AgentCalls), { alive: has }) } });
+  f.lifetime.defer('close server', () => new Promise(resolve => server.close(resolve)));
+  f.store().create({ id, argv: [], source: 'dispatch', cwd: f.repo, createdAt: Date.now(), helperPid: 5000, lease: { port: server.address().port, token } });
+  await f.pane('a', { shown: [id] });
+  f.host.disposeTerminal('a');
+  const unidentified = () => f.logs.some(entry => /identified/.test(entry.reason));
+  await waitFor(async () => (await f.store().readNow(id)).settled || unidentified(), 'the receipt');
+  assert.equal((await f.store().readNow(id)).ended?.reason, unidentified() ? undefined : 'killed');
+  assert.deepEqual(sent[0], [5000, 'SIGTERM']);
+  assert.ok(sent.slice(1).every(([, signal]) => signal === 'SIGKILL'));
+  return { ...world, logs: f.logs.map(entry => entry.reason), ended: sent.slice(1).map(([target]) => target).sort((a, b) => a - b) };
+}
+
+test('off Windows, what a member started ends with it though its parent went first, and nothing else does', SLOW, async t => {
+  const { ended, logs } = await closeFaked(t, { rows: [[5004, 5003, 900, BORN], [6000, 1, 6000, BORN], [6001, 6000, 6000, BORN]], asked: world => world.add(5009, 5003, 5009, LATER) });
+  assert.deepEqual([ended, logs], [[-5009, -5003, -5000, 5004], []], 'in a group led from outside only the process itself');
+});
+
+test('off Windows, a number another program has by now is left alone with all below it', SLOW, async t => {
+  const { ended, logs } = await closeFaked(t, { asked: world => { world.drop(5003); world.add(5003, 1, 5003, LATER); world.add(5010, 5003, 5010, LATER); } });
+  assert.deepEqual([ended, logs], [[-5000], []]);
+  const helper = await closeFaked(t, { asked: world => { world.drop(5000); world.add(5000, 1, 5000, LATER); world.add(5011, 5000, 5000, LATER); }, answers: false });
+  assert.deepEqual([helper.ended, helper.logs], [[-5003], ['Its helper could not be identified.']], 'the helper’s own number too');
+});
+
+test('off Windows, a helper that goes by itself when asked leaves nothing running either', SLOW, async t => {
+  const { ended, logs } = await closeFaked(t, { asked: world => world.drop(5000) });
+  assert.deepEqual([ended, logs], [[-5003], []]);
+});
+
+test('off Windows, what is started during the ending ends too, and one that never stops starting more is given up and logged', SLOW, async t => {
+  // 5002 takes its time to go and starts a command each time another one is ended.
+  const options = limit => {
+    let next = 5100;
+    return { rows: [[5002, 5000, 5002, BORN]], stays: 5002, asked: world => world.drop(5000),
+      killed: (world, target) => { if (target !== -5002 && next < 5100 + limit) world.add(++next, 5002, next, LATER); } };
+  };
+  const some = await closeFaked(t, options(2)), endless = await closeFaked(t, options(Infinity));
+  assert.deepEqual([some.ended, some.logs], [[-5102, -5101, -5003, -5002], []]);
+  assert.ok(endless.sent.length < 20);
+  assert.match(endless.logs.join(), /keeps starting more/);
+});
+
+test('off Windows, a process list that fails or never answers prevents no request, and the proved helper’s own group is ended without it', SLOW, async t => {
+  const failing = await closeFaked(t, { list: (_answer, done) => done(new Error('ps failed'), '') });
+  assert.deepEqual([failing.ended, failing.logs.length], [[-5000], 1]);
+  assert.match(failing.logs[0], /did not list/);
+  const late = await closeFaked(t, { list: (answer, _done, count) => { if (count > 1) answer(); }, asked: world => world.drop(5000, 5003) });
+  assert.deepEqual([late.ended, late.logs], [[], []]);
+});
+
+test('off Windows, a team member’s processes are listed before it is asked to stop, and what it leaves behind is ended', SLOW, async t => {
+  const events = [], pids = {}, program = 99999999;
+  const list = (_file, args, _options, done) => {
+    if (!args.includes('-A')) return done(new Error('no such process'), '');
+    events.push('list');
+    const up = alive(pids.helper);
+    done(null, `${up ? `${pids.helper} 1 ${pids.helper} ${BORN}\n` : ''}${program} ${up ? pids.helper : 1} ${program} ${BORN}\n`);
+  };
+  const f = app(t, { closing: { platform: 'linux', execFile: list, kill: (...sent) => events.push(sent) } }), role = await f.role();
+  pids.helper = role.helper;
+  f.host.controlMemory.recordControl = () => events.push('asked');
+  await f.pane('a', { listed: [role.id] });
+  f.host.disposeTerminal('a');
+  await gone(role);
+  await waitFor(() => events.some(Array.isArray), 'its program ended');
+  assert.deepEqual([events.slice(0, 2), events.filter(Array.isArray), (await role.receipt()).ended.stoppedBy, f.logs], [['list', 'asked'], [[-program, 'SIGKILL']], 'owner', []]);
+});
+
 test('a hung helper the system did not describe in time is asked about again and ended', SLOW, async t => {
   let asked = 0;
   // The first question is cut off by its limit with no answer, as on a busy computer; the next is the real one.
-  const query = (file, args, options, done) => asked++ ? execFile(file, args, options, done)
+  const query = (file, args, options, done) => args.includes('-A') || asked++ ? execFile(file, args, options, done)
     : execFile(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...options, timeout: 50 }, done);
   const f = app(t, { closing: { stopMs: 300, execFile: query } }), hung = await f.helper({ hung: true });
   await f.pane('a', { listed: [hung.id] });
