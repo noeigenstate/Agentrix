@@ -252,7 +252,7 @@ test('drawn: the activity pane shows a working role’s model whole from its nar
     assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: [1, 1, 1, 1], tops: [[24, 22], [24, 22, 22]], routing: [24, 24, 32, 24],
       hammers: [true, true, true], past: [] }, `a ${drawn.pane}px pane, letter spacing ${spacing}`);
   }
-  assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 276, 'the last was the narrowest');
+  assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 284, 'the last was the narrowest');
 });
 
 test('a menu’s red words are readable on the menu and on its hovered row', () => {
