@@ -68,8 +68,10 @@ jobs:
           ALLOW_BUILD_ONLY: ${{ startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-beta.') && env.WINDOWS_ONLY == 'true' }}
           REQUIRED_JOBS: >-
             ${{ env.WINDOWS_ONLY == 'true' && '["Select tested build", "Windows x64 build",
+            "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
             "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading"]' ||
             '["Select tested build", "Linux SSH integration", "Windows x64 build",
+            "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
             "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading",
             "macOS Apple silicon build and desktop test", "Linux x64 build and desktop tests", "Linux arm64 build and desktop tests"]' }}
         shell: bash
@@ -179,10 +181,6 @@ jobs:
       - name: Remove bundled Claude platform binaries
         run: node scripts/claude-sdk-pack.cjs --clean
 
-      - name: Install Codex CLI for offline startup checks
-        if: needs.reuse.outputs['build-only'] != 'true'
-        run: npm install --global @openai/codex@0.166.0 --no-audit --no-fund
-
       - name: Select affected tests from a verified full beta baseline
         if: needs.reuse.outputs['build-only'] != 'true'
         id: affected
@@ -199,50 +197,6 @@ jobs:
           path: .test-output/affected-tests.json
           if-no-files-found: error
           retention-days: 30
-
-      - name: Real Claude CLI contract (offline)
-        if: needs.reuse.outputs['build-only'] != 'true' && steps.affected.outputs.real == 'true'
-        shell: bash
-        env:
-          AGENTRIX_REQUIRE_REAL_CLI: '1'
-          AGENTRIX_LATENCY_SAMPLES: '5'
-        run: |
-          # The real Codex permissions contract runs only when the affected plan selects it (the local full replica has no
-          # plan and runs it), on a private Codex 0.167.0; Codex's minimum-version install above stays unchanged.
-          if node -e "const fs = require('fs'), plan = '.test-output/affected-tests.json'; process.exit(!fs.existsSync(plan) || JSON.parse(fs.readFileSync(plan, 'utf8')).real.includes('tests/codex-permissions-real-cli.test.cjs') ? 0 : 1)"; then
-            prefix="$RUNNER_TEMP/codex-permissions"
-            npm install --ignore-scripts --prefix "$prefix" --no-audit --no-fund @openai/codex@0.167.0
-            mapfile -t codex_files < <(find "$prefix/node_modules/@openai" -type f -name codex.exe)
-            if [ "${#codex_files[@]}" -ne 1 ]; then echo 'Expected one private Codex executable.' >&2; exit 1; fi
-            AGENTRIX_REAL_CODEX="${codex_files[0]}" node --test tests/codex-permissions-real-cli.test.cjs
-          fi
-          version=$(node -p "require('./package-lock.json').packages['node_modules/@anthropic-ai/claude-agent-sdk-win32-x64'].version")
-          npm install --ignore-scripts --no-save --prefix "$RUNNER_TEMP/claude-contract" --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-win32-x64@$version"
-          export AGENTRIX_REAL_CLAUDE="$RUNNER_TEMP/claude-contract/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"
-          test -f "$AGENTRIX_REAL_CLAUDE"
-          "$AGENTRIX_REAL_CLAUDE" --version
-          node scripts/affected-tests.mjs --plan .test-output/affected-tests.json --run --kind real --locked-prefix "$RUNNER_TEMP/claude-contract"
-
-      - name: Upload terminal hook latency
-        if: ${{ !cancelled() && (needs.reuse.outputs['build-only'] != 'true' && steps.affected.outputs.real == 'true') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: terminal-events-latency
-          path: .test-output/terminal-events-latency.json
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Run unit and integration tests
-        if: ${{ !cancelled() && steps.affected.outcome == 'success' && (needs.reuse.outputs['build-only'] != 'true' && steps.affected.outputs.full == 'true') }}
-        env:
-          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
-        run: npm test
-
-      - name: Run selected test files
-        if: ${{ !cancelled() && steps.affected.outcome == 'success' && (needs.reuse.outputs['build-only'] != 'true' && steps.affected.outputs.full != 'true') }}
-        env:
-          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
-        run: node scripts/affected-tests.mjs --plan .test-output/affected-tests.json --run --kind unit
 
       - name: Build Windows installer
         id: build
@@ -315,6 +269,106 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  # Beside the build, so the desktop shards need not wait for these tests; the release job and every reuse check require them all.
+  windows-tests:
+    name: Windows tests ${{ matrix.part }} of 3
+    needs: reuse
+    if: needs.reuse.outputs['run-id'] == '' && needs.reuse.outputs['build-only'] != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The split is scripts/unit-shards.mjs; the count is in the name, so a run of another split never counts as this one.
+        include:
+          - part: 1
+          - part: 2
+          - part: 3
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: 'true'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Two-core runners start six PowerShell sessions at once; a first command can take over 20 s.
+      AGENTRIX_TEST_TIMEOUT_SCALE: '3'
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install locked dependencies
+        id: deps
+        # A dropped connection (npm's ECONNRESET) once failed a release build before any test ran: one more try.
+        shell: bash
+        run: npm ci --no-audit --no-fund || { sleep 10; npm ci --no-audit --no-fund; }
+      - name: Remove bundled Claude platform binaries
+        run: node scripts/claude-sdk-pack.cjs --clean
+
+      - name: Install Codex CLI for offline startup checks
+        run: npm install --global @openai/codex@0.166.0 --no-audit --no-fund
+
+      # Each job selects for itself instead of waiting for the build job; every selection has its own verified baseline.
+      - name: Select affected tests from a verified full beta baseline
+        id: affected
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AFFECTED_FULL_MATRIX: ${{ inputs.full_matrix }}
+        run: node scripts/affected-tests-ci.mjs
+
+      - name: Real Claude CLI contract (offline)
+        if: matrix.part == 1 && steps.affected.outputs.real == 'true'
+        shell: bash
+        env:
+          AGENTRIX_REQUIRE_REAL_CLI: '1'
+          AGENTRIX_LATENCY_SAMPLES: '5'
+        run: |
+          # The real Codex permissions contract runs only when the affected plan selects it (the local full replica has no
+          # plan and runs it), on a private Codex 0.167.0; Codex's minimum-version install above stays unchanged.
+          if node -e "const fs = require('fs'), plan = '.test-output/affected-tests.json'; process.exit(!fs.existsSync(plan) || JSON.parse(fs.readFileSync(plan, 'utf8')).real.includes('tests/codex-permissions-real-cli.test.cjs') ? 0 : 1)"; then
+            prefix="$RUNNER_TEMP/codex-permissions"
+            npm install --ignore-scripts --prefix "$prefix" --no-audit --no-fund @openai/codex@0.167.0
+            mapfile -t codex_files < <(find "$prefix/node_modules/@openai" -type f -name codex.exe)
+            if [ "${#codex_files[@]}" -ne 1 ]; then echo 'Expected one private Codex executable.' >&2; exit 1; fi
+            AGENTRIX_REAL_CODEX="${codex_files[0]}" node --test tests/codex-permissions-real-cli.test.cjs
+          fi
+          version=$(node -p "require('./package-lock.json').packages['node_modules/@anthropic-ai/claude-agent-sdk-win32-x64'].version")
+          npm install --ignore-scripts --no-save --prefix "$RUNNER_TEMP/claude-contract" --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-win32-x64@$version"
+          export AGENTRIX_REAL_CLAUDE="$RUNNER_TEMP/claude-contract/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"
+          test -f "$AGENTRIX_REAL_CLAUDE"
+          "$AGENTRIX_REAL_CLAUDE" --version
+          node scripts/affected-tests.mjs --plan .test-output/affected-tests.json --run --kind real --locked-prefix "$RUNNER_TEMP/claude-contract"
+
+      - name: Upload terminal hook latency
+        if: ${{ !cancelled() && (matrix.part == 1 && steps.affected.outputs.real == 'true') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: terminal-events-latency
+          path: .test-output/terminal-events-latency.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Run unit and integration tests
+        if: ${{ !cancelled() && steps.affected.outcome == 'success' && (steps.affected.outputs.full == 'true') }}
+        env:
+          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
+        run: node scripts/unit-shards.mjs --part ${{ matrix.part }}
+
+      - name: Run selected test files
+        if: ${{ !cancelled() && steps.affected.outcome == 'success' && (steps.affected.outputs.full != 'true') }}
+        env:
+          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
+        run: node scripts/unit-shards.mjs --part ${{ matrix.part }} --plan .test-output/affected-tests.json
 
   windows-desktop:
     name: Windows desktop ${{ matrix.shard }}
@@ -837,8 +891,8 @@ jobs:
     if: >-
       always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_dry_run)) &&
       needs.reuse.result == 'success' && (needs.reuse.outputs['run-id'] != '' ||
-      (needs.windows.result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))
-    needs: [reuse, windows, windows-desktop, macos, linux, remote-linux]
+      (needs.windows.result == 'success' && needs['windows-tests'].result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))
+    needs: [reuse, windows, windows-tests, windows-desktop, macos, linux, remote-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

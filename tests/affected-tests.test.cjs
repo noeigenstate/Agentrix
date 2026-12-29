@@ -46,8 +46,10 @@ test('every repository test belongs to a boundary or the explicit global list, a
   const { selectTests } = await core;
   assert.ok(selectTests(c, ['electron/features/terminal-events/claude-activity.cjs']).gui.includes('lead-switch'));
   for (const step of guiSteps) assert.ok(step.if.endsWith(`&& contains(fromJSON(needs.windows.outputs.gui), '${guiForStep(step.run, c.manifest, pkg)}')`), step.name);
-  assert.equal(workflow.jobs.windows.steps.find(step => step.id === 'affected').env.AFFECTED_FULL_MATRIX, '${{ inputs.full_matrix }}');
-  assert.equal(workflow.jobs.windows.steps.find(step => step.name === 'Check out source').with['fetch-depth'], 0);
+  for (const { steps } of [workflow.jobs.windows, workflow.jobs['windows-tests']]) {
+    assert.equal(steps.find(step => step.id === 'affected').env.AFFECTED_FULL_MATRIX, '${{ inputs.full_matrix }}');
+    assert.equal(steps.find(step => step.name === 'Check out source').with['fetch-depth'], 0);
+  }
   for (const file of ['electron/features/terminal/native-ipc.cjs', 'electron/ipc-adapter.cjs']) assert.equal((await core).globalChange(file, c.manifest), true);
 });
 
@@ -207,21 +209,33 @@ test('a CI baseline must have actually run all Windows tests; skipped groups and
   const run = { id: 1, workflow_id: 7, path: '.github/workflows/build-windows.yml', run_attempt: 1, head_sha: sha, head_branch: 'beta',
     repository: { full_name: repository }, head_repository: { full_name: repository }, event: 'push', status: 'completed', conclusion: 'success' };
   const job = (name, steps = []) => ({ name, status: 'completed', conclusion: 'success', steps: steps.map(name => ({ name, conclusion: 'success' })) });
-  const jobs = [job('Select tested build'), job('Windows x64 build', ['Run unit and integration tests', 'Real Claude CLI contract (offline)']), job('Windows desktop interaction', ['gui-a']), job('Windows desktop terminals', ['gui-b']), job('Windows desktop reading', ['gui-c'])];
+  const jobs = [job('Select tested build'), job('Windows x64 build'),
+    job('Windows tests 1 of 3', ['Run unit and integration tests', 'Real Claude CLI contract (offline)']), job('Windows tests 2 of 3', ['Run unit and integration tests']),
+    job('Windows tests 3 of 3', ['Run unit and integration tests']), job('Windows desktop interaction', ['gui-a']), job('Windows desktop terminals', ['gui-b']), job('Windows desktop reading', ['gui-c'])];
   let checked = run;
   const read = async url => url.includes('/workflows/') ? { total_count: 1, workflow_runs: [run] } : url.includes('/jobs?') ? { total_count: jobs.length, jobs } : checked;
   const options = { read, repository, runId: 2, workflowId: 7, workflowPath: run.path, guiNames: ['gui-a', 'gui-b', 'gui-c'], ancestor: () => true };
   assert.deepEqual(await findFullBetaBaseline(options), { sha, runId: 1 });
-  jobs[2].steps[0].conclusion = 'skipped'; assert.equal(await findFullBetaBaseline(options), null);
-  jobs[2].steps[0].conclusion = 'success'; checked = { ...run, run_attempt: 2 }; assert.equal(await findFullBetaBaseline(options), null);
+  for (const step of jobs.flatMap(item => item.steps)) {
+    step.conclusion = 'skipped'; assert.equal(await findFullBetaBaseline(options), null, `selective: ${step.name}`);
+    step.conclusion = 'success';
+  }
+  // A run from before the tests had their own jobs, or one split another way, is no baseline even when all of it is green.
+  const complete = [...jobs], restore = () => jobs.splice(0, jobs.length, ...complete);
+  jobs.splice(1, 4, job('Windows x64 build', ['Run unit and integration tests', 'Real Claude CLI contract (offline)']));
+  assert.equal(await findFullBetaBaseline(options), null);
+  restore(); jobs.splice(4, 1); assert.equal(await findFullBetaBaseline(options), null, 'a part is missing');
+  restore(); jobs[4] = job('Windows tests 3 of 4', ['Run unit and integration tests']); assert.equal(await findFullBetaBaseline(options), null, 'another split');
+  restore(); assert.deepEqual(await findFullBetaBaseline(options), { sha, runId: 1 });
+  checked = { ...run, run_attempt: 2 }; assert.equal(await findFullBetaBaseline(options), null);
   checked = run; assert.equal(await findFullBetaBaseline({ ...options, ancestor: () => false }), null);
 });
 
 test('the real CLI step runs only when the affected plan selects real tests, and the real Codex check only when the plan selects it', async t => {
   const { parseWorkflow } = await import('../scripts/ci-preflight-core.mjs');
   const workflow = parseWorkflow(fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8'));
-  const step = workflow.jobs.windows.steps.find(row => row.name === 'Real Claude CLI contract (offline)');
-  assert.equal(step.if, "needs.reuse.outputs['build-only'] != 'true' && steps.affected.outputs.real == 'true'");
+  const step = workflow.jobs['windows-tests'].steps.find(row => row.name === 'Real Claude CLI contract (offline)');
+  assert.equal(step.if, "matrix.part == 1 && steps.affected.outputs.real == 'true'");
   assert.doesNotMatch(step.run, /:-true/, 'an empty plan output never runs the real CLI');
   // The Codex check sits inside a gate on the plan; the gate itself is run here against three plans.
   const gate = /^if node -e "([^"]+)"; then$/m.exec(step.run);

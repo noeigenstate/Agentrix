@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { root, git, planFor, printPlan } from './affected-tests.mjs';
+import { shardCount } from './unit-shards.mjs';
 
 const require = createRequire(import.meta.url);
 export function guiForStep(run, manifest, pkg) {
@@ -37,9 +38,11 @@ export async function findFullBetaBaseline({ read, repository, runId, workflowId
       }
       const success = item => item?.status === 'completed' && item?.conclusion === 'success';
       const job = name => { const found = jobs.filter(item => item.name === name); return found.length === 1 && success(found[0]) ? found[0] : null; };
-      const build = job('Windows x64 build');
-      if (!job('Select tested build') || !build || !build.steps?.some(step => step.name === 'Run unit and integration tests' && step.conclusion === 'success')
-        || !build.steps?.some(step => step.name === 'Real Claude CLI contract (offline)' && step.conclusion === 'success')) continue;
+      const ran = (item, name) => item?.steps?.some(step => step.name === name && step.conclusion === 'success');
+      if (!job('Select tested build') || !job('Windows x64 build')) continue;
+      // Every part of this split, all in full. A run from before the split, or of another one, has no jobs of these names.
+      const parts = Array.from({ length: shardCount }, (_, index) => job(`Windows tests ${index + 1} of ${shardCount}`));
+      if (!parts.every(part => ran(part, 'Run unit and integration tests')) || !ran(parts[0], 'Real Claude CLI contract (offline)')) continue;
       const desktop = ['interaction', 'terminals', 'reading'].map(shard => job(`Windows desktop ${shard}`));
       if (desktop.some(item => !item)) continue;
       if (!guiNames.every(name => desktop.flatMap(item => item.steps ?? []).filter(step => step.name === name && step.conclusion === 'success').length === 1)) continue;

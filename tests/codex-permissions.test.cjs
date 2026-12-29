@@ -456,12 +456,12 @@ test('Codex 0.166 refuses /permissions through its unsupported-method path witho
 test('real permissions CI uses private Codex 0.167 while the minimum-version jobs keep 0.166', async () => {
   const { parseWorkflow } = await import('../scripts/ci-preflight-core.mjs');
   const workflow = parseWorkflow(fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8'));
-  const step = workflow.jobs.windows.steps.find(row => row.run?.includes('node --test tests/codex-permissions-real-cli.test.cjs'));
+  const job = workflow.jobs['windows-tests'], step = job.steps.find(row => row.run?.includes('node --test tests/codex-permissions-real-cli.test.cjs'));
   assert.ok(step, 'the release-gating Windows job runs the real permissions contract');
   assert.match(step.run, /--prefix "\$prefix".*@openai\/codex@0\.167\.0/);
   assert.match(step.run, /AGENTRIX_REAL_CODEX=/);
   assert.match(step.run, /node --test tests\/codex-permissions-real-cli\.test\.cjs/);
-  assert.match(step.if, /build-only/);
+  assert.match(job.if, /build-only/);
   const minimum = Object.values(workflow.jobs).flatMap(job => job.steps || []).filter(row => row.name === 'Install Codex CLI for offline startup checks');
   assert.equal(minimum.length, 2);
   for (const install of minimum) assert.match(install.run, /@openai\/codex@0\.166\.0/);

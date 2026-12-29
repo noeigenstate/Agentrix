@@ -36,10 +36,10 @@ async function fixture(windowsOnly) {
 test('beta selects only Windows artifacts from a green dispatch on the exact commit; stable cannot reuse it', async () => {
   const { selectBuild } = await import('../scripts/ci-select-build.mjs');
   const beta = await fixture(true);
-  assert.equal(JSON.parse(beta.env.REQUIRED_JOBS).length, 5);
+  assert.equal(JSON.parse(beta.env.REQUIRED_JOBS).length, 8);
   assert.deepEqual(await selectBuild(beta), { runId: 101, artifactIds: [1001] });
   const stable = await fixture(false);
-  assert.equal(JSON.parse(stable.env.REQUIRED_JOBS).length, 9);
+  assert.equal(JSON.parse(stable.env.REQUIRED_JOBS).length, 12);
   assert.equal(await selectBuild({ read: beta.read, env: stable.env }), null);
   // Even with all four artifacts present, skipped non-Windows tests disqualify a stable release.
   beta.artifacts.push(...stable.artifacts.slice(1));
@@ -56,6 +56,22 @@ test('a beta exact-commit green build can contain skipped unaffected suite steps
   assert.deepEqual(await selectBuild(f), { runId: 101, artifactIds: [1001] });
   f.jobs.find(job => job.name === 'Windows desktop terminals').conclusion = 'skipped';
   assert.equal(await selectBuild(f), null, 'the logging/gating job itself must complete successfully');
+});
+
+test('an installer whose tests failed, or a green run from before the tests had their own jobs, is never reused', async () => {
+  const { selectBuild } = await import('../scripts/ci-select-build.mjs');
+  for (const windowsOnly of [true, false]) {
+    const f = await fixture(windowsOnly);
+    const complete = [...f.jobs];
+    // The old shape: everything green, the tests inside the build job.
+    f.jobs.splice(0, f.jobs.length, ...complete.filter(job => !job.name.startsWith('Windows tests ')));
+    f.jobs.find(job => job.name === 'Windows x64 build').steps = [{ name: 'Run unit and integration tests', conclusion: 'success' }];
+    assert.equal(await selectBuild(f), null, 'old shape');
+    f.jobs.splice(0, f.jobs.length, ...complete);
+    assert.equal((await selectBuild(f)).runId, 101);
+    f.run.conclusion = 'failure';
+    assert.equal(await selectBuild(f), null, 'the uploaded installer of a failed run');
+  }
 });
 
 test('beta rejects every unsuccessful Windows job and invalid Windows artifact using the shared validators', async () => {
@@ -101,7 +117,7 @@ test('only beta tags reuse a marked beta build-only dispatch, never main or stab
   f.run.head_branch = 'beta';
   f.env.GITHUB_REF = 'refs/tags/v8.2.7-beta.1'; f.env.ALLOW_BUILD_ONLY = 'true';
   f.jobs.find(job => job.name === 'Windows x64 build').steps = [{ name: 'Record beta build-only mode', conclusion: 'success' }];
-  for (const job of f.jobs.filter(job => job.name.startsWith('Windows desktop '))) job.conclusion = 'skipped';
+  for (const job of f.jobs.filter(job => /^Windows (?:tests|desktop) /.test(job.name))) job.conclusion = 'skipped';
   assert.deepEqual(await selectBuild(f), { runId: 101, artifactIds: [1001] });
   for (const name of ['Select tested build', 'Windows x64 build']) {
     const job = f.jobs.find(row => row.name === name);
@@ -121,7 +137,7 @@ test('only beta tags reuse a marked beta build-only dispatch, never main or stab
     assert.equal(await selectBuild(f), null); f.run[field] = before;
   }
   const marker = f.jobs.find(job => job.steps).steps[0]; marker.conclusion = 'skipped';
-  assert.equal(await selectBuild(f), null, 'skipped GUI jobs alone do not prove an authorized build-only run');
+  assert.equal(await selectBuild(f), null, 'skipped test and GUI jobs alone do not prove an authorized build-only run');
   marker.conclusion = 'success';
   for (const job of f.jobs) job.conclusion = 'success';
   const stable = await fixture(false); f.artifacts.push(...stable.artifacts.slice(1));

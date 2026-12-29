@@ -105,8 +105,9 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
 
    For beta dispatches with `build_only=false`, Windows CI compares the commit against the latest verified **full**
    green beta ancestor, not the previous push
-   or a selective run. It verifies repository/workflow identity, ancestry, every required job, actual full unit/CLI steps
-   and every GUI step. No baseline/API/history proof means a full run. Unaffected desktop suite and setup steps skip
+   or a selective run. It verifies repository/workflow identity, ancestry, every required job, the full unit step in each
+   of the three "Windows tests N of 3" jobs, the real-CLI step in the first of them and every GUI step. A run from before
+   the tests had their own jobs, or with another number of parts, is never a baseline. No baseline/API/history proof means a full run. Unaffected desktop suite and setup steps skip
    with an explicit shard log; the fixed shard job still succeeds. The plan and reasons are uploaded as `affected-tests`.
    Thus an all-green selective run can supply exact-commit tested artifacts to a beta tag: skipped groups are covered by
    the verified full baseline plus the cumulative unaffected diff. Selective runs never become full baselines themselves.
@@ -114,7 +115,7 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    stable reuse still requires every platform job and artifact. Version/package changes also force full tests.
 
    For an explicit full replica use `node scripts/ci-preflight.mjs local` from the main checkout, which runs the Windows
-   CI job's own steps under CI conditions and skips the six clipboard suites locally. GUI checks are sequential with
+   CI jobs' own steps (build, the three test parts, the desktop shards) one after another under CI conditions and skips the six clipboard suites locally. GUI checks are sequential with
    private profiles, never against the real app. In the beta flow use the beta branch/tag runs as the remote check;
    never create a preflight branch for it. Outside the beta flow, run `node scripts/ci-preflight.mjs remote` before tagging.
    Regenerate the selection after each follow-up change. Shared fixtures and package/version metadata force full
@@ -133,11 +134,11 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    tags first run the "Select tested build" job, which looks
    for a successful run of this workflow on exactly this commit (the stable `main` push's own run, or outside the beta
    flow the `remote` preflight's dispatch run; every required job really run, installer artifacts not expired).
-   A tested beta reuse needs five successful jobs and the Windows artifact. A beta tag may also reuse a same-SHA
+   A tested beta reuse needs eight successful jobs and the Windows artifact. A beta tag may also reuse a same-SHA
    successful beta dispatch whose Windows job successfully recorded `Record beta build-only mode`: only `Select tested
-   build` and `Windows x64 build` must succeed. A merely skipped or missing desktop job without that marker is
+   build` and `Windows x64 build` must succeed. A merely skipped or missing test or desktop job without that marker is
    insufficient. Main and stable tags never accept a marked build-only run, even if all artifacts exist; they still
-   require all nine jobs and all four platform artifacts. A Windows-only run cannot satisfy stable reuse. If it finds
+   require all twelve jobs and all four platform artifacts. A Windows-only run cannot satisfy stable reuse. If it finds
    one, build and test jobs are skipped; only
    the tag's run adds the "Publish GitHub Release" job, which downloads that run's installers, checks their sha256
    sums and the version, and publishes exactly the verified files in about 1–2 minutes (as a prerelease for a beta tag).
@@ -146,8 +147,10 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    --version X.Y.Z` (the English of each note); it fails if a note has no English.
 8. **CI.** Query the runs for the full commit SHA (`/actions/runs?head_sha=<full sha>`; a short SHA returns
    nothing). Read the token from `git credential fill` inside the script and never print it. The jobs: Windows x64
-   (build, then the "Windows desktop interaction / terminals / reading" shards that run the packaged desktop suites in
-   parallel against the uploaded `win-unpacked`), Linux x64, Linux arm64, macOS Apple silicon, and Linux SSH integration (the real-ssh check of the
+   ("Windows x64 build", which only selects, builds and uploads, then the "Windows desktop interaction / terminals /
+   reading" shards that run the packaged desktop suites in parallel against the uploaded `win-unpacked`; beside them
+   "Windows tests 1 / 2 / 3 of 3", which split the files of `npm test` with `scripts/unit-shards.mjs`, part 1 also
+   running the offline real-CLI contract), Linux x64, Linux arm64, macOS Apple silicon, and Linux SSH integration (the real-ssh check of the
    remote worker). Beta build-only dispatches skip every test job; `build_only=false`, `full_matrix=true` on beta runs
    all platforms. Beta branch pushes do not run this workflow.
    Wait for the tag's run (and, for stable, the `main` run), then confirm the release lists its
@@ -158,7 +161,8 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    download, the sha256 and version checks and the notes, prints what it would publish and creates or edits nothing.
    Dispatch it only after the preflight run on that commit has finished, and never on a tag whose run is still
    building: a run on the same ref cancels the one in progress (main and tag pushes are different refs).
-9. **A failed job.** The tag's release is published only if every build passes. Read the failed step from the job
+9. **A failed job.** The tag's release is published only if every job passes. The Windows installer is uploaded before the
+   tests end, so an `Agentrix-windows-x64` artifact alone proves nothing: use it only from a run that is green as a whole. Read the failed step from the job
    log (`/actions/jobs/<id>/logs`; search for `Error:` and `Timed out`, since passing test names also contain
    "failed"), and download the failing job's screenshot artifact: each smoke saves `failure.png` when it fails. The
    Windows suites are split over the three desktop shards, each uploading its own artifact: the interaction shard (which

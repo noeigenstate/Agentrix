@@ -21,7 +21,7 @@ test('local selection skips clipboard steps with a reason and retains subsequent
     assert.ok(following.slice(1).some(row => !row.skip), name + ': later steps remain selected');
   }
   assert.equal(steps.find(step => step.name === 'Create checksum and build notes').skip, null);
-  assert.equal(steps.find(step => step.run === 'npm test').skip, null);
+  assert.ok(steps.filter(step => step.kind === 'unit').every(step => step.skip === null));
 });
 
 test('local selection recognizes direct guarded scripts without masking unrelated commands', async () => {
@@ -45,15 +45,16 @@ test('full local preflight keeps tests despite build-only gates and never execut
   assert.equal(steps.find(step => step.name === 'Run selected test files').skip.includes('full replica'), true);
 });
 
-test('local plan replays the Windows build followed by every desktop shard in matrix order', async () => {
+test('local plan replays the Windows build, then every test part and every desktop shard in matrix order', async () => {
   const { localPlan } = await helpers;
   const parsed = await workflow();
   const steps = localPlan(parsed);
   const desktop = parsed.jobs['windows-desktop'];
-  const ordered = [...parsed.jobs.windows.steps, ...desktop.strategy.matrix.include.flatMap(({ shard }) =>
+  const tests = parsed.jobs['windows-tests'], parts = tests.strategy.matrix.include;
+  const ordered = [...parsed.jobs.windows.steps, ...parts.flatMap(({ part }) => tests.steps.filter(step => part === 1 || !step.if?.startsWith('matrix.part == 1'))), ...desktop.strategy.matrix.include.flatMap(({ shard }) =>
     desktop.steps.filter(step => !step.if || step.if === 'always()' || step.if === 'contains(fromJSON(needs.windows.outputs.shards), matrix.shard)' || step.if.startsWith(`matrix.shard == '${shard}'`)))];
   assert.deepEqual(steps.map(step => step.name), ordered.map(step => step.name));
-  assert.equal(steps.length, 66);
+  assert.equal(steps.length, 87);
   assert.equal(steps.filter(step => step.run?.includes('lead-switch-smoke.mjs')).length, 1);
   const roleChecks = steps.filter(step => step.name === 'Verify role replies and read-only dispatch');
   assert.equal(roleChecks.length, 1);
@@ -74,12 +75,15 @@ test('local plan replays the Windows build followed by every desktop shard in ma
     assert.equal(step.env.CI, 'true');
     assert.equal(step.env.CSC_IDENTITY_AUTO_DISCOVERY, 'false');
     assert.equal(step.env.AGENTRIX_TEST_TIMEOUT_SCALE, '3');
-    const job = step.key.startsWith('windows/') ? parsed.jobs.windows : desktop;
+    const job = parsed.jobs[step.key.split('/')[0]];
     assert.equal(step.timeoutMinutes, job['timeout-minutes']);
   }
-  assert.equal(steps.find(step => step.run === 'npm test').kind, 'unit');
+  const units = steps.filter(step => step.kind === 'unit');
+  assert.deepEqual(units.map(step => [step.key, step.run]), [1, 2, 3].map(part =>
+    [`windows-tests/${part}/run-unit-and-integration-tests`, `node scripts/unit-shards.mjs --part ${part}`]));
+  assert.equal(steps.filter(step => step.name === 'Real Claude CLI contract (offline)').length, 1);
   const realCli = steps.find(step => step.name === 'Real Claude CLI contract (offline)');
-  assert.ok(realCli.number < steps.find(step => step.run === 'npm test').number);
+  assert.ok(realCli.number < units[0].number);
   assert.equal(realCli.env.AGENTRIX_REQUIRE_REAL_CLI, '1');
   assert.match(realCli.run, /package-lock\.json/); assert.match(realCli.run, /claude\.exe/);
   assert.match(realCli.run, /node scripts\/real-cli-tests\.cjs --locked-prefix "\$RUNNER_TEMP\/claude-contract"/);
@@ -120,15 +124,16 @@ test('local planning rejects unknown conditions and non-include or duplicated de
   assert.throws(() => localPlan(parsed), /include-only matrix/);
   delete parsed.jobs['windows-desktop'];
   assert.throws(() => localPlan(parsed), /no Windows desktop shard steps/);
+  delete parsed.jobs['windows-tests'];
+  assert.throws(() => localPlan(parsed), /no Windows test part steps/);
 });
 
 test('--only and --from select real workflow numbers, names, commands and unique fragments without adding steps', async () => {
   const { localPlan, selectSteps } = await helpers;
   const steps = localPlan(await workflow());
-  const unit = steps.find(step => step.run === 'npm test');
-  for (const selector of [String(unit.number), unit.name, unit.key, 'npm test', 'unit and integration']) {
-    assert.deepEqual(selectSteps(steps, { only: selector }), [unit]);
-  }
+  const units = steps.filter(step => step.kind === 'unit'), [unit] = units;
+  for (const selector of [String(unit.number), unit.key, unit.run]) assert.deepEqual(selectSteps(steps, { only: selector }), [unit]);
+  for (const selector of ['npm test', unit.name, 'unit and integration']) assert.deepEqual(selectSteps(steps, { only: selector }), units, 'the whole suite');
   const selected = selectSteps(steps, { from: 'Build Windows installer' });
   assert.deepEqual(selected, steps.slice(steps.indexOf(steps.find(step => step.run === 'npm run dist'))));
   assert.deepEqual(selectSteps(steps), steps);
@@ -146,7 +151,9 @@ test('portable passes derive Python from remote-linux and deduplicate npm test a
   assert.equal(extras[0].kind, 'python');
   assert.equal(extras[0].run, parsed.jobs['remote-linux'].steps.find(step => step.run?.startsWith('python3')).run);
   assert.deepEqual(pythonCommand(extras[0].run), ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'remote_worker_test.py', '-v']);
-  const resumed = portablePlan(parsed, selectSteps(steps, { from: 'Build Windows installer' }));
+  assert.deepEqual(portablePlan(parsed, selectSteps(steps, { from: 'npm test' })), extras);
+  // Resuming after the first part covers only some of npm test, so it runs once in full.
+  const resumed = portablePlan(parsed, selectSteps(steps, { from: 'windows-tests/2/run-unit-and-integration-tests' }));
   assert.deepEqual(resumed.map(step => step.kind), ['unit', 'python']);
   assert.equal(resumed.filter(step => step.run === 'npm test').length, 1);
   delete parsed.jobs.macos;
@@ -217,7 +224,7 @@ test('packaging refuses symlink/junction and absent node_modules while unit-only
   assert.throws(() => assertPackagingAllowed(dist, { linked: true, directory: true }), /symlink\/junction/);
   assert.throws(() => assertPackagingAllowed(dist, { linked: false, directory: false }), /installed real directory/);
   assert.doesNotThrow(() => assertPackagingAllowed(dist, { linked: false, directory: true }));
-  assert.doesNotThrow(() => assertPackagingAllowed(steps.find(step => step.run === 'npm test'), { linked: true, directory: true }));
+  assert.doesNotThrow(() => assertPackagingAllowed(steps.find(step => step.kind === 'unit'), { linked: true, directory: true }));
 });
 
 test('origin parsing accepts ordinary GitHub transports and refuses credential URLs, other hosts, paths and options', async () => {
@@ -251,7 +258,7 @@ test('push uses a short-SHA default or safe destination and absent/exact-full-SH
   for (const invalid of ['HEAD', 'a'.repeat(12), 'a'.repeat(39) + ';', sha.toUpperCase()]) assert.throws(() => preflightBranch(invalid), /full lowercase HEAD SHA/);
 });
 
-test('remote expectations expand both Linux architectures and all three Windows desktop shards', async () => {
+test('remote expectations expand both Linux architectures, all three Windows test parts and all three desktop shards', async () => {
   const { expectedRemoteJobs } = await helpers;
   const parsed = await workflow();
   const expected = expectedRemoteJobs(parsed);
@@ -259,6 +266,9 @@ test('remote expectations expand both Linux architectures and all three Windows 
     { name: 'Select tested build', conclusion: 'success' },
     { name: 'Linux SSH integration', conclusion: 'success' },
     { name: 'Windows x64 build', conclusion: 'success' },
+    { name: 'Windows tests 1 of 3', conclusion: 'success' },
+    { name: 'Windows tests 2 of 3', conclusion: 'success' },
+    { name: 'Windows tests 3 of 3', conclusion: 'success' },
     { name: 'Windows desktop interaction', conclusion: 'success' },
     { name: 'Windows desktop terminals', conclusion: 'success' },
     { name: 'Windows desktop reading', conclusion: 'success' },
@@ -291,9 +301,9 @@ test('Windows-only expectations explicitly skip foreign jobs while remote prefli
   const parsed = await workflow();
   const full = expectedRemoteJobs(parsed);
   const windows = expectedRemoteJobs(parsed, { windowsOnly: true });
-  assert.equal(full.filter(job => job.conclusion === 'success').length, 9);
+  assert.equal(full.filter(job => job.conclusion === 'success').length, 12);
   assert.deepEqual(windows.filter(job => job.conclusion === 'success').map(job => job.name), [
-    'Select tested build', 'Windows x64 build', 'Windows desktop interaction', 'Windows desktop terminals', 'Windows desktop reading',
+    'Select tested build', 'Windows x64 build', 'Windows tests 1 of 3', 'Windows tests 2 of 3', 'Windows tests 3 of 3', 'Windows desktop interaction', 'Windows desktop terminals', 'Windows desktop reading',
   ]);
   const jobs = windows.map(job => ({ ...job, status: 'completed' }));
   assert.equal(assessRemoteJobs(jobs, windows, 'success').success, true);

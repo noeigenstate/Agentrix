@@ -17,8 +17,8 @@ const usage = `Usage:
   node scripts/ci-preflight.mjs remote [--ref ci/preflight-<name>]
 
 Step selectors accept a workflow step number, name, key, or unique name fragment.
-Example: node scripts/ci-preflight.mjs local --only "npm test"
-Local mode replays the Windows build followed by each desktop shard in matrix order,
+Example: node scripts/ci-preflight.mjs local --only "npm test" (every test part: the whole unit suite)
+Local mode replays the Windows build, then each test part, then each desktop shard in matrix order,
 reusing installed dependencies, CLIs and the local build. Full local runs include GUI tests.
 TEMP uses COM ShortPath on a new long-named folder. If 8.3 aliases are disabled,
 a verified short-leaf fallback is used with a warning that runner-alias fidelity is reduced.
@@ -169,16 +169,21 @@ async function local(options, workflow) {
     console.warn(`WARNING: workflow Node.js ${nodeVersion}; local Node.js ${process.versions.node}. Runtime installation is skipped.`);
   }
   console.log('Local platform caveat: Linux/macOS Bash, zsh, PTY, packaging and native behavior require the remote runners. Windows Python skips for POSIX, symlinks and Unix sockets are not remote coverage.');
-  if (!options.only) console.log('Portable npm test coverage: run once locally, reusing the Windows unit step when selected; Python unittest runs once.');
+  if (!options.only) console.log('Portable npm test coverage: run once locally, reusing the Windows test parts when selected; Python unittest runs once.');
   if (steps.some(step => step.kind === 'unit' && !step.skip)) {
     console.log('Unit-only deviation: keep an isolated AGENTRIX_DATA_DIR, with AGENTRIX_TEST_HOME=1 and AGENTRIX_TEST_ZOOM=auto for ordinary default assertions. GUI steps keep their CI defaults.');
   }
   const rows = [];
-  let failed = false;
+  let failed = null;
   for (let index = 0; index < steps.length; index++) {
     const step = steps[index];
     if (step.skip) {
       rows.push({ step: step.name, result: 'SKIP', exit: '', seconds: '', detail: step.skip });
+      continue;
+    }
+    // The test parts are one suite: a failed part stops everything but the other parts, so one run reports every failure.
+    if (failed && !(failed.kind === 'unit' && step.kind === 'unit')) {
+      rows.push({ step: step.name, result: 'NOT RUN', exit: '', seconds: '', detail: 'Stopped after the first failure.' });
       continue;
     }
     console.log(`[${step.number || step.key}] ${step.name}`);
@@ -191,9 +196,7 @@ async function local(options, workflow) {
       rows.push({ step: step.name, result: 'FAIL', exit: 1, seconds: '', detail: error.message });
       console.error(error.message);
     }
-    failed = true;
-    for (const remaining of steps.slice(index + 1)) rows.push({ step: remaining.name, result: remaining.skip ? 'SKIP' : 'NOT RUN', exit: '', seconds: '', detail: remaining.skip || 'Stopped after the first failure.' });
-    break;
+    failed ??= step;
   }
   console.table(rows);
   await fsp.writeFile(path.join(directory, 'results.json'), JSON.stringify({ workflow: workflowFile, sha, temp, rows }, null, 2));

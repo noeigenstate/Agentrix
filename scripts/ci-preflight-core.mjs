@@ -27,6 +27,7 @@ function readContinuation(row) {
 
 const slug = name => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const isNpmTest = run => /^\s*npm test\s*$/m.test(run || '');
+const isUnitPart = run => /^\s*node scripts\/unit-shards\.mjs --part \d+\s*$/.test(run);
 const clipboardCommands = new Set(clipboardSuites);
 
 function skipReason(step) {
@@ -51,33 +52,40 @@ function skipReason(step) {
   return null;
 }
 
-export function localPlan(workflow) {
-  const desktop = workflow.jobs['windows-desktop'];
-  if (!desktop?.steps) throw new Error('The workflow has no Windows desktop shard steps.');
-  const entries = desktop.strategy?.matrix?.include;
-  if (!Array.isArray(entries) || !entries.length || Object.keys(desktop.strategy.matrix).some(key => key !== 'include')
-    || entries.some(entry => !/^[a-z-]+$/.test(entry.shard)) || new Set(entries.map(entry => entry.shard)).size !== entries.length) {
-    throw new Error('Windows desktop shards require an include-only matrix.');
+// The entries of a Windows matrix job, each named by its one selector (matrix.part or matrix.shard).
+function matrixEntries(workflow, id, selector, label) {
+  const job = workflow.jobs[id], matrix = job?.strategy?.matrix, entries = matrix?.include;
+  if (!job?.steps) throw new Error(`The workflow has no ${label} steps.`);
+  if (!Array.isArray(entries) || !entries.length || Object.keys(matrix).some(key => key !== 'include')
+    || entries.some(entry => !/^(?:[a-z-]+|\d+)$/.test(entry[selector])) || new Set(entries.map(entry => entry[selector])).size !== entries.length) {
+    throw new Error(`${label}s require an include-only matrix.`);
   }
-  const jobs = [{ id: 'windows', job: workflow.jobs.windows }, ...entries.map(matrix => ({
-    id: `windows-desktop/${matrix.shard}`, job: desktop, matrix,
-  }))];
+  return entries.map(entry => ({ id: `${id}/${entry[selector]}`, job, matrix: entry }));
+}
+
+// The explicit full replica ignores selective beta gates, never the assertions behind them.
+const selectiveGates = new Set(["steps.affected.outputs.full == 'true'", "steps.affected.outputs.full != 'true'",
+  'contains(fromJSON(needs.windows.outputs.shards), matrix.shard)']);
+const matrixGate = new RegExp(String.raw`^matrix\.(shard|part) == (?:'([a-z-]+)'|(\d+))`
+  + String.raw`(?: && (?:contains\(fromJSON\(needs\.windows\.outputs\.gui\), '[a-z-]+'\)|steps\.affected\.outputs\.real == 'true'))?$`);
+function inReplica(step, matrix) {
+  const gate = step.if?.replace(/^needs\.reuse\.outputs\['build-only'\] != 'true'(?: && )?/, '');
+  if (!gate || gate === 'always()' || selectiveGates.has(gate)) return true;
+  if (step.name === 'Record beta build-only mode' && gate === "needs.reuse.outputs['build-only'] == 'true'") return true;
+  const [, selector, name, number] = matrixGate.exec(gate) ?? [];
+  if (!matrix || !Object.hasOwn(matrix, selector)) throw new Error(`Unsupported local step condition in ${step.name}: ${step.if}`);
+  return String(matrix[selector]) === (name ?? number);
+}
+
+export function localPlan(workflow) {
+  const jobs = [{ id: 'windows', job: workflow.jobs.windows }, ...matrixEntries(workflow, 'windows-tests', 'part', 'Windows test part'),
+    ...matrixEntries(workflow, 'windows-desktop', 'shard', 'Windows desktop shard')];
   const plan = [];
   for (const { id, job, matrix } of jobs) {
     for (const [index, step] of job.steps.entries()) {
-      const gate = !matrix ? step.if?.replace(/^needs\.reuse\.outputs\['build-only'\] != 'true'(?: && )?/, '') : step.if;
-      if (gate && gate !== 'always()' && !(step.name === 'Record beta build-only mode' && gate === "needs.reuse.outputs['build-only'] == 'true'")) {
-        if (!matrix && ["steps.affected.outputs.full == 'true'", "steps.affected.outputs.full != 'true'", "steps.affected.outputs.real == 'true'"].includes(gate)) {
-          // The explicit full replica ignores selective beta gates, never its assertions.
-        } else if (matrix && step.if === 'contains(fromJSON(needs.windows.outputs.shards), matrix.shard)') {
-          // The full replica includes the setup of every fixed desktop shard.
-        } else {
-          const match = /^matrix\.shard == '([a-z-]+)'(?: && contains\(fromJSON\(needs\.windows\.outputs\.gui\), '[a-z-]+'\))?$/.exec(step.if);
-          if (!matrix || !match) throw new Error(`Unsupported local step condition in ${step.name}: ${step.if}`);
-          if (matrix.shard !== match[1]) continue;
-        }
-      }
-      const run = (step.run || '').replace('scripts/affected-tests.mjs --plan .test-output/affected-tests.json --run --kind real', 'scripts/real-cli-tests.cjs');
+      if (!inReplica(step, matrix)) continue;
+      const run = (step.run || '').replace('scripts/affected-tests.mjs --plan .test-output/affected-tests.json --run --kind real', 'scripts/real-cli-tests.cjs')
+        .replace('${{ matrix.part }}', matrix?.part);
       plan.push({
         number: plan.length + 1,
         key: `${id}/${slug(step.name || `step-${index + 1}`)}`,
@@ -88,7 +96,7 @@ export function localPlan(workflow) {
         skip: skipReason(step),
         // GitHub cancels the whole job at this limit, so no local step may outlast it.
         timeoutMinutes: step['timeout-minutes'] ?? job['timeout-minutes'] ?? null,
-        kind: isNpmTest(step.run) ? 'unit' : /\bnpm run test:|\bnode scripts\/[\w-]+-smoke\.mjs\b/.test(step.run || '') ? 'gui' : 'command',
+        kind: isUnitPart(run) ? 'unit' : /\bnpm run test:|\bnode scripts\/[\w-]+-smoke\.mjs\b/.test(step.run || '') ? 'gui' : 'command',
       });
     }
   }
@@ -100,10 +108,12 @@ export function selectSteps(steps, { from, only } = {}) {
   const selector = from || only;
   if (!selector) return steps;
   const value = selector.toLowerCase().trim();
-  const exact = step => [String(step.number), step.key, step.name, step.run.trim()].some(item => item.toLowerCase() === value);
+  // "npm test" names the whole unit suite, which the workflow spreads over several jobs.
+  const exact = step => [String(step.number), step.key, step.name, step.run.trim(), ...step.kind === 'unit' ? ['npm test'] : []].some(item => item.toLowerCase() === value);
   let matches = steps.filter(exact);
   if (!matches.length) matches = steps.filter(step => step.key.includes(value) || step.name.toLowerCase().includes(value));
-  if (matches.length !== 1) throw new Error(`Step selector must match exactly one step: ${selector} (${matches.length} matches).`);
+  const suite = matches.length > 1 && matches.every(step => step.kind === 'unit');
+  if (matches.length !== 1 && !suite) throw new Error(`Step selector must match exactly one step: ${selector} (${matches.length} matches).`);
   return only ? matches : steps.slice(steps.indexOf(matches[0]));
 }
 
@@ -115,7 +125,9 @@ export function portablePlan(workflow, selected) {
   const python = workflow.jobs['remote-linux']?.steps?.filter(step => /^\s*python3? -m unittest\b/.test(step.run || ''));
   if (python?.length !== 1) throw new Error('Expected one remote-linux Python unittest command.');
   const env = { ...workflow.env, ...workflow.jobs.windows.env };
-  const steps = selected.some(step => !step.skip && step.kind === 'unit') ? [] : [{
+  // Only all parts together are npm test.
+  const parts = workflow.jobs['windows-tests'].strategy.matrix.include.length;
+  const steps = selected.filter(step => !step.skip && step.kind === 'unit').length === parts ? [] : [{
     key: 'portable/npm-test', name: 'Shared Linux/macOS npm test (on this host)', run: 'npm test', shell: 'pwsh', env, kind: 'unit', skip: null,
   }];
   return [...steps, {
@@ -199,13 +211,13 @@ export const releaseMutationCondition = `${tagCondition} && !${dryRunCondition}`
 export const releaseJobCondition = [
   `always() && !cancelled() && (${tagCondition} || ${dryRunCondition}) &&`,
   "needs.reuse.result == 'success' && (needs.reuse.outputs['run-id'] != '' ||",
-  "(needs.windows.result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))",
+  "(needs.windows.result == 'success' && needs['windows-tests'].result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))",
 ].join(' ');
 
 const condition = value => typeof value === 'string' ? value.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/\s+/g, ' ').trim() : '';
 
 export function expectedRemoteJobs(workflow, { windowsOnly = false } = {}) {
-  for (const id of ['reuse', 'windows', 'windows-desktop', 'macos', 'linux', 'remote-linux', 'release']) {
+  for (const id of ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux', 'release']) {
     if (!workflow.jobs[id]) throw new Error(`Required workflow job is missing: ${id}`);
   }
   const release = workflow.jobs.release;

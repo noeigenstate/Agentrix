@@ -116,15 +116,16 @@ test('desktop shards consume the one Windows build with the same tools and envir
   assert.deepEqual(desktop.needs, ['reuse', 'windows']);
   assert.equal(desktop['runs-on'], build['runs-on']);
   assert.deepEqual(desktop.env, build.env);
+  const tests = parsed.jobs['windows-tests'];
+  assert.deepEqual(tests.env, build.env);
   for (const name of ['Set up Node.js', 'Install locked dependencies', 'Install Codex CLI for offline startup checks']) {
-    const original = build.steps.find(step => step.name === name);
+    const original = tests.steps.find(step => step.name === name);
     const { if: gate, ...selected } = desktop.steps.find(step => step.name === name);
     assert.equal(gate, 'contains(fromJSON(needs.windows.outputs.shards), matrix.shard)');
-    const { if: buildGate, ...originalStep } = original;
-    assert.deepEqual(selected, originalStep);
+    assert.deepEqual(selected, original);
   }
   assert.equal(build.steps.filter(step => step.run === 'npm run dist').length, 1);
-  assert.equal(build.steps.filter(step => step.run === 'npm test').length, 1);
+  assert.ok(!build.steps.some(step => /npm test|node --test|unit-shards|real-cli/.test(step.run || '')), 'the build job runs no test');
   assert.ok(build.steps.some(step => step.run === 'node scripts/verify-update-artifacts.cjs'));
   assert.ok(build.steps.some(step => step.name === 'Verify voice packaging'));
   assert.ok(!desktop.steps.some(step => /npm run dist|^npm test$/m.test(step.run || '')));
@@ -167,7 +168,7 @@ test('each shard uploads screenshots under a unique name and workspace retains t
 
 function evaluate(expression, { ref = 'refs/tags/v1.3.24', event = 'push', dryRun = false, fullMatrix = false, buildOnly = false, reused = false,
   builds = {}, reuse = 'success', cancelled = false } = {}) {
-  const needs = Object.fromEntries(['windows', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, { result: builds[id] || 'success' }]));
+  const needs = Object.fromEntries(['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, { result: builds[id] || 'success' }]));
   const onlyBuild = event === 'workflow_dispatch' && ref === 'refs/heads/beta' && buildOnly;
   const windowsOnly = onlyBuild || !fullMatrix && ((ref.startsWith('refs/tags/v') && ref.includes('-beta.')) || ref === 'refs/heads/beta');
   needs.reuse = { result: reuse, outputs: { 'run-id': reused ? '1234' : '', 'windows-only': String(windowsOnly), 'build-only': String(onlyBuild) } };
@@ -182,12 +183,12 @@ test('release runs only for a version tag or explicit dry run, after every build
   const { releaseJobCondition } = await helpers;
   const parsed = await workflow();
   assert.equal(parsed.jobs.release.if.replace(/\s+/g, ' ').trim(), releaseJobCondition);
-  assert.deepEqual(new Set(parsed.jobs.release.needs), new Set(['reuse', 'windows', 'windows-desktop', 'macos', 'linux', 'remote-linux']));
+  assert.deepEqual(new Set(parsed.jobs.release.needs), new Set(['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']));
   assert.equal(evaluate(releaseJobCondition), true);
-  for (const id of ['windows', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
+  for (const id of ['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
     for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(evaluate(releaseJobCondition, { builds: { [id]: result } }), false);
   }
-  const skipped = Object.fromEntries(['windows', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, 'skipped']));
+  const skipped = Object.fromEntries(['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, 'skipped']));
   assert.equal(evaluate(releaseJobCondition, { reused: true, builds: skipped }), true);
   assert.equal(evaluate(releaseJobCondition, { reused: true, reuse: 'failure' }), false);
   assert.equal(evaluate(releaseJobCondition, { reused: true, cancelled: true }), false);
@@ -250,21 +251,21 @@ test('beta tags and default beta dispatches run Windows only; full_matrix restor
   ]) {
     assert.equal(evaluate(windowsBetaCondition, context), windowsOnly, JSON.stringify(context));
     const jobs = JSON.parse(evaluate(required, context));
-    assert.equal(jobs.length, windowsOnly ? 5 : 9);
-    for (const id of ['windows', 'windows-desktop']) assert.equal(evaluate(parsed.jobs[id].if, context), true);
+    assert.equal(jobs.length, windowsOnly ? 8 : 12);
+    for (const id of ['windows', 'windows-tests', 'windows-desktop']) assert.equal(evaluate(parsed.jobs[id].if, context), true);
     for (const id of ['macos', 'linux', 'remote-linux']) assert.equal(evaluate(parsed.jobs[id].if, context), !windowsOnly);
-    for (const id of ['windows', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
+    for (const id of ['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
       assert.equal(evaluate(parsed.jobs[id].if, { ...context, reused: true }), false);
     }
   }
 });
 
-test('beta release accepts skipped platforms but still requires both Windows jobs; stable and full_matrix require all platforms', async () => {
+test('beta release accepts skipped platforms but still requires every Windows job; stable and full_matrix require all platforms', async () => {
   const parsed = await workflow();
   const skipped = { macos: 'skipped', linux: 'skipped', 'remote-linux': 'skipped' };
   const beta = { ref: 'refs/tags/v8.2.7-beta.12', builds: skipped };
   assert.equal(evaluate(parsed.jobs.release.if, beta), true);
-  for (const id of ['windows', 'windows-desktop']) {
+  for (const id of ['windows', 'windows-tests', 'windows-desktop']) {
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.equal(evaluate(parsed.jobs.release.if, { ...beta, builds: { ...skipped, [id]: result } }), false);
     }
@@ -289,9 +290,9 @@ test('reuse is queried only for main pushes, version tags and requested dry runs
   assert.deepEqual(JSON.parse(evaluate(requiredJobs)), expectedRemoteJobs(parsed).filter(job => job.name !== parsed.jobs.release.name).map(job => job.name));
   assert.equal(parsed.jobs.reuse.permissions.actions, 'read');
   assert.equal(parsed.jobs.reuse.permissions.contents, 'read');
-  for (const id of ['windows', 'windows-desktop', 'remote-linux', 'macos', 'linux']) {
+  for (const id of ['windows', 'windows-tests', 'windows-desktop', 'remote-linux', 'macos', 'linux']) {
     assert.equal(parsed.jobs[id].if, "needs.reuse.outputs['run-id'] == ''" +
-      (['remote-linux', 'macos', 'linux'].includes(id) ? " && needs.reuse.outputs['windows-only'] != 'true'" : id === 'windows-desktop' ? " && needs.reuse.outputs['build-only'] != 'true'" : ''));
+      (['remote-linux', 'macos', 'linux'].includes(id) ? " && needs.reuse.outputs['windows-only'] != 'true'" : id !== 'windows' ? " && needs.reuse.outputs['build-only'] != 'true'" : ''));
     assert.equal(evaluate(parsed.jobs[id].if), true);
     assert.equal(evaluate(parsed.jobs[id].if, { reused: true }), false);
   }
@@ -315,14 +316,12 @@ test('build-only is confined to beta dispatches and a beta tag can publish reuse
   assert.equal(evaluate(buildOnlyCondition, { ...beta, event: 'push' }), false);
   assert.equal(evaluate(buildOnlyCondition, { ...beta, buildOnly: false }), false);
   for (const fullMatrix of [false, true]) {
-    for (const id of ['windows-desktop', 'remote-linux', 'macos', 'linux']) {
+    for (const id of ['windows-tests', 'windows-desktop', 'remote-linux', 'macos', 'linux']) {
       assert.equal(evaluate(parsed.jobs[id].if, { ...beta, fullMatrix }), false, id);
     }
     assert.equal(evaluate(parsed.jobs.windows.if, { ...beta, fullMatrix }), true);
   }
-  const skipped = ['Install Codex CLI for offline startup checks', 'Select affected tests from a verified full beta baseline',
-    'Upload affected test evidence', 'Real Claude CLI contract (offline)', 'Run unit and integration tests',
-    'Run selected test files', 'Upload the desktop test build'];
+  const skipped = ['Select affected tests from a verified full beta baseline', 'Upload affected test evidence', 'Upload the desktop test build'];
   for (const name of skipped) {
     const step = parsed.jobs.windows.steps.find(step => step.name === name);
     // Short-circuit before evaluating affected outputs, which do not exist in this mode.
@@ -341,7 +340,7 @@ test('build-only is confined to beta dispatches and a beta tag can publish reuse
   assert.equal(evaluate(parsed.jobs.release.if, { ...tag, reused: false }), false);
   assert.equal(evaluate(parsed.jobs.release.if, { ...tag, reuse: 'failure' }), false);
   assert.equal(parsed.jobs.reuse.needs, undefined, 'reuse runs before the jobs it can skip');
-  assert.deepEqual(parsed.jobs.release.needs, ['reuse', 'windows', 'windows-desktop', 'macos', 'linux', 'remote-linux']);
+  assert.deepEqual(parsed.jobs.release.needs, ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']);
 });
 
 test('release downloads the four pinned artifact IDs in one step and verifies their hashes and version', async () => {
@@ -552,7 +551,7 @@ test('reuse accepts only completed successful dispatch/push runs of this workflo
 
 test('reuse rejects missing, duplicated, failed or skipped required jobs, including reuse-of-reuse runs', async () => {
   const { findReusableRun } = await helpers;
-  for (let index = 0; index < 9; index++) {
+  for (let index = 0; index < 12; index++) {
     for (const result of ['missing', 'failure', 'skipped', 'cancelled', 'in_progress', 'duplicate']) {
       const fixture = await reuseFixture();
       const jobs = fixture.data.byRun[101].jobs;
@@ -683,6 +682,83 @@ test('reuse rejects a rerun started during inspection and fails closed on incomp
   await assert.rejects(findReusableRun(endpoint => endpoint.includes('/jobs?') ? { jobs: [], total_count: 9 } : incomplete.read(endpoint), incomplete.options), /Incomplete jobs pagination/);
 });
 
+const shards = import('../scripts/unit-shards.mjs');
+
+test('the Windows test parts together are exactly the files npm test runs, each in one part', async () => {
+  const { readTests, partition, shardCount } = await shards;
+  const suite = readTests(), parts = partition(suite.tests, suite.concurrency);
+  const all = fs.readdirSync(__dirname).filter(name => name.endsWith('.test.cjs')).map(name => `tests/${name}`).sort();
+  assert.deepEqual(parts.flatMap(part => [...part.latency, ...part.files]).sort(), all);
+  assert.ok(Math.max(...parts.map(part => part.seconds)) < 1.1 * Math.min(...parts.map(part => part.seconds)), 'balanced');
+  const job = (await workflow()).jobs['windows-tests'];
+  assert.deepEqual(job.strategy.matrix.include.map(entry => entry.part), Array.from({ length: shardCount }, (_, index) => index + 1));
+  assert.equal(job.name, `Windows tests \${{ matrix.part }} of ${shardCount}`);
+  assert.equal(job.strategy['fail-fast'], false);
+  assert.deepEqual(job.needs, 'reuse', 'beside the build, not after it');
+  const run = name => job.steps.find(step => step.name === name);
+  assert.equal(run('Run unit and integration tests').if, "steps.affected.outputs.full == 'true'");
+  assert.equal(run('Run selected test files').if, "steps.affected.outputs.full != 'true'");
+  assert.equal(run('Run unit and integration tests').run, 'node scripts/unit-shards.mjs --part ${{ matrix.part }}');
+  assert.equal(run('Run selected test files').run, 'node scripts/unit-shards.mjs --part ${{ matrix.part }} --plan .test-output/affected-tests.json');
+});
+
+test('a new test file always lands in one part, and the latency files run one at a time with nothing beside them', async t => {
+  const { readTests, partition, partCommands } = await shards;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-unit-shards-'));
+  t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  fs.mkdirSync(path.join(directory, 'tests'));
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ scripts: require('../package.json').scripts }));
+  const names = ['dispatch', 'room-host', 'brand-new', 'pace-a', 'pace-b'].map(name => `tests/${name}.test.cjs`);
+  for (const name of names) fs.writeFileSync(path.join(directory, name), name.includes('pace') ? "require('./helpers/" + "latency-budget.cjs');" : '');
+  const suite = readTests(directory), parts = partition(suite.tests, suite.concurrency);
+  assert.deepEqual(parts.flatMap(part => [...part.latency, ...part.files]).sort(), [...names].sort());
+  const quiet = parts.find(part => part.latency.length);
+  assert.deepEqual(quiet.latency, ['tests/pace-a.test.cjs', 'tests/pace-b.test.cjs']);
+  const { setup, runs } = partCommands(quiet, suite);
+  assert.deepEqual(setup, [['scripts/build-ssh-askpass.cjs'], ['scripts/build-mac-titlebar.cjs', '--optional']]);
+  assert.deepEqual(runs[0], ['--test', '--test-concurrency=1', ...quiet.latency]);
+  assert.ok(parts.flatMap(part => partCommands(part, suite).runs.slice(part.latency.length ? 1 : 0)).every(argv => argv[1] === '--test-concurrency=4'));
+});
+
+test('a test file whose name Node would read as a pattern stops the run instead of being left out', async t => {
+  const { readTests } = await shards;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-unit-names-'));
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(directory, 'tests'));
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ scripts: { test: 'node --test --test-concurrency=4 tests/*.test.cjs' } }));
+  fs.writeFileSync(path.join(directory, 'tests', 'a.test.cjs'), '');
+  assert.deepEqual(readTests(directory).tests.map(test => test.file), ['tests/a.test.cjs']);
+  fs.writeFileSync(path.join(directory, 'tests', 'b[1].test.cjs'), '');
+  assert.throws(() => readTests(directory), /Rename tests\/b\[1\]\.test\.cjs/);
+});
+
+test('a selective run keeps the full split, runs only the selected files, and a part with none still succeeds', async t => {
+  const { main, readTests, partition, shardCount, testCommand, parseOptions } = await shards;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-unit-plan-')), plan = path.join(directory, 'plan.json');
+  t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  t.mock.method(console, 'log', () => {});
+  const suite = readTests(), whole = partition(suite.tests, suite.concurrency), unit = ['tests/ci-workflow.test.cjs', 'tests/memory-db.test.cjs'];
+  fs.writeFileSync(plan, JSON.stringify({ unit }));
+  const ran = [];
+  for (let part = 1; part <= shardCount; part++) {
+    const files = [];
+    assert.equal(main(['--part', String(part), '--plan', plan], (_, argv) => { if (argv[0] === '--test') files.push(...argv.slice(2)); return { status: 0 }; }), 0);
+    assert.ok(files.every(file => [...whole[part - 1].latency, ...whole[part - 1].files].includes(file)));
+    ran.push(...files);
+  }
+  assert.deepEqual(ran.sort(), unit);
+  fs.writeFileSync(plan, JSON.stringify({ unit: ['tests/gone.test.cjs'] }));
+  assert.throws(() => main(['--part', '1', '--plan', plan], () => assert.fail('nothing runs')), /unknown tests/);
+  const quiet = String(whole.findIndex(part => part.latency.length) + 1), calls = [];
+  assert.equal(main(['--part', quiet], (_, argv) => { calls.push(argv[1]); return { status: argv[1] === '--test-concurrency=1' ? 7 : 0 }; }), 7);
+  assert.equal(calls.at(-1), '--test-concurrency=4', 'the other files still run after a latency failure');
+  assert.equal(main(['--part', quiet], () => ({ status: 3 })), 3, 'a failed setup command stops the part');
+  for (const script of ['node --test tests/*.test.cjs', 'node --test --test-concurrency=4 tests/*.test.cjs other', 'vitest --test --test-concurrency=4 x']) {
+    assert.throws(() => testCommand(script), /Unsupported npm test/);
+  }
+  for (const args of [[], ['--part', '0'], ['--part', String(shardCount + 1)], ['--part'], ['--part', '1', '--part', '2'], ['--wat', '1']]) assert.throws(() => parseOptions(args));
+});
+
 test('independent checks keep running after an earlier failure, and nothing is packaged for release unless every step passed', async () => {
   const parsed = await workflow();
   for (const [id, job] of Object.entries(parsed.jobs)) {
@@ -698,7 +774,8 @@ test('independent checks keep running after an earlier failure, and nothing is p
     }
   }
   const continuing = id => parsed.jobs[id].steps.filter(step => step.continues).map(step => step.name);
-  for (const name of ['Run unit and integration tests', 'Build Windows installer', 'Verify installer and automatic update metadata', 'Upload the desktop test build']) {
+  for (const name of ['Run unit and integration tests', 'Run selected test files']) assert.ok(continuing('windows-tests').includes(name), name);
+  for (const name of ['Build Windows installer', 'Verify installer and automatic update metadata', 'Upload the desktop test build']) {
     assert.ok(continuing('windows').includes(name), name);
   }
   assert.deepEqual(parsed.jobs['windows-desktop'].continues, ["needs.windows.outputs['test-build'] == 'success'"]);
