@@ -1228,6 +1228,14 @@ test('a history printed at several sizes is drawn as the view that saw it live d
   assert.deepEqual([rowsOf(next).join('').startsWith(prompt + 'echo hi'), written], [true, ['\x1b[1;68R']]);
 });
 
+test('emoji take two columns live and in the history a later view draws', async t => {
+  const { mount, close, print } = pane(t), seen = term => [term.buffer.active.cursorX, rowsOf(term).filter(Boolean)];
+  const first = mount(); print('✅ done\r\n中🚀|😀'); await parsed(first);
+  const live = seen(first), rocket = first.buffer.active.getLine(1).getCell(4).getChars(); close(first);
+  const next = mount(); await parsed(next);
+  assert.deepEqual([live, rocket, seen(next)], [[7, ['✅ done', '中🚀|😀']], '|', live]);
+});
+
 // What each side writes after the pane is widened, recorded from the bundled ConPTY (cmd) and from bash 5.3: ConPTY rewraps the
 // prompt itself and names the new cell, readline clears the rows it had used and prints the prompt again.
 for (const [name, remote, widened] of [['ConPTY', false, () => '\x1b[2;101HX'], ['bash over SSH', true, prompt => '\r\x1b[K\r\x1b[A\x1b[K\r' + prompt + 'X']]) {

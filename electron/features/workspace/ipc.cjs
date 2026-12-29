@@ -22,7 +22,7 @@ async function pathExists(target, access, timeoutMs) {
 }
 
 function registerWorkspaceIpc({
-  handle, publicState, dialog, getWindow, t, takeLaunchProject, addProject, getRecentProjects,
+  handle, publicState, dialog, getWindow, t, takeLaunchProject, projectLocator = () => folder => folder, addProject, getRecentProjects,
   access = fsp.access, accessTimeout = RECENT_ACCESS_TIMEOUT, accessConcurrency = RECENT_ACCESS_CONCURRENCY,
   getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals,
   getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews,
@@ -30,9 +30,10 @@ function registerWorkspaceIpc({
   listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel, projectData,
 }) {
   // Adds a local folder as a project; an already open folder just returns its id. Its card then offers Claude Code
-  // and Codex (new or continuing), so no terminal is opened before one is chosen.
-  function addLocalProject(folder, name) {
-    return addProject(folder, name).project.id;
+  // and Codex (new or continuing), so no terminal is opened before one is chosen. locate: made as the folder was asked for;
+  // one whose project was removed since is not added, and has no id.
+  async function addLocalProject(locate, folder, name) {
+    return addProject(await locate(folder), name).project?.id;
   }
 
   handle('workspace:state', publicState);
@@ -42,9 +43,13 @@ function registerWorkspaceIpc({
     const result = await dialog.showOpenDialog(getWindow(), { title: t('添加项目文件夹（可多选）'), properties: ['openDirectory', 'multiSelections'] });
     if (result.canceled) return [];
     // Each folder is saved independently, even if a later selection has disappeared.
-    const ids = [];
-    try { for (const folder of result.filePaths) ids.push(addLocalProject(folder)); }
-    finally { if (ids.length) broadcast(); }
+    const ids = [], locate = projectLocator();
+    try {
+      for (const folder of result.filePaths) {
+        const id = await addLocalProject(locate, folder);
+        if (id) ids.push(id);
+      }
+    } finally { if (ids.length) broadcast(); }
     return ids;
   });
   async function recentProjects() {
@@ -65,10 +70,10 @@ function registerWorkspaceIpc({
   handle('workspace:recent', recentProjects);
   // Only folders already in the history can be reopened this way; anything else goes through the folder picker.
   handle('workspace:add-recent', async folder => {
-    const entry = getRecentEntry(folder);
+    const locate = projectLocator(), entry = getRecentEntry(folder);
     if (!entry) throw new Error('这个项目不在最近列表里，请重新选择文件夹。');
     if (!await pathExists(entry.path, access, accessTimeout)) throw new Error('文件夹已不存在，可以把它从最近列表中删除。');
-    const id = addLocalProject(entry.path, entry.name); broadcast(); return id;
+    const id = await addLocalProject(locate, entry.path, entry.name); broadcast(); return id ?? '';
   });
   handle('workspace:forget-recent', folder => { forgetRecent(folder); return recentProjects(); });
   handle('workspace:clear-recent', () => { clearHistory(); return recentProjects(); });

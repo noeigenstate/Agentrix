@@ -23,7 +23,7 @@ const painted = {
   'src/shared/styles/styles.css': ['.dropdown'], 'src/shared/Select.css': ['.select-menu'],
 };
 // A scroller whose colour another rule paints.
-const paintedBy = { '.seats-body:has(.seats-chart) .seats-strip': '.seats-strip', '.explorer-context-menu': '.dropdown' };
+const paintedBy = { '.seats-body:has(.seats-chart) .seats-strip': '.seats-strip', '.explorer-context-menu': '.dropdown', '.file-versions-menu': '.dropdown' };
 // A scroller left as it is, and why.
 const leftOut = {
   '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups': 'it keeps a gutter aside for its scrollbar, where a colour of its own would not reach',

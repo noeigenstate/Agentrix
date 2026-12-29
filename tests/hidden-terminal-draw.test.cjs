@@ -69,6 +69,7 @@ function motionHarness(t) {
   const harness = hookHarness('src/features/terminal/TerminalPane.tsx', {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
     '@xterm/xterm': { Terminal }, '@xterm/xterm/css/xterm.css': {},
+    './terminal-widths.ts': { setTerminalWidths: noop },
     './terminal-fit': { fitTerminal: terminal => fits.push(terminal) },
     './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => disposable },
     './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: noop },
@@ -180,7 +181,7 @@ async function coveredPane(t, renderer) {
           service._renderRows = (start, end) => { fixture.draws.push({ start, end }); render(start, end); };
         }
       } }, '@xterm/addon-webgl': { WebglAddon: window.WebglAddon.WebglAddon },
-      'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
+      'terminal-widths': { setTerminalWidths: noop }, 'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
       'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) },
       'terminal-font': { terminalFontFamily: () => 'monospace' }, 'i18n': { t: text => text }, 'platform': { isWindows: false, isMac: false },
     };

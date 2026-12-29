@@ -20,6 +20,14 @@ const hasFocusedQuota = agent => !!adapterOf(agent)?.usage?.focusedLimits;
 const HISTORY_LIMIT = 30;
 const WORKSPACE_VERSION = 2;
 const folderKey = folder => process.platform === 'win32' ? folder.toLowerCase() : folder;
+// Why a folder cannot be opened as a project, in words; the code stays for whoever reads it. A network folder that does not answer has no code of its own.
+function folderFailure(folder, error) {
+  const { code } = error, gone = ['ENOENT', 'ENOTDIR'].includes(code) && !/^[\\/]{2}/.test(folder);
+  const message = ['EACCES', 'EPERM'].includes(code) ? '没有权限打开这个文件夹，所以没有添加。'
+    : gone ? '找不到这个文件夹，所以没有添加。它可能已被移动或删除。'
+    : '打不开这个文件夹，所以没有添加。它所在的网络位置或磁盘可能连不上，请检查后再试。';
+  return Object.assign(new Error(message, { cause: error }), { code });
+}
 function cleanHistory(input) {
   const seen = new Set();
   return (Array.isArray(input) ? input : []).filter(item => {
@@ -213,6 +221,10 @@ function completionChanges(project, expected, { acknowledge = false } = {}) {
 }
 
 class WorkspaceStore {
+  // The paths of the local projects removed since the app started, in order: a folder that answers later is not added again (locate).
+  #removed = [];
+  // macOS only: each folder added since the app started, as it was found, for one asked for at the same time in another spelling.
+  #found = new Map();
   constructor(filename, { report = console.error } = {}) {
     this.filename = filename;
     this.projects = [];
@@ -313,25 +325,49 @@ class WorkspaceStore {
     }
   }
 
+  // folder: its path, or what locate found of it. No project where the owner removed it after the folder was asked for.
   add(folder, name) {
-    const canonical = fs.realpathSync.native(folder);
-    const stat = fs.statSync(canonical);
+    const { canonical, stat, savedStats, asked } = typeof folder === 'string' ? this.#locateNow(folder) : folder;
     if (!stat.isDirectory()) throw new Error('请选择项目文件夹。');
     const key = folderKey(canonical);
-    const existing = this.projects.find(p => {
-      if (p.kind === 'ssh') return false;
-      if (folderKey(p.path) === key) return true;
-      if (process.platform !== 'darwin') return false;
-      // A saved path can use both a different letter case and a system alias such as /var.
-      try {
-        const saved = fs.statSync(p.path);
-        return saved.dev === stat.dev && saved.ino === stat.ino;
-      } catch { return false; }
-    });
+    const isSame = file => {
+      const saved = savedStats.has(file) ? savedStats.get(file) : this.#found.get(file);
+      return folderKey(file) === key || !!saved && saved.dev === stat.dev && saved.ino === stat.ino;
+    };
+    const existing = this.projects.find(p => p.kind !== 'ssh' && isSame(p.path));
     if (existing) return { project: existing, added: false };
+    if (this.#removed.slice(asked).some(isSame)) return { project: null, added: false };
     const project = { id: randomUUID(), name: String(name || path.basename(canonical) || canonical).slice(0, 120), path: canonical, kind: 'local', primaryTerminalClosed: false, restore: { terminal: false, codex: false }, unread: 0, lastCompletedAt: null, completionArmed: false, seenEvents: [] };
     this.#saveProjects([...this.projects, project], project);
+    if (process.platform === 'darwin') this.#found.set(canonical, stat);
     return { project, added: true };
+  }
+
+  // The folder as `add` compares it, for the window: a network folder can take a minute to answer, and main goes on meanwhile.
+  // asked: how many projects had been removed as it was asked for.
+  async locate(folder, asked = this.#removed.length) {
+    let canonical, stat;
+    try { canonical = await fs.promises.realpath(folder); stat = await fs.promises.stat(canonical); }
+    catch (error) { throw folderFailure(folder, error); }
+    const looks = this.#lookedAlike(asked).map(async file => [file, await fs.promises.stat(file).catch(() => null)]);
+    return { canonical, stat, savedStats: new Map(await Promise.all(looks)), asked };
+  }
+  // locate for all the folders of one request, made as the owner makes it: they are looked at one after another.
+  locator() {
+    const asked = this.#removed.length;
+    return folder => this.locate(folder, asked);
+  }
+  #locateNow(folder) {
+    let canonical, stat;
+    try { canonical = fs.realpathSync.native(folder); stat = fs.statSync(canonical); }
+    catch (error) { throw folderFailure(folder, error); }
+    const statOf = file => { try { return fs.statSync(file); } catch { return null; } };
+    return { canonical, stat, savedStats: new Map(this.#lookedAlike().map(file => [file, statOf(file)])), asked: this.#removed.length };
+  }
+  // The saved folders, and those removed since, whose spelling alone does not tell whether they are the one being added: on macOS
+  // a saved path can use both a different letter case and a system alias such as /var.
+  #lookedAlike(asked = this.#removed.length) {
+    return process.platform === 'darwin' ? [...this.projects.filter(p => p.kind !== 'ssh').map(p => p.path), ...this.#removed.slice(asked)] : [];
   }
 
   // Record a project as recently opened. Called when it is added and again when it is removed.
@@ -545,6 +581,7 @@ class WorkspaceStore {
   remove(id) {
     const project = this.projects.find(p => p.id === id);
     this.#saveProjects(this.projects.filter(p => p.id !== id), project);
+    if (project?.kind === 'local') this.#removed.push(project.path);
   }
   updateSettings(patch) {
     const settings = cleanSettings({ ...this.settings, ...patch, rolePermissionsNoticeSeen: this.settings.rolePermissionsNoticeSeen });

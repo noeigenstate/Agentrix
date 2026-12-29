@@ -656,7 +656,7 @@ app.whenReady()
       saveTarget, adapterOf, folderHistory, nativeSpecs,
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
-      typedDrafts, draftsFile: typedDraftsFile, holdTurns: turnHold.hold, openRoles: ids => host.closeRoles.running(ids),
+      typedDrafts, heldMessages, draftsFile: typedDraftsFile, holdTurns: turnHold.hold, openRoles: ids => host.closeRoles.running(ids),
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },

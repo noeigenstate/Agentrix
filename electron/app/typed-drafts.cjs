@@ -157,7 +157,8 @@ const isKept = row => typeof row?.terminalId === 'string' && typeof row.message?
 // Nothing here ends the app or its start: what cannot be done now waits on the disk for a later start.
 function createHeldMessages({ file, threadOf, has, loaded = () => true, report, setTimer = setTimeout }) {
   // left: the panes the last start left a message for, also once it is out.
-  let rows = null, left = null;
+  // waiting: the rows of a pane the running app has, held by itself or by a session whose CLI has not taken them.
+  let rows = null, left = null, waiting = () => [];
   function read() {
     if (!rows) { rows = readRows(file, report).rows.filter(isKept); left = new Set(rows.map(({ terminalId }) => terminalId)); }
     return rows;
@@ -177,6 +178,10 @@ function createHeldMessages({ file, threadOf, has, loaded = () => true, report, 
     // One that cannot be written throws: its sender then has the words back.
     keep(row) { write([...others([row.message.clientMessageId]), { ...row, threadId: threadOf(row.terminalId) }]); },
     keptFor(terminalId) { read(); return left.has(terminalId); },
+    readWaiting(accessor) { waiting = accessor; },
+    // The owner's messages and `!` commands for a pane that no CLI has, saved here or waiting in the router: read only, and one may be in both.
+    unsent: terminalId => [...read().filter(row => row.terminalId === terminalId), ...waiting(terminalId)]
+      .map(({ command, message: { clientMessageId: id, text, images } }) => ({ id, text: command ? `!${text}` : text, pictures: images })),
     // Before the page asks for the unsent words. reopens: whether this start opens the pane by itself. A message whose conversation it does not open, or that had none
     // to open again, would wait unseen: giveBack (createTypedDrafts) shows it unsent instead.
     returnUnopened(reopens, giveBack) {

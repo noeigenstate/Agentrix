@@ -1,11 +1,13 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
+const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, plainRefusal, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
 const { projectPaths } = require('../../project-paths.cjs');
 const { FILE_POSITION, withoutPosition, resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { isPageFile } = require('./file-kind.cjs');
 const { editorPath } = require('./editor-guard.cjs');
+const { createKeptFiles, localDisk, remoteDisk } = require('./kept-files.cjs');
+const { findInFile } = require('./file-search.cjs');
 const { downloadRemoteFile, enrichRemoteDirectory, pickLocalForUpload, createRemoteDownloadTokens, downloadRemoteEntries } = require('./remote-files.cjs');
 
 function registerFilesIpc(deps) {
@@ -73,12 +75,20 @@ function registerFilesIpc(deps) {
   return { setProgress };
 }
 
+// What a server's refusal of a write means, in words.
+function plainRemoteError(error) {
+  const number = /^\[Errno (\d+)\]/.exec(error?.message)?.[1];
+  const words = ['1', '13', '30'].includes(number) ? '服务器上的这个文件是只读的，或没有写入权限，没有保存。' : ['2', '20'].includes(number) ? '文件已被删除或改名，没有保存。'
+    : number === '28' ? '磁盘已满，没有保存。' : null;
+  return words ? new Error(words) : error;
+}
+
 async function saveRemoteFile(remote, path, page, revision, content) {
   const bytes = Buffer.from(content, 'utf8');
   const request = { path, page, revision, data: bytes.toString('base64') };
   if (remote.ready) await remote.ready;
   if (remote.info?.saveMetadata) request.metadataOnly = true;
-  const result = await remote.request('save-file', request);
+  const result = await remote.request('save-file', request).catch(error => { throw plainRemoteError(error); });
   // A replacement immediately after the write returns a fresh preview, not the range we sent.
   if (typeof result.crlf !== 'boolean') return result;
   const { crlf, ...preview } = result;
@@ -86,8 +96,31 @@ async function saveRemoteFile(remote, path, page, revision, content) {
   return { ...preview, content: crlf ? text.replace(/\r?\n/g, '\r\n') : text };
 }
 
-function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, previewResources }) {
+function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, previewResources, app }) {
   const fileSaves = new Set();
+  const keptFiles = createKeptFiles({ folder: () => path.join(app.getPath('userData'), 'kept-files') });
+  void keptFiles.clean().catch(() => {});
+  // What is known of each file read: its name on disk, links followed and in its own capitals, and its permissions; both are asked for again once it is gone.
+  const known = new Map(), placeOf = (project, relativePath) => `${project.id}\0${relativePath}`;
+  // Whether the path of a file now gone still leads to the folder its name on disk is in: a folder link on the way can be gone too, or lead elsewhere.
+  async function leadsThere(project, opened, relative) {
+    if (relative === undefined || relative.toLowerCase() === opened.toLowerCase()) return true;
+    const folderOf = file => fs.promises.realpath(path.dirname(path.join(project.path, file))).catch(() => null);
+    const [here, there] = await Promise.all([folderOf(opened), folderOf(relative)]);
+    return here !== null && here === there;
+  }
+  async function identify(project, relativePath) {
+    const place = placeOf(project, relativePath), opened = editorPath(relativePath, false);
+    if (project.kind !== 'ssh') try {
+      const root = await fs.promises.realpath(project.path), file = await resolveProjectPath(project, relativePath);
+      known.set(place, { relative: path.relative(root, file).split(path.sep).join('/'), mode: (await fs.promises.stat(file)).mode & 0o777 });
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      if (!await leadsThere(project, opened, known.get(place)?.relative)) known.delete(place);
+    }
+    const { relative, mode } = { relative: opened, ...known.get(place) };
+    return { key: `${project.id}:${relative}`, relative, mode };
+  }
   async function locate(id, relativePath) {
     const project = findProject(id);
     const location = { project, relative: relativePath };
@@ -102,7 +135,9 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   }
   async function readFile(id, relativePath, page = 0) {
     const project = findProject(id), location = await locate(id, relativePath);
-    const preview = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
+    const { mode, ...preview } = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
+    if (mode !== undefined) known.set(placeOf(project, relativePath), { mode });
+    else if ('content' in preview) await identify(project, relativePath).catch(() => {});
     if (['image', 'html', 'markdown', 'video'].includes(preview.kind)) return { ...preview, ...previewResources.open(location.project, location.relative, preview.kind, preview.mimeType) };
     return preview;
   }
@@ -121,22 +156,60 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     }
   });
   handle('project:preview-close', id => previewResources.close(id));
-  async function saveFile(id, relativePath, pageIndex, revision, content) {
-    const project = findProject(id), normalized = editorPath(relativePath, project.kind !== 'ssh');
+  function fileKey(project, relativePath) {
+    const normalized = editorPath(relativePath, project.kind !== 'ssh');
     if (!normalized) throw new Error('无效的项目文件路径。');
-    const key = `${project.id}:${normalized}`;
+    return `${project.id}:${normalized}`;
+  }
+  // One write of a file at a time.
+  async function writing(key, run) {
     if (fileSaves.has(key)) throw new Error('此文件正在保存，请稍候。');
-    if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
     fileSaves.add(key);
-    try {
+    try { return await run(); } finally { fileSaves.delete(key); }
+  }
+  // Only tells whose text a version is, so it never fails the save it follows.
+  const owned = (project, relativePath, { revision }) => identify(project, relativePath).then(({ key }) => keptFiles.owned(key, revision)).catch(() => {});
+  async function saveFile(id, relativePath, pageIndex, revision, content) {
+    const project = findProject(id), key = fileKey(project, relativePath);
+    if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
+    return writing(key, async () => {
       const preview = project.kind === 'ssh'
         ? await saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
         : await saveProjectFile(project, relativePath, pageIndex, revision, content, fileOperations?.keepAccess);
+      await owned(project, relativePath, preview);
       if (['html', 'markdown'].includes(preview.kind)) return { ...preview, ...previewResources.open(project, relativePath, preview.kind) };
       return preview;
-    } finally { fileSaves.delete(key); }
+    });
   }
   handle('project:save-file', saveFile);
+  // A file changed elsewhere under unsaved text: the owner's answer to it. What an answer gives up is kept (kept-files.cjs).
+  async function keptAt(project, relativePath) {
+    const { key, relative, mode } = await identify(project, relativePath);
+    // Each request takes the connection there is by then: after a drop, what became of a write is asked over the new one.
+    return [key, project.kind === 'ssh' ? remoteDisk({ request: async (...args) => remoteFor(project.id).request(...args) }, relative, mode)
+      : localDisk(project, relative, { mode, keepAccess: fileOperations?.keepAccess })];
+  }
+  function keptWrite(id, relativePath, run) {
+    const project = findProject(id), ssh = project.kind === 'ssh';
+    return writing(fileKey(project, relativePath), async () => {
+      try { return await run(...await keptAt(project, relativePath)); } catch (error) { throw ssh ? plainRemoteError(error) : await plainRefusal(error, project, relativePath); }
+    });
+  }
+  handle('project:file-overwrite', async (id, relativePath, revision, text) => {
+    const result = await keptWrite(id, relativePath, (key, disk) => keptFiles.overwrite(key, disk, revision, text));
+    if (result.changed) return result;
+    const preview = await readFile(id, relativePath);
+    await owned(findProject(id), relativePath, preview);
+    return { preview };
+  });
+  handle('project:file-restore', (id, relativePath, revision, version) => keptWrite(id, relativePath, (key, disk) => keptFiles.restore(key, disk, revision, version)));
+  handle('project:file-keep', (id, relativePath, text) => keptWrite(id, relativePath, key => keptFiles.keepText(key, text)));
+  handle('project:file-kept', async (id, relativePath) => keptFiles.offered(...await keptAt(findProject(id), relativePath)));
+  handle('project:file-find', (id, relativePath, search) => {
+    const project = findProject(id);
+    if (project.kind === 'ssh') throw new Error('服务器上的文件只能在当前段里查找，请翻页后再查。');
+    return findInFile(project, relativePath, search);
+  });
 }
 
 function registerFileLinks({ handle, findProject, remoteFor, shell, openOutside }) {

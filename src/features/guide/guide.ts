@@ -3,8 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "自动更新不用再等你停手", text: "新版本下载好后，只要没有任务在跑、没有未保存的内容，等 30 秒就弹出 10 秒倒计时，然后自动重启安装。动鼠标、打字都不会打断它。", highlight: true },
-  { title: "可以取消或推迟更新", text: "倒计时里可以取消，也可以推迟 1、2、6 或 12 小时。“更新与关于”里会写明更新在等什么，推迟也能在那里撤销。" },
-  { title: "安装前先盖住窗口", text: "倒计时结束后，窗口会先盖住并再检查一遍，确认没有正在做的事才开始安装，避免丢掉刚输入的内容。" },
-  { title: "两侧更宽松，图标有了颜色", text: "左右两栏的内容离边缘更远，看起来更舒展；左上角换成了彩色图标。" },
+  { title: "文件被改动也能放心保存", text: "编辑时文件在别处被修改或删除，会先问你保留哪一份。没选的那一份保留 30 天，可以在文件上方的列表里找回。", highlight: true },
+  { title: "关闭前提醒未发送内容", text: "关闭对话或移除项目时，草稿、退回的和还在等待的消息会先列出来；什么都没有就直接关闭。" },
+  { title: "直接解决合并冲突", text: "可以把文件标为已解决，或确认删除；还留有冲突标记时会先问你。子模块也有清楚的说明。" },
+  { title: "终端里的文字不再错位", text: "长路径下改变窗口大小后，输入的内容不会再跑到路径中间；表情符号和印地语、泰语等文字也按正确宽度显示。" },
+  { title: "看过的回复不再算未读", text: "对话就在眼前时，回复完成即算看过；窗口最小化或在别处时仍会提醒。" },
+  { title: "对话里的四处修正", text: "连续提问的顺序不再错乱；按 ↑ 找回的消息会发给原来的成员；跨消息复制得到的就是选中的文字；一次可以粘贴多张图片。" },
+  { title: "团队窗口更稳当", text: "恢复默认团队后可以撤销；导入的团队里有用不了的模型时会指出来，并可以换掉。" },
 ];

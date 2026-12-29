@@ -382,10 +382,16 @@ export function swapSlots(map: SeatMap, a: SlotId, b: SlotId, _catalog?: SeatMod
   return { ok: true, map: withSlot(withSlot(map, a, nextA), b, nextB) };
 }
 
+export const DEPTHS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// Each depth once, from the least to the most: 默认 stands first, one without a place among them last.
+export function inDepthOrder(efforts: string[]) {
+  const place = (effort: string) => effort === 'default' ? -1 : DEPTHS.includes(effort) ? DEPTHS.indexOf(effort) : DEPTHS.length;
+  return [...new Set(efforts)].sort((a, b) => place(a) - place(b));
+}
 // The row's own depths and every other one its CLI knows that no list has ruled out for this model.
 function rowEfforts(row: SeatModel): string[] {
   const { efforts, fileEfforts } = adapterOfModel(row.model).manifest.models;
-  return [...new Set([...row.efforts, ...efforts, ...fileEfforts])].filter(effort => !effortRuledOut(effort, row));
+  return inDepthOrder([...row.efforts, ...efforts, ...fileEfforts]).filter(effort => !effortRuledOut(effort, row));
 }
 // A depth main would refuse: no depth at all, or one a list ruled out for this model.
 export const refusedEffort = ({ model, effort }: Seat, catalog: SeatModel[]) => !EFFORT.test(effort) || effortRuledOut(effort, modelRow(catalog, model));

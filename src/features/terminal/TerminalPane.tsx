@@ -9,6 +9,7 @@ import { terminalOptions, terminalTheme } from './terminal-theme';
 import { gpuRenderer, setTerminalWeight, terminalRenderer, useTerminalRenderer } from './terminal-renderer';
 import { terminalFontFamily } from './terminal-font';
 import { tellRoom } from './terminal-shown.ts';
+import { setTerminalWidths } from './terminal-widths.ts';
 import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
@@ -418,6 +419,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
         hover: hoverLink, leave: leaveLink, allowNonHttpProtocols: true },
       theme: terminalTheme(),
     });
+    setTerminalWidths(terminal);
     setTerminalWeight(terminal, chosenWeight());
     // Before open(): with the GPU renderer chosen, open() starts on it. Opened first, xterm built the DOM renderer only to replace it, and its
     // letter measuring forced the window's layout four times, most of the first shell's 130 ms frame.

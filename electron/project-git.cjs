@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const nodePath = require('node:path');
 const { promisify, TextDecoder } = require('node:util');
+const { resolveConflict } = require('./features/git/conflicts.cjs');
 const exec = promisify(execFile);
 const realpathNative = promisify(fs.realpath.native);
 const utf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -15,6 +16,8 @@ const NEW_FILE_HEADER = /^(?:--- \/dev\/null|new file mode \d+)/m;
 // Lines of a patch's content start with a space, + or -, so only a header can match.
 const DELETED = /\ndeleted file mode /, RENAMED = /\nrename from ([^\r\n]*)\nrename to ([^\r\n]*)\n/;
 const PLACE_TAKEN = '原来的位置已被占用，无法恢复原文件；没有改动任何内容。';
+const SUBMODULE_REVERT = '子模块的文件由它自己的仓库管理，请到它自己的文件夹里还原；没有改动任何内容。';
+const SUBMODULE_KEEP = '子模块还停在原来的提交，没有可以保留的更改；请先在它自己的文件夹里提交里面的修改。';
 const statSig = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.birthtimeMs}`;
 const normDir = value => (process.platform === 'win32' ? value.toLowerCase() : value);
 
@@ -236,13 +239,31 @@ function gitEnvironment(source = process.env) {
 function validatePath(value) {
   if (typeof value !== 'string' || !value || value.length > 4096 || /[\0\\]/.test(value) || value.startsWith('/') || /^[a-z]:/i.test(value) || value.split('/').includes('..')) throw new Error('无效的文件路径。');
 }
+// What a patch says of a submodule (mode 160000), null for any other: whether its commit differs, and whether changes inside it are not committed.
+function submoduleChange(patch) {
+  // Where only changes inside it differ, git names no mode; a file's changed lines always come with an index line.
+  const section = patch.split(SECTION_START).find(text => {
+    const [header, body = ''] = text.split(HUNK_START);
+    return /^(?:index \S+ |(?:new|deleted) file mode )160000$/m.test(header) || !/^index /m.test(header) && /^-Subproject commit \w+$/m.test(body);
+  });
+  if (!section) return null;
+  const from = /^-Subproject commit (\w+)/m.exec(section), to = /^\+Subproject commit (\w+)(-dirty)?/m.exec(section);
+  return { moved: from?.[1] !== to?.[1], dirty: Boolean(to?.[2]) };
+}
+// git apply ends well on a submodule's patch without touching the files in it, or the index where its commit is the same.
+function refuseSubmodule({ patch, cached, reverse }) {
+  const submodule = submoduleChange(patch);
+  if (submodule && reverse && !cached) throw new Error(SUBMODULE_REVERT);
+  if (submodule && !reverse && !submodule.moved) throw new Error(SUBMODULE_KEEP);
+}
 function validateQuery(action, value) {
-  if (!['status', 'history', 'files', 'diff', 'apply'].includes(action)) throw new Error('无效的 Git 请求。');
+  if (!['status', 'history', 'files', 'diff', 'apply', 'resolve'].includes(action)) throw new Error('无效的 Git 请求。');
   if (action === 'history' && (!Number.isInteger(value) || value < 0 || value > 100000)) throw new Error('无效的历史页码。');
   if (action === 'files' && (typeof value !== 'string' || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(value))) throw new Error('无效的提交标识。');
-  if (action === 'diff') { if (!value || typeof value !== 'object') throw new Error('无效的 Git 请求。'); validatePath(value.path); }
+  if (action === 'diff' || action === 'resolve') { if (!value || typeof value !== 'object') throw new Error('无效的 Git 请求。'); validatePath(value.path); }
   if (action === 'apply' && (!value || typeof value !== 'object' || typeof value.patch !== 'string' || !value.patch || value.patch.length > MAX_OUTPUT)) throw new Error('无效的补丁。');
   if (action === 'apply' && value.path !== undefined) validatePath(value.path);
+  if (action === 'apply') refuseSubmodule(value);
 }
 // names: what the raw record names, the path alone or the old and the new name of a rename.
 function extractDiffBody(output, names, strictUtf8) {
@@ -309,7 +330,7 @@ async function isPlaceTaken(top, path) {
 // Its maybeRenamed says that the file reads as new, but the change list was cut and may lack its rename.
 async function fileDiff(run, repo, { path, staged, untracked, strictUtf8 = false, cut }) {
   const prefix = typeof repo === 'string' ? repo : repo.prefix;
-  const options = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U3', '--raw', '-z', '-p'];
+  const options = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--no-renames', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/', '-U3', '--raw', '-z', '-p'];
   const diffOpts = { cut, ...(strictUtf8 ? { encoding: 'buffer' } : {}) };
   let output, names = [prefix + path];
   if (untracked) {
@@ -331,7 +352,7 @@ async function fileDiff(run, repo, { path, staged, untracked, strictUtf8 = false
       output = await run(['-C', top, 'diff', '--no-index', ...options, '--', '/dev/null', prefix + path], { ...diffOpts, exitCodes: [1] });
     }
   } else {
-    const compare = (paths, opts) => run(['--literal-pathspecs', 'diff', ...(staged ? ['--cached'] : []), ...opts, '--', ...paths], diffOpts);
+    const compare = (paths, opts) => run(['--literal-pathspecs', 'diff', '--ignore-submodules=none', ...(staged ? ['--cached'] : []), ...opts, '--', ...paths], diffOpts);
     output = await compare([path], options);
     // A renamed file reads as new on its own. It is compared under both names, so a patch of it moves both together.
     const list = { at: '\0' };
@@ -433,16 +454,18 @@ const patchHasNewFileHeader = patch => patch.split(SECTION_START).some(section =
 
 function createGitRunner(directory) {
   // input: text for git's standard input (a patch). exitCodes: codes besides 0 whose output is still wanted.
-  // cut: { at }, output over MAX_OUTPUT ends after its last at and sets done, instead of failing.
-  const invoke = async (command, args, env, { input }) => {
+  // cut: { at }, output over MAX_OUTPUT ends after its last at and sets done, instead of failing. timeout: for a step that may write much.
+  // index: the file that stands in for the repository's index.
+  const invoke = async (command, args, env, { input, timeout = 8000 }) => {
     const child = exec(command, ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false',
       '-c', 'i18n.logOutputEncoding=UTF-8', '-C', directory, ...args],
-      { env, windowsHide: true, encoding: 'buffer', timeout: 8000, maxBuffer: MAX_OUTPUT });
+      { env, windowsHide: true, encoding: 'buffer', timeout, maxBuffer: MAX_OUTPUT });
     if (input !== undefined) { child.child.stdin.on('error', () => {}); child.child.stdin.end(input); }
     return (await child).stdout;
   };
   const read = (args, options) => withGitSlot(async () => {
     const env = gitEnvironment();
+    if (options.index) env.GIT_INDEX_FILE = options.index;
     let command = await resolveGitCommand(env);
     try {
       return await invoke(command, args, env, options);
@@ -482,6 +505,7 @@ async function resolvePatchTarget(directory, patch) {
 
 // Takes back a rename in the working tree. git apply removes the new file first and can end well without writing the old one.
 async function revertRename(run, { source, target, file, before }) {
+  if (/^160000 /.test(await run(['--literal-pathspecs', 'ls-files', '-s', '--', source]))) throw new Error(SUBMODULE_REVERT);
   await run(['checkout-index', '-u', '--', source]);
   if (await run(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--raw', '-z', '--', source])) throw new Error(PLACE_TAKEN);
   const now = await lstatInfo(file);
@@ -577,6 +601,10 @@ async function readGitRaw(directory, action, value) {
       await applyPatch(run, repo, value);
       return { repository: true, prefix, output: '' };
     }
+    if (action === 'resolve') {
+      const question = await resolveConflict(run, await repoTop(run, repo), { ...value, path: prefix + value.path });
+      return { repository: true, prefix, output: '', question };
+    }
     if (action === 'history') return { repository: true, prefix, output: await readHistoryOutput(run, prefix, value) };
     return answer(await run(['show', '--root', '--first-parent', '-m', '--no-notes', '--format=', '--no-relative',
       '--name-status', '-z', '--no-ext-diff', '--no-textconv', '-M', `${value}^{commit}`, '--', '.'], { cut }));
@@ -623,6 +651,8 @@ function parseStatus(raw) {
       const name = scopedPath(line.slice(cursor), raw.prefix), oldName = original ? scopedPath(original, raw.prefix) : null;
       if (name) file = change(name, fields[1][0], fields[1][1], oldName, fields[2][0] === 'S');
       else if (oldName) file = change(oldName, 'D', '.');
+      // A conflict's mode on disk: none where nothing is there to open.
+      if (name && line[0] === 'u') file.missing = fields[6] === '000000';
     } else if (!line.startsWith('! ')) throw new Error('无法解析 Git 状态。');
     if (!file) continue;
     paths.add(file.path);
@@ -667,7 +697,8 @@ function parseFiles(raw) {
 // of its own (the file header and that hunk). text is false when the file is not UTF-8 text, whose
 // patch could not be rebuilt from decoded text. truncated: the output was cut, so its last hunk lacks its end.
 function parseDiff(raw) {
-  const result = { repository: raw.repository, binary: false, text: !raw.output.includes('\uFFFD'), added: 0, removed: 0, hunks: [], patch: raw.output,
+  const submodule = submoduleChange(raw.output);
+  const result = { repository: raw.repository, ...(submodule ? { submodule } : {}), binary: false, text: !raw.output.includes('\uFFFD'), added: 0, removed: 0, hunks: [], patch: raw.output,
     ...(raw.truncated ? { truncated: true } : {}) };
   for (const section of raw.output.split(SECTION_START)) parseSection(section, result);
   return result;
@@ -752,7 +783,8 @@ function applyOperationKey(project, value) {
   const scope = project.kind === 'ssh'
     ? project.path
     : (typeof project.path === 'string' && project.path ? canonicalPath(project.path) : '');
-  return JSON.stringify([project.id, scope, value.path ?? null, value.patch, Boolean(value.cached), Boolean(value.reverse)]);
+  return JSON.stringify([project.id, scope, value.path ?? null, value.patch, Boolean(value.cached), Boolean(value.reverse),
+    Boolean(value.remove), value.agreed ?? null]);
 }
 
 const prefixKey = project => JSON.stringify([project.id, project.kind === 'ssh' ? 'ssh' : 'local', project.path ?? '']);
@@ -800,6 +832,7 @@ class ProjectGit {
   }
   async read(project, action, value) {
     validateQuery(action, value);
+    if (action === 'resolve' && project.kind === 'ssh') throw new Error('服务器项目不能在这里处理合并冲突，请在服务器的终端里用 git add 或 git rm 标记。');
     const execute = async () => {
       const seq = ++this.prefixSeq;
       const raw = project.kind === 'ssh'
@@ -807,14 +840,16 @@ class ProjectGit {
         : await readGitRaw(project.path, action, value);
       this.recordPrefix(project, raw, seq);
       switch (action) {
-        case 'status': return parseStatus(raw);
+        // remote: steps that only this computer's projects have are not offered.
+        case 'status': return project.kind === 'ssh' ? { ...parseStatus(raw), remote: true } : parseStatus(raw);
         case 'history': return parseHistory(raw, value);
         case 'files': return parseFiles(raw);
         case 'diff': return parseDiff(raw);
+        case 'resolve': return { applied: raw.repository && !raw.question, question: raw.question };
         default: return { applied: raw.repository };
       }
     };
-    if (action === 'apply') return await this.enqueueApply(project, value, execute);
+    if (action === 'apply' || action === 'resolve') return await this.enqueueApply(project, value, execute);
     const key = JSON.stringify([project.id, project.path, action, value]);
     if (this.pending.has(key)) return this.pending.get(key);
     const task = execute();

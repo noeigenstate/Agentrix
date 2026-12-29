@@ -11,6 +11,7 @@ Resolves local and remote file cards, serves tokenized read-only preview resourc
 - `createPageCapture` (`electron/features/files/capture-page.cjs`) — sandboxed HTML capture with a private offline session for outside pages
 - `createEditorGuard` (`electron/features/files/editor-guard.cjs`) — coordinates confirmation before edits close
 - `previewLocation` (`electron/features/files/preview-location.cjs`) — canonical preview location, folder grant policy and local path validation
+- `createKeptFiles` (`electron/features/files/kept-files.cjs`) — the versions given up in save conflicts, one file each under `kept-files` in the app's data folder, only ever added, gone only at 30 days and restored by id (tests/file-save-conflict.test.cjs); `localDisk` and `remoteDisk` read and replace the file itself
 - `PictureThumbnails` (`electron/features/files/picture-thumbnail.cjs`) — bounded version/hash thumbnail cache and header dimension checks
 
 ## May import
@@ -19,6 +20,7 @@ Resolves local and remote file cards, serves tokenized read-only preview resourc
 - `electron/terminal-links.cjs`
 - `electron/preview-resources.cjs`
 - `electron/oversized-record.cjs`
+- `electron/file-retry.cjs` (naming a version kept from a conflict)
 
 ## Invariants
 - Outside folder grants at filesystem roots, home and protected ancestors serve only the selected file; the live project getter also restricts existing grants — private files must not become page assets — test: `tests/files-preview-security.test.cjs` › "outside grants at home, filesystem roots, ancestors and open-project ancestors serve only the selected file"

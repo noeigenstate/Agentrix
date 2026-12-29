@@ -33,7 +33,7 @@ export type Draft = { id: string; text: string; images: string[]; quote: Message
   from?: From; why?: Reasons; doubt?: Reasons; kept?: true; unread?: string; gone?: string[]; unchecked?: true };
 type Reasons = Readonly<Record<string, string>>;
 type From = { send: Sent; ways: readonly string[] };
-type DraftPatch = Partial<Pick<Draft, 'text' | 'images' | 'quote' | 'targets' | 'unread'>>;
+type DraftPatch = Partial<Pick<Draft, 'text' | 'images' | 'quote' | 'targets' | 'unread' | 'nobody' | 'gone'>>;
 export const blankDraft = (): Draft => ({ id: crypto.randomUUID(), text: '', images: [], quote: null, targets: [] });
 // Spaces and line breaks are words the owner typed too, and pictures that were not kept are still what the message was.
 export const isBlank = ({ text, images, quote, targets, missing }: Draft) => !text && !images.length && !quote && !targets.length && !missing;
@@ -131,8 +131,8 @@ function amend(terminalId: string, old: Draft, patch: DraftPatch) {
   const own = next.text !== old.text || !same(next.quote, old.quote) || !same(to(next), to(old)) || !old.images.every(image => next.images.includes(image));
   if (own) { delete next.from; delete next.why; delete next.doubt; }
   if (next.images.length > old.images.length) delete next.missing;
-  if (next.targets.length) delete next.nobody;
-  if (!same(to(next), to(old))) delete next.gone;
+  if (next.targets.length || !next.nobody) delete next.nobody;
+  if (!next.gone || !patch.gone && !same(to(next), to(old))) delete next.gone;
   if (!next.unread) delete next.unread;
   if (isBlank({ ...next, missing: undefined })) { delete next.missing; delete next.nobody; delete next.gone; }
   swapDraft(terminalId, old, next);

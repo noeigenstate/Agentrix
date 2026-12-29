@@ -5,7 +5,11 @@ import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { roleCallOf, roleLines, type RoleCall } from '../../shared/role-steps.ts';
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
-import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
+import { copyTarget, unlisted, type RoomMember } from '../../shared/room-types.ts';
+import { leadingMark, memberLabel, opensRound, splitQuote, type DeliveryNote, type MentionTarget, type MessageEntry, type PendingPrompt, type RoomSent } from '../reading/feed-parts';
+import type { FeedInsert } from '../reading/ConversationFeed';
+import type { RoomLiveItem } from '../room/RoomLive';
+import type { Draft } from './draft-handoff.ts';
 import { isOver, itemsInOrder, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
 import type { TakenModel } from './native-store.ts';
@@ -172,6 +176,8 @@ const held = (model: NativeModel, item: NativeItem) => refused(model, item) || m
 // took it (one it held in its queue), so it stays above what was said after it.
 const earliest = (at: number, sentAt: number | undefined) => sentAt && sentAt > 0 && (!at || sentAt < at) ? sentAt : at;
 
+// The turn that took a message of the owner's, by the events' own words; none while nobody named it.
+const takerOf = (model: TakenModel, item: NativeItem) => { const id = idOf(item); return item.id === id && model.receipts[id] ? model.taken?.[id] : item.turnId; };
 // The owner's messages that joined a turn already under way, by the turns the events name and never by time: the turn that ran as the message was sent is
 // the one that took it, and an earlier message is that turn's too. A message put in as it was sent (Claude's, under its own id) is taken where its receipt
 // says; one the runtime echoed (Codex's, live or replayed) is in the turn its item names. Over ACP every message is a turn of its own, and a replayed history bears one id throughout.
@@ -180,12 +186,34 @@ function joinedOf(model: TakenModel, list: readonly NativeItem[]): ReadonlySet<N
   if (oneMessagePerTurn(model.identity?.transport)) return joined;
   for (const item of list) {
     if (item.kind !== 'user-message' || item.content.discarded === true || held(model, item)) continue;
-    const id = idOf(item), turn = item.id === id && model.receipts[id] ? model.taken?.[id] : item.turnId;
+    const turn = takerOf(model, item);
     if (!turn) continue;
     if (turn === item.turnId && begun.has(turn) && !internal(item)) joined.add(item);
     begun.add(turn);
   }
   return joined;
+}
+
+// The entries as they are read: a message the running turn left for a later one has its item where it was sent, perhaps above all of that turn's answer, and
+// stands right before the first item of the turn that took it. Until that turn shows one it follows the turn it was sent in and the one that took the message before it.
+function inTurns(model: TakenModel, list: readonly NativeItem[], entries: readonly (MessageEntry | null)[]): readonly (MessageEntry | null)[] {
+  if (oneMessagePerTurn(model.identity?.transport)) return entries;
+  const left = new Set(list.filter((item, place) => { const turn = item.kind === 'user-message' && entries[place] && takerOf(model, item); return !!turn && turn !== item.turnId; }));
+  if (!left.size) return entries;
+  const first = new Map<string | null, number>(), last = new Map<string | null, number>(), moved = new Map<number, MessageEntry[]>();
+  list.forEach(({ turnId }, place) => { if (!first.has(turnId)) first.set(turnId, place); last.set(turnId, place); });
+  const after = (turn: string | null | undefined) => turn ? (last.get(turn) ?? -1) + 1 : 0;
+  let before: string | null | undefined;
+  const stay = entries.map((entry, place) => {
+    const item = list[place];
+    if (!entry || item.kind !== 'user-message') return entry;
+    const turn = takerOf(model, item), to = left.has(item) ? first.get(turn!) ?? Math.max(after(item.turnId), after(before)) : place;
+    before = turn;
+    if (to <= place + 1) return entry;
+    moved.set(to, [...moved.get(to) ?? [], entry]);
+    return null;
+  });
+  return moved.size ? [...stay.flatMap((entry, place) => [...moved.get(place) ?? [], entry]), ...moved.get(stay.length) ?? []] : entries;
 }
 
 // One item's entry, or null when it shows none. held: the runtime has not taken the message (only a user message reads it); own: the message as
@@ -245,7 +273,7 @@ export function nativeEntries(model: TakenModel, sent: readonly SentMessage[] = 
   const entries = list.map((item, place) => known?.list[place] === item && known.joined.has(item) === joined.has(item) ? known.entries[place]
     : item.content.discarded === true ? null : cachedEntry(model, item, mine.get(idOf(item)), settled, joined.has(item)));
   reads.set(model.order, { list, from, joined, entries });
-  return entries.flatMap(entry => entry ? withUpdateLine(entry) : []);
+  return inTurns(model, list, entries).flatMap(entry => entry ? withUpdateLine(entry) : []);
 }
 
 export type SentMessage = { id: string; text: string; images?: string[]; at: number };
@@ -313,6 +341,54 @@ export const SENT_KEPT = 50;
 // What the owner typed for an entry: a message, or the command of a "!" line (its card is the item shell:<id> main publishes), written with its "!" as it was typed.
 const said = (entry: ConversationEntry) => entry.role === 'user' ? entry.internal ? '' : entry.text ?? ''
   : entry.role === 'tool' && entry.id.startsWith('shell:') && entry.tool?.target ? `!${entry.tool.target}` : '';
-export const sentTexts = (entries: readonly ConversationEntry[], pending: readonly PendingPrompt[]): string[] =>
-  [...entries.map(said), ...pending.map(prompt => prompt.text)]
-    .map(text => { const { who, rest } = splitQuote(text); return (who ? rest : text).trim(); }).filter(Boolean).slice(-SENT_KEPT);
+export const sentTexts = (entries: readonly ConversationEntry[], pending: readonly PendingPrompt[]): string[] => sentMessages(entries, pending).map(({ text }) => text);
+
+// The same with whom each went to (to: none for one to the lead that carries no mark), the marks apart from its words. seat, copy: the member's, and the run of
+// a copy the owner chose, where the window knows them; else the member goes by the name shown.
+export type SentTo = { name: string; lead?: true; seat?: string | null; copy?: { runId: string } };
+export type Sent = { at: number; text: string; to: readonly SentTo[] };
+// lead, members: the names the marks are read by, as the bubbles read them; room: the messages that went to members alone (roomMessages), each in its place by time;
+// receipts: those of the members a message not in the conversation yet went to as well.
+type Marks = { lead?: string | null; members?: Parameters<typeof leadingMark>[2]; room?: readonly Sent[]; receipts?: ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>> };
+const wordsAlone = (text: string) => { const { who, rest } = splitQuote(text); return (who ? rest : text).trim(); };
+function marksApart(at: number, text: string, { lead, members = [] }: Marks, copies?: readonly string[], notes: readonly DeliveryNote[] = []): Sent {
+  const words = wordsAlone(text);
+  if (!lead || !words.startsWith('@')) return { at, text: words, to: [] };
+  const known = notes.flatMap(({ seat, name, copy }) => seat ? [{ name: memberLabel({ seat, name }, t), sent: name, seat, copy }] : []);
+  const { names, rest } = leadingMark(words, lead, [...members, ...known.map(({ name, sent }) => ({ sent, shown: name }))], copies);
+  return { at, text: rest, to: names.map((name, index) => index ? known.find(member => member.name === name) ?? { name } : { name, lead: true }) };
+}
+export function sentMessages(entries: readonly MessageEntry[], pending: readonly PendingPrompt[], marks: Marks = {}): Sent[] {
+  const sent = [...entries.map(entry => marksApart(entry.at, said(entry), marks, entry.to, entry.deliveries)), ...pending.map(({ id, at, text }) => {
+    const notes = marks.receipts?.get(id), shown = notes?.withLead?.shown?.(text);
+    return marksApart(at, shown?.text ?? text, marks, shown?.to, notes);
+  })];
+  for (const message of marks.room ?? []) { const next = sent.findIndex(({ at }) => at > message.at); sent.splice(next < 0 ? sent.length : next, 0, message); }
+  return sent.filter(({ text }) => text).slice(-SENT_KEPT);
+}
+// The owner's messages to members alone among the room's items as the view was handed them: this window's own bubbles (RoomSentEntries) and those main recorded
+// (RoomLive.tsx); one drawn elsewhere, of which the room only says who refused it, has another key than its item.
+type RoomNode = { props?: { messages?: readonly RoomSent[]; item?: Parameters<typeof RoomLiveItem>[0]['item'] } };
+export const roomMessages = (inserts: readonly FeedInsert[]): Sent[] => inserts.flatMap(({ key, node }): Sent[] => {
+  const { messages = [], item } = (node as RoomNode | null)?.props ?? {};
+  if (item?.kind === 'say' && item.key === key && item.speaker.kind === 'owner') {
+    const to = item.deliveries.length ? item.deliveries : item.to.map(seat => ({ seat, copy: undefined }));
+    return [{ at: item.at ?? 0, text: wordsAlone(item.text), to: to.map(({ seat, copy }) => ({ name: '', seat, copy })) }];
+  }
+  return messages.map(({ at, text, to, seats, copies }) => ({ at, text: wordsAlone(text), to: to.map((name, index) => ({ name, seat: seats[index], copy: copies?.[index] })) }));
+}).sort((a, b) => a.at - b.at);
+
+// Whom such a message goes to when it is sent again, by the team as it is now: a member the team has no more is named (gone) and gets no mark, and with nobody
+// left the message is for nobody until the owner chooses, never for the lead instead. A team not read yet, or an empty one (team mode off), takes off nobody whose seat is known.
+export type Recipients = Pick<Draft, 'targets' | 'gone' | 'nobody'>;
+export function recipientsNow(to: readonly SentTo[], team: readonly RoomMember[] | null): Recipients {
+  const found = to.map(({ name, lead, seat, copy }): MentionTarget | undefined => {
+    if (!team?.length) return lead ? { ...unlisted('lead'), name, lead } : seat ? { ...(copy ? copyTarget([], { ...copy, of: seat }) : unlisted(seat)), seat, name: name || seat } : undefined;
+    const chosen = copy && copyTarget(team, { ...copy, of: seat ?? '' });
+    if (chosen) return team.some(member => member.seat === chosen.copy.of) ? chosen : undefined;
+    const at = lead ? 0 : team.findIndex(member => seat ? member.seat === seat : member.name === name || memberLabel(member, t) === name);
+    return at ? team[at] : { ...team[0], lead: true };
+  });
+  const targets = found.flatMap(target => target ?? []), gone = team?.length ? to.flatMap(({ name }, index) => found[index] || !name ? [] : [name]) : [];
+  return { targets, gone: gone.length ? gone : undefined, nobody: targets.length ? undefined : true };
+}

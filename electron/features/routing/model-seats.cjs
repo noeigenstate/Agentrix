@@ -44,11 +44,21 @@ function writtenFast(value) {
   const text = plainText(value);
   return text.toLowerCase() === 'ultrafast' ? 'ultrafast' : text;
 }
-// Why a seat whose file holds a value that means nothing cannot start. Nothing is put in its place.
-function unreadableSeat({ model, effort, fast }) {
-  if (!validModel(model)) return `The settings hold "${model.replace(BRACKETED, '$1')}", which is no model name. Choose a model for this role.`;
-  if (!EFFORT.test(effort)) return `The settings hold "${effort}", which is no thinking depth. Choose a depth for this role.`;
-  return isSpeed(fast) ? null : `The settings hold "${fast}", which is no speed. Set fast to true, false or "ultrafast".`;
+// The value of a seat that means nothing, and the setting that holds it. Null for a readable seat.
+function unreadableValue({ model, effort, fast }) {
+  if (!validModel(model)) return { field: 'model', value: model.replace(BRACKETED, '$1') };
+  if (!EFFORT.test(effort)) return { field: 'effort', value: effort };
+  return isSpeed(fast) ? null : { field: 'fast', value: fast };
+}
+const UNREADABLE_WORDS = {
+  model: 'which is no model name. Choose a model for this role.',
+  effort: 'which is no thinking depth. Choose a depth for this role.',
+  fast: 'which is no speed. Set fast to true, false or "ultrafast".',
+};
+// Why such a seat cannot start. Nothing is put in its place.
+function unreadableSeat(seat) {
+  const unreadable = unreadableValue(seat);
+  return unreadable && `The settings hold "${unreadable.value}", ${UNREADABLE_WORDS[unreadable.field]}`;
 }
 // The seat a start or a seat file takes: an unreadable value goes as a word no CLI knows, never as another depth.
 const UNREADABLE = 'unreadable';
@@ -68,12 +78,6 @@ function lowerSeat(seat, row, { isLead = false } = {}) {
   if (effort !== seat.effort) lowered.effort = { from: seat.effort, to: effort };
   if (!Object.keys(lowered).length) return seat;
   return { ...seat, effort, ...(fast !== undefined && { fast }), lowered: { ...seat.lowered, ...lowered } };
-}
-// What was lowered, in the words of a project file's review.
-function loweredWords({ model, lowered = {} }) {
-  const { effort, fast } = lowered, speed = fast?.from === 'ultrafast' ? 'ultrafast' : 'fast';
-  return [effort && `${model} does not support effort "${effort.from}". It runs at "${effort.to}".`,
-    fast && `${model} has no ${speed} mode. It runs ${fast.to ? 'in fast mode' : 'at standard speed'}.`].filter(Boolean);
 }
 
 // `stored` reads a choice as it was saved. `saved` is the seat a new save starts from: what the save leaves as it was is not judged again.
@@ -328,9 +332,10 @@ function seatUnavailableMessage(issue, seat) {
   return `${seat.model} does not support effort "${seat.effort}"${supported}.`;
 }
 
-// The same for a choice that is still under review.
-const seatStop = (seat, row) => seatUnavailableMessage(effortRuledOut(seat.effort, row) ? { code: 'effort-unsupported', efforts: row.efforts } : null, seat);
+// The same for a choice that is still under review, as values: the window words them. `model` and `efforts` come with a depth the model has lost.
+const seatStop = (seat, row) => unreadableValue(seat)
+  ?? (effortRuledOut(seat.effort, row) ? { field: 'effort', value: seat.effort, model: seat.model, efforts: [...row.efforts] } : null);
 
-module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, loweredWords, seatStop, cleanStoredSeats, defaultEffortFor,
+module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor,
   cliStateOf, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

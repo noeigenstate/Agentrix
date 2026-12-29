@@ -64,7 +64,7 @@ test('revealing a hidden cmd terminal keeps the wrapped prompt in the DOM viewpo
         };
         const stubs = {
           '@xterm/xterm': { Terminal: class extends window.Terminal { open(parent) { super.open(parent); fixture.terminal = this; } } },
-          'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
+          'terminal-widths.ts': { setTerminalWidths: noop }, 'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
           'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) },
           'terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'dom', useTerminalRenderer: () => 'dom' },
           'terminal-font': { terminalFontFamily: () => 'monospace' }, 'i18n': { t: text => text }, 'platform': { isWindows: true, isMac: false },

@@ -133,7 +133,8 @@ test('copying all of a terminal’s text adds no space where a wide character wr
   const host = { dataset: {}, closest: () => null }, jsx = require('react/jsx-runtime');
   const view = hookHarness('src/features/terminal/TerminalPane.tsx', { '@xterm/xterm': { Terminal: Shown },
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
-    'react-dom': { createPortal: node => node }, './terminal-fit': { fitTerminal: noop }, './terminal-links': { createTerminalLinkProvider: noop },
+    'react-dom': { createPortal: node => node }, './terminal-widths.ts': { setTerminalWidths: noop },
+    './terminal-fit': { fitTerminal: noop }, './terminal-links': { createTerminalLinkProvider: noop },
     './terminal-styling': { styleTerminal: () => disposable },
     './terminal-theme': { terminalOptions: {}, terminalTheme: noop }, './terminal-font': { terminalFontFamily: noop }, './i18n': words, './platform': { commandShortcut: noop },
     './terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: noop, useTerminalRenderer: noop } });

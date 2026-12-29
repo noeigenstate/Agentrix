@@ -9,7 +9,7 @@ const { registerFilesIpc } = require('../electron/features/files/ipc.cjs');
 const { readProjectFile, saveProjectFile } = require('../electron/project-files.cjs');
 
 const settle = async () => { for (let turn = 0; turn < 40; turn++) await null; };
-const MISSING = '文件已被删除或改名，这里保留的是之前的内容。', CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
+const MISSING = '文件已被删除或改名，这里保留的是之前的内容。', CHANGED = '文件已被其他程序修改，请选择保留哪一份。';
 const file = (content, revision, more = {}) => ({ ok: true, value: { kind: 'text', content, revision, name: 'a.txt', path: 'a.txt', size: content.length, modifiedAt: 1,
   page: { index: 0, count: 1, byteStart: 0, byteEnd: content.length, pageBytes: 262144, bom: 0, encoding: 'utf-8' }, ...more } });
 

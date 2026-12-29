@@ -1,4 +1,3 @@
-const fs = require('node:fs');
 const path = require('node:path');
 const { minWidth, minHeight } = require('../window-zoom.json');
 const { APP_NAME } = require('../shared/app-name.cjs');
@@ -81,57 +80,89 @@ function loadMainWindow(host) {
 // argument after the program (and, unpackaged, after the app path) that is an existing directory, resolved against the
 // directory the launch came from. Flags (Chromium's and Node's included) are never a folder. Unpackaged, the app path is
 // the first argument that is not a flag, wherever it stands: `electron --inspect=0 <app>` puts flags before it.
-function launchFolder(argv, cwd = process.cwd(), { packaged = true } = {}) {
+// locate: of WorkspaceStore's locator, whose answer it gives; main goes on while a network folder does not answer.
+async function launchFolder(argv, cwd = process.cwd(), { packaged = true, locate }) {
   let appPath = !packaged;
   for (const arg of argv.slice(1)) {
     if (typeof arg !== 'string' || !arg || arg.startsWith('-')) continue;
     if (appPath) { appPath = false; continue; }
-    const folder = path.resolve(cwd, arg);
-    try { if (fs.statSync(folder).isDirectory()) return folder; } catch { }
+    try {
+      const folder = await locate(path.resolve(cwd, arg));
+      if (folder.stat.isDirectory()) return folder;
+    } catch { }
   }
   return null;
 }
 
+// How long a launch, and the window, wait for the folders asked for before: one that does not answer holds up neither.
+const ANSWER_MS = 1500;
+function answered(opening) {
+  let timer;
+  return Promise.race([opening, new Promise(resolve => { timer = setTimeout(resolve, ANSWER_MS); })]).finally(() => clearTimeout(timer));
+}
+
 function registerLaunchRequests(host) {
   const { app, t, report, broadcast, showWindow } = host;
-  const folderOf = (argv, cwd) => launchFolder(argv, cwd, { packaged: app.isPackaged });
-  let initialId = null, pending = [];
+  // started: the workspace is there. asked: the window has asked for its project, so it hears errors. pending: the second launches before that.
+  const started = Promise.withResolvers(), asked = Promise.withResolvers();
+  let pending = [], turn = Promise.resolve(), places = 0, last = 0, target = null, given = false;
+  const folderOf = async (argv, cwd) => {
+    // Made as the launch asks, so a project removed from then on stays removed.
+    const locate = host.store?.locator();
+    await started.promise;
+    return launchFolder(argv, cwd, { packaged: app.isPackaged, locate: locate ?? host.store.locator() });
+  };
 
+  // None for a folder that failed, or whose project was removed after the launch asked for it.
   function add(folder) {
-    const { project } = host.store.add(folder);
-    host.projectImageAuto.enqueue(project);
-    broadcast();
-    return project.id;
-  }
-
-  function addFromSecondLaunch(folder) {
-    try { return add(folder); }
-    catch (error) {
-      report(t('添加项目失败：{error}', { error: t(String(error?.message || error)) }));
+    try {
+      const { project } = host.store.add(folder);
+      if (!project) return null;
+      host.projectImageAuto.enqueue(project);
+      broadcast();
+      return project.id;
+    } catch (error) {
+      void asked.promise.then(() => report(t('添加项目失败：{error}', { error: t(String(error?.message || error)) })));
       return null;
     }
   }
 
+  // The folders are added in the order they were asked for. One that answers only after a later one is open is added without taking the window to it.
+  function open(looked) {
+    const place = ++places, before = turn;
+    const opening = Promise.all([looked, before]).then(([folder]) => {
+      if (!folder) return;
+      const id = add(folder);
+      if (!id || place < last) return;
+      last = place;
+      if (given) showWindow(id); else target = id;
+    });
+    turn = answered(opening);
+  }
+
+  // The window comes forward at once, and goes to the folder's project once the folder has answered.
   app.on('second-instance', (_event, argv, cwd) => {
-    const folder = folderOf(argv, cwd);
-    if (!folder) return showWindow();
-    if (pending) pending.push(folder);
-    else showWindow(addFromSecondLaunch(folder));
+    showWindow();
+    const looked = folderOf(argv, cwd);
+    if (pending) pending.push(looked); else open(looked);
   });
 
   return {
     openInitial(argv, cwd) {
-      const folder = folderOf(argv, cwd);
-      if (folder) initialId = add(folder);
+      open(folderOf(argv, cwd));
+      started.resolve();
     },
     // The window asks after subscribing to workspace changes, focus and errors. Give it just one focus target.
-    takeLaunchProject() {
+    async takeLaunchProject() {
       if (!pending) return null;
-      let id = initialId;
-      for (const folder of pending) id = addFromSecondLaunch(folder) ?? id;
-      if (pending.length) showWindow();
+      const waiting = pending;
       pending = null;
-      return id;
+      asked.resolve();
+      waiting.forEach(open);
+      await turn;
+      given = true;
+      if (waiting.length) showWindow();
+      return target;
     },
   };
 }

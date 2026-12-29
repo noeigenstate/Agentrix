@@ -700,12 +700,17 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
   }
   return {
     recordSend, stage, retryEarlier,
-    hasWaiting(terminalId) {
+    // each: is given every such message, as the question before its pane closes names it.
+    hasWaiting(terminalId, each) {
       if (disposed || !records.size) return false;
-      for (const record of records.values()) {
-        if (!record.damaged && record.entry.roomId === terminalId && record.entry.deliveries.some(pendingDelivery)) return true;
+      let found = false;
+      for (const { damaged, entry, images } of records.values()) {
+        if (damaged || entry.roomId !== terminalId || !entry.deliveries.some(pendingDelivery)) continue;
+        if (!each) return true;
+        found = true;
+        each({ id: entry.id, text: entry.blocks[0].text, pictures: images });
       }
-      return false;
+      return found;
     },
     *waiting(room) {
       for (const [id, { projectId, entry, damaged }] of records) {

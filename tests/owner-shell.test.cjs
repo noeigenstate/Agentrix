@@ -85,3 +85,18 @@ test('the shell integrations put nothing in front of claude, codex or agy and cl
   assert.equal(env.AGENTRIX_SHIMS, undefined);
   assert.doesNotMatch(env.PATH ?? env.Path ?? '', /agentrix[\/]shims/);
 });
+
+test('behind a long folder the typing starts on a line of its own, so a new width cannot move it', { skip: process.platform !== 'win32' }, t => {
+  const os = require('node:os'), { bootstrapScript, runPowerShell } = require('./helpers/powershell-hook.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-prompt-')), bootstrap = path.join(root, 'bootstrap.json');
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  fs.writeFileSync(bootstrap, JSON.stringify({ version: 1, format: 'agentrix.bootstrap', projectId: 'p', sessionKey: 'k', pipeName: 'agentrix-no-such-pipe', projectPath: root }));
+  const latin = ['a'.repeat(34), 'a'.repeat(35)], wide = ['项'.repeat(17), '项'.repeat(18)];
+  const answer = runPowerShell(`${bootstrapScript(bootstrap)}
+function global:Send-AgentrixEvent {}
+function global:Get-Location { [pscustomobject]@{ Path = $global:folder } }
+$shown = foreach ($folder in ${[...latin, ...wide].map(name => `'C:\\${name}'`).join(', ')}) { $global:folder = $folder; [string](prompt) }
+'SHOWN' + (ConvertTo-Json -Compress @($shown))`, process.env);
+  const line = answer.split(/\r?\n/).find(text => text.startsWith('SHOWN'));
+  assert.deepEqual(JSON.parse(line.slice(5)), [`PS C:\\${latin[0]}> `, `PS C:\\${latin[1]}\n> `, `PS C:\\${wide[0]}> `, `PS C:\\${wide[1]}\n> `]);
+});

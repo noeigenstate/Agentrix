@@ -22,6 +22,18 @@ export function selectedWithin(element: Pick<Element, 'contains'> & Partial<Pick
   return selection.toString().trim();
 }
 
+// Whether the highlight has words of this message and others beyond it: what it holds is then the browser's to copy, exactly as highlighted, and no one
+// message's to quote. One that only touches the edge of the next message (a paragraph picked by three clicks ends there) does not.
+export function reachesAcross(element: Element, selection: Selection | null) {
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+  const range = selection.getRangeAt(0), part = range.cloneRange();
+  if (!range.intersectsNode(element)) return false;
+  if (!element.contains(range.startContainer)) part.setStart(element, 0);
+  if (!element.contains(range.endContainer)) part.setEnd(element, element.childNodes.length);
+  const words = part.toString().trim();
+  return !!words && words !== range.toString().trim();
+}
+
 function selectedMathSource(range: Range, pieces: Element[]) {
   const rest = range.cloneRange();
   const parts: string[] = [];

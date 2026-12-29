@@ -1,8 +1,9 @@
 import { actionFor, editingKeyInField, type ShortcutAction } from './features/shortcuts/shortcuts';
 import type { MenuCommand, TitlebarView } from './shared/types';
 
-// A modal dialog or the tour owns the keys; a non-modal one does not.
-const dialogOpen = (document: Document) => !!document.querySelector('dialog:modal, .tour-layer');
+// A window over the whole page owns the keys, the browser's own modal dialog or one of ours, and so does the tour. A panel over one terminal is an open
+// <dialog> that is not modal: the rest of the page stays in use, and so do the shortcuts.
+const dialogOpen = (document: Document) => !!document.querySelector('dialog:modal, [aria-modal="true"]:not(dialog), .tour-layer');
 
 export function handleAppShortcut(document: Document, event: KeyboardEvent, runAction: (action: ShortcutAction) => void) {
   const action = actionFor(event);

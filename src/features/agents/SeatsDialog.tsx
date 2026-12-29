@@ -236,8 +236,10 @@ function usePaneSwitches(projectId: string | undefined, setNotice: (notice: Noti
   return { moving: moving.length, failed: failed.length, retryable: retryable.length > 0, retrying, retry };
 }
 
+// reset: the batch is 恢复默认, which took every role's settings, the order and the conductor mode (`conductor`: whether it was on).
+type DraftBatch = Batch & { reset?: boolean; conductor?: boolean };
 // batch: the last roles added, removed or set together, which 撤回这批 takes back while they are not saved.
-type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean; batch?: Batch | null };
+type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean; batch?: DraftBatch | null };
 type Drafts = Partial<Record<Scope, ScopeDraft>>;
 type Conflicts = Partial<Record<Scope, boolean>>;
 type Sending = { scope: Scope; config: RoutingConfig; result: ReturnType<typeof saveSeats> } | null;
@@ -247,6 +249,12 @@ const changedText = (info: SeatsInfo, scope: Scope) => scope === 'template' || i
 
 const ELSEWHERE = { removed: '已移除', disabled: '已停用', enabled: '已启用', model: '模型设置已改', name: '已重命名', text: '说明已改' };
 const elsewhereText = (change: RoleChange) => change.code === 'access' ? t('权限改为{access}', { access: accessLabel(change.access, t) }) : t(ELSEWHERE[change.code]);
+
+// Takes 恢复默认 back as any batch: what was set since stays. After it a role held nothing, so one set since counts as changed from an empty one.
+function undoReset(config: RoutingConfig, batch: DraftBatch): RoutingConfig {
+  const after = Object.fromEntries(Object.keys(batch.before).map(id => [id, config.roles[id] && {}]));
+  return { ...undoBatch(config, { ...batch, after }), ...(batch.conductor && { conductor: true }) };
+}
 
 // How many roles, with the mode and the order, differ between two cleaned drafts.
 function differences(a: RoutingConfig, b: RoutingConfig) {
@@ -450,9 +458,10 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   };
   const reset = () => {
     held.current[scope] = {};
-    putConfig({ roles: {} }, false, null);
+    const next: RoutingConfig = { roles: {} }, names = namesOf(roles.filter(role => config.roles[role.id]));
+    putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor });
     setDiscarding(false);
-    setNotice({ kind: 'info', text: t('草稿已恢复默认设置') });
+    setNotice(null);
   };
   const reload = async () => {
     if (!await loadInfo() || !alive.current) return;
@@ -481,7 +490,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
-    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, switchMode, setDraft, heldSeats, hold, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
+    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, slow,
   };
 }
 
@@ -793,9 +802,11 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     setBatch('set', namesOf(changed.map(({ role }) => role)), config);
   };
   const undo = () => {
-    if (!draft.batch) return;
-    draft.setConfig(undoBatch(draft.config, draft.batch), false, null);
-    source.setNotice({ kind: 'info', text: t('草稿 · 已撤回这批改动') });
+    const { batch, config } = draft;
+    if (!batch) return;
+    // The draft comes back as it was: its members do not turn conductor mode on as new ones would.
+    if (batch.reset) draft.putConfig(undoReset(config, batch), false, null); else draft.setConfig(undoBatch(config, batch), false, null);
+    source.setNotice({ kind: 'info', text: t(batch.reset ? '草稿 · 已撤回恢复默认' : '草稿 · 已撤回这批改动') });
   };
   const change = (role: TeamRole, value: RoleConfig) => draft.setConfig({
     ...draft.config, roles: { ...draft.config.roles, [role.id]: { ...draft.config.roles[role.id], ...value } },
@@ -1095,7 +1106,10 @@ function DialogStrip({ state }: DialogPart) {
         {!slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
         <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button>
         <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button></div>}
-      {batch && <BatchNotice batch={batch} losses={undoLosses(config, batch)} undo={state.roles.undo} />}
+      {batch?.reset && <div className="seats-banner" role="status" data-reset-notice><span>{t('草稿已恢复默认设置')}</span>
+        <button type="button" className="seats-btn" data-reset-undo onClick={state.roles.undo}>
+          <ArrowCounterClockwise size={16} aria-hidden="true" />{t('撤回恢复默认')}</button></div>}
+      {batch && !batch.reset && <BatchNotice batch={batch} losses={undoLosses(config, batch)} undo={state.roles.undo} />}
       {problem && <div className="seats-banner is-bad"><Warning size={16} aria-hidden="true" /><span className="seats-notice" role="alert" data-kind="error">{problem}</span>
         {outdated && <button type="button" className="seats-btn" data-reload-routing disabled={saving} onClick={() => { void reload(); }}>{t('重新载入配置')}</button>}</div>}
     </section>
@@ -1120,7 +1134,8 @@ function DialogWork({ state }: DialogPart) {
     {tab === 'library' ? <RoleLibrary state={state} /> : <TeamRoster state={state} />}
     {editor ? <RoleEditor key={JSON.stringify([editor.id, !!editor.existing])} {...editor} roles={draft.roles} taken={roles.taken}
       listNotes={adapters().map(({ manifest: { id } }) => <ListNote key={id} state={state} family={id} />)}
-      catalog={state.source.catalog} models={draft.working} close={roles.close} save={roles.save} /> : tab === 'team' && <DetailsColumn state={state} />}
+      catalog={state.source.catalog} models={draft.working} close={roles.close} save={roles.save} />
+      : tab === 'team' && <div className="seats-role-editor-body seats-column"><DetailsColumn state={state} /></div>}
   </div>;
 }
 

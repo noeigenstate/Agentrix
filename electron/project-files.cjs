@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const { TextDecoder, promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
@@ -159,18 +160,23 @@ function textKind(extension) {
   return ['.md', '.markdown', '.mdown', '.mkd'].includes(extension) ? 'markdown' : 'text';
 }
 
+const OUTSIDE = '该链接指向项目目录之外，无法在此打开。';
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-async function resolveProjectPath(project, relativePath = '') {
+function checkRelative(relativePath) {
   if (typeof relativePath !== 'string' || relativePath.length > 4096 || /[\0:]/.test(relativePath) || path.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes('..')) {
     throw new Error('无效的项目文件路径。');
   }
+}
+
+async function resolveProjectPath(project, relativePath = '') {
+  checkRelative(relativePath);
   const root = await fs.realpath(project.path);
   const candidate = await fs.realpath(path.resolve(root, relativePath));
-  if (!isWithin(root, candidate)) throw new Error('该链接指向项目目录之外，无法在此打开。');
+  if (!isWithin(root, candidate)) throw new Error(OUTSIDE);
   return candidate;
 }
 
@@ -286,14 +292,14 @@ async function readProjectFile(project, relativePath, request = 0) {
       if (content.includes('\0')) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
       const page = textPage(stat.size, bom, encoding, readStart + byteStart, readStart + byteEnd, request.byteEnd);
       base.revision = rangeRevision(base.revision, page.byteStart, page.byteEnd, content.includes('\r\n'));
-      return { ...base, kind: textKind(extension), content, page };
+      return { ...base, kind: textKind(extension), content, page, ...(await canWrite(resolved) ? {} : { readOnly: true }) };
     } catch {
       return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
     }
   } finally { await handle.close(); }
 }
 
-const CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
+const CHANGED = '文件已被其他程序修改，请选择保留哪一份。';
 // Reads and saves bind the next edit to these exact bytes, independently of the displayed page number.
 const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
 const LOCKED_BYTES = 4 * 1024 * 1024;
@@ -331,8 +337,97 @@ async function lockedRange(project, relativePath, revision) {
   } finally { await handle.close(); }
 }
 
+const canWrite = file => fs.access(file, fs.constants.W_OK).then(() => true, () => false);
+
+// What a write the system refused means, in words. Nothing was written: the text is still in the editor.
+async function plainRefusal(error, project, relativePath) {
+  if (error.code === 'ENOENT') return Object.assign(new Error('文件已被删除或改名，没有保存。'), { code: error.code });
+  if (error.code === 'ENOSPC') return new Error('磁盘已满，没有保存。');
+  if (!['EPERM', 'EACCES', 'EROFS', 'EBUSY'].includes(error.code)) return error;
+  const file = await resolveProjectPath(project, relativePath).catch(() => null);
+  return new Error(error.code === 'EROFS' || file && !await canWrite(file) ? '这个文件是只读的，没有保存。请先在系统里取消只读，再保存一次。'
+    : '文件正被其他程序占用，或没有写入权限，没有保存。请稍后再试。');
+}
+
+// An empty file beside the one it will replace, with the same attributes and mode.
+async function openBeside(resolved, stat) {
+  const temporary = path.join(path.dirname(resolved), `.agentrix-edit-${randomUUID()}.tmp`);
+  if (process.platform !== 'win32') return { temporary, destination: await fs.open(temporary, 'wx', stat.mode) };
+  // Windows' own copy brings the attributes (hidden, system) that a new file lacks; emptied, it takes the text as a new one does.
+  try {
+    await fs.copyFile(resolved, temporary, fs.constants.COPYFILE_EXCL);
+    const destination = await fs.open(temporary, 'r+');
+    try { await destination.truncate(); } catch (error) { await destination.close(); throw error; }
+    return { temporary, destination };
+  } catch (error) { await removeTemporary(temporary); throw error; }
+}
+const removeTemporary = file => fs.unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+
+// The finished file takes the place of the one with this revision, and of no other.
+async function putInPlace(temporary, resolved, expected, keepAccess) {
+  // A disk or share that takes no permissions still takes the text.
+  await keepAccess(resolved, temporary).catch(() => {});
+  // On Windows a scanner or indexer can hold the file for a moment and refuse the replacement (EPERM/EACCES/EBUSY).
+  // Try again a few times within about 2.6 s, checking each time that nobody else has changed the file meanwhile.
+  for (let attempt = 0; ; attempt++) {
+    if (fileRevision(await fs.stat(resolved)) !== expected) throw changed('文件已被其他程序修改，本次保存已取消。');
+    try { await fs.rename(temporary, resolved); break; }
+    catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 8) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min((attempt + 1) * 100, 400)));
+    }
+  }
+}
+
+const changed = (message = CHANGED) => Object.assign(new Error(message), { code: 'CHANGED' });
+const contents = from => typeof from === 'string' ? createReadStream(from) : from;
+
+// The whole file with this revision replaced by from: bytes, or the path of a file that holds them. Any other version there is left alone (code CHANGED).
+async function replaceProjectFile(project, relativePath, expected, from, keepAccess = async () => {}) {
+  try {
+    const resolved = await resolveProjectPath(project, relativePath), stat = await fs.stat(resolved);
+    if (!stat.isFile() || fileRevision(stat) !== expected) throw changed();
+    await fs.access(resolved, fs.constants.W_OK);
+    const { temporary, destination } = await openBeside(resolved, stat);
+    try {
+      try { await destination.writeFile(contents(from)); await destination.chmod(stat.mode); await destination.sync(); } finally { await destination.close(); }
+      await putInPlace(temporary, resolved, expected, keepAccess);
+    } finally { await removeTemporary(temporary); }
+  } catch (error) { throw error.code === 'ENOENT' ? changed() : await plainRefusal(error, project, relativePath); }
+}
+
+// EISDIR: how Node reports Windows' refusal on FAT32 and exFAT.
+const NO_LINKS = new Set(['EISDIR', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS']);
+// The file put back at a name nothing stands at now, in its folder, which is made again too. A file there by now is left alone (code CHANGED).
+// It is written beside its place and appears there whole. mode: the permissions it had; on Windows it takes its folder's.
+async function createProjectFile(project, relativePath, from, mode) {
+  checkRelative(relativePath);
+  const root = await fs.realpath(project.path), target = path.resolve(root, relativePath);
+  if (target === root) throw new Error('无效的项目文件路径。');
+  const nearest = async folder => fs.realpath(folder).catch(error => { if (error.code !== 'ENOENT') throw error; return nearest(path.dirname(folder)); });
+  try {
+    if (!isWithin(root, await nearest(path.dirname(target)))) throw new Error(OUTSIDE);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    const temporary = path.join(path.dirname(target), `.agentrix-edit-${randomUUID()}.tmp`), handle = await fs.open(temporary, 'wx');
+    try {
+      try {
+        await handle.writeFile(contents(from));
+        if (mode !== undefined && process.platform !== 'win32') await handle.chmod(mode);
+        await handle.sync();
+      } finally { await handle.close(); }
+      // A link never takes the place of a file made there meanwhile; a disk without links gets a copy that does not either.
+      await fs.link(temporary, target).catch(error => { if (!NO_LINKS.has(error.code)) throw error; return fs.copyFile(temporary, target, fs.constants.COPYFILE_EXCL); });
+    } finally { await removeTemporary(temporary); }
+  } catch (error) { throw error.code === 'EEXIST' ? changed() : await plainRefusal(error, project, relativePath); }
+}
+
 // keepAccess(from, to) gives the new file the permissions of the one it replaces, where creating it with the same mode does not.
-async function saveProjectFile(project, relativePath, pageIndex, revision, content, keepAccess = async () => {}) {
+async function saveProjectFile(project, relativePath, ...rest) {
+  try { return await saveRange(project, relativePath, ...rest); }
+  catch (error) { throw await plainRefusal(error, project, relativePath); }
+}
+
+async function saveRange(project, relativePath, pageIndex, revision, content, keepAccess = async () => {}) {
   if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
   checkPageNumber(pageIndex);
@@ -343,16 +438,15 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
   const expected = locked ? locked.revision : revision;
   if (!locked && preview.revision.split('#')[0] !== expected) throw new Error(CHANGED);
   const resolved = await resolveProjectPath(project, relativePath);
-  const temporary = path.join(path.dirname(resolved), `.agentrix-edit-${randomUUID()}.tmp`);
   // Textareas normalize line endings; retain the source file's convention.
   const crlf = locked ? locked.crlf : preview.content.includes('\r\n');
   const normalized = crlf ? content.replace(/\r?\n/g, '\r\n') : content;
   const { byteStart, byteEnd, encoding } = preview.page;
   let source = await fs.open(resolved, 'r+');
-  let destination, written, bom;
+  let temporary, destination, written, bom;
   try {
     const stat = await source.stat();
-    if (fileRevision(stat) !== expected) throw new Error('文件已变化，请刷新后重新编辑。');
+    if (fileRevision(stat) !== expected) throw changed();
     const head = Buffer.alloc(Math.min(stat.size, 3)), tail = Buffer.alloc(Math.max(0, Math.min(stat.size - byteEnd, 3)));
     await source.read(head, 0, head.length, 0);
     await source.read(tail, 0, tail.length, byteEnd);
@@ -360,16 +454,12 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     if (encoding === 'utf-16be') bytes.swap16();
     // The BOM of the file as written: text saved at the start of the file can add or remove one.
     bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
-    // Windows' own copy brings the attributes (hidden, system) that a new file lacks; emptied, it takes the text as a new one does.
-    if (process.platform === 'win32') {
-      await fs.copyFile(resolved, temporary, fs.constants.COPYFILE_EXCL);
-      destination = await fs.open(temporary, 'r+'); await destination.truncate();
-    } else destination = await fs.open(temporary, 'wx', stat.mode);
+    ({ temporary, destination } = await openBeside(resolved, stat));
     const copyRange = async (start, end) => {
       const buffer = Buffer.alloc(65536);
       for (let offset = start; offset < end;) {
         const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
-        if (!bytesRead) throw new Error('保存时文件发生变化，请刷新后重试。');
+        if (!bytesRead) throw changed();
         await destination.writeFile(buffer.subarray(0, bytesRead)); offset += bytesRead;
       }
     };
@@ -380,21 +470,10 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length };
     await destination.close(); destination = null;
     await source.close(); source = null;
-    // A disk or share that takes no permissions still takes the text.
-    await keepAccess(resolved, temporary).catch(() => {});
-    // On Windows a scanner or indexer can hold the file for a moment and refuse the replacement (EPERM/EACCES/EBUSY).
-    // Try again a few times within about 2.6 s, checking each time that nobody else has changed the file meanwhile.
-    for (let attempt = 0; ; attempt++) {
-      if (fileRevision(await fs.stat(resolved)) !== expected) throw new Error('文件已被其他程序修改，本次保存已取消。');
-      try { await fs.rename(temporary, resolved); break; }
-      catch (error) {
-        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 8) throw error;
-        await new Promise(resolve => setTimeout(resolve, Math.min((attempt + 1) * 100, 400)));
-      }
-    }
+    await putInPlace(temporary, resolved, expected, keepAccess);
   } finally {
     await source?.close(); await destination?.close();
-    await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (temporary) await removeTemporary(temporary);
   }
   const after = await fs.stat(resolved);
   // Another program replaced the file right after this save: it is read again, without a written range to keep.
@@ -405,4 +484,5 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
-module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, resolveProjectPath, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };
+module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, plainRefusal, replaceProjectFile, createProjectFile, resolveProjectPath,
+  fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };

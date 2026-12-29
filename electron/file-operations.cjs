@@ -506,7 +506,8 @@ async function installDownload(job, item, temp, filename, overwrite) {
       else await fs.link(temp, filename);
       return !!existing;
     } catch (error) {
-      if (!overwrite && ['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) {
+      // EISDIR: how Node reports Windows' refusal on FAT32 and exFAT.
+      if (!overwrite && ['EISDIR', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) {
         await verify();
         await fs.copyFile(temp, filename, fs.constants.COPYFILE_EXCL);
         return false;

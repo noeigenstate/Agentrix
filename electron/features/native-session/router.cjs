@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { statSync } = require('node:fs');
 const { validEvent, validHistoryPageRequest, id: validId } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
 const { createStartGate, createStartRoom } = require('./start-gate.cjs');
@@ -62,13 +63,21 @@ const RECONNECTING = '会话正在重新连接，消息尚未发送，请稍后�
 const DISCONNECTED = '会话已断开，消息尚未发送。请先重新连接后再发。', DISCONNECTED_SSH = 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。';
 const SLASH_COMMAND = /^\s*\/[a-z][\w:.-]*(?:\s|$)/i;
 const UNDELIVERED = '还有消息没有送达。请等它送达，或先按停止，再开始新对话。';
+// A CLI cannot be started in a folder that is gone. Each fails with the system's ENOENT, as for a program that is missing, and says so in its
+// own way; what is missing is looked at only then. An SSH project's folder is not on this computer, and a role has its own words.
+const FOLDER_GONE = '对话所在的文件夹不存在，可能已被移动或删除。请把它放回原处，或从新位置重新添加项目。';
+function folderGone({ kind, owner, cwd }, ...said) {
+  if (kind === 'ssh' || owner === 'dispatch' || !cwd || !said.some(text => /\bENOENT\b/.test(text))) return false;
+  try { return !statSync(cwd, { throwIfNoEntry: false })?.isDirectory(); } catch (error) { return error.code === 'ENOTDIR'; }
+}
+const startWords = (nativePolicy, error, spec) => error?.message === FOLDER_GONE ? FOLDER_GONE : nativePolicy?.startupMessage?.(error, spec);
 // What a failure itself says to the owner of a message it stopped: its sentence, else a code the page can word.
 function ownReason(error, { nativePolicy, spec }, fallback) {
   const { code, message, syscall } = error ?? {};
   const stopped = ['interrupted', 'session_closed'].find(known => code === known || message === known);
   if (stopped) return stopped;
   // One written for the owner stands before a CLI's general words for a start that failed.
-  const sentence = [/[\u4e00-\u9fff]/.test(message) ? message : null, nativePolicy.startupMessage?.(error, spec), syscall ? null : message]
+  const sentence = [/[\u4e00-\u9fff]/.test(message) ? message : null, startWords(nativePolicy, error, spec), syscall ? null : message]
     .find(text => typeof text === 'string' && text.trim() && !BARE_CODE.test(text.trim()) && text.trim() !== GENERIC_START);
   if (sentence) return sentence.trim().slice(0, REASON_LIMIT);
   return [code, message, nativePolicy.startupCode].find(known => TOLD_CODES.has(known)) ?? fallback;
@@ -83,7 +92,7 @@ const historyRefusal = (code, message) => Object.assign(new Error(message), { co
 function asHistoryRefusal(error, record, message) {
   if (HISTORY_REFUSALS.has(error?.code)) return error;
   const gone = MISSING_HISTORY.has(error?.code) || MISSING_HISTORY.has(error?.message) || !!record?.nativePolicy.invalidateResume?.(error);
-  const told = gone ? message : record?.nativePolicy.startupMessage?.(error, record.spec) || error?.message || message;
+  const told = gone ? message : startWords(record?.nativePolicy, error, record?.spec) || error?.message || message;
   return Object.assign(historyRefusal(gone ? 'history_gone' : 'history_failed', BARE_CODE.test(told) ? message : told), { cause: error });
 }
 // How much a permission setting lets a session do without asking.
@@ -286,13 +295,18 @@ function startupError(error, message, fallback) {
   }
   return result;
 }
+// The failure of a CLI's start as the owner is told it.
+function launchFailure(spec, error) {
+  if (!folderGone(spec, error?.code, error?.message)) return error;
+  return Object.assign(startupError(error, FOLDER_GONE), { beforeInput: true, cause: error });
+}
 function switchStartupError(error, spec) {
   // The owner's stop is no failure of the CLI.
   if (error.code === 'interrupted') return error;
   const code = error.code ?? (/^[a-z][\w.-]+$/.test(error.message) ? error.message : 'switch_start_failed');
   const policy = adapterOf(spec.agent)?.nativePolicy;
   const reason = (Object.hasOwn(switchStartReasons, code) && switchStartReasons[code]) || (error.beforeInput ? error.message : null)
-    || policy?.startupMessage?.(error, spec);
+    || startWords(policy, error, spec);
   return Object.assign(startupError(error, reason || code, code), { beforeInput: !!reason, confirmed: error.confirmed });
 }
 function waitReconnectDelay(ms, signal) {
@@ -323,7 +337,7 @@ function untilAborted(step, signal) {
 }
 function reconnectFailureReason(error, spec, nativePolicy, isSsh, attempts, fallback) {
   // A stop ended the reconnect: what is left to tell is why the session closed.
-  if (!isSsh) return error?.code !== 'interrupted' && nativePolicy.startupMessage?.(error, spec) || fallback || null;
+  if (!isSsh) return error?.code !== 'interrupted' && startWords(nativePolicy, error, spec) || fallback || null;
   if (error?.code === 'ssh_auth_cancelled') return '已取消 SSH 连接，自动重连已停止。请点击重新连接重试。';
   const raw = typeof error?.message === 'string' ? error.message.trim() : '';
   const detail = nativePolicy.startupMessage?.(error, spec) || (raw && !/^[a-z][\w.-]*$/i.test(raw) ? raw : null);
@@ -512,6 +526,9 @@ function createRouter({
   // What the owner sent and no session has, in the order it was sent.
   const undeliveredItems = () => [...commands, ...[...panes.values()].flatMap(({ underWay, items, current }) =>
     [...new Set([...items, ...[...underWay, current].filter(item => item && !item.handed)])])].sort((a, b) => a.order - b.order);
+  // The owner's messages this pane's session was given and its CLI has not taken, whole, whatever became of their events (item.said).
+  const untakenItems = id => [...sessions.get(id)?.unread?.values() ?? []].filter(({ taken, said }) => !taken && (!said || said === 'queued'));
+  heldMessages?.readWaiting?.(id => [...new Set([...undeliveredItems().filter(item => item.id === id), ...untakenItems(id)])].sort((a, b) => a.order - b.order));
   async function untilUnpaused() { while (pause && !closed) await pause.promise; }
   const holding = id => !!(panes.get(id)?.items.length || panes.get(id)?.current);
   function pendingRoute(id) {
@@ -626,7 +643,17 @@ function createRouter({
   // Every start, resume and wake of a conversation's process. It holds its room until the process ends or is released.
   function launch(record, method, ...args) {
     const open = () => record.runtime[method](...args);
-    return startRoom.guards(record.spec) ? launchWithRoom(record, open) : open();
+    const opening = startRoom.guards(record.spec) ? launchWithRoom(record, open) : open();
+    return opening?.catch ? opening.catch(error => { throw launchFailure(record.spec, error); }) : opening;
+  }
+  // The same of what the runtime itself tells of that failure, in the order it does: its error, and the state and receipts that name only a code.
+  function toldFailure(record, event) {
+    const { type, payload } = event, startup = type === 'error' && payload.stage === 'startup';
+    if (event.replay || !startup && !(type === 'session.state' && ended.has(payload.state)) && !(type === 'input.receipt' && payload.status === 'rejected')) return event;
+    const gone = folderGone(record.spec, payload.code, payload.message, payload.reason);
+    if (startup) record.goneCode = gone ? payload.code : null;
+    if (!gone && !(payload.reason && payload.reason === record.goneCode)) return event;
+    return { ...event, payload: { ...payload, [startup ? 'message' : 'reason']: FOLDER_GONE } };
   }
   function announceStart(record) {
     if (record.announced) return;
@@ -639,7 +666,7 @@ function createRouter({
     const id = record.spec.terminalId, told = error?.message || 'wake_failed';
     // A provider's numeric code says nothing to the owner: its start failure has a code of its own.
     const code = typeof error?.code === 'number' ? record.nativePolicy.startupCode || 'wake_failed' : error?.code || 'wake_failed';
-    const reason = record.nativePolicy.startupMessage?.(error, record.spec) || told;
+    const reason = startWords(record.nativePolicy, error, record.spec) || told;
     // A bare code (rpc_timeout) is no reason for the owner.
     const message = BARE_CODE.test(reason) ? GENERIC_START : reason;
     // `reason`: what the owner's messages that waited for this wake come back with.
@@ -884,6 +911,7 @@ function createRouter({
     const { spec, nativePolicy } = record, { native } = nativeAdapterOf(spec.agent);
     const receive = (event, memoryOnly = false) => {
       if (record.receive !== receive) return;
+      event = toldFailure(record, event);
       if (!event.replay && event.type === 'session.state' && ended.has(event.payload.state)) freeRoom(record);
       if (nativePolicy.structuredHistory && !memoryOnly && !event.replay && event.providerSessionId !== (record.providerSessionId ?? null)) {
         confirmThread(record, event);
@@ -1557,7 +1585,7 @@ function createRouter({
   async function failStart(id, record, error, resume) {
     const { spec, nativePolicy, stream } = record;
     // Some runtimes publish the actionable error themselves, including the CLI upgrade warning.
-    const message = nativePolicy.startupMessage?.(error, spec);
+    const message = startWords(nativePolicy, error, spec);
     if (record.staged && !message) {
       for (const [event] of record.buffered) {
         if (event.type === 'error' || event.type === 'session.state' && event.payload.state === 'failed') forward(record, event);
@@ -1620,7 +1648,8 @@ function createRouter({
         run.syncProxy?.();
         latest = (await lookupHistory(id, agent, false, spec.env))?.[agent];
         if (latest !== null && !validId(latest?.id)) throw Object.assign(new Error('没有启动成功。'), { code: 'invalid_history' });
-      } catch (error) {
+      } catch (cause) {
+        const error = launchFailure(spec, cause);
         run.slot?.release();
         if (await retryStartup(run, nativePolicy, error)) continue;
         checkAlive();
@@ -2482,7 +2511,8 @@ function createRouter({
   }
   // The event as it is passed on, a rejected receipt always with its reason; null for one that says nothing new.
   function receiveInput(record, event) {
-    const { payload, replay } = event, { clientMessageId, status, reason } = payload;
+    const { payload, replay } = event, { clientMessageId, status, reason } = payload, item = record.unread?.get(clientMessageId);
+    if (item && !replay) item.said = status;
     if (inputStatus(record.inputs.get(clientMessageId), status, !replay) !== status) return null;
     recordInputStatus(record, clientMessageId, status, reason);
     if (['consumed', 'rejected', 'unknown'].includes(status)) record.unread?.delete(clientMessageId);
@@ -3128,13 +3158,14 @@ function createRouter({
       parker.sync();
     }
   }
-  // The message as this runtime is given it: one it gave back goes under a new id.
+  // The message as this runtime is given it: one it gave back goes under a new id. said: the runtime's last word on this giving, none until its first.
   function wireOf(item, record) {
     const { message } = item, { clientMessageId } = message;
     const again = item.given === record;
     record.wires?.delete(clientMessageId);
     item.given = record;
     item.taken = false;
+    item.said = null;
     boundMap(record.unread ||= new Map(), clientMessageId, item);
     if (!again) return message;
     const wire = randomUUID();
@@ -3170,6 +3201,7 @@ function createRouter({
       let receipt = await sending;
       if (over()) return HOLD;
       if (receipt.clientMessageId && wire !== message) receipt = { ...receipt, clientMessageId };
+      item.said = inputStatus(item.said, receipt.status);
       if (receipt.status === 'rejected' && submission) {
         // Refused by a session that is being changed, and by it alone: the message waits for the change like any other.
         if (record.stops === item.arrived.stops && (changing(id) || goesBack(item)) && record.inputs.get(clientMessageId) !== 'rejected') { item.taken = true; return hold(item); }
@@ -3182,7 +3214,8 @@ function createRouter({
         ? unsent(record, message, receipt.reason || 'input_rejected') : withQuota(record, message, receipt);
     } catch (error) {
       if (over()) return HOLD;
-      throw error;
+      item.said = 'unknown';
+      throw launchFailure(spec, error);
     } finally {
       if (ownerMessage) { record.ownerSends--; switches.observe(id); }
     }

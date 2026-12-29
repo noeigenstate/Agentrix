@@ -1,9 +1,9 @@
 import type {
-  RoutingAction, RoutingFlag, RoutingReview as Review, RoutingRoleChange, RoutingRoleState, RoutingSource, SeatRole,
+  RoutingAction, RoutingAdjustment, RoutingFlag, RoutingReview as Review, RoutingRoleChange, RoutingRoleState, RoutingSource, RoutingStop, SeatRole,
 } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { effortWord } from '../../shared/fast-mode.ts';
-import { routingRoleName } from '../../shared/routing-command.ts';
+import { routingModelName, routingRoleName } from '../../shared/routing-command.ts';
 
 const actions = { apply: '应用', keep: '保留当前', overwrite: '用当前设置覆盖文件' } as const;
 const layers = { file: '本项目路由文件', accepted: '上次接受的配置', local: '本机项目设置', template: '我的默认模板' } as const;
@@ -104,6 +104,12 @@ function roleTitle(change: RoutingRoleChange, roles: readonly SeatRole[]) {
   return routingRoleName(roles.find(role => role.id === change.role)?.name ?? change.role, t);
 }
 
+// A role by its name; one the window does not know keeps its id.
+function roleLabel(id: string, review: Review, roles: readonly SeatRole[]) {
+  const change = review.roleChanges.find(item => item.role === id), role = roles.find(item => item.id === id);
+  return change ? roleTitle(change, roles) : role ? routingRoleName(role.name, t) : id;
+}
+
 function RiskPills({ flags }: { flags: RoutingFlag[] }) {
   return <div className="seats-review-pills">{flags.map(({ code, text }, index) =>
     <span key={index} className="seats-risk-pill" data-routing-flag={code} title={text}>{t(flagLabels[code])}</span>)}</div>;
@@ -160,12 +166,48 @@ function OtherRisks({ review, roles }: { review: Review; roles: readonly SeatRol
   const flags = review.flags.filter(flag => flag.role && !review.roleChanges.some(change => change.role === flag.role));
   if (!flags.length) return null;
   return <ul className="seats-review-other-risks" aria-label={t('风险')}>
-    {flags.map((flag, index) => {
-      const role = roles.find(item => item.id === flag.role);
-      const label = role ? routingRoleName(role.name, t) : flag.role;
-      return <li key={index}><span>{label}</span><RiskPills flags={[flag]} /></li>;
-    })}
+    {flags.map((flag, index) => <li key={index}><span>{roleLabel(flag.role!, review, roles)}</span><RiskPills flags={[flag]} /></li>)}
   </ul>;
+}
+
+function adjustmentWords({ model: id, effort, fast }: RoutingAdjustment, role: string) {
+  const model = routingModelName(id), words: string[] = [];
+  if (effort) words.push(t('{role}：{model} 不支持强度「{from}」，实际使用「{to}」', { role, model, from: effortWord(effort.from, t), to: effortWord(effort.to, t) }));
+  if (fast?.from === 'ultrafast') {
+    words.push(fast.to ? t('{role}：{model} 不支持极速，实际使用快速', { role, model }) : t('{role}：{model} 不支持极速，实际使用标准速度', { role, model }));
+  } else if (fast) words.push(t('{role}：{model} 不支持快速，实际使用标准速度', { role, model }));
+  return words;
+}
+
+const unreadableWords = {
+  model: '{role}：保存的模型「{value}」不是有效的模型名，请选择一个模型',
+  effort: '{role}：保存的强度「{value}」无法识别，请选择一个强度',
+  fast: '{role}：保存的速度「{value}」无法识别，请选择一个速度',
+} as const;
+
+function stopWords({ field, value, model, efforts = [] }: RoutingStop, role: string) {
+  if (!model) return t(unreadableWords[field], { role, value });
+  return t('{role}：{model} 不支持强度「{value}」，请改选强度（可选：{efforts}）或更换模型', {
+    role, model: routingModelName(model), value: effortWord(value, t), efforts: efforts.map(effort => effortWord(effort, t)).join(' / '),
+  });
+}
+
+function ReviewList({ heading, lines, kind }: { heading: string; lines: string[]; kind?: 'stopped' | 'adjusted' }) {
+  if (!lines.length) return null;
+  return <div className="seats-review-ignored" data-review-list={kind}><h4>{heading}</h4>
+    <ul>{lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
+  </div>;
+}
+
+// What the file asks for and does not get: roles that cannot start, settings that run as something else, entries that are left out.
+function ReviewLists({ review, roles }: { review: Review; roles: readonly SeatRole[] }) {
+  const { stopped = [], adjusted = [], noModel = [], ignored } = review, name = (id: string) => roleLabel(id, review, roles);
+  return <>
+    <ReviewList kind="stopped" heading={t('这些角色要先选好设置才能启动')} lines={stopped.map(item => stopWords(item, name(item.role)))} />
+    <ReviewList kind="adjusted" heading={t('已调整的设置')} lines={adjusted.flatMap(item => adjustmentWords(item, name(item.role)))} />
+    <ReviewList heading={t('忽略的条目')} lines={[
+      ...noModel.map(id => t('{role}：只保存了强度或速度，没有模型，所以没有采用；要使用它们，请选择一个模型', { role: name(id) })), ...ignored]} />
+  </>;
 }
 
 export function RoutingReview({ source, roles = [], busy, refreshed, act, close, rawOpen, toggleRaw }: {
@@ -183,9 +225,7 @@ export function RoutingReview({ source, roles = [], busy, refreshed, act, close,
       <div className="seats-review-scroll" role="region" aria-label={t('与当前配置的差异')} tabIndex={0}>
         {!!review?.roleChanges.length && <ReviewTable review={review} roles={roles} />}
         {review && <OtherRisks review={review} roles={roles} />}
-        {!!review?.ignored.length && <div className="seats-review-ignored"><h4>{t('忽略的条目')}</h4>
-          <ul>{review.ignored.map(entry => <li key={entry}>{entry}</li>)}</ul>
-        </div>}
+        {review && <ReviewLists review={review} roles={roles} />}
         {rawOpen && source.raw !== undefined && <pre id="routing-raw" tabIndex={0}>{escapeRoutingText(source.raw)}</pre>}
       </div>
     </div>

@@ -81,7 +81,8 @@ function pane(t, { history = { data: '', cols: 80, rows: 24 }, box, element } = 
   const view = hookHarness('src/features/terminal/TerminalPane.tsx', {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); },
       jsxs: (type, props) => { if (props.role === 'menu') props.ref.current = box; return jsx.jsxs(type, props); } },
-    'react-dom': { createPortal: node => node }, '@xterm/xterm': { Terminal }, './terminal-fit': { fitTerminal: noop },
+    'react-dom': { createPortal: node => node }, '@xterm/xterm': { Terminal }, './terminal-widths.ts': { setTerminalWidths: noop },
+    './terminal-fit': { fitTerminal: noop },
     './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => ({ dispose: noop }) },
     './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) }, './terminal-font': { terminalFontFamily: () => 'monospace' },
     './terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'dom', useTerminalRenderer: () => 'dom' },

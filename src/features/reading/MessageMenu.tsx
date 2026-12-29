@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Copy, FileText, Quotes } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { NativeToast } from '../native-session/NativeToast';
-import { keepsOwnMenu, linkPath, menuPlace, menuText, onReaderScroll, opensMenu, selectedWithin } from './message-menu';
+import { keepsOwnMenu, linkPath, menuPlace, menuText, onReaderScroll, opensMenu, reachesAcross, selectedWithin } from './message-menu';
 import { isGeneratedPicture, isPicture } from './reply-links.ts';
 import { copyTold } from './useStickToBottom.ts';
 
@@ -57,7 +57,7 @@ export function MessageMenu({ place, text, who, quote, onCopy, onClose }: {
 // A message card whose right click (or menu key, Shift+F10) opens MessageMenu. A reply's file link opens it too, with
 // 复制路径 when pathOf finds the file the link opens (none for a link the click refuses); other links, pictures, code
 // blocks and controls inside keep their own right click. What was copied is told by the session's light note for two
-// seconds. Without a quote action, or a message with no words of its own, the card is plain.
+// seconds. A highlight that reaches across messages keeps the browser's own copy menu, which copies it as it is, and is not quoted. Without a quote action, or a message with no words of its own, the card is plain.
 export function MessageCard({ id, className, text, who, quote, pathOf, onError, children }: {
   id: string; className: string; text: string | undefined; who: string; quote: MessageQuoteAction | undefined;
   pathOf?: (target: string) => Promise<string | null>; onError: (message: string) => void; children: ReactNode;
@@ -77,7 +77,9 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
   if (!quote || !text) return <div data-reading-entry={id} className={className}>{children}</div>;
   // The note sits where the session view shows its own, at the foot of the conversation.
   const noteArea = told ? card.current?.closest?.('.reading-scroll-area') : null;
+  const across = () => !!card.current && reachesAcross(card.current, window.getSelection());
   const onContextMenu = (event: MouseEvent) => {
+    if (across()) { asked.current++; return; }
     const link = pathOf && linkPath(event.target), ask = ++asked.current;
     if (link) {
       event.preventDefault();
@@ -89,7 +91,7 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
     event.preventDefault(); open(event.clientX, event.clientY);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.target !== event.currentTarget || !opensMenu(event)) return;
+    if (event.target !== event.currentTarget || !opensMenu(event) || across()) return;
     event.preventDefault();
     const box = event.currentTarget.getBoundingClientRect();
     open(box.left + 16, box.top + 16);

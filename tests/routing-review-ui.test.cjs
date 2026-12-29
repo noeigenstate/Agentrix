@@ -7,13 +7,16 @@ const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
+const { en } = require('../electron/i18n.cjs');
+
+let words = {};
 const filename = path.join(__dirname, '../src/features/agents/RoutingReview.tsx');
 const sourceModule = new Module(filename, module);
 sourceModule.filename = filename;
 sourceModule.paths = Module._nodeModulePaths(path.dirname(filename));
 const originalRequire = sourceModule.require.bind(sourceModule);
 sourceModule.require = id => {
-  if (id === '../../shared/i18n') return { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (pattern, key) => values[key] ?? pattern) };
+  if (id === '../../shared/i18n') return { t: (text, values = {}) => (words[text] ?? text).replace(/\{(\w+)\}/g, (pattern, key) => values[key] ?? pattern) };
   return originalRequire(id);
 };
 sourceModule._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'),
@@ -70,6 +73,58 @@ test('routing review shows every change, flag and custom text as plain text', ()
   assert.match(changed, /文件在 Kapelo 之外被修改/);
   assert.match(changed, /当前使用：上次接受的配置/);
   assert.doesNotMatch(changed, /<pre/);
+});
+
+const listsOf = review => [...render({ ...foreign, review }).matchAll(/<h4>([^<]*)<\/h4><ul>(.*?)<\/ul>/g)]
+  .map(([, heading, items]) => [heading, ...[...items.matchAll(/<li>(.*?)<\/li>/g)].map(item => item[1].replaceAll('&quot;', '"').replaceAll('&#x27;', "'"))]);
+
+test('adjusted settings are worded in both languages with the role’s name, apart from ignored entries', t => {
+  t.after(() => { words = {}; });
+  const review = { ...foreign.review, adjusted: [
+    { role: 'developer', model: 'opus', effort: { from: 'max', to: 'high' }, fast: { from: true, to: false } },
+    { role: 'x-writer', model: 'gpt-6.2-sol', fast: { from: 'ultrafast', to: true } },
+    { role: 'gone-role', model: 'gpt-4-gone', fast: { from: 'ultrafast', to: false } },
+  ] };
+  assert.deepEqual(listsOf(review), [['已调整的设置', '开发：Opus 不支持强度「最高」，实际使用「高」', '开发：Opus 不支持快速，实际使用标准速度',
+    'Writer：GPT-6.2-Sol 不支持极速，实际使用快速', 'gone-role：GPT-4-Gone 不支持极速，实际使用标准速度'],
+  ['忽略的条目', 'roles.unknown', 'roles.frontend.seat']]);
+  words = en;
+  const [adjusted, ignored] = listsOf(review);
+  assert.match(adjusted[1], /^\w+: Opus does not support "max" effort; it runs at "high"$/);
+  assert.doesNotMatch(adjusted.join(), /[一-鿿]/);
+  assert.deepEqual(ignored, ['Ignored entries', 'roles.unknown', 'roles.frontend.seat']);
+  assert.doesNotMatch(render({ ...foreign, review: { ...review, adjusted: [] } }), /data-review-list/);
+});
+
+test('roles that cannot start stand under their own heading; a depth without a model is an ignored entry in words', t => {
+  t.after(() => { words = {}; });
+  const review = { ...foreign.review, noModel: ['reviewer'], adjusted: [{ role: 'x-writer', model: 'opus', fast: { from: true, to: false } }], stopped: [
+    { role: 'developer', field: 'effort', value: 'max', model: 'opus', efforts: ['low', 'high'] },
+    { role: 'x-writer', field: 'model', value: 'bad model' },
+    { role: 'reviewer', field: 'effort', value: 'very high' },
+    { role: 'gone-role', field: 'fast', value: '<b>' },
+  ] };
+  assert.deepEqual(listsOf(review), [['这些角色要先选好设置才能启动', '开发：Opus 不支持强度「最高」，请改选强度（可选：低 / 高）或更换模型',
+    'Writer：保存的模型「bad model」不是有效的模型名，请选择一个模型', '审查：保存的强度「very high」无法识别，请选择一个强度',
+    'gone-role：保存的速度「&lt;b&gt;」无法识别，请选择一个速度'],
+  ['已调整的设置', 'Writer：Opus 不支持快速，实际使用标准速度'],
+  ['忽略的条目', '审查：只保存了强度或速度，没有模型，所以没有采用；要使用它们，请选择一个模型', 'roles.unknown', 'roles.frontend.seat']]);
+  // The shipped English wins as soon as it is there.
+  words = {
+    '这些角色要先选好设置才能启动': 'These roles cannot start until something is chosen',
+    '{role}：{model} 不支持强度「{value}」，请改选强度（可选：{efforts}）或更换模型':
+      '{role}: {model} does not support "{value}" effort; choose another effort (available: {efforts}) or another model',
+    '{role}：保存的模型「{value}」不是有效的模型名，请选择一个模型': '{role}: the saved model "{value}" is not a model name; choose a model',
+    '{role}：保存的强度「{value}」无法识别，请选择一个强度': '{role}: the saved effort "{value}" is not recognized; choose an effort',
+    '{role}：保存的速度「{value}」无法识别，请选择一个速度': '{role}: the saved speed "{value}" is not recognized; choose a speed',
+    '{role}：只保存了强度或速度，没有模型，所以没有采用；要使用它们，请选择一个模型':
+      '{role}: an effort or speed is saved without a model, so it is not used; choose a model to use it',
+    ...en,
+  };
+  const [stopped, , ignored] = listsOf(review);
+  assert.match(stopped[1], /^\w+: Opus does not support "max" effort; choose another effort \(available: low \/ high\) or another model$/);
+  assert.doesNotMatch([...stopped, ...ignored].join(), /[一-鿿]/);
+  assert.doesNotMatch(render(foreign), /data-review-list/);
 });
 
 test('raw routing text shows control and bidi characters as visible escapes', () => {

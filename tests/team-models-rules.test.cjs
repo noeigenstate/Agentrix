@@ -126,17 +126,16 @@ test('the review of a project file says why a seat is left out and what a lost s
     const file = readRouting(root, ENTRY, ROWS, defaults);
     return reviewFile(file, 'changed', resolveTeam(ENTRY, file.config, defaults), resolveTeam(ENTRY, { roles: {} }, defaults), ROWS);
   };
-  const NO_MODEL = 'The settings hold a depth or speed but no model, so they are not used. Choose a model for this role.';
-  assert.deepEqual(review({ developer: { enabled: true, effort: 'low' }, qa: { enabled: true, fast: true } }).ignored,
-    [`roles.developer: ${NO_MODEL}`, `roles.qa: ${NO_MODEL}`]);
+  const bare = review({ developer: { enabled: true, effort: 'low' }, qa: { enabled: true, fast: true } });
+  assert.deepEqual([bare.noModel, bare.ignored, bare.stopped], [['developer', 'qa'], [], []], 'they run on their default model');
   const lost = review({ orchestrator: seat('gpt-6.2-sol', 'max'), developer: { enabled: true, ...seat('gpt-6.2-sol', 'high', 'ultrafast') },
     qa: { enabled: true, ...seat('gpt-6.1-sol', 'high', true) }, reviewer: { enabled: true, ...seat('gpt-6.2-sol', 'max') } });
-  assert.deepEqual(lost.ignored.toSorted(), [
-    'roles.developer: gpt-6.2-sol has no ultrafast mode. It runs in fast mode.',
-    'roles.orchestrator: gpt-6.2-sol does not support effort "max". It runs at "low".',
-    'roles.qa: gpt-6.1-sol has no fast mode. It runs at standard speed.',
-    'roles.reviewer: gpt-6.2-sol does not support effort "max" (supported: low, high).',
+  assert.deepEqual(lost.adjusted.toSorted((a, b) => a.role.localeCompare(b.role)), [
+    { role: 'developer', model: 'gpt-6.2-sol', fast: { from: 'ultrafast', to: true } },
+    { role: 'orchestrator', model: 'gpt-6.2-sol', effort: { from: 'max', to: 'low' } },
+    { role: 'qa', model: 'gpt-6.1-sol', fast: { from: true, to: false } },
   ]);
+  assert.deepEqual([lost.stopped, lost.ignored], [[{ role: 'reviewer', field: 'effort', value: 'max', model: 'gpt-6.2-sol', efforts: ['low', 'high'] }], []]);
   assert.deepEqual(lost.flags.filter(flag => flag.code === 'fast-on').map(flag => flag.role), ['developer'], 'fast is announced only where it runs');
 });
 

@@ -87,8 +87,8 @@ test('SSH saves lock the written range like local saves: same bytes, same answer
   const bytes = text => Buffer.from(text.replace(/\r?\n/g, '\r\n'));
   local.saves.forEach((save, index) => assert.deepEqual(Buffer.from(save.file, 'base64'), Buffer.concat([bytes(drafts[index]), Buffer.from(rest)])));
   assert.deepEqual(local.refused, ['请重新读取文件后编辑。', '请重新读取文件后编辑。', '请重新读取文件后编辑。',
-    '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。', '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。',
-    '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。', '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。']);
+    '文件已被其他程序修改，请选择保留哪一份。', '文件已被其他程序修改，请选择保留哪一份。',
+    '文件已被其他程序修改，请选择保留哪一份。', '文件已被其他程序修改，请选择保留哪一份。']);
   assert.match(local.external, /其他程序修改/);
   assert.equal(local.afterExternal, 'external');
 

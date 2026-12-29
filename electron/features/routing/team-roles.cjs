@@ -134,8 +134,9 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, reasons, names, re
     }
     catch (error) {
       if (!ignored) throw error;
-      ignored.push('roles.' + id + '.seat');
-      reasons['roles.' + id + '.seat'] = `roles.${id}: ${error.message}`;
+      const entry = `roles.${id}.seat`;
+      ignored.push(entry);
+      reasons[entry] = raw.model === undefined ? { noModel: id } : `roles.${id}: ${error.message}`;
     }
   }
   return fields;
@@ -148,7 +149,8 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
   // reported or kept in the normalized config.
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
-  // `ignoredReasons` says in words why an ignored entry that has more to tell than its place is left out.
+  // `ignoredReasons` says why an ignored entry that has more to tell than its place is left out: in words, or
+  // `{ noModel: role }` for a depth or speed without a model, which the window words.
   const ignored = stored && !rejectIgnored ? [] : null, ignoredReasons = {};
   const names = Object.fromEntries(Object.entries(raw.roles)
     .flatMap(([id, value]) => validCustomRoleId(id) && typeof value?.name === 'string' && value.name.trim() ? [[id, value.name.trim()]] : []));

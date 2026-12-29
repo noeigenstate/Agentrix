@@ -414,7 +414,7 @@ test('downloads ask before reading, skip, rename, merge folders and replace indi
 
 test('downloads fall back only for unsupported hard links and hide paths on either exclusive install collision', async t => {
   const { service, project, directory } = await fixture(t);
-  const unsupported = ['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'];
+  const unsupported = ['EISDIR', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'];
   t.mock.method(fs, 'link', async (_, file) => { throw Object.assign(new Error(file), { code: path.basename(file) }); });
   const copy = t.mock.method(fs, 'copyFile');
   remoteFiles(service, Object.fromEntries([...unsupported, 'EIO'].map(code => [code, 'data'])));

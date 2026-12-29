@@ -60,7 +60,11 @@ function global:Send-AgentrixEvent {
 
 function global:prompt {
     Send-AgentrixEvent 'shell-prompt'
-    'PS ' + (Get-Location).Path + '> '
+    $line = 'PS ' + (Get-Location).Path
+    # Windows PowerShell's line editor keeps the column typing starts at, and after a new width it writes there. A prompt that
+    # wraps ends at another column then, so behind a long folder the typing starts on a line of its own. East Asian letters take two cells.
+    $cells = $line.Length + [regex]::Matches($line, '[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]').Count
+    $line + $(if ($cells -gt 40) { "`n" }) + '> '
 }
 
 # No user profile is modified.

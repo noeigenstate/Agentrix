@@ -81,13 +81,17 @@ function EditorGutter({ view, count, diff }: { view: EditorView; count: number; 
 // The editor shell: gutter, conflict layer and the textarea (children) mount together, so the view
 // hook attaches to the textarea as soon as it exists.
 // conflicts: findConflicts(text), read once by the file view for its status line too. locked: the text cannot be changed now.
-export function CodeEditor({ editor, text, diff, conflicts, locked, onResolve, children }: {
-  editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[]; locked: boolean;
+// part: the text is one part of a longer file. find looks for the words in the others and opens the one that holds them, or answers what to say;
+// words: the search that led to this part.
+export type FindWords = { query: string; matchCase: boolean };
+type FilePart = { find: (words: FindWords) => Promise<string | null>; words: FindWords | null };
+export function CodeEditor({ editor, text, diff, conflicts, locked, part = null, onResolve, children }: {
+  editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[]; locked: boolean; part?: FilePart | null;
   onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode;
 }) {
   const lines = useMemo(() => textLines(text), [text]);
   const view = useEditorView(editor, lines);
-  const find = useEditorFind(editor, lines);
+  const find = useEditorFind(editor, lines, part);
   return <>{find.bar}<div className="file-editor">
     <EditorGutter view={view} count={lines.starts.length} diff={diff} />
     <div className="editor-surface">{find.matches.length > 0 && <FindLayer view={view} lines={lines} matches={find.matches} current={find.index} editor={editor} />}
@@ -95,12 +99,22 @@ export function CodeEditor({ editor, text, diff, conflicts, locked, onResolve, c
   </div></>;
 }
 
+// Whether Ctrl+F pressed there is for the file: in its own view, in the side bar it was opened from, or nowhere at all. A terminal, a message box, a
+// dialog and every other place that takes text keep it for themselves, and an editor out of sight takes none.
+function opensFind(target: EventTarget | null, editor: HTMLElement) {
+  const place = target as HTMLElement | null, ours = editor.closest('.file-preview');
+  if (!place?.closest || !ours || editor.closest('[hidden]') || document.querySelector('dialog[open]')) return false;
+  if (place === document.body) return true;
+  return !place.closest('input, textarea, [contenteditable="true"]') && !!(ours.contains(place) || place.closest('.explorer-content'));
+}
+
 // Ctrl+F: a bar in a row of its own above the editor finds the words in the file (Enter the next, Shift+Enter the one before,
 // F3 too from the text); the match shown is selected in the text and scrolled into view, and Escape gives the text the focus back.
 // Opening and closing it leave the text scrolled where it is.
-function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: TextLines) {
-  const { text } = lines;
-  const [open, setOpen] = useState(false), [query, setQuery] = useState(''), [matchCase, setMatchCase] = useState(false), [index, setIndex] = useState(-1);
+function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: TextLines, part: FilePart | null) {
+  const { text } = lines, led = useRef(part?.words);
+  const [open, setOpen] = useState(!!led.current), [query, setQuery] = useState(led.current?.query ?? '');
+  const [matchCase, setMatchCase] = useState(!!led.current?.matchCase), [index, setIndex] = useState(-1);
   const input = useRef<HTMLInputElement>(null), from = useRef(0), heightBefore = useRef(0);
   const matches = useMemo(() => open ? findMatches(text, query, matchCase) : [], [open, text, query, matchCase]);
   // Only a search and a step to another match select it. An edit finds the matches anew and leaves the caret where the owner types: selected, a match
@@ -123,7 +137,8 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
     if (cut > 0 && cut <= heightBefore.current - node.clientHeight) node.scrollTop += cut;
   }, [open]);
   useEffect(() => {
-    const search = open ? `${matchCase}:${query}` : '', edited = search === searched.current, reopened = open && !searched.current;
+    const search = open ? `${matchCase}:${query}` : '', edited = search === searched.current, reopened = open && !searched.current && !led.current;
+    if (led.current) { led.current = null; input.current?.focus(); }
     searched.current = search;
     if (edited) from.current = editor.current?.selectionStart ?? 0;
     const next = matchFrom(matches, from.current);
@@ -137,6 +152,14 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
     const next = unseen.current && direction > 0 ? index : stepMatch(index, matches.length, direction);
     if (next < 0) return;
     unseen.current = false; from.current = matches[next].start; setIndex(next); select(matches[next]);
+  };
+  // What the search of the other parts said, for the words it was asked about.
+  const [told, setTold] = useState<{ query: string; matchCase: boolean; says: string } | null>(null);
+  const findOn = () => {
+    if (!part || !query) return;
+    const tell = (says: string) => setTold({ query, matchCase, says });
+    tell(t('正在查找…'));
+    part.find({ query, matchCase }).then(says => tell(says ?? ''), error => tell(String(error?.message || error)));
   };
   const show = () => {
     const node = editor.current;
@@ -164,19 +187,24 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
       } else if (open && event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
       else if (open && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
     };
-    node.addEventListener('keydown', key);
-    return () => node.removeEventListener('keydown', key);
+    // Pressed elsewhere it reaches the page last, after a place that has taken it.
+    const elsewhere = (event: KeyboardEvent) => { if (event.key.toLowerCase() === 'f' && !event.defaultPrevented && opensFind(event.target, node)) key(event); };
+    node.addEventListener('keydown', key); document.addEventListener('keydown', elsewhere);
+    return () => { node.removeEventListener('keydown', key); document.removeEventListener('keydown', elsewhere); };
   }, [editor, open, index, matches]);
   const keys = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;
-    if (event.key === 'Enter' || event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
+    if (event.key === 'Enter' || event.key === 'F3') { event.preventDefault(); if (matches.length) step(event.shiftKey ? -1 : 1); else findOn(); }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); input.current?.select(); }
   };
-  const count = matches.length ? `${index + 1}/${matches.length}${matches.length >= 10000 ? '+' : ''}` : query ? t('无结果') : '';
+  const count = matches.length ? `${index + 1}/${matches.length}${matches.length >= 10000 ? '+' : ''}` : query ? part ? t('这一段里没有') : t('无结果') : '';
+  const says = told?.query === query && told.matchCase === matchCase ? told.says : '';
   const bar = open ? <div className="editor-find" role="search" aria-label={t('查找')}>
     <input ref={input} value={query} placeholder={t('查找')} aria-label={t('查找')} spellCheck={false} onChange={event => { from.current = editor.current?.selectionStart ?? 0; setQuery(event.target.value); }} onKeyDown={keys} />
-    <span className="editor-find-count" aria-live="polite">{count}</span>
+    <span className="editor-find-count" aria-live="polite">{part && matches.length ? t('这一段 {count}', { count }) : count}</span>
+    {part && says && <span className="editor-find-count" role="status">{says}</span>}
+    {part && query && <button type="button" className="preview-option" title={t('在这个文件的其他段里查找')} onClick={findOn}>{t('查找其他段')}</button>}
     <button type="button" className="icon-button editor-find-case" aria-pressed={matchCase} title={t('区分大小写')} aria-label={t('区分大小写')} onClick={() => setMatchCase(value => !value)}>Aa</button>
     <button type="button" className="icon-button" disabled={!matches.length} title={t('上一个（Shift+Enter）')} aria-label={t('上一个')} onClick={() => step(-1)}><ArrowUp size={16} /></button>
     <button type="button" className="icon-button" disabled={!matches.length} title={t('下一个（Enter）')} aria-label={t('下一个')} onClick={() => step(1)}><ArrowDown size={16} /></button>

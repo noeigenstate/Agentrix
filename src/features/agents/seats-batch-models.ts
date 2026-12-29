@@ -5,8 +5,8 @@ import { aliasTarget } from '../../shared/routing-command.ts';
 import { adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import {
-  allowedEffortsFor, allowsUltracode, assignCustom, assignModel, draftRoles, resolveDraftSeats, rowFor, runningFast, sameSeat, setEffort, setFast, unreadSpeed,
-  updateDraftSeats, type Edit,
+  allowedEffortsFor, allowsUltracode, assignCustom, assignModel, DEPTHS, draftRoles, inDepthOrder, resolveDraftSeats, rowFor, runningFast, sameSeat, setEffort,
+  setFast, unreadSpeed, updateDraftSeats, type Edit,
 } from './routing-seats.ts';
 
 // One model setting for several roles: what can be picked for them, and what the pick changes, by the rules of a single role's menu. Pure.
@@ -35,7 +35,7 @@ export function choicesFor(team: TeamDraft, targets: TeamRole[], { model }: Mode
   const leadModel = lead && (model ?? leadSeat?.model);
   const speeds = models.some(item => support(adapterOfModel(item).manifest, 'fast').ok);
   return {
-    efforts: unique(models.flatMap(item => allowedEffortsFor(item, catalog))),
+    efforts: inDepthOrder(models.flatMap(item => allowedEffortsFor(item, catalog))),
     speeds: speeds ? unique(models.flatMap(item => fastTiers(rowFor(catalog, item)))) : [],
     ultracode: leadModel && allowsUltracode(leadModel, true) ? [true, false] : leadSeat?.ultracode ? [false] : [],
   };
@@ -52,7 +52,6 @@ export function commonOf<T>(values: T[]): { mixed: boolean; value?: T } {
   return rest.length ? { mixed: true } : { mixed: false, value };
 }
 
-const DEPTHS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 // The offered depth nearest to this one, the lower of two as near; a model with a single depth has only that. None for a depth without a place among them.
 export function closestEffort(effort: string, offered: string[]): string | undefined {
   if (offered.length === 1) return offered[0];

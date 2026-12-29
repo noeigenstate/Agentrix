@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual, TextDecoder } = require('node:util');
 const { rankByName } = require('./seat-rules.mjs');
-const { lowerSeat, loweredWords, seatStop } = require('./model-seats.cjs');
+const { lowerSeat, seatStop } = require('./model-seats.cjs');
 const { cleanConfig, expandV1Team, maxSeatSnapshotBytes, resolveTeam, validateTeam } = require('./team-roles.cjs');
 const { SEAT_BYTES } = require('../agents/call-seat.cjs');
 
@@ -290,7 +290,12 @@ function diffRole(id, before, after, diff) {
 }
 
 function reviewFile(file, reason, team, previous, catalog) {
-  const { config, digest } = file, ignored = file.ignored.map(entry => file.ignoredReasons?.[entry] ?? entry), changes = [], roleChanges = [], flags = [];
+  const { config, digest } = file, ignored = [], noModel = [], stopped = [], adjusted = [], changes = [], roleChanges = [], flags = [];
+  for (const entry of file.ignored) {
+    const why = file.ignoredReasons?.[entry] ?? entry;
+    if (why.noModel) noModel.push(why.noModel);
+    else ignored.push(why);
+  }
   const flag = (code, role, text) => flags.push({ code, role, ...(text !== undefined && { text }) });
   const rank = model => catalog.find(row => row.model === model)?.rank ?? rankByName(model);
   const listed = model => catalog.some(row => row.model === model && row.listed !== false);
@@ -308,14 +313,15 @@ function reviewFile(file, reason, team, previous, catalog) {
     if (!role?.enabled || !seat) continue;
     const row = catalog.find(row => row.model === seat.model), start = lowerSeat(seat, row, { isLead: role.kind === 'lead' });
     const stop = seatStop(start, row);
-    for (const reason of stop ? [stop] : loweredWords(start)) ignored.push(`roles.${id}: ${reason}`);
+    if (stop) stopped.push({ role: id, ...stop });
+    else if (start.lowered) adjusted.push({ role: id, model: start.model, ...start.lowered });
     const modelChanged = !old?.enabled || before.seat?.model !== seat.model;
     if (modelChanged && rank(seat.model) === 3) flag('expensive-model', id, seat.model);
     if (modelChanged && !listed(seat.model)) flag('unlisted-model', id, seat.model);
     if (start.fast && (!old?.enabled || !before.seat?.fast || seat.fast === 'ultrafast' && before.seat.fast !== seat.fast)) flag('fast-on', id, seat.model);
     if (['xhigh', 'max'].includes(seat.effort) && (!old?.enabled || before.seat?.effort !== seat.effort)) flag('high-effort', id);
   }
-  return { digest, reason, config, changes, roleChanges, flags, ignored };
+  return { digest, reason, config, changes, roleChanges, flags, ignored, noModel, stopped, adjusted };
 }
 
 function canonicalPath(dir) {

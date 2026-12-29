@@ -176,10 +176,10 @@ test('in the overview a shortcut never acts on a card the search hides or a remo
   const app = appView(t, { project: projects[0],
     dom: { addEventListener: (type, listener) => { if (type === 'keydown') keydown = listener; if (type === 'focusin') focusin = listener; } },
     bridge: { onState(fn) { fn({ projects, settings: {} }); return noop; }, removeProject: async (...args) => { calls.push(['remove', ...args]); return { ok: true }; },
-      addTerminal: async id => { calls.push(['split', id]); return { ok: true }; }, acknowledge: async id => { calls.push(['expand', id]); expand(); return { ok: true }; } },
+      addTerminal: async id => { calls.push(['split', id]); return { ok: true }; } },
     './app-commands': { handleAppShortcut: (_document, event, run) => run(event.action) },
     './grid-navigation': { gridColumns: () => 1, gridNeighbor: (ids, current) => { neighbors.push([ids, current]); return null; } },
-    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus: noop }) },
+    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus: id => { calls.push(['expand', id]); expand(); } }) },
   });
   const press = action => { keydown({ action }); return app.render().find(node => node.props?.role === 'alert' && /error-toast/.test(node.props.className)); };
   focusin({ target: { closest: () => ({ dataset: { projectId: 'b' } }) } });

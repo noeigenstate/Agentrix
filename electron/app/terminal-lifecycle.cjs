@@ -30,19 +30,21 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     return conversations ? t('还在运行的会停下：{names}；它的 Antigravity 对话也会被永久删除，无法恢复。', { names }) : t('还在运行的会停下：{names}。', { names });
   };
   // deletesConversations(): whether the removal deletes Antigravity conversations, looked at as the question would open. They cannot be brought back, so they are a reason to ask.
-  async function confirmTerminalClose(id, verb, all = false, deletesConversations = () => false) {
+  // unsent(): what the owner wrote there that nobody has yet, as the question names it (application-ipc.cjs): a reason of its own.
+  async function confirmTerminalClose(id, verb, all = false, deletesConversations = () => false, unsent = () => []) {
     const project = findProject(id);
     const selected = () => all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
     const chosen = selected(), live = chosen.filter(item => item.status !== 'exited'), count = live.length;
     // Closing ends the roles the panes' conversations have at work, a restart keeps them.
     const roles = verb === '重启' ? 0 : await openRoles(all ? projectTerminalIds(project) : [id]);
-    const conversations = deletesConversations(), removing = verb === '移除';
-    if (!count && !roles && !conversations) return true;
+    const words = await unsent(), conversations = deletesConversations(), removing = verb === '移除', ends = count || roles || conversations;
+    if (!ends && !words.length) return true;
+    const lost = words.length && t('还没发出的内容会一起丢失：{items}。', { items: words.join(t('、')) });
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
       message: removing ? t('移除项目“{name}”？', { name: project.name }) : t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count: count || 1 }),
-      detail: (removing ? [t('项目文件会保留，以后可以重新添加。'), removalReason(live, roles, conversations)]
-        : [count && ended(live), roles && rolesStop(roles)]).filter(Boolean).join('\n'),
+      detail: (removing ? [t('项目文件会保留，以后可以重新添加。'), ends && removalReason(live, roles, conversations), lost]
+        : [count && ended(live), roles && rolesStop(roles), lost]).filter(Boolean).join('\n'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
     // A restored or restarted session can take the same pane while the dialog is open.

@@ -315,6 +315,31 @@ test('the scope select sends the project id, and 恢复默认 saves an empty map
   assert.deepEqual(project.calls, [['project', 'p1', { roles: { qa: { model: 'haiku', effort: 'high' } } }, 'at-open']]);
 });
 
+test('恢复默认 is one change that can be taken back: a role not saved yet, the order and the mode return, and what was set since stays', async t => {
+  const roles = { qa: { model: 'sonnet', effort: 'low' }, architect: { model: 'opus', effort: 'low' } }, order = ['qa', 'architect', 'developer', 'designer'];
+  const h = dialogHarness(t, seatsInfo({ config: { roles, conductor: true, order } }));
+  byAttr(openRoleMenu(h, 'developer'), 'data-spawn-same-role').props.onClick();
+  byAttr(openMenu(h, 'designer'), 'data-assign', 'haiku').props.onClick();
+  const status = () => textOf(byAttr(h.render(), 'data-routing-status')), copies = () => findAll(h.render(), node => /^Developer 2$/.test(textOf(node)) && node.type === 'b').length;
+  const before = status();
+  assert.equal(copies(), 1);
+  byAttr(h.render(), 'data-reset').props.onClick();
+  assert.equal(copies(), 0);
+  assert.equal(byAttr(h.render(), 'data-batch-notice'), undefined, 'told as a reset, not as a batch of named roles');
+  byAttr(h.render(), 'data-reset-undo').props.onClick();
+  assert.deepEqual([copies(), status(), byAttr(h.render(), 'data-reset-undo')], [1, before, undefined]);
+  byAttr(h.render(), 'data-reset').props.onClick();
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'haiku').props.onClick();
+  byAttr(h.render(), 'data-reset-undo').props.onClick();
+  byAttr(h.render(), 'data-save').props.onClick();
+  await settle();
+  const saved = h.calls[0][2];
+  assert.equal(saved.roles.qa.model, 'haiku', 'the model picked after the reset');
+  assert.deepEqual([saved.roles.architect, saved.roles.designer.model, saved.conductor], [roles.architect, 'haiku', true]);
+  assert.deepEqual(saved.order.filter(id => order.includes(id)), order);
+  assert.equal(Object.keys(saved.roles).length, 4, 'with the role that was never saved');
+});
+
 test('unavailable models are greyed with their reason, cannot be picked, and this conversation’s seats are shown read-only', t => {
   const info = seatsInfo({ catalog: catalog({ 'gpt-6.2-sol': { available: false, reason: 'Codex is not installed.' } }),
     current: { ...clone(DEFAULTS), architect: { model: 'sonnet', effort: 'low' } } });
@@ -501,8 +526,8 @@ test('the team is a list of tiles beside one details column, which goes under th
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-team-grid', { 'grid-template-columns': 'repeat(auto-fill, minmax(208px, 1fr))' });
   assertRule(css, '.seats-tile', { 'min-height': '56px' });
-  assertRule(css, '.seats-side', { flex: 'none', width: '320px' });
-  assert.equal(css.rule('.seats-side', '@media (width >= 1400px)').width, '360px');
+  assertRule(css, '.seats-work > .seats-column', { flex: 'none', width: '320px' });
+  assert.equal(css.rule('.seats-work > .seats-column', '@media (width >= 1400px)').width, '360px');
   assert.equal(css.rule('.seats-work', '@media (width < 860px)')['flex-direction'], 'column');
   // The bar's room is kept whether or not the list scrolls, so no tile moves when a member joins.
   for (const list of ['.seats-chart', '.seats-library']) assertRule(css, list, { overflow: 'auto scroll' });
@@ -525,7 +550,7 @@ test('the details go under the list only in a window both narrow and high; a low
   const css = readCss('src/features/agents/seats-dialog.css');
   const beside = ['row', 'none', '320px'], under = ['column', '0 1 60%', '100%'];
   for (const [width, height, layout] of [[820, 560, beside], [859, 859, beside], [859, 860, under], [820, 1100, under], [860, 860, beside], [1200, 560, beside]]) {
-    const rule = inWindow(css, width, height), side = { ...rule('.seats-side'), ...rule('.seats-work > :is(.seats-side, .seats-role-scrim)') };
+    const rule = inWindow(css, width, height), side = { ...rule('.seats-work > .seats-column'), ...rule('.seats-work > :is(.seats-column, .seats-role-scrim)') };
     assert.deepEqual([rule('.seats-work')['flex-direction'] ?? 'row', side.flex, side.width], layout, `${width} by ${height}`);
   }
 });
@@ -2651,6 +2676,33 @@ test('drawn: with 10 roles the dialog stays under the title bar and 16px inside 
         reached: row.map(({ button, at }) => at.bottom <= box.bottom && button.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))) };
     });
     assert.deepEqual(drawn, { inside: true, tall: true, reached: [true, true, true] }, `${width}×${height} at ${zoom * 100}%`);
+  }
+});
+
+// The app's smallest windows on a small screen, then the usual ones, as the page sees them at each zoom.
+test('drawn: three whole models show in every window and zoom under one scroller, the depths can be reached, and no word of the owner covers another', browserTest, async t => {
+  for (const language of ['zh', 'en']) {
+    const info = seatsInfo({ config: { roles: {}, conductor: true }, defaultsMoved: [{ seat: 'developer', from: 'gpt-6.2-sol', to: 'gpt-6.3-sol' }] });
+    const h = dialogHarness(t, info, { language, stubs: { '../team-memory/TeamMemoryTab': { TeamMemoryTab: () => null } } });
+    const page = await drawnPage(t, renderToStaticMarkup(h.render()), ['features/agents/seats-dialog.css', 'features/agents/seats-batch.css']);
+    for (const [width, height] of [[1024, 720], [1024, 768], [1230, 840], [1500, 940]]) for (const zoom of [1, 1.25, 1.5]) for (const banner of [true, false]) {
+      await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) });
+      const drawn = await page.evaluate(banner => {
+        document.querySelector('.seats-strip').style.display = banner ? '' : 'none';
+        const column = document.querySelector('.seats-column') ?? document.querySelector('.seats-side'), rows = [...column.querySelectorAll('[data-assign]')];
+        const scrolls = node => /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1;
+        const seen = node => { const box = node.getBoundingClientRect(); return [box.top + 1, box.bottom - 1].every(y => node.contains(document.elementFromPoint(box.x + box.width / 2, y))); };
+        const around = [];
+        for (let node = rows[0].parentElement; node; node = node.parentElement) if (scrolls(node)) around.push(node.className);
+        rows[0].scrollIntoView({ block: 'nearest' }); rows[2].scrollIntoView({ block: 'nearest' });
+        const shown = rows.filter(seen).length, last = [...column.querySelectorAll('[data-pop-effort]')].at(-1);
+        last.scrollIntoView({ block: 'nearest' });
+        const range = document.createRange(), textBox = tag => { range.selectNodeContents(document.querySelector(`.seats-owner ${tag}`)); return range.getBoundingClientRect(); };
+        const name = textBox('h3'), words = textBox('p');
+        return { rows: shown >= 3 || shown, scrollers: around.length <= 1 || around, depths: seen(last), apart: name.right <= words.left || name.bottom <= words.top };
+      }, banner);
+      assert.deepEqual(drawn, { rows: true, scrollers: true, depths: true, apart: true }, `${language}, ${width}×${height} at ${zoom * 100}%${banner ? ' with a notice' : ''}`);
+    }
   }
 });
 

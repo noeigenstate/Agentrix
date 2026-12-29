@@ -1540,7 +1540,7 @@ class RemoteFilesTest(unittest.TestCase):
         with mock.patch.object(os, "stat", replace_after_stat):
             page = self.worker.preview(path.name, 1)
         self.assertEqual((page["content"], page["size"]), ("B-KEEP", remote.PAGE_BYTES + 6))
-        with self.assertRaisesRegex(ValueError, "刷新"):
+        with self.assertRaisesRegex(ValueError, "其他程序修改"):
             self.worker.save_file(path.name, 1, old["revision"], base64.b64encode(b"C"))
         self.assertTrue(path.read_bytes().endswith(b"B-KEEP"))
 

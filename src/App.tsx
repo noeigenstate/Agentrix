@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
@@ -22,6 +22,7 @@ import { paceMarks } from './shared/seen.ts';
 import { SystemLoadNotice } from './features/resources/SystemLoadNotice';
 import { applyShortcuts, shortcut, type ShortcutAction } from './features/shortcuts/shortcuts';
 import { gridColumns, gridNeighbor } from './features/workspace/grid-navigation';
+import { followFront, isInFront, roundToSee } from './features/workspace/round-seen.ts';
 import { quickDictation } from './features/voice/voice-input';
 import { UsageGuide } from './features/guide/UsageGuide';
 import { GuideTour } from './features/guide/GuideTour';
@@ -153,11 +154,8 @@ export function App() {
   const reorder = useProjectReorder(!focusedId && !addOpen && !settingsOpen && !sshAuth.length && (workspace?.projects.length || 0) > 1, query,
     workspace?.projects.map(project => project.id) || [], ids => perform(api.reorderProjects(ids)));
   // file: shown with the project, in one step, so an editor already open on it stays.
-  const focusProject = useCallback(async (id: string, file?: string) => {
-    if (!await leave(() => { setPreviewFile(file === undefined ? null : { projectId: id, path: file }); setFocusedId(id); })) return false;
-    perform(api.acknowledge(id));
-    return true;
-  }, [perform, setFocusedId, leave]);
+  const focusProject = useCallback((id: string, file?: string) =>
+    leave(() => { setPreviewFile(file === undefined ? null : { projectId: id, path: file }); setFocusedId(id); }), [setFocusedId, leave]);
   const returnToGrid = useCallback(async () => { await leave(() => { setFocusedId(null); setPreviewFile(null); }); }, [setFocusedId, leave]);
   // The Agent tab's group chat and @ ask for the room: the file or change preview closes, after the unsaved-edits question.
   const showRoom = useCallback(() => leave(() => setPreviewFile(null)), [leave]);
@@ -357,6 +355,10 @@ export function App() {
   // changes, which React then skips; the words and key labels in them follow the language and the shortcuts.
   const { language, shortcuts, activityPane, autoSave, hideTreeNoise } = workspace?.settings ?? {} as Partial<Settings>;
   const focus = workspace?.projects.find(p => p.id === focusedId);
+  // A round is seen as it ends, or as its project or the window comes to the front: never under an open file, which hides the conversation.
+  const inFront = useSyncExternalStore(followFront, isInFront);
+  const seesRound = !!focus && inFront && !popup && previewFile?.projectId !== focus.id && roundToSee(focus);
+  useEffect(() => { if (seesRound && focusedId) void perform(api.acknowledge(focusedId)); }, [seesRound, focusedId, focus?.unread, focus?.lastCompletedAt, perform]);
   const expanded = !!focusedId, updateReady = updates?.status === 'ready', paneToggle = !!focus && !previewFile;
   const searchShown = !expanded && (searchOpen || !!query);
   // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.

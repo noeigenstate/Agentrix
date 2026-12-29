@@ -23,7 +23,7 @@ test('a menu is as wide as its longest row, on one line, never wider than the wi
 
 test('the file editor draws no frame when focused; its gutter’s line takes the focus colour instead', () => {
   assertRule(files, 'textarea.file-text-editor:focus-visible', { outline: 'none' }, 'the element in the selector outranks the shared ring');
-  assertRule(files, '.file-editor:has(.file-text-editor:focus) .editor-gutter', { 'border-right-color': 'var(--focus-ring)' });
+  assertRule(files, '.file-editor:has(.file-text-editor:focus) .editor-gutter', { 'border-right-color': 'var(--border)' });
 });
 
 test('every button in Settings is as high as the dropdowns, and small buttons elsewhere stay 28px', () => {

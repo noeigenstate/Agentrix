@@ -3,7 +3,8 @@ import type { GitDiff, GitHunk, GitStatus } from '../../shared/types';
 
 export type GitDiffMode = 'worktree' | 'staged' | 'untracked';
 // truncated: too long to be read whole, so the last hunk lacks its end. originalPath: the name a renamed file had.
-export type FileDiff = GitDiff & { truncated?: boolean; originalPath?: string };
+// submodule: the change is a submodule's: whether its commit moved, and whether changes inside it are not committed.
+export type FileDiff = GitDiff & { truncated?: boolean; originalPath?: string; submodule?: { moved: boolean; dirty: boolean } };
 
 // A file opened as new is new only while git lists it as untracked. Once in the index it is a staged change that can
 // only be unstaged: reverting it as new would delete it from disk and leave the staged copy behind.

@@ -358,9 +358,11 @@ test('a settings file keeps the model whatever is written beside it, and a value
     assert.equal(started.qa.model, seat.model, tag);
     assert.equal(store.launch(project).agentSeats.qa.unavailable, started.qa.unavailable, tag);
     const issues = info.issues.filter(issue => issue.slot === 'qa' && ['effort-unsupported', 'cli-refused'].includes(issue.code));
-    if (!reason) { assert.deepEqual([review.ignored, started.qa.unavailable, issues], [[], undefined, []], tag); continue; }
+    if (!reason) { assert.deepEqual([review.stopped, started.qa.unavailable, issues], [[], undefined, []], tag); continue; }
     assert.match(started.qa.unavailable, reason, tag);
-    assert.match(review.ignored.join(), reason, tag);
+    const [{ role, field, value, model: offered }] = review.stopped, badSpeed = effort === 'high';
+    assert.deepEqual([role, field, value, review.ignored], ['qa', badSpeed ? 'fast' : 'effort', badSpeed ? String(seat.fast) : effort, []], tag);
+    assert.equal(offered, /does not support/.test(reason) ? seat.model : undefined, tag);
     assert.equal(issues.length, 1, tag);
     assert.match(cardHtml(renderDialog(info), 'qa'), /seats-state is-warn/, tag);
   }

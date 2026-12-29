@@ -664,7 +664,7 @@ test('text files keep refresh and copy while editing; refresh asks first when un
   ui.edit('draft'); await button(ui, '复制文件内容').props.onClick(); assert.deepEqual(copies, ['draft']);
   button(ui, '刷新文件').props.onClick(); await ui.settle();
   assert.equal(ui.confirms.length, 1); assert.equal(reads.length, 1); assert.equal(textarea(ui).props.value, 'draft');
-  ui.save(); ui.saves[0].resolve({ ok: false, error: '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。' }); await ui.settle();
+  ui.save(); ui.saves[0].resolve({ ok: false, error: '文件已被其他程序修改，请选择保留哪一份。' }); await ui.settle();
   assert.equal(textarea(ui).props.value, 'draft'); assert.equal(ui.dirties.at(-1), true);
   const beside = find(ui, node => node.type === 'button' && node.props.className === 'text-button' && node.props.children === '刷新文件');
   answer = 'discard'; beside.props.onClick(); await ui.settle();

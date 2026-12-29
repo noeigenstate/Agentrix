@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, ChatsCircle, X, type Icon } from '@phosphor-icons/react';
-import type { GitHunk } from '../../shared/types';
+import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, GitMerge, PencilSimple, SpinnerGap, ChatsCircle, X, type Icon } from '@phosphor-icons/react';
+import type { GitHunk, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { useSlow } from '../../shared/useSlow';
 import { nextPoll } from '../files/explorer-poll.ts';
 import { checkInFront, FOLLOW_MS } from '../files/file-follow.ts';
 import { fileDiff, newFileModes, type FileDiff, type GitDiffMode } from './git-diff';
-import { gitMark, isNestedRepository } from './git-status';
+import { resolveConflicted, type ConflictChange, type ConflictStep } from './conflicts.ts';
+import { gitMark, isNestedRepository, type ReadStatus } from './git-status';
 import { shownText, wordMarks, type Span } from './word-marks.ts';
 
-type Shown = { diff: FileDiff; mode: GitDiffMode; missing?: boolean };
+// conflict: the file's entry while a merge left it in conflict, when Git compares it with nothing. remote: on a server.
+type Shown = { diff: FileDiff; mode: GitDiffMode; missing?: boolean; conflict?: ConflictChange; remote?: boolean };
 // A diff is drawn this many lines at a time across its hunks, so a huge file never mounts all its rows at once.
 const LINE_PAGE = 2000;
 // Whether the file is gone from disk, so there is nothing to open. Lines added outside the index are on disk; a deletion, a staged change and no change at all
@@ -37,6 +39,11 @@ async function readChanges(projectId: string, filePath: string, mode: GitDiffMod
     const diff = fileDiff(result.value, filePath);
     value = { diff, mode: diff.patch || status ? actual : mode };
     if (diff.patch) break;
+  }
+  if (value && !value.diff.patch) {
+    const known = status ?? await window.agentrix.gitStatus(projectId), list: ReadStatus | null = known.ok ? known.value : null;
+    const conflict = list?.files.find(file => file.path === filePath && file.conflict);
+    if (conflict) value = { ...value, conflict, remote: !!list?.remote };
   }
   return { ok: true as const, value: value && { ...value, missing: await isMissing(projectId, filePath, value) } };
 }
@@ -78,7 +85,8 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
       const base = held.current;
       if (base.waiting || !base.shown) return FOLLOW_MS;
       const started = Date.now(), result = await readChanges(projectId, filePath, mode, true), next = result.ok ? result.value : null;
-      const changed = !!next && (next.mode !== base.shown.mode || next.diff.patch !== base.shown.diff.patch || !!next.missing !== !!base.shown.missing);
+      const changed = !!next && (next.mode !== base.shown.mode || next.diff.patch !== base.shown.diff.patch || !!next.missing !== !!base.shown.missing
+        || !!next.conflict !== !!base.shown.conflict || !!next.conflict?.missing !== !!base.shown.conflict?.missing);
       quiet = changed ? 0 : quiet + 1;
       if (changed && !held.current.waiting && held.current.shown === base.shown) setShown(next);
       return Math.max(nextPoll(quiet), Math.min(60_000, 10 * (Date.now() - started)));
@@ -86,12 +94,12 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   }, [projectId, filePath, mode]);
 
   // Applies one hunk's patch (or the whole file's) and shows what is left.
-  const apply = useCallback(async (patch: string, options: { reverse?: boolean; cached?: boolean }) => {
-    const result = await window.agentrix.gitApply(projectId, patch, { path: filePath, ...options });
+  const settle = useCallback((result: Result<{ applied: boolean }>) => {
     if (!result.ok) onError(result.error);
     else if (result.value.applied) { onChanged(); setRevision(value => value + 1); return true; }
     return false;
-  }, [projectId, filePath, onChanged, onError]);
+  }, [onChanged, onError]);
+  const apply = async (patch: string, options: { reverse?: boolean; cached?: boolean }) => settle(await window.agentrix.gitApply(projectId, patch, { path: filePath, ...options }));
   // step: which button this is. It resolves to whether a patch was applied; the read that follows clears the mark then.
   const run = async (step: string, act: () => Promise<boolean>) => {
     setPending(step);
@@ -107,12 +115,15 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
     if (!confirmed.ok) onError(confirmed.error);
     return confirmed.ok && confirmed.value && apply(patch, { reverse: true });
   });
+  const resolve = (step: ConflictStep) => run('resolve', async () => settle(await resolveConflicted(projectId, filePath, step)));
   const keepLabel = staged ? t('取消暂存') : t('保留');
   const keepTitle = staged ? t('把这处修改移出暂存区，回到工作区更改') : untracked ? t('采用这个新文件：加入暂存区') : t('采用这处修改：加入暂存区，准备提交');
   const revertTitle = created ? t('不要这个新文件：从磁盘删除') : t('不要这处修改：把这些行恢复成修改前的样子');
   const name = filePath.split('/').filter(Boolean).at(-1), nested = isNestedRepository(filePath), renamed = diff?.originalPath;
   const inFolders = (path: string) => path.split('/').filter(Boolean).join('  /  ');
-  const hunks = diff?.hunks || [];
+  const hunks = diff?.hunks || [], conflict = shown?.conflict, submodule = diff?.submodule;
+  // Git moves nothing inside a submodule, so there is no 还原; 保留 records the commit it stands on, where that is another one.
+  const keeps = staged || !submodule || submodule.moved, reverts = !staged && !submodule;
   // The lines before each hunk: a hunk is drawn when it starts within the limit, cut at it.
   const before: number[] = [];
   let total = 0;
@@ -127,35 +138,59 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   else if (error) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{error}</p><button className="button secondary small" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></div>;
   else if (diff?.binary) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{t('二进制文件，无法按行显示更改。')}</p>
     {!shown?.missing && <button className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button>}</div>;
+  else if (conflict) body = <ConflictNote conflict={conflict} remote={shown?.remote} waiting={waiting} pending={pending === 'resolve'}
+    onOpenFile={onOpenFile} onResolve={step => void resolve(step)} />;
   else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
     {diff?.truncated && <p className="git-diff-note" role="status">{t('更改太长，只显示了前面一部分；最后一处不完整，不能在这里处理。')}</p>}
+    {submodule && !staged && <p className="git-diff-note" role="status">{!submodule.moved
+      ? t('这是子模块（单独的 Git 仓库），改动在它里面还没有提交，只能到它自己的文件夹里保留或还原。')
+      : submodule.dirty ? t('这是子模块（单独的 Git 仓库），“保留”只记下它现在的提交；里面没提交的改动和还原，都要到它自己的文件夹里处理。')
+        : t('这是子模块（单独的 Git 仓库），“保留”会记下它现在的提交；还原要到它自己的文件夹里做。')}</p>}
     {hunks.map((hunk, index) => (before[index] < limit || total <= limit) && <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} shown={limit - before[index]}
       disabled={waiting || !diff?.text} pending={pending.endsWith(`:${index}`) ? pending.split(':')[0] : ''} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
-      onKeep={partial(index) ? undefined : () => void keep(`keep:${index}`, hunk.patch)} onRevert={staged || partial(index) ? undefined : () => void revert(`revert:${index}`, hunk.patch, 1)} />)}
+      onKeep={!keeps || partial(index) ? undefined : () => void keep(`keep:${index}`, hunk.patch)}
+      onRevert={!reverts || partial(index) ? undefined : () => void revert(`revert:${index}`, hunk.patch, 1)} />)}
     {total > limit && <button type="button" className="tree-load-more" onClick={() => setLimit(value => value + LINE_PAGE)}>{t('加载更多（{shown} / {total}）', { shown: limit, total })}</button>}
   </div>;
 
   return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
-    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button><div className="selected-file-tab"><GitDiffIcon size={16} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={16} /></button></div><span className="preview-readonly" role="status">{t('更改 · 逐块保留或还原')}</span></div>
+    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button><div className="selected-file-tab"><GitDiffIcon size={16} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={16} /></button></div><span className="preview-readonly" role="status">{conflict ? t('存在冲突') : submodule ? t('子模块') : t('更改 · 逐块保留或还原')}</span></div>
     <div className="file-preview-toolbar"><span title={renamed ? `${renamed} → ${filePath}` : filePath}>{renamed ? `${inFolders(renamed)}  →  ` : ''}{inFolders(filePath)}</span><div>
-      <span className="git-diff-summary">{nested ? t('单独的 Git 仓库') : staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}
-        {renamed ? ` · ${t('已重命名')}` : ''}{diff && !nested && !diff.binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
+      <span className="git-diff-summary">{nested ? t('单独的 Git 仓库') : conflict ? t('合并冲突') : staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}
+        {renamed ? ` · ${t('已重命名')}` : ''}{diff && !nested && !conflict && !diff.binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
       {(hunks.length > 1 || !!renamed && !!hunks.length) && diff?.text && !diff.truncated && <>
-        <button className="preview-option editor-action" disabled={waiting} aria-busy={pending === 'keep:all'} title={keepTitle}
-          onClick={() => void keep('keep:all', diff.patch)}><StepIcon busy={pending === 'keep:all'} icon={Check} />{staged ? t('全部取消暂存') : t('全部保留')}</button>
-        {!staged && <button className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
+        {keeps && <button className="preview-option editor-action" disabled={waiting} aria-busy={pending === 'keep:all'} title={keepTitle}
+          onClick={() => void keep('keep:all', diff.patch)}><StepIcon busy={pending === 'keep:all'} icon={Check} />{staged ? t('全部取消暂存') : t('全部保留')}</button>}
+        {reverts && <button className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
           onClick={() => void revert('revert:all', diff.patch, hunks.length)}><StepIcon busy={pending === 'revert:all'} icon={ArrowCounterClockwise} />{t('全部还原')}</button>}
       </>}
-      {!nested && !shown?.missing && <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>}
+      {!nested && !submodule && !conflict && !shown?.missing && <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>}
       <button className="icon-button" disabled={!!pending} title={t('刷新更改')} aria-label={t('刷新更改')} onClick={() => setRevision(value => value + 1)}>
         <ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
     </div></div>
     {body}
     <div className="file-preview-footer"><span>{hunks.length ? t('{count} 处更改', { count: hunks.length }) : ''}</span>
-      <span>{nested ? '' : staged ? t('取消暂存后，更改回到工作区列表') : t('保留会把修改加入暂存区；还原会丢弃修改')}</span></div>
+      <span>{nested || conflict || submodule && !staged ? '' : staged ? t('取消暂存后，更改回到工作区列表') : t('保留会把修改加入暂存区；还原会丢弃修改')}</span></div>
   </section>;
+}
+
+// A file a merge left in conflict that has no changes to draw: why, and the way out that is open for it. The merge itself stays the owner's.
+function ConflictNote({ conflict, remote, waiting, pending, onOpenFile, onResolve }: {
+  conflict: ConflictChange; remote?: boolean; waiting: boolean; pending: boolean; onOpenFile: () => void; onResolve: (step: ConflictStep) => void;
+}) {
+  const { missing, submodule } = conflict, step = missing ? 'remove' : 'add';
+  return <div className="file-preview-message git-conflict-note" role="status"><GitMerge size={28} />
+    <p>{missing ? conflict.index + conflict.worktree === 'DD' ? t('合并的两边都删除或改名了这个文件，所以磁盘上已经没有它；确认删除后，这处冲突就解决了。')
+      : t('这个文件有合并冲突，但已经不在磁盘上；不要它就确认删除，还要它就先把文件放回来。')
+      : submodule ? t('两边把这个子模块指向了不同的提交；先在它自己的文件夹里切到要用的提交，再标为已解决。')
+        : t('这个文件有合并冲突；打开它选好内容并保存，再标为已解决。')}</p>
+    {remote ? <p>{t('服务器项目不能在这里处理合并冲突，请在服务器的终端里用 git add 或 git rm 标记。')}</p>
+      : <button type="button" className="button secondary small" disabled={waiting} aria-busy={pending} title={t('之后仍由你自己提交或继续')} onClick={() => onResolve(step)}>
+        <StepIcon busy={pending} icon={Check} />{missing ? t('确认删除') : t('标为已解决')}</button>}
+    {!missing && !submodule && <button type="button" className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button>}
+  </div>;
 }
 
 // A step's own icon, or a turning mark in its place and size while the step is on its way.

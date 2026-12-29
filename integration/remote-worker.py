@@ -24,7 +24,7 @@ from contextlib import contextmanager
 
 PAGE_BYTES = 256 * 1024
 LOCKED_BYTES = 4 * 1024 * 1024
-FILE_CHANGED = "文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。"
+FILE_CHANGED = "文件已被其他程序修改，请选择保留哪一份。"
 DOWNLOAD_CHANGED = "远程文件已变化，请重试。"
 OLD_NAME_TAKEN = "原来的位置已被占用，无法恢复原文件；没有改动任何内容。"
 MAX_READ = 256 * 1024
@@ -386,6 +386,18 @@ def install_transfer(temporary, target, overwrite, check_cancel=lambda: None):
         check_cancel()
         with open_regular(temporary) as reader, exclusive_writer(target, check_cancel=check_cancel) as writer:
             copy_blocks(reader, writer, os.fstat(reader.fileno()).st_size, check_cancel)
+
+
+# One write of a file at a time. One the desktop gave up waiting for may still be running: both would pass the revision check and the older text could
+# land last, so the next one is refused as the desktop refuses it, and holds no thread the other requests need.
+@contextmanager
+def saving(filename):
+    with SAVING_LOCK:
+        if filename in SAVING: raise ValueError("此文件正在保存，请稍候。")
+        SAVING.add(filename)
+    try: yield
+    finally:
+        with SAVING_LOCK: SAVING.discard(filename)
 
 
 def is_dispatch_event_type(kind):
@@ -1658,6 +1670,38 @@ class Worker:
                                       "touched": time.monotonic(), "overwrite": overwrite}
         return {"id": identity}
 
+    def start_replacement(self, relative, size, revision, mode=None):
+        """A whole file sent in parts (upload-chunk) beside its place, which upload-finish puts there only over the file with this revision, or, for
+        None, where nothing stands: it is never left empty or half. mode: the permissions of one that is made again."""
+        if type(size) is not int or not 0 <= size <= LOCKED_BYTES: raise ValueError("无效的文件大小。")
+        if revision is not None and not isinstance(revision, str): raise ValueError("请重新读取文件后编辑。")
+        if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o777): raise ValueError("不支持的远程请求。")
+        target = self.resolve(relative)
+        if target == self.root: raise ValueError("无效的远程文件路径。")
+        if revision is None: os.makedirs(os.path.dirname(target), exist_ok=True)
+        else:
+            # Opened for writing, so a file that is read-only refuses here: the replacement itself would not ask.
+            with open(target, "r+b") as source: info = os.fstat(source.fileno())
+            if self.file_revision(info) != revision: raise ValueError(FILE_CHANGED)
+            mode = stat.S_IMODE(info.st_mode)
+        self.admit_upload()
+        temporary = os.path.join(os.path.dirname(target), ".agentrix-edit-" + os.urandom(8).hex())
+        identity = os.urandom(16).hex()
+        with self.lock:
+            if self.stopping: raise ValueError("已取消文件操作。")
+            self.uploads[identity] = {"file": open(temporary, "xb"), "temporary": temporary, "target": target, "size": size, "written": 0,
+                                      "touched": time.monotonic(), "replaces": revision}
+        if mode is not None: os.chmod(temporary, mode)
+        return {"id": identity}
+
+    def _finish_replacement(self, upload):
+        with saving(upload["target"]):
+            if upload["replaces"] is None: install_transfer(upload["temporary"], upload["target"], False)
+            else:
+                if self.file_revision(os.stat(upload["target"])) != upload["replaces"]: raise ValueError(FILE_CHANGED)
+                os.replace(upload["temporary"], upload["target"])
+        return True
+
     def admit_upload(self):
         """Cancels the transfers left idle past UPLOAD_IDLE_SECONDS, then refuses a new one past UPLOAD_LIMIT open."""
         now = time.monotonic()
@@ -1777,6 +1821,7 @@ class Worker:
         try:
             upload["file"].flush(); os.fsync(upload["file"].fileno()); upload["file"].close()
             if upload.get("room_image"): return self._finish_room_image(identity, upload)
+            if "replaces" in upload: return self._finish_replacement(upload)
             install_transfer(upload["temporary"], upload["target"], upload.get("overwrite", False))
         finally:
             # A transfer that could not be installed is ended too: nothing else would remove its temporary file.
@@ -1955,7 +2000,7 @@ class Worker:
         with open_regular(filename) as source:
             info = os.fstat(source.fileno())
             base = {"path": relative, "name": os.path.basename(filename), "size": info.st_size,
-                    "modifiedAt": int(info.st_mtime * 1000), "revision": self.file_revision(info)}
+                    "modifiedAt": int(info.st_mtime * 1000), "revision": self.file_revision(info), "mode": stat.S_IMODE(info.st_mode) & 0o777}
             prefix = source.read(64)
             mime = image_type(prefix) or IMAGE_TYPES.get(extension)
             if mime: return dict(base, kind="image", mimeType=mime)
@@ -2035,16 +2080,8 @@ class Worker:
         return {"kind": self.text_kind(extension), "revision": match.group(1), "crlf": match.group(4) == "1",
                 "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
 
-    # One save of a file at a time. A save the desktop gave up waiting for may still be running: both would pass the revision check and the older text could
-    # land last, so the next one is refused as the desktop refuses it, and holds no thread the other requests need.
     def save_file(self, relative, page_index, revision, data, metadata_only=False):
-        filename = self.resolve(relative)
-        with SAVING_LOCK:
-            if filename in SAVING: raise ValueError("此文件正在保存，请稍候。")
-            SAVING.add(filename)
-        try: return self.save_text(relative, page_index, revision, data, metadata_only)
-        finally:
-            with SAVING_LOCK: SAVING.discard(filename)
+        with saving(self.resolve(relative)): return self.save_text(relative, page_index, revision, data, metadata_only)
 
     def save_text(self, relative, page_index, revision, data, metadata_only):
         self.check_page_number(page_index)
@@ -2066,7 +2103,7 @@ class Worker:
         encoded = content.encode(encoding)
         with open(filename, "r+b") as source:
             info = os.fstat(source.fileno())
-            if self.file_revision(info) != expected: raise ValueError("文件已变化，请刷新后重新编辑。")
+            if self.file_revision(info) != expected: raise ValueError(FILE_CHANGED)
             head = source.read(3)
             source.seek(byte_end)
             # The BOM of the file as written: text saved at the start of the file can add or remove one.
@@ -2081,7 +2118,7 @@ class Worker:
                         remaining = end - start
                         while remaining:
                             chunk = source.read(min(65536, remaining))
-                            if not chunk: raise ValueError("保存时文件发生变化，请刷新后重试。")
+                            if not chunk: raise ValueError(FILE_CHANGED)
                             destination.write(chunk)
                             remaining -= len(chunk)
                     copy_range(0, byte_start)
@@ -3499,6 +3536,7 @@ class Channel:
             elif op == "copy-cancel": value = worker.cancel_copy(message.get("copyId"))
             elif op == "upload-start":
                 value = worker.start_upload(message.get("directory", message.get("path", "")), message["name"], message["size"], message.get("overwrite", False))
+            elif op == "replace-start": value = worker.start_replacement(message["path"], message["size"], message.get("revision"), message.get("mode"))
             elif op == "image-start": value = worker.start_image(message.get("extension"), message.get("size"))
             elif op == "room-image-start": value = worker.start_room_image(message.get("extension"), message.get("size"))
             elif op == "upload-chunk": value = worker.upload_chunk(message["transfer"], message["offset"], message["data"])

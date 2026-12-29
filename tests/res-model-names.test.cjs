@@ -72,7 +72,8 @@ test('a value that is no model name stops its role with a reason, and the rest o
     const { store, started, review, save, file } = handWritten(t, { qa: { enabled: true, model: written, effort: 'high' }, developer: { enabled: true, model: 'gpt-6.2-sol', effort: 'low' } });
     const info = store.seatsInfo('p1'), seats = started(), reason = `The settings hold "${shown}", which is no model name.`, kept = `(${shown})`;
     assert.deepEqual([info.routing.state, info.effective.qa.model, info.effective.developer.effort], ['trusted', kept, 'low'], tag);
-    assert.ok(seats.qa.unavailable.startsWith(reason) && review.ignored.join().includes(reason), tag);
+    assert.ok(seats.qa.unavailable.startsWith(reason), tag);
+    assert.deepEqual([review.stopped, review.ignored], [[{ role: 'qa', field: 'model', value: shown }], []], tag);
     assert.deepEqual([seats.qa.model, seats.developer.unavailable], ['unreadable', undefined], tag);
     assert.deepEqual(info.issues.filter(issue => issue.slot === 'qa').map(issue => [issue.code, issue.reason]), [['cli-refused', seats.qa.unavailable]], tag);
     assert.equal(save({ developer: { enabled: true } }).ok, true, `${tag}: an unrelated save`);

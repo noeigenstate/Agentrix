@@ -136,6 +136,23 @@ function reviewChanges(roles, priorRoles = {}) {
   return reviewFile({ config, ignored: [] }, 'changed', next, previous, catalog);
 }
 
+test('a lost depth or speed is sent as values, apart from entries that are ignored', t => {
+  const { write, read } = fixture(t), ids = ['gpt-6.2-sol', 'gpt-6.1-sol'];
+  const rows = modelSeats.catalog(installed, ids.map((model, index) => ({ model, efforts: ['low', 'high'], defaultEffort: 'low', serviceTiers: index ? [] : ['fast'] })));
+  const seat = (model, effort, fast) => ({ enabled: true, model, effort, fast });
+  write(JSON.stringify(document({ orchestrator: { model: ids[0], effort: 'max', fast: 'ultrafast' }, qa: seat(ids[1], 'high', true),
+    designer: seat('gpt-4-gone', 'max', true), reviewer: seat(ids[0], 'max', false), future: {} }, {}, 2)));
+  const file = read(), team = roles => resolveTeam(entry, { roles }, context[2]);
+  const review = reviewFile(file, 'changed', team(file.config.roles), team({}), rows);
+  assert.deepEqual(review.adjusted.toSorted((a, b) => a.role.localeCompare(b.role)), [
+    { role: 'orchestrator', model: ids[0], fast: { from: 'ultrafast', to: true }, effort: { from: 'max', to: 'low' } },
+    { role: 'qa', model: ids[1], fast: { from: true, to: false } },
+  ], 'a model that is gone runs as chosen');
+  assert.ok(review.flags.some(flag => flag.code === 'unlisted-model' && flag.role === 'designer'));
+  assert.deepEqual(review.stopped, [{ role: 'reviewer', field: 'effort', value: 'max', model: ids[0], efforts: ['low', 'high'] }]);
+  assert.deepEqual(review.ignored, ['roles.future']);
+});
+
 test('changing Developer omits unmentioned disabled inheritors from the routing diff', () => {
   const developer = { model: 'gpt-mini', effort: 'medium' };
   const review = reviewChanges({ developer });

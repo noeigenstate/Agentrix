@@ -76,7 +76,8 @@ test('the pane sets the renderer before it opens the terminal', () => {
   const host = node();
   const view = hookHarness('src/features/terminal/TerminalPane.tsx', {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
-    '@xterm/xterm': { Terminal }, './terminal-fit': { fitTerminal: noop }, './terminal-links': { createTerminalLinkProvider: noop },
+    '@xterm/xterm': { Terminal }, './terminal-widths.ts': { setTerminalWidths: noop },
+    './terminal-fit': { fitTerminal: noop }, './terminal-links': { createTerminalLinkProvider: noop },
     './terminal-styling': { styleTerminal: () => disposable }, './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: noop },
     './terminal-renderer': { gpuRenderer: () => ({ set: enabled => order.push(`set ${enabled}`), dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'gpu', useTerminalRenderer: () => 'gpu' },
     './terminal-font': { terminalFontFamily: () => 'monospace' }, './i18n': { t: text => text }, './platform': { isMac: false, isWindows: false },

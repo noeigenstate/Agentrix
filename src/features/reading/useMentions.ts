@@ -271,9 +271,10 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     return false;
   };
   // addressed: whether the lead is marked, and the marked roles main's room takes (it refuses the lead's seat); focused: the box took the focus;
-  // readTeam: the members as they are now, null when they cannot be read (the reason is reported); proving: whether main bears out those of a draft's marks
+  // lastTeam: the members as main told them last, null before any answer; readTeam: the members as they are now, null when they cannot be read (the reason is reported); proving: whether main bears out those of a draft's marks
   // it has not answered for yet, null when there is none.
   const focused = () => { lastIn.set(terminalId, performance.now()); };
+  const lastTeam = () => teams.get(terminalId) ?? null;
   const readTeam = async () => {
     if (!roomTalk()?.members) return null;
     const result = await readMembers(projectId, terminalId);
@@ -284,5 +285,5 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     const proofs = [...waiting].flatMap(asked => asked.draft === draft && asked.proof && marks.some(({ seat }) => seat === asked.seat) ? [asked.proof] : []);
     return proofs.length ? Promise.all(proofs).then(all => all.every(Boolean)) : null;
   };
-  return { open, items, files, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, focused, readTeam, proving, addressed: splitTargets(targets) };
+  return { open, items, files, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, focused, lastTeam, readTeam, proving, addressed: splitTargets(targets) };
 }

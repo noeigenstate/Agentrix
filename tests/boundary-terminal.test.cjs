@@ -61,6 +61,7 @@ function paneHarness(t, agentrix = {}) {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
     'react-dom': { createPortal: element => element },
     '@xterm/xterm': { Terminal }, '@xterm/xterm/css/xterm.css': {},
+    './terminal-widths.ts': { setTerminalWidths: noop },
     './terminal-fit': { fitTerminal: noop },
     './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => disposable },
     './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: noop },

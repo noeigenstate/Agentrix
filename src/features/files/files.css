@@ -251,9 +251,9 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 
 /* The editor: a textarea on the app colour with a gutter; code and diff text keep their own colours. */
 .file-text-editor { display: block; flex: 1; min-width: 0; min-height: 0; width: 100%; resize: none; padding: 18px 22px; border: 0; outline: 0; font: 400 14px/1.7 var(--font-mono); tab-size: 2; color: var(--text-1); caret-color: var(--text-1); background: var(--bg-app); }
-/* The editor fills the view, so the shared ring would frame all of it: its focus is the caret and the gutter's line, which takes the ring's colour. */
+/* The editor fills the view, so the shared ring would frame all of it: its focus is the caret and the gutter's line, which turns a step lighter. */
 textarea.file-text-editor:focus-visible { outline: none; }
-.file-editor:has(.file-text-editor:focus) .editor-gutter { border-right-color: var(--focus-ring); }
+.file-editor:has(.file-text-editor:focus) .editor-gutter { border-right-color: var(--border); }
 .file-text-editor::selection { background: var(--bg-selected); }
 .file-editor { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--bg-app); }
 .file-editor .file-text-editor { padding-left: 14px; background: transparent; }
@@ -312,6 +312,16 @@ textarea.file-text-editor:focus-visible { outline: none; }
 .editor-message { padding: 8px 16px; font-size: 12px; color: var(--text-1); background: var(--bg-input); }
 .editor-error { color: var(--danger); }
 .editor-error .text-button { margin-left: 10px; }
+/* The versions given up, under their button (RestoreVersions.tsx): as wide as the longest row, and scrolled when there are many. */
+.file-versions { position: relative; }
+.file-versions-menu { width: max-content; max-width: calc(100vw - 16px); max-height: min(320px, 50vh); overflow-y: auto; overscroll-behavior: contain; }
+.file-versions-menu button { white-space: nowrap; }
+/* A file changed elsewhere under unsaved text (SaveConflict.tsx): the answers weigh the same, so none looks like the one to take. */
+.settings-dialog.save-conflict { width: 520px; }
+.save-conflict p { margin: 12px 0 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-1); }
+.save-conflict .save-conflict-note { color: var(--text-2); }
+.save-conflict h2 { overflow-wrap: anywhere; }
+.save-conflict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 .file-code-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); }
 .file-code-page { position: relative; min-width: 100%; }
 .file-code-page .file-code { position: absolute; top: 0; left: 0; }

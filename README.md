@@ -107,7 +107,7 @@ Each cell is time · output tokens; every run passed all hidden tests.
 Switch between **Overview** (every project as a card) and **Workbench** (one project opened up) in the title bar. Each card shows one project's live conversation and its state:
 
 - ● **Working** label and dot: the agent or the team is still at it
-- ⚪ **Inward breathing glow** and a notification: the round is done and waits for you
+- ⚪ **Inward breathing glow**: the round is done and waits for you
 - ✓ **No glow**: seen and ready for the next instruction
 - 🔴 **Red edge**: something went wrong
 

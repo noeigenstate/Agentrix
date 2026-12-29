@@ -27,6 +27,10 @@
 button.git-file:hover { background: var(--bg-hover); }
 /* A pressed row is not dimmed too (styles.css), and its quiet words step up: --text-3 is 4.1:1 on the selected grey. */
 button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2); opacity: 1; transition-duration: 0s; }
+/* A conflicted file and its way out share a row: the name gives way first. */
+.git-file-row { display: flex; align-items: center; gap: var(--space-1); }.git-file-row .git-file { flex: 1; min-width: 0; }
+.git-resolve { flex-shrink: 0; border-color: var(--hairline); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.git-resolve:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); }.git-resolve:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .git-file-deleted .git-file-name { text-decoration: line-through; }
 /* The name in the main ink, its folder smaller and greyer after it: the folder has only the room the name leaves and is cut first.
    With less than 32px left it wraps out of sight whole, so no half letter is left of it. */

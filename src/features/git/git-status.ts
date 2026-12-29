@@ -2,6 +2,8 @@ import type { GitChange, GitCommit, GitStatus } from '../../shared/types';
 
 // totalCut: the list was too long to be read whole, so its total is only what was read.
 export type ReadTotal = { total: number; totalCut?: boolean };
+// What main adds to a status: remote says that the project is on a server, where a conflict cannot be marked as resolved from here.
+export type ReadStatus = GitStatus & { totalCut?: boolean; remote?: boolean };
 export const totalText = ({ total, totalCut }: ReadTotal) => totalCut ? `${total}+` : String(total);
 // Git lists what lies in another repository as one folder, the only entry whose name ends with a slash.
 export const isNestedRepository = (filePath: string) => filePath.endsWith('/');

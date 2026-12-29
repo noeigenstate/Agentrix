@@ -76,8 +76,36 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
   });
   // The changes of one file as hunks; staged compares the index with HEAD, otherwise the working tree with the index.
   handle('project:git-diff', (id, relative, options = {}) => projectGit.read(findProject(id), 'diff', { path: relative, staged: options?.staged === true, untracked: options?.untracked === true }));
+  // Another project can be a subfolder of the same repository, so every running read is made again after a step.
+  const staleReads = () => { for (const { running } of statusReads.values()) if (running) running.stale = true; };
+  // Stages a conflicted file, or its deletion, and leaves the merge to the owner. Markers left in the file are asked about first,
+  // and again when the file changed meanwhile: a yes stands only for the content the question was about.
+  const resolveConflicted = async (id, relative, remove) => {
+    const step = async agreed => {
+      const project = findProject(id);
+      if (affectsEditor(project.id, [relative], project.kind !== 'ssh')) throw new Error('这个文件有未保存的修改，请先保存，再标为已解决。');
+      return projectGit.read(project, 'resolve', { path: relative, remove, agreed });
+    };
+    try {
+      let result = await step(), changed = '';
+      while (result.question) {
+        const { markers, content } = result.question, name = relative.slice(0, 500);
+        const answer = await dialog.showMessageBox(getWindow(), { type: 'warning', title: t('标为已解决'),
+          message: markers ? t('“{name}”里还有 {count} 行冲突标记，仍要标为已解决吗？', { name, count: markers })
+            : t('“{name}”里现在没有冲突标记了，要标为已解决吗？', { name }),
+          detail: changed + (markers ? t('以 <<<<<<<、======= 或 >>>>>>> 开头的行会原样进入提交。') : ''),
+          buttons: [t('取消'), markers ? t('仍然标为已解决') : t('标为已解决')], defaultId: 0, cancelId: 0 });
+        if (answer.response !== 1) return { applied: false };
+        result = await step(content);
+        changed = t('刚才询问时这个文件又改动了，请按现在的内容重新确认。') + '\n';
+      }
+      return { applied: result.applied };
+    } finally { staleReads(); }
+  };
   // Keeps (stages) or undoes (reverse) a hunk's patch; an editor holding the file must agree first.
+  // options.resolve, instead of a patch: 'add' or 'remove' takes the conflicted file at options.path out of the merge's conflicts.
   handle('project:git-apply', async (id, patch, options = {}) => {
+    if (options?.resolve === 'add' || options?.resolve === 'remove') return resolveConflicted(id, options.path, options.resolve === 'remove');
     const relative = typeof options?.path === 'string' ? options.path : '';
     let project = findProject(id);
     const editorMayAffect = typeof getEditorFile !== 'function' || getEditorFile()?.id === project.id;
@@ -94,10 +122,7 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
     }
     try {
       return await projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true });
-    } finally {
-      // Another project can be a subfolder of the same repository, so every running read is made again.
-      for (const { running } of statusReads.values()) if (running) running.stale = true;
-    }
+    } finally { staleReads(); }
   });
   handle('project:git-confirm-revert', async (id, relative, count, deletes) => {
     findProject(id);

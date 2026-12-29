@@ -362,11 +362,18 @@ export type RoutingRoleChange = {
   role: SeatId; source: TeamRole['source']; status: 'added' | 'removed' | 'changed';
   before: RoutingRoleState | null; after: RoutingRoleState | null;
 };
+// A depth or speed the role's model no longer offers, and what runs in its place.
+export type RoutingAdjustment = {
+  role: SeatId; model: string; effort?: { from: string; to: string }; fast?: { from: FastMode; to: FastMode };
+};
+// A role that cannot start: `value` stands in its `field` and means nothing, or is a depth its `model` no longer offers (`efforts` are those it does).
+export type RoutingStop = { role: SeatId; field: 'model' | 'effort' | 'fast'; value: string; model?: string; efforts?: string[] };
+// noModel: roles whose depth or speed is ignored because no model stands beside it; they run on their default.
 export type RoutingReview = {
   digest: string; reason: 'new-on-machine' | 'changed'; config: RoutingConfig;
   changes: { role: SeatId; field: string; from: unknown; to: unknown }[];
   roleChanges: RoutingRoleChange[];
-  flags: RoutingFlag[]; ignored: string[];
+  flags: RoutingFlag[]; ignored: string[]; noModel?: SeatId[]; stopped?: RoutingStop[]; adjusted?: RoutingAdjustment[];
 };
 export type RoutingSource = {
   layer: 'file' | 'accepted' | 'local' | 'template'; state: 'trusted' | 'pending' | 'rejected' | 'invalid' | 'absent';

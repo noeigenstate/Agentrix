@@ -168,8 +168,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-gem > * { pointer-events: none; }
 .seats-gem > svg { flex: none; color: var(--text-2); }
 
-/* The right column: one member, the picked ones' settings, the 模型盘 or the role editor, each in the same place. */
-.seats-side { display: flex; flex: none; flex-direction: column; width: 320px; min-height: 0; border-left: 1px solid var(--hairline); background: var(--bg-sidebar);
+/* The right column: one member, the picked ones' settings, the 模型盘 or the role editor, each in the same place. It scrolls where its content needs more
+   than its height (the scroller is .seats-role-editor-body); its height decides the parts inside (@container at the end). */
+.seats-work > .seats-column { flex: none; width: 320px; border-left: 1px solid var(--hairline); container: seats-column / size; }
+.seats-side { display: flex; flex-direction: column; height: 100%; background: var(--bg-sidebar);
   --btn-fill: transparent; --btn-over: var(--bg-hover); }
 .seats-side > header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 8px 12px 8px 20px; }
 .seats-side-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
@@ -179,10 +181,11 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-side-warn { display: flex; gap: 8px; }
 .seats-side-warn > svg { flex: none; margin-top: 1px; color: var(--warning); }
 .seats-side-hint { padding: 16px 20px; color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
-.seats-side > .seats-model-list { flex: 1 1 0; gap: 0; padding: 4px 12px; border-top: 1px solid var(--hairline); background: var(--bg-sidebar); }
+/* Never lower than three models under their caption. */
+.seats-side > .seats-model-list { flex: 1 0 0; gap: 0; min-height: 132px; padding: 4px 12px; border-top: 1px solid var(--hairline); background: var(--bg-sidebar); }
 .seats-side > .seats-model-list .seats-picker-family > span { background: var(--bg-sidebar); }
 .seats-side > .seats-menu-custom { flex: none; padding: 8px 20px; border-top: 1px solid var(--hairline); }
-@media (width >= 1400px) { .seats-side { width: 360px; } }
+@media (width >= 1400px) { .seats-work > .seats-column { width: 360px; } }
 .seats-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* The lifted model follows the pointer by its transform alone (SeatsDialog's useModelDrag writes it once a frame). */
 .seats-ghost { position: fixed; top: 0; left: 0; z-index: 450; will-change: transform; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
@@ -450,7 +453,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 @media (width < 860px) { .seats-work { flex-direction: column; } }
 @media (height < 860px) { .seats-work { flex-direction: row; } }
 @media (width < 860px) and (height >= 860px) {
-  .seats-work > :is(.seats-side, .seats-role-scrim) { flex: 0 1 60%; width: 100%; border-left: 0; border-top: 1px solid var(--hairline); }
+  .seats-work > :is(.seats-column, .seats-role-scrim) { flex: 0 1 60%; width: 100%; border-left: 0; border-top: 1px solid var(--hairline); }
   .seats-role-editor { border-inline-start: 0; }
   /* Few rows are left for the models: the settings share one line. */
   .seats-side .seats-picker-efforts { flex: 0 1 auto; }
@@ -462,10 +465,19 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-top > svg { display: none; }
   .seats-owner { flex: 1 0 100%; min-height: 0; padding-block: 0; }
   .seats-owner > .seats-tile-text { display: flex; align-items: baseline; gap: 8px; }
+  .seats-owner .seats-tile-name { flex: none; }
   .seats-top > .seats-team-card { flex-basis: 0; }
   .seats-top > .seats-team-card :is(.seats-tile-name, .seats-gem-words) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
   .seats-top > .seats-team-card :is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary) { white-space: normal; overflow-wrap: anywhere; }
   .seats-group-head { min-height: 40px; }
+}
+/* A low column scrolls as one: its lists stand open in it, under the member's name, which stays. */
+@container seats-column (height < 520px) {
+  .seats-side:not(.is-batch, .seats-palette) { height: auto; }
+  .seats-side > header { position: sticky; top: 0; z-index: 2; min-height: 40px; padding-block: 4px; background: var(--bg-sidebar); }
+  .seats-side > .seats-menu-list, .seats-side .seats-batch-models > .seats-menu-list { flex: none; max-height: none; overflow: visible; }
+  .seats-side > .seats-model-list .seats-picker-family > span { top: 40px; }
+  .seats-side > .seats-model-list .seats-menu-item { scroll-margin-top: 64px; }
 }
 /* What opens over the dialog has round corners too: a sheet inside its corners for the words that are in no scroller of it. */
 :is(.seats-menu, .seats-nowbox)::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: inherit; }

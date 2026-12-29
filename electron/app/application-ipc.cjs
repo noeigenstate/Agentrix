@@ -140,16 +140,65 @@ function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, s
   if (leaving) void releaseProjectMemory?.(leaving);
 }
 
+// What the owner wrote in these panes that nobody has yet, as the question before they close or their project is removed names it: the words in each message box,
+// the messages that came back, those no CLI has taken yet (the router holds each whole until then) and those waiting for a member. A line half typed in the owner's
+// own shell is not among them: nothing tells it from what the shell wrote.
+const MOST_NAMED = 3, NAMED_LENGTH = 40;
+async function unsentIn(host, panes) {
+  const onPage = await draftsOnPage(host, panes), { typedDrafts, heldMessages, nativeSessions, roomHost, t } = host;
+  const kept = new Map(typedDrafts?.all().kept), justTyped = new Set(nativeSessions?.draftPanes?.()), found = [];
+  let toMembers = false;
+  const holds = ({ text, pictures, quote }) => !!(text?.trim() || pictures?.length || quote);
+  for (const id of panes) {
+    const { returned = [], ...box } = kept.get(id) ?? {}, { drafts: [shown = {}, ...unsent] = [], sameAs } = onPage.get(id) ?? {}, byId = new Map(), mail = [];
+    const waits = roomHost?.hasWaitingMail?.(id, message => mail.push(message));
+    // Main keeps the box without its number: it is the page's where both say the same.
+    const boxes = holds(shown) && shown.text === box.text ? [shown] : [box, shown];
+    for (const item of [...boxes, ...returned, ...unsent, ...heldMessages?.unsent(id) ?? [], ...mail]) {
+      const key = sameAs?.get(item.id) ?? item.id ?? item;
+      if (holds(item) && !byId.has(key)) byId.set(key, item);
+    }
+    found.push(...byId.values());
+    toMembers ||= waits && !mail.length;
+    // The page says the words a moment after they are typed, and at once that there are some.
+    if (justTyped.has(id) && !kept.has(id) && ![shown, ...unsent].some(holds)) found.push({});
+  }
+  const nameOf = ({ text = '', pictures, quote }) => {
+    const words = [...text.replace(/\s+/g, ' ').trim()];
+    if (!words.length) return pictures?.length ? t('图片') : quote ? t('引用') : t('未发送的消息');
+    return `“${words.slice(0, NAMED_LENGTH).join('')}${words.length > NAMED_LENGTH ? '…' : ''}”`;
+  };
+  return [...found.slice(0, MOST_NAMED).map(nameOf), ...(found.length > MOST_NAMED ? [t('还有 {count} 条', { count: found.length - MOST_NAMED })] : []),
+    ...(toMembers ? [t('还没送到成员的消息')] : [])];
+}
+
+// The box and the unsent messages of each pane as the page's own copy has them (draft-keep.ts), which has also what main is not given: a refused `!` line and a
+// text too long for its record. sameAs: the id of the send each of its drafts came back from, and by which main has the send's message to the lead, by the ids
+// of those drafts and of its message to the members: what stands in several places is one. Where the page does not answer in time, main goes by what it knows.
+const PAGE_COPY_MS = 1000;
+async function draftsOnPage({ window, report }, panes) {
+  try {
+    const copies = await askPage(window, `${JSON.stringify(panes)}.map(id => sessionStorage.getItem('agentrix:drafts:' + id))`, PAGE_COPY_MS);
+    return new Map(panes.map((id, index) => {
+      const { box, unsent = [], sends = [] } = JSON.parse(copies[index] ?? '{}'), drafts = [box ?? {}, ...unsent];
+      const sameAs = new Map([...sends.map(({ roomId, messageId }) => [roomId, messageId]), ...drafts.flatMap(({ id, from }) => from ? [[id, sends[from.send].messageId]] : [])]);
+      return [id, { sameAs, drafts: drafts.map(({ images, ...draft }) => ({ ...draft, pictures: images })) }];
+    }));
+  } catch (error) { report(error); return new Map(); }
+}
+
 function registerAppWorkspace(host, handle) {
   const { registerWorkspaceIpc, publicState, dialog, t, store, projectImageAuto, fs, getEditorFile, allowEditorClose,
     confirmTerminalClose, disposeProjectTerminals, findProject, previewResources,
     forgetBranch, broadcast, reorderTerminals, projectImageCandidates, updateStoreSettings, restorePlans, voiceManager, takeLaunchProject, projectData } = host;
-  registerWorkspaceIpc({ handle, publicState, dialog, getWindow: () => host.window, t, takeLaunchProject, addProject: (folder, name) => {
-    const added = store.add(folder, name); projectImageAuto.enqueue(added.project); return added;
+  registerWorkspaceIpc({ handle, publicState, dialog, getWindow: () => host.window, t, takeLaunchProject, projectLocator: () => store.locator(), addProject: (folder, name) => {
+    const added = store.add(folder, name); if (added.project) projectImageAuto.enqueue(added.project); return added;
   }, getRecentProjects: () => store.recentProjects(), getRecentSSH: () => store.recentSSH(),
     forgetRecentSSH: (host, folder) => store.forgetSSH(host, folder), clearSSHHistory: () => store.clearSSHHistory(), existsSync: fs.existsSync,
     getRecentEntry: folder => store.recentEntry(folder), forgetRecent: folder => store.forget(folder), clearHistory: () => store.clearHistory(),
-    getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews: id => previewResources.closeProject(id),
+    getEditorFile, allowEditorClose, disposeProjectTerminals, findProject,
+    confirmTerminalClose: (id, verb, all, deletes) => confirmTerminalClose(id, verb, all, deletes, () => unsentIn(host, projectTerminalIds(findProject(id)))),
+    closeProjectPreviews: id => previewResources.closeProject(id),
     removeProject: id => removeProject(host, id), projectData,
     forgetBranch, broadcast, acknowledgeProject: id => store.acknowledge(id), reorderProjects: ids => store.reorderProjects(ids), reorderTerminals,
     setProjectImage: (id, image, mode) => {
@@ -272,10 +321,10 @@ const PAGE_LOOK = `(() => ({
 }))()`;
 const PAGE_LOOK_MS = 5000;
 
-async function lookAtPage(window) {
+async function askPage(window, script, ms = PAGE_LOOK_MS) {
   let timer;
-  const late = new Promise((_resolve, reject) => { timer = setTimeout(reject, PAGE_LOOK_MS, new Error('The page did not answer.')); });
-  try { return await Promise.race([window.webContents.executeJavaScript(PAGE_LOOK), late]); } finally { clearTimeout(timer); }
+  const late = new Promise((_resolve, reject) => { timer = setTimeout(reject, ms, new Error('The page did not answer.')); });
+  try { return await Promise.race([window.webContents.executeJavaScript(script), late]); } finally { clearTimeout(timer); }
 }
 
 // Whether the next start of the app has every unsent word: those main was given, and those the page shows, are all in the file, with their pictures.
@@ -299,7 +348,7 @@ async function laterRestartBlocker(host) {
   if ((await host.endingNotes()).length) return 'programs';
   if (await host.openRoles(host.store.projects.flatMap(projectTerminalIds))) return 'roles';
   for (let look = 1, more = !!host.nextKeep; ; look++) {
-    const { open, dictating, words, fields = [] } = await lookAtPage(host.window);
+    const { open, dictating, words, fields = [] } = await askPage(host.window, PAGE_LOOK);
     if (open) return 'dialog';
     if (dictating) return 'dictation';
     if (unsavedField(host.store, fields)) return 'field';
@@ -334,7 +383,9 @@ function registerAppTerminal(host, { handle, listen }) {
       // A closed main terminal stays in the workspace under its id, so the page is told.
       host.typedDrafts?.keep(id, null); send('drafts:closed', id);
     },
-    confirmTerminalClose, confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
+    // A restart keeps the words of its pane.
+    confirmTerminalClose: (id, verb) => confirmTerminalClose(id, verb, false, undefined, verb === '关闭' ? () => unsentIn(host, [id]) : undefined),
+    confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
     disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, scheduleState, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
 }

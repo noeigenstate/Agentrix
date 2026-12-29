@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowClockwise, CaretDown, CaretRight, GitBranch, SpinnerGap } from '@phosphor-icons/react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ArrowClockwise, CaretDown, CaretRight, Check, GitBranch, SpinnerGap } from '@phosphor-icons/react';
 import type { GitChange, GitCommit, GitCommitFiles, GitHistory, GitStatus, Result } from '../../shared/types';
-import { commitGraph, gitMark, isNestedRepository, totalText, type ReadTotal } from './git-status';
+import { resolveConflicted, type ConflictChange } from './conflicts.ts';
+import { commitGraph, gitMark, isNestedRepository, totalText, type ReadStatus, type ReadTotal } from './git-status';
 import './git.css';
 import { currentLanguage, t } from '../../shared/i18n';
 
@@ -17,19 +18,53 @@ function FilePath({ path }: { path: string }) {
 // In the interface's language, whatever the system's is.
 const commitTime = (date: string) => new Date(date).toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN');
 export type GitOpenMode = 'worktree' | 'staged' | 'untracked' | 'file';
-// A changed file opens as its changes (hunks to keep or revert); a conflicted file opens in the editor.
-function ChangeGroup({ title, files, staged, onOpen }: { title: string; files: GitChange[]; staged?: boolean; onOpen: (path: string, mode: GitOpenMode) => void }) {
+// A conflict on its way out of the merge. The button stays marked until a newer list is in, so it never looks undone after it was done.
+function ResolveButton({ projectId, file, onDone, onError }: { projectId: string; file: GitChange; onDone: () => void; onError: (message: string) => void }) {
+  const [busy, setBusy] = useState(false), label = t('标为已解决');
+  useEffect(() => { setBusy(false); }, [file]);
+  const resolve = async () => {
+    setBusy(true); onError('');
+    const result = await resolveConflicted(projectId, file.path, 'add').catch((error: unknown) => ({ ok: false as const, error: String(error) }));
+    if (result.ok && result.value.applied) return onDone();
+    setBusy(false);
+    if (!result.ok) onError(result.error);
+  };
+  return <button type="button" className="git-hunk-action git-resolve" disabled={busy} aria-busy={busy} aria-label={`${label} ${file.path}`}
+    title={t('把这个文件加入暂存区，冲突随之解决；之后仍由你自己提交或继续')} onClick={() => void resolve()}>
+    {busy ? <SpinnerGap size={16} className="loading-spinner" /> : <Check size={16} />}{label}</button>;
+}
+// The files a merge left in conflict, each with its way out beside it. One without a file on disk opens as an explanation that offers its deletion.
+function Conflicts({ projectId, files, remote, onOpen, onDone }: {
+  projectId: string; files: ConflictChange[]; remote?: boolean; onOpen: (path: string, mode: GitOpenMode) => void; onDone: () => void;
+}) {
+  const [error, setError] = useState('');
+  return <>
+    <ChangeGroup title={t('合并冲突')} files={files} onOpen={onOpen}
+      action={file => !remote && !file.missing && <ResolveButton projectId={projectId} file={file} onDone={onDone} onError={setError} />} />
+    {remote && files.length > 0 && <p className="git-empty">{t('服务器项目不能在这里处理合并冲突，请在服务器的终端里用 git add 或 git rm 标记。')}</p>}
+    {error && files.length > 0 && <p className="git-error" role="alert">{error}</p>}
+  </>;
+}
+// A changed file opens as its changes (hunks to keep or revert); a conflicted file opens in the editor, unless there is no file to edit.
+// action: what stands beside a file's own button.
+function ChangeGroup({ title, files, staged, onOpen, action }: {
+  title: string; files: ConflictChange[]; staged?: boolean; onOpen: (path: string, mode: GitOpenMode) => void; action?: (file: ConflictChange) => ReactNode;
+}) {
   const [limit, setLimit] = useState(100);
   if (!files.length) return null;
   return <details className="git-change-group" open><summary>{title}<span>{files.length}</span></summary>
     {files.slice(0, limit).map(file => {
       const code = file.conflict ? 'U' : file.untracked ? '?' : staged ? file.index : file.worktree;
-      const word = t(file.untracked && isNestedRepository(file.path) ? '单独的 Git 仓库' : gitMark(code).title), deleted = code === 'D' || !file.conflict && file.worktree === 'D' || file.index + file.worktree === 'DD';
-      return <button type="button" className={`git-file ${deleted ? 'git-file-deleted' : ''}`} key={`${file.path}:${file.index}:${file.worktree}`}
+      const word = t(file.untracked && isNestedRepository(file.path) ? '单独的 Git 仓库' : gitMark(code).title);
+      const deleted = code === 'D' || !file.conflict && file.worktree === 'D' || !!file.missing || file.index + file.worktree === 'DD';
+      const key = `${file.path}:${file.index}:${file.worktree}`, editable = file.conflict && !file.missing && !file.submodule;
+      const row = <button type="button" className={`git-file ${deleted ? 'git-file-deleted' : ''}`}
         title={`${file.path} · ${word}${file.originalPath ? `\n${file.originalPath} → ${file.path}` : ''}`}
-        aria-label={`${word} ${file.path}`} onClick={() => onOpen(file.path, file.conflict ? 'file' : staged ? 'staged' : file.untracked ? 'untracked' : 'worktree')}>
+        aria-label={`${word} ${file.path}`} onClick={() => onOpen(file.path, editable ? 'file' : staged ? 'staged' : file.untracked ? 'untracked' : 'worktree')}>
         <FilePath path={file.path} /><GitBadge code={code} />
       </button>;
+      const beside = action?.(file);
+      return beside ? <div key={key} className="git-file-row">{row}{beside}</div> : <Fragment key={key}>{row}</Fragment>;
     })}
     {files.length > limit && <button className="tree-load-more" onClick={() => setLimit(value => value + 100)}>{t('加载更多更改（{shown} / {total}）', { shown: limit, total: files.length })}</button>}
   </details>;
@@ -114,7 +149,7 @@ function History({ projectId, hidden, status, revision }: { projectId: string; h
 }
 // hidden: another tab shows. The panel stays as it is, its history, its open commit and its place with it.
 export function GitPanel({ projectId, hidden, status, error, loading, revision, onRefresh, onOpen }: {
-  projectId: string; hidden?: boolean; status: (GitStatus & ReadTotal) | null; error: string; loading: boolean;
+  projectId: string; hidden?: boolean; status: ReadStatus | null; error: string; loading: boolean;
   revision: number; onRefresh: () => void; onOpen: (path: string, mode: GitOpenMode) => void;
 }) {
   return <div className="git-panel" hidden={hidden} aria-label={t('Git 历史与更改')}>
@@ -128,7 +163,7 @@ export function GitPanel({ projectId, hidden, status, error, loading, revision, 
       <section className="git-working" aria-label={t('未提交更改')}><h3>{t('未提交更改')}<span>{totalText(status)}</span></h3>
         {!status.total && <p className="git-empty">{t('工作区干净，没有未提交更改')}</p>}
         {status.truncated && <p className="git-empty">{t('变更较多，仅显示前 {count} 项。', { count: status.files.length })}</p>}
-        <ChangeGroup title={t('合并冲突')} files={status.files.filter(file => file.conflict)} onOpen={onOpen} />
+        <Conflicts projectId={projectId} files={status.files.filter(file => file.conflict)} remote={status.remote} onOpen={onOpen} onDone={onRefresh} />
         <ChangeGroup title={t('已暂存')} files={status.files.filter(file => !file.conflict && !file.untracked && file.index !== '.')} staged onOpen={onOpen} />
         <ChangeGroup title={t('工作区更改')} files={status.files.filter(file => !file.conflict && (file.untracked || file.worktree !== '.'))} onOpen={onOpen} />
       </section>
