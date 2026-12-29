@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
+const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { spawn } = require('node:child_process');
@@ -9,7 +10,7 @@ const [trace, scenario, acp, flag, given] = process.argv.slice(2);
 // Without --gemini-dir agy keeps its state in its own data folder under the home (this stand-in's name for it). On a server
 // without a system credential store its sign-in is there too: the ssh-role scenario signs in only from a folder holding
 // `fake-sign-in`, as such a server's agy does.
-const profile = given ?? path.join(process.env.HOME, '.gemini');
+const profile = given ?? path.join(process.env.HOME ?? os.homedir(), '.gemini');
 // ssh-role-wrapped: the same role, on an agy that calls MCP tools through its call_mcp_tool wrapper.
 const sshRole = scenario === 'ssh-role' || scenario === 'ssh-role-wrapped';
 const finishTool = scenario === 'ssh-role-wrapped' ? 'call_mcp_tool' : 'mcp_agentrix_role_finish_role';

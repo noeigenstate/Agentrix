@@ -246,7 +246,7 @@ test('the window asks with the count, keeps the box as it is on cancel, and send
   const newConversation = async (...args) => { calls.push(args); return answers.shift(); };
   withWindow(t, { agentrix: { nativeSession: { newConversation } } });
   const words = { './i18n': { t: fill } }, composer = rendererLoader(words)('src/features/native-session/native-composer.ts');
-  const harness = hookHarness('src/features/native-session/useComposerActions.ts', { ...words, './native-composer.ts': composer, './native-words': { reasonWords: () => null },
+  const harness = hookHarness('src/features/native-session/useComposerActions.ts', { ...words, './native-composer.ts': composer, './native-words': { reasonWords: () => null, errorWords: error => error },
     './panel-read.ts': {}, './routing-command.ts': {},
     './native-store.ts': { nativeItem() {}, refreshNativeSession: id => { box.refreshed.push(id); answered.resolve(); } } });
   t.after(() => harness.dispose());
