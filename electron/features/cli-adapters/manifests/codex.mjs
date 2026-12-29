@@ -6,6 +6,7 @@ export default Object.freeze({
   id: 'codex', label: 'Codex', shortLabel: 'Codex', command: 'codex',
   brand: 'openai',
   usage: { resetCredits: true },
+  signedOut: 'Codex 尚未登录。请在终端运行 codex login，登录后再发。',
   install: {
     npm: '@openai/codex', page: 'https://learn.chatgpt.com/docs/codex/cli', diagnostics: 'drive-scan',
     versionPattern: /\b\d+\.\d+\.\d+(?:-[\w.]+)?/, minVersion: '0.166.0', label: 'Codex CLI',

@@ -11,6 +11,7 @@ Manifest `fileEfforts` extends `efforts` for role files.
 Manifest `models.ultrafastTier` names the catalog tier that enables the seat's ultrafast setting. Workers use the same declaration to validate the setting.
 Manifest `catalogAge` gives cache ages in milliseconds for `startup`, `dialog` and `manual`. A null age skips that refresh.
 Manifest `fallback` is null when the provider's model list comes entirely from its runtime.
+Manifest `signedOut` is the sentence for a role that could not start because this CLI is signed out; without it the caller uses its general one.
 Manifest `install.commands` gives display-only official commands when installation is done outside Agentrix.
 Manifest `install.update.background` lists the windowless services an update may stop on Windows: the leading `args` each runs with in order, an optional whole-argument `flag`, the CLI's own `stop` arguments, and `orphaned` when only one whose launcher exited may be stopped. `install.update.script` is the npm package's bin file, so Node and npm's shell shim running it count as the CLI's own wrappers.
 Installer version floors describe the native runtime. Each capability's `via` describes its primary path.

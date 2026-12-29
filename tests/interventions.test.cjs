@@ -176,7 +176,7 @@ test('invalid text, ownership, unconfirmed or finished targets and unavailable d
   await f.api.interveneAgent('terminal', f.target.callId, 'x'.repeat(4000));
 });
 
-test('rebinding withdraws admission, while a failed wake retains the durable control as unknown', async t => {
+test('rebinding withdraws admission, while a failed wake leaves the durable control queued', async t => {
   const f = await fixture(t); let reads = 0;
   const wake = t.mock.fn();
   const api = f.setup({ resolve: () => ({ ...f.target, parentSessionId: ++reads === 2 ? 'replacement' : 'planner' }), pushControl: wake });
@@ -184,7 +184,7 @@ test('rebinding withdraws admission, while a failed wake retains the durable con
   assert.equal(wake.mock.callCount(), 0);
   const queue = f.setup({ pushControl: () => { throw new Error('control unavailable'); } });
   const result = await queue.interveneAgent('terminal', f.target.callId, 'hello');
-  assert.equal(result.status, 'unknown');
+  assert.equal(result.status, 'queued');
   assert.equal((await f.inbox.take())[0].text, 'hello');
   const audit = f.audit();
   assert.deepEqual(audit.map(entry => entry.type), ['intervention', 'withdrawn', 'intervention']);

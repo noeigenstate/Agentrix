@@ -80,4 +80,4 @@ function startupMessage(error, spec = {}) {
   return line ? `${message} ${line}` : message;
 }
 
-module.exports = { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, INIT_PROMPT, startupMessage, REMOTE_MISSING, MISSING_RESUME };
+module.exports = { SIGN_IN, assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, INIT_PROMPT, startupMessage, REMOTE_MISSING, MISSING_RESUME };

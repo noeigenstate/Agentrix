@@ -2,6 +2,11 @@ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const { LIMIT_MESSAGES, creditsLow } = require('./identity.cjs');
 const seconds = value => count(value) !== null ? count(value * 1000) : null;
 const refusalReason = code => ({ credits_required: 'credits_exhausted', rate_limited: 'rate_limited', spend_limit: 'account_limit' })[code];
+// A plan's own windows, on Claude Code's sign-in, and any other limit there. No time in them: the window adds the notice's reset time.
+const WEEK = 'Claude Code 的每周额度已用完，请等恢复后再发送。', MODEL_WEEK = 'Claude Code 当前模型的每周额度已用完，请换一个模型，或等恢复后再发送。';
+const PLAN_MESSAGES = { five_hour: 'Claude Code 的五小时额度已用完，请等恢复后再发送。', seven_day: WEEK, seven_day_overage_included: WEEK,
+  seven_day_opus: MODEL_WEEK, seven_day_sonnet: MODEL_WEEK };
+const SIGN_IN_RATE = 'Claude Code 的请求达到速率限制，请稍后再发送。';
 const hasMeasured = buckets => Object.values(buckets || {}).some(bucket =>
   Number.isFinite(bucket?.primary?.usedPercent) || Number.isFinite(bucket?.secondary?.usedPercent));
 
@@ -24,7 +29,8 @@ function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
   const samePrevious = !!previous && previous.billingRoute === billingRoute
     && (!scopeId || previous.scopeId === scopeId || previous.scopeId?.startsWith(`${scopeId}:`));
   const buckets = samePrevious ? { ...previous.limitsById } : {};
-  const reset = seconds(info?.resetsAt) ?? (samePrevious && previous.notice?.code === code ? previous.notice.resetsAtMs : null);
+  const held = samePrevious && previous.notice?.code === code ? previous.notice : null;
+  const reset = seconds(info?.resetsAt) ?? held?.resetsAtMs ?? null;
   let windowDurationMins = null, ordinaryUsageAllowed = null;
   if (info?.rateLimitType === 'five_hour') windowDurationMins = 300;
   else if (info?.rateLimitType?.startsWith('seven_day')) windowDurationMins = 10080;
@@ -50,7 +56,9 @@ function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
       nextScopeId = candidate === previous?.scopeId ? `${candidate}:${now}` : candidate;
     }
   }
-  const line = LIMIT_MESSAGES[refusalReason(code)];
+  const plan = PLAN_MESSAGES[info?.rateLimitType] ?? (held && (held.resetsAtMs === null || held.resetsAtMs > now) ? held.message : null)
+    ?? (/hit your session limit/i.test(text) ? PLAN_MESSAGES.five_hour : /hit your weekly limit/i.test(text) ? WEEK : SIGN_IN_RATE);
+  const line = code === 'rate_limited' && billingRoute === 'subscription' ? plan : LIMIT_MESSAGES[refusalReason(code)];
   const notice = code ? { code, resetsAtMs: reset, message: line,
     ...(code === 'credits_required' ? { action: 'check-console', url: 'https://platform.claude.com/settings/billing' } : {}) } : null;
   return { scopeId: nextScopeId, billingRoute, observedAtMs, state: code ? 'unavailable' : 'ready', limitsById: buckets,

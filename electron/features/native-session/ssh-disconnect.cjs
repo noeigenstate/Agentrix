@@ -36,12 +36,41 @@ function observeEvent(tracker, event) {
   }
 }
 
+// The sends still waiting for their answer, by message id. They are settled before the inner close, whose own words do not name the
+// lost connection. One already taken may have been written.
+function createSendsInFlight() {
+  const inFlight = new Map();
+  return {
+    follow(id, sent) {
+      const answer = Promise.withResolvers();
+      inFlight.set(id, answer);
+      return Promise.race([sent, answer.promise]).finally(() => { if (inFlight.get(id) === answer) inFlight.delete(id); });
+    },
+    lose(taken) {
+      for (const [clientMessageId, answer] of inFlight) {
+        if (taken.has(clientMessageId)) answer.resolve({ clientMessageId, status: 'unknown' });
+        else answer.reject(new Error(SEND_DISCONNECTED_ERROR));
+      }
+    },
+  };
+}
+
+// The caller's own spec tells of the channel where it can: nativeSpecs and leadScope know it by identity.
+function watchChannel(spec, onRemoteChannel) {
+  if (!Object.isExtensible(spec)) return { ...spec, onRemoteChannel };
+  const prev = spec.onRemoteChannel;
+  return Object.defineProperty(spec, 'onRemoteChannel', {
+    value: remote => { prev?.(remote); onRemoteChannel(remote); },
+    configurable: true, writable: true,
+  });
+}
+
 function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
   if (spec?.kind !== 'ssh' || spec?.owner === 'dispatch') return createInner(spec, emit);
   const randomUUID = deps.randomUUID || defaultRandomUUID, now = deps.now || Date.now;
   const tracker = { epoch: null, seq: 0, providerId: spec.providerSessionId || null, turnId: null, state: 'starting',
     openRequests: new Set(), pendingInputs: new Set() };
-  const syntheticEvents = [];
+  const syntheticEvents = [], sends = createSendsInFlight();
   let channel = null, detachExit = null, started = false, closing = false, disconnected = false, disconnectReason = null;
 
   const publishSynthetic = (type, payload, turnId = null) => {
@@ -57,6 +86,7 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
     disconnectReason = channel?.error || DEFAULT_DISCONNECT_REASON;
     for (const requestId of tracker.openRequests) publishSynthetic('request.resolved', { requestId, resolution: 'cancelled', reason: null }, tracker.turnId);
     tracker.openRequests.clear();
+    sends.lose(tracker.pendingInputs);
     for (const clientMessageId of tracker.pendingInputs) publishSynthetic('input.receipt', { clientMessageId, status: 'unknown' }, tracker.turnId);
     tracker.pendingInputs.clear();
     if (tracker.turnId) {
@@ -82,15 +112,7 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
     detachExit = () => listener?.dispose?.();
     if (started && remote?.closed) handleChannelExit();
   };
-  let innerSpec = spec;
-  if (Object.isExtensible(spec)) {
-    const prev = spec.onRemoteChannel;
-    Object.defineProperty(spec, 'onRemoteChannel', {
-      value: remote => { prev?.(remote); onRemoteChannel(remote); },
-      configurable: true, writable: true,
-    });
-  } else innerSpec = { ...spec, onRemoteChannel };
-  const inner = createInner(innerSpec, interceptEmit);
+  const inner = createInner(watchChannel(spec, onRemoteChannel), interceptEmit);
   const wrapOpen = open => async (...args) => {
     const result = await open(...args);
     started = true;
@@ -104,7 +126,7 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
     resume: wrapOpen((...args) => inner.resume(...args)),
     send(input) {
       if (disconnected || channel?.closed) { handleChannelExit(); throw new Error(SEND_DISCONNECTED_ERROR); }
-      return inner.send(input);
+      return sends.follow(input.clientMessageId, inner.send(input));
     },
     status() {
       const current = inner.status ? inner.status() : inner.snapshot();

@@ -558,7 +558,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "9ed446eddeb9c9d8758e9a7b39e994acc48e03a26a82603c891b098bc1ac743e",
+      "digest": "139d895f7f4f64ad09a956835096dbe4a7b735294515000b800ed6b7b1c2a52f",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -572,7 +572,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "fe0f88d079ba8fc24f244eb8619241811ff240c8cc489f7ffef8eabdafa84db0",
+      "digest": "fb31b7bd6abe313725a7b60915e1dd1e21651357ccc97ee47591c7281ea06abe",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -604,12 +604,19 @@
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
       "digest": "76d4a4a2534a572a079508bf293b5c421b1d53d62a3d6dedeae6dffbf14a4ccf"
     },
+    "electron/features/agy-acp/messages.cjs": {
+      "targets": [
+        "electron/features/agy-acp/failure-words.cjs"
+      ],
+      "reason": "The owner's sentences load on demand: the SSH bundle runs without them.",
+      "digest": "76407dc70517016f2151c773288cd56583cb05911d9ab5104ae5f4b0224947a9"
+    },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
         "electron/features/agy-acp/index.cjs"
       ],
       "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
-      "digest": "a91579c6b8a6a3978b859f15b17a93a3ffdd1e20c3d328dfdb1ee839f31cbc29"
+      "digest": "b8c1363ce5a45afcac4eca6bfa2bf265aceb78ec157565e9368bc252c299cbf2"
     },
     "electron/features/lab/sandbox.cjs": {
       "targets": [
@@ -641,7 +648,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "822ac8b145b0a09701941b47d5620705f7ca1c8eacd5308539319b7ee3d7cd41",
+      "digest": "5ed932a9f4e38d9dfcf944980309c0fabd6e98b4acc7f276945072181722d4f0",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -660,7 +667,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "25d89f474e29c0ff460d9842eaabc66f7d4d0a88fe6c24dc986ace126a9504d8",
+      "digest": "f8c96753632f2ee81d4b5fcc88a4547baad070e62b9d0428afc0d428e050a09e",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -775,7 +782,7 @@
         "electron/features/ssh/codex-process.cjs"
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
-      "digest": "526f84248ead284ab0aa97c0f4180e1baf845a85661a710b9d1c69406f2f6564"
+      "digest": "284db8b999fb1352259ad311ad49d0fbf84cdc5da9b66f4799b851348e5a8f89"
     },
     "electron/features/agy-acp/usage-reader.cjs": {
       "targets": [
@@ -793,6 +800,7 @@
     },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
+        "electron/features/codex-app-server/failure-words.cjs",
         "electron/features/codex-app-server/park-state.cjs",
         "electron/features/codex-app-server/history-pages.cjs",
         "electron/features/codex-app-server/live-turns.cjs",
@@ -800,11 +808,13 @@
         "electron/features/agents/own-processes.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "a893f43f3727492a18e31f2a68dd57d763defe16adafc1d185fe9ab234f790fa"
+      "digest": "c12e60d999d33a93b7b6849902c2cfec9605394406a41e8e59c538bdd43dca47"
     },
     "electron/features/agy-acp/index.cjs": {
-      "digest": "7722bd6af6f7d7276f8761351bb548b3b7f9cbd35554e092dbe7172253351c9f",
+      "digest": "9844288b418c4dae0be6abe2070d16b707cfe80d4644c209d3d05fc3800fd5d0",
       "targets": [
+        "electron/features/agy-acp/catalog.cjs",
+        "electron/features/agy-acp/replay-transcript.cjs",
         "electron/features/agy-acp/wal.cjs",
         "electron/features/agy-acp/log-sweep.cjs"
       ],

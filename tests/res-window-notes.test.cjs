@@ -82,9 +82,9 @@ test('an unsent message tells the known cause, and the line does not say it agai
   let code = 'sdk_startup_failed';
   const view = card(t, 'wake-3', () => { view.hear(failed(code)); return { ok: true, value: { status: 'rejected', reason: code } }; });
   await view.send('hello');
-  assert.deepEqual(view.told(), [[], ['总指挥 未送达：Claude Code 没能启动']]);
+  assert.deepEqual(view.told(), [[WHY], ['总指挥 未送达：Claude Code 没能启动']]);
   code = 'brand_new_code'; await view.send('again');
-  assert.deepEqual(view.told(), [[WHY], ['总指挥 未送达：Claude Code 没能启动', '总指挥 未送达']], 'a cause without words is said by the line, and 未送达 once');
+  assert.deepEqual(view.told(), [[WHY], ['总指挥 未送达：Claude Code 没能启动', '总指挥 未送达：原因见上方提示。']], 'a cause without words is said by the line, and 未送达 once');
 });
 
 test('the standing note is a line of its own under the conversation, and only the short one lies over it', t => {

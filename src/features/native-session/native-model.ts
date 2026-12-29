@@ -6,7 +6,7 @@
 //   request.opened  requestId, kind, blocking, title, preview, questions[{ id, header, question, options[{ label, description }], multiSelect, isSecret, allowFreeText,
 //                   type ('string' | 'number' | 'integer' | 'boolean'), required (true unless false) }], asker (the helper that asks), link { url } (a page to visit),
 //                   facts (what Agentrix itself states, a line each; preview is the agent's own words alone)
-//   session.state  state, reason     input.receipt  clientMessageId, status     path.changed  previous, selected, reason
+//   session.state  state, reason     input.receipt  clientMessageId, status, reason     path.changed  previous, selected, reason
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes     session.notice  code, path
@@ -54,6 +54,10 @@ export type NativeModel = {
   tasks: NativeTasks | null;
   // items is read by id: its own keys are only the top layer of the items (nextItems), the others inherited.
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
+  // Why main sent a message back, by its id, as main last said it (a sentence or a code).
+  reasons: Record<string, string>;
+  // The message the latest turn began with, by its id; null when nobody said so.
+  opener: string | null;
   path: { previous: string | null; selected: string; reason: string | null; at: number } | null;
   error: { code: string | null; message: string; willRetry: boolean } | null;
   // What the provider said about its allowance: whether it rejects, and the notice that a limit was reached (null while it says none).
@@ -85,7 +89,7 @@ const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: fa
 
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null, tasks: null,
-  order: [], items: bottom(), requests: [], receipts: {}, path: null, error: null,
+  order: [], items: bottom(), requests: [], receipts: {}, reasons: {}, opener: null, path: null, error: null,
   limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, speedNotice: null, opening: null, history: NO_HISTORY,
 });
 
@@ -135,7 +139,7 @@ const endOf = (payload: Payload): TurnEnd => ({
 
 // A fold copies the model's lists and maps only on their first change (`own`), so a batch of deltas to one item leaves the order, requests and
 // receipts shared with the model before and a long session's batch no longer copies all of them. The copies one fold made are its own to change.
-type Owned = 'items' | 'order' | 'requests' | 'receipts' | 'refused';
+type Owned = 'items' | 'order' | 'requests' | 'receipts' | 'reasons' | 'refused';
 let owned = new WeakSet<object>();
 function own<K extends Owned>(draft: NativeModel, key: K): NativeModel[K] {
   if (owned.has(draft[key])) return draft[key];
@@ -265,6 +269,12 @@ function hearSpeed(draft: NativeModel, sequence: number, payload: Payload, repla
   } else if (told && (told.asked !== asked || heard !== null && fast === asked)) draft.speedNotice = null;
 }
 
+// The message a turn began with where its start was not heard (a snapshot leaves out that of a turn that has ended): the first the turn holds.
+function openerOf(model: NativeModel, turnId: string | null) {
+  const first = turnId ? itemsInOrder(model).find(item => item.kind === 'user-message' && item.turnId === turnId) : undefined;
+  return first ? text(first.content.clientMessageId) || first.id : null;
+}
+
 function handle(draft: NativeModel, event: AgentEvent) {
   const payload = object(event.payload), heard = event.receivedAtMs;
   if (draft.round && ACTIVITY.has(event.type)) draft.round = { ...draft.round, lastActivityAt: Math.max(draft.round.lastActivityAt, heard) };
@@ -280,11 +290,12 @@ function handle(draft: NativeModel, event: AgentEvent) {
     case 'turn.started':
       draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null;
       draft.round = { id: event.turnId ?? `sequence:${event.sequence}`, startedAt: heard, lastActivityAt: heard };
-      draft.tasks = null;
+      draft.tasks = null; draft.opener = text(payload.clientMessageId);
       // Main's fallback sentence is about the resume; once a turn begins it is no longer news (main's next routing state drops it too).
       if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
       break;
     case 'turn.completed':
+      if (!draft.turn.running) draft.opener = openerOf(draft, event.turnId);
       draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) };
       draft.compacting = false; draft.round = null; draft.tasks = null;
       break;
@@ -300,7 +311,12 @@ function handle(draft: NativeModel, event: AgentEvent) {
       break;
     }
     case 'request.resolved': draft.requests = draft.requests.filter(request => request.id !== text(payload.requestId)); break;
-    case 'input.receipt': { const id = text(payload.clientMessageId), status = text(payload.status); if (id && status) own(draft, 'receipts')[id] = status; break; }
+    case 'input.receipt': {
+      const id = text(payload.clientMessageId), status = text(payload.status), reason = text(payload.reason);
+      if (id && status) own(draft, 'receipts')[id] = status;
+      if (id && status === 'rejected' && reason) own(draft, 'reasons')[id] = reason;
+      break;
+    }
     case 'path.changed': draft.path = { previous: text(payload.previous), selected: text(payload.selected) ?? 'unknown', reason: text(payload.reason), at: event.occurredAtMs ?? event.receivedAtMs }; break;
     case 'switch.updated': draft.switchState = event.payload; break;
     case 'mode.updated': draft.modeChange = event.payload.phase === 'stable' ? null : event.payload; break;

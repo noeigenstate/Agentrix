@@ -45,7 +45,7 @@ function validEvent(event) {
     && (value.costUsdMicros === undefined || nullableCount(value.costUsdMicros))
     && (value.terminalReason == null || text(value.terminalReason, 160)) && (value.message == null || text(value.message, 2000))
     && (value.tokens == null || validTokens(value.tokens));
-  if (event.type === 'input.receipt') return id(value.clientMessageId) && receiptStatuses.has(value.status);
+  if (event.type === 'input.receipt') return id(value.clientMessageId) && receiptStatuses.has(value.status) && (value.reason == null || text(value.reason, 2000));
   if (event.type === 'request.opened' || event.type === 'request.resolved') return id(value.requestId);
   if (event.type === 'context.compacting') return exact(value, ['active']) && typeof value.active === 'boolean';
   if (event.type === 'context.compacted') return exact(value, ['trigger', 'preTokens', 'postTokens']) && ['auto', 'manual'].includes(value.trigger) && nullableCount(value.preTokens) && nullableCount(value.postTokens);
@@ -73,7 +73,29 @@ function validEvent(event) {
   return true;
 }
 function assert(value) { if (!value) throw new Error('无效的原生会话请求。'); }
-function validImages(images) { return images === undefined || Array.isArray(images) && images.length <= 8 && images.every(value => typeof value === 'string' && value.length <= 10 * 1024 * 1024 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)); }
+const IMAGE_LIMIT = 10 * 1024 * 1024, IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+function validImages(images) { return images === undefined || Array.isArray(images) && images.length <= 8 && images.every(value => typeof value === 'string' && value.length <= IMAGE_LIMIT && IMAGE.test(value)); }
+// What the owner can put right in a message that is refused, in words; null where there is nothing of the kind.
+function messageProblem(value, images) {
+  if (typeof value !== 'string') return null;
+  if (value.length > 262144) return '消息连同引用的内容太长，没有发出。请缩短到 262144 个字符以内再发送。';
+  if (value.includes('\0')) return '消息里有无法发送的控制字符。请删掉后再发送。';
+  if (images !== undefined && !Array.isArray(images)) return null;
+  if (!value && !images?.length) return '消息是空的。请输入文字或附上图片再发送。';
+  if (images?.length > 8) return '图片太多，一条消息最多附 8 张。请移除几张再发送。';
+  for (const image of images ?? []) {
+    if (typeof image !== 'string') return null;
+    if (image.length > IMAGE_LIMIT) return '有一张图片太大。请压缩到 5 MB 以内再发送。';
+    if (!image || /^data:[^,]*,?$/.test(image)) return '有一张图片是空的，没有读到内容。请移除后重新附上。';
+    if (!IMAGE.test(image)) return '有一张图片的格式不支持。请换成 PNG、JPEG 或 WebP 图片。';
+  }
+  return null;
+}
+function assertMessage(value, images) {
+  const problem = messageProblem(value, images);
+  if (problem) throw new Error(problem);
+  assert(text(value, 262144, !!images?.length) && validImages(images));
+}
 function validSwitchAnswer(answer) {
   return exact(answer, ['switch']) && exact(answer.switch, ['changeId', 'requestId', 'action']) && count(answer.switch.changeId)
     && id(answer.switch.requestId) && ['wait', 'now', 'retry'].includes(answer.switch.action);
@@ -85,20 +107,25 @@ function validModeAnswer(answer) {
 // A draft of a message to the roles, or of one the lead's inputs cannot say whole: main keeps it and gives it back as it is, and reads nothing in it.
 const ids = value => Array.isArray(value) && value.length <= 100 && value.every(id);
 const recipients = value => ids(value.seats) && typeof value.withLead === 'boolean';
+// Why a draft came back, by whom it was for: '' is the lead, a role goes by its seat or its run.
+const validReasons = why => object(why) && Object.keys(why).length <= 100
+  && Object.entries(why).every(([who, reason]) => (who === '' || id(who)) && text(reason, 2000));
 function validRoomDraft(draft) {
-  return exact(draft, ['key', 'text', 'quote', 'seats', 'withLead', 'runs', 'resendOf', 'images', 'missingImages', 'box', 'unsure'])
+  return exact(draft, ['key', 'text', 'quote', 'seats', 'withLead', 'runs', 'resendOf', 'images', 'missingImages', 'box', 'unsure', 'why'])
     && id(draft.key) && text(draft.text, undefined, true)
     && (draft.quote === undefined || exact(draft.quote, ['who', 'excerpt']) && [draft.quote.who, draft.quote.excerpt].every(value => text(value, undefined, true)))
     && recipients(draft) && (draft.runs === undefined || ids(draft.runs)) && (draft.unsure === undefined || exact(draft.unsure, ['seats', 'withLead']) && recipients(draft.unsure))
     && (draft.resendOf === undefined || id(draft.resendOf)) && Array.isArray(draft.images) && validImages(draft.images)
-    && (draft.missingImages === undefined || count(draft.missingImages)) && (draft.box === undefined || typeof draft.box === 'boolean');
+    && (draft.missingImages === undefined || count(draft.missingImages)) && (draft.box === undefined || typeof draft.box === 'boolean')
+    && (draft.why === undefined || validReasons(draft.why));
 }
 function validHandoff(answer) {
   if (!exact(answer, ['handoff']) || !exact(answer.handoff, ['changeId', 'draft']) || !count(answer.handoff.changeId)) return false;
   const draft = answer.handoff.draft;
   return exact(draft, ['version', 'text', 'images', 'undelivered', 'rooms']) && count(draft.version) && (draft.text === '' || text(draft.text))
     && Array.isArray(draft.images) && validImages(draft.images) && Array.isArray(draft.undelivered) && draft.undelivered.length <= 100
-    && draft.undelivered.every(input => exact(input, ['clientMessageId', 'text', 'images']) && id(input.clientMessageId) && text(input.text, 262144, !!input.images?.length) && validImages(input.images))
+    && draft.undelivered.every(input => exact(input, ['clientMessageId', 'text', 'images', 'reason']) && id(input.clientMessageId) && text(input.text, 262144, !!input.images?.length) && validImages(input.images)
+      && (input.reason === undefined || text(input.reason, 2000)))
     && (draft.rooms === undefined || Array.isArray(draft.rooms) && draft.rooms.length <= 100 && draft.rooms.every(validRoomDraft))
     // Four 5 MiB images each grow by one third in base64.
     && JSON.stringify(answer).length <= 32 * 1024 * 1024;
@@ -107,4 +134,4 @@ function validHistoryPageRequest(request) {
   return exact(request, ['cursor', 'limit']) && id(request.cursor)
     && (request.limit === undefined || Number.isSafeInteger(request.limit) && request.limit >= 1 && request.limit <= 100);
 }
-module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest };
+module.exports = { exact, id, text, assert, assertMessage, validImages, validEvent, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest };

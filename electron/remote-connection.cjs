@@ -18,6 +18,17 @@ const REQUEST_LIMIT = 64;
 // The worker's failure codes that say why a CLI cannot start on the server, kept on the request's error.
 const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated',
   'claude_transcript_missing']);
+// What a worker answers to a request it does not know (remote-worker.py): it is older than this Agentrix.
+const UNKNOWN_REQUEST = '不支持的远程请求。';
+
+// The error of a request whose channel is gone: the reason's own words, and a code that says so.
+const lostChannel = error => Object.assign(new Error(error.message), { code: error.code ?? 'ssh_disconnected' });
+// The error of a request the server answered with { ok: false }.
+function remoteRefusal({ error, code }) {
+  const message = String(error || '远程请求失败。');
+  const known = CLI_CODES.has(code) ? code : message === UNKNOWN_REQUEST ? 'ssh_worker_outdated' : null;
+  return Object.assign(new Error(message), { remoteError: true, ...(known && { code: known }) });
+}
 
 class RemoteLink {
   constructor(key, ssh, { integrationDir, auth, sshPath, askpassPath }) {
@@ -197,8 +208,7 @@ class RemoteConnection {
           return;
         }
         if (message.ok === true) request.resolve(message.value);
-        else request.reject(Object.assign(new Error(String(message.error || '远程请求失败。')),
-          CLI_CODES.has(message.code) ? { code: message.code } : {}));
+        else request.reject(remoteRefusal(message));
       }
     }
   }
@@ -210,9 +220,9 @@ class RemoteConnection {
   notice(text) { if (!this.closed) this.events.emit('data', `\r\n[Agentrix] ${text}\r\n`); }
   holdLink() { return this.link.hold(); }
   async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。', onLateSuccess } = {}) {
-    await this.ready;
+    try { await this.ready; } catch (error) { throw lostChannel(error); }
     if (signal?.aborted) throw new Error('Remote request cancelled');
-    if (this.closed) throw new Error('SSH 连接已断开，请重新连接。');
+    if (this.closed) throw lostChannel(new Error('SSH 连接已断开，请重新连接。'));
     if (this.pending.size >= REQUEST_LIMIT) throw new Error('远程请求较多，请稍后重试。');
     if (op === 'claude-lead' && this.lateRouting?.accept !== onLateSuccess) {
       this.lateRouting = typeof onLateSuccess === 'function' ? { ids: new Set(), accept: onLateSuccess } : null;
@@ -242,7 +252,7 @@ class RemoteConnection {
       signal?.addEventListener('abort', cancel, { once: true });
       try {
         this.events.emit('before-request-write', op, data);
-        if (this.send({ ...data, op, id }) === false) return finish(reject, new Error('SSH 连接已断开，请重新连接。'));
+        if (this.send({ ...data, op, id }) === false) return finish(reject, lostChannel(new Error('SSH 连接已断开，请重新连接。')));
         this.events.emit('request-written', op, data);
       } catch (error) { finish(reject, error); }
     });
@@ -266,7 +276,7 @@ class RemoteConnection {
     this.lateRouting = null;
     this.emitExit(255);
     clearInterval(this.connectTimer); this.rejectReady(error);
-    for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(error); }
+    for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(lostChannel(error)); }
     this.pending.clear();
     this.link.detach(this.channel);
   }

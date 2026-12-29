@@ -3,7 +3,7 @@
 // changes in place (never a second bubble), each role holds at most one item in progress, and tool steps never enter. The roles' talk among themselves is
 // private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room, with one quiet
 // line when a role woke an idle colleague to ask it (WakeItem). Pure, so the views and their tests share it.
-import { knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
+import { isStart, knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
   type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold, type TeamChangeBlock } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import type { AgentCall, Workspace } from '../../shared/types';
@@ -41,8 +41,9 @@ export type RunItem = { kind: 'run'; key: string; at: number | null; runId: stri
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
   to: Array<string | null>; deliveries: SeatDelivery[]; images: string[]; imageCount: number; imagesOmitted: boolean; mentionsOwner: boolean };
 // Main's receipt for one member, by its seat: its status and reason, when its wait for an offline member ends, the role whose file changes it queues
-// behind, why the run is read-only, and the message that sent it again since. runId: the run main names it by, where the room does not know its seat.
-export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; runId?: string }
+// behind, why the run is read-only, and the message that sent it again since. runId: the run it started or resumed, or the one main names it by where the room
+// does not know its seat; copy: the run of the copy the owner chose.
+export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; runId?: string; copy?: { runId: string } }
   & Pick<RoomDelivery, 'reason' | 'expiresAt' | 'blockedBy' | 'receiver' | 'accessNote' | 'resentAs'>;
 // A role woke an idle colleague to ask it something: one quiet line of who asked whom; the talk itself is in the member windows.
 export type WakeItem = { kind: 'wake'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
@@ -234,10 +235,15 @@ function ownerCalls(entry: LiveEntry, block: Of<'role-talk'>): SayItem[] {
     text: said.text, replyTo: null, to: [], deliveries: [], images: [], imageCount: 0, imagesOmitted: false, mentionsOwner: true }));
 }
 
+// The runs that have said something or ended by what the room has of them: none of these still waits to start.
+export const begunRuns = (entries: Iterable<LiveEntry>) => new Set([...entries].flatMap(({ speaker, blocks }) => [
+  ...speaker.kind === 'agent' && speaker.role !== 'lead' && speaker.runId ? [speaker.runId] : [],
+  ...blocks.flatMap(block => block.kind === 'handback' || block.kind === 'run-stop' || block.kind === 'dispatch' && block.endedAt !== null ? [block.runId] : [])]));
+
 // What a role or the owner said in the room in words and pictures: the lead's own words are its conversation's, so is an owner's message the lead got as
 // well (withLead, drawn there with every mark), and a record of tool steps alone says nothing. Of the roles' talk only the words calling the owner are said.
 function sayItems(entries: readonly LiveEntry[]): SayItem[] {
-  const at = new Map(entries.map(entry => [entry.id, entry.at]));
+  const at = new Map(entries.map(entry => [entry.id, entry.at])), begun = begunRuns(entries);
   return entries.flatMap((entry): SayItem[] => {
     const talk = talkOf(entry);
     if (talk) return ownerCalls(entry, talk);
@@ -247,8 +253,9 @@ function sayItems(entries: readonly LiveEntry[]): SayItem[] {
     if (!text && !imageCount || liveBlock(entry) || entry.withLead || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
     const to = (entry.targets ?? []).map(seatOf);
-    const deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, status, reason, expiresAt, blockedBy, receiver, accessNote, resentAs }) =>
-      ({ seat: seatOf(target), status, ...(target.runId && seatOf(target) === null ? { runId: target.runId } : {}), ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
+    const deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, runId, status, reason, expiresAt, blockedBy, receiver, accessNote, resentAs }) =>
+      ({ seat: seatOf(target), status, ...(target.runId && seatOf(target) === null ? { runId: target.runId } : isStart(status) && runId && !begun.has(runId) ? { runId } : {}),
+        ...(target.runId ? { copy: { runId: target.runId } } : {}), ...(reason && !(isStart(status) && runId && begun.has(runId)) ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
         ...(blockedBy ? { blockedBy } : {}), ...(receiver ? { receiver } : {}), ...(accessNote ? { accessNote } : {}), ...(resentAs ? { resentAs } : {}) })) : [];
     return [{ kind: 'say', key: entry.id, at: entry.at, speaker, text, replyTo, to, deliveries, images, imageCount, imagesOmitted: !images.length && imageCount > 0,
       mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];

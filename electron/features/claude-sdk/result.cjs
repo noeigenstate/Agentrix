@@ -20,6 +20,8 @@ const reasons = {
   tool_deferred_unavailable: ['failed', '工具无法延期执行，本轮已停止。'],
   turn_setup_failed: ['failed', '本轮初始化失败。'],
 };
+// Ends that say nothing of the cause by themselves: Claude Code's error reply tells it.
+const GENERAL = new Set([null, 'unknown', 'completed', 'api_error', 'model_error']);
 function tokensOf(usage) {
   if (!usage) return null;
   return { input: count(usage.input_tokens), cachedInput: count(usage.cache_read_input_tokens), cacheWrite: count(usage.cache_creation_input_tokens),
@@ -37,8 +39,8 @@ function hasModelReply(message) {
   return event?.content_block?.type === 'tool_use' || [event?.delta?.text, event?.delta?.thinking, event?.delta?.partial_json].some(nonempty);
 }
 // `turnEnded`: the session's own hook ended the turn after its handback or pass-through (query.cjs turnEndHooks), so the
-// hook_stopped it caused is the turn's normal end.
-function turnResult(result, { interrupted = false, costUsdMicros = null, compacted = false, turnEnded = false } = {}) {
+// hook_stopped it caused is the turn's normal end. `failure`: why the provider refused the turn, in words, when it said so.
+function turnResult(result, { interrupted = false, costUsdMicros = null, compacted = false, turnEnded = false, failure = null } = {}) {
   let reason = turnEnded && result.terminal_reason === 'hook_stopped' ? 'completed'
     : Object.hasOwn(reasons, result.terminal_reason) ? result.terminal_reason
     : result.terminal_reason ? 'unknown' : result.deferred_tool_use ? 'tool_deferred'
@@ -48,6 +50,7 @@ function turnResult(result, { interrupted = false, costUsdMicros = null, compact
   let [status, message] = reasons[reason] || ['unknown', '本轮已结束，完成状态未知。'];
   if (interrupted) { status = 'interrupted'; message = '本轮已中断。'; }
   else if (result.is_error && (status === 'completed' || !reason || reason === 'unknown')) { status = 'failed'; message = 'Claude 执行失败。'; }
+  if (status === 'failed' && failure && GENERAL.has(reason)) message = failure;
   return { status, error: ['completed', 'unknown'].includes(status) ? null : message, terminalReason: reason, message,
     durationMs: count(result.duration_ms), apiDurationMs: count(result.duration_api_ms), costUsdMicros: count(costUsdMicros), costEstimated: true,
     tokens: tokensOf(result.usage) };

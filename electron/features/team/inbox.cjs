@@ -92,6 +92,38 @@ function inboxFile(team, id, create = false) {
   return file;
 }
 
+// How far a run has read its inbox, written before the messages are handed on, so it outlives a helper that is killed:
+// what stands past the mark was never taken. A run without a mark (an older helper, a write cut short) proves nothing.
+const markOf = file => file.replace(/\.jsonl$/, '.taken');
+function writeMark(file, offset) {
+  const mark = markOf(file);
+  retryBoardFile(() => fs.rmSync(mark, { force: true }));
+  // Created anew each time: never written through a link.
+  fs.writeFileSync(mark, String(offset), { flag: 'wx', mode: 0o600 });
+}
+
+// True only where the inbox proves that no helper took the owner's message and none is left to take it.
+async function neverTaken(team, id, ownerMessageId) {
+  return team.locked(async () => {
+    if (team.live().some(entry => entry.id === id)) return false;
+    const file = inboxFile(team, id), mark = markOf(file);
+    if (!fs.lstatSync(mark, { throwIfNoEntry: false })?.isFile() || fs.statSync(file).size > MAX_INBOX) return false;
+    const text = fs.readFileSync(mark, 'utf8'), data = await fs.promises.readFile(file);
+    if (!/^\d+$/.test(text)) return false;
+    let found = false;
+    for (let start = 0, end; (end = data.indexOf(10, start)) >= 0; start = end + 1) {
+      const line = data.subarray(start, end);
+      if (!line.includes(ownerMessageId)) continue;
+      let control;
+      try { control = controlOf(line.toString('utf8')); } catch { continue; }
+      if (control.room?.ownerMessageId !== ownerMessageId) continue;
+      if (start < Number(text)) return false;
+      found = true;
+    }
+    return found;
+  });
+}
+
 const boardSharing = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const boardWait = new Int32Array(new SharedArrayBuffer(4));
 function retryBoardFile(operation) {
@@ -181,6 +213,7 @@ class RunInbox {
     await this.team.locked(() => {
       this.file = inboxFile(this.team, this.id, true);
       fs.closeSync(fs.openSync(this.file, 'wx', 0o600));
+      writeMark(this.file, 0);
       const stat = fs.statSync(this.file, { bigint: true }); this.identity = `${stat.dev}:${stat.ino}`;
       updateWorker(this.team, this.id, { controls: true });
     });
@@ -207,6 +240,7 @@ class RunInbox {
           else if (!this.seen.has(control.id) && !seen.has(control.id)) messages.push(control);
           seen.add(control.id);
         }
+        writeMark(file, this.offset + end + 1);
         for (const id of seen) this.seen.add(id);
         this.offset += end + 1;
       }
@@ -228,4 +262,4 @@ class RunInbox {
   }
 }
 
-module.exports = { RunInbox, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };
+module.exports = { RunInbox, neverTaken, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };

@@ -270,5 +270,5 @@ test('a box handed another pane takes that pane’s exits and reason, not those 
   assert.match(alert() ?? '', /连续两次一启动就退出了/);
   assert.equal(alert({ terminalId: 'b' }), undefined, 'the pane handed over has not kept exiting');
   parts({ error: 'rpc_timeout' }).find(node => node.type === 'button' && node.props.children === '重试').props.onClick();
-  assert.equal(alert({ terminalId: 'c' }), '没有启动成功。', 'the reason asked past in the pane left is told again in the next');
+  assert.equal(alert({ terminalId: 'c' }), '等待超时', 'the reason asked past in the pane left is told again in the next');
 });

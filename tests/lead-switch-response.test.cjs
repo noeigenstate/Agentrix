@@ -305,7 +305,13 @@ function claudeRoleSwitchEnv(t, { prefix, historyText, wrapPrompt, onCleanup }) 
     },
   });
   const receiptsOf = id => events.filter(e => e.type === 'input.receipt' && e.payload.clientMessageId === id).map(e => e.payload.status);
-  return { fake, seats, router, host, pane, project, agySends, notices, receiptsOf, waitDelivered, ready: ready.promise, interrupted: interrupted.promise };
+  // A held message goes out some turns of the event loop after its change.
+  const waitInputs = count => new Promise(resolve => {
+    if (fake.inputs.length >= count) return resolve();
+    const push = fake.inputs.push;
+    fake.inputs.push = function (...items) { const length = push.apply(this, items); if (length >= count) resolve(); return length; };
+  });
+  return { fake, seats, router, host, pane, project, agySends, notices, receiptsOf, waitInputs, waitDelivered, ready: ready.promise, interrupted: interrupted.promise };
 }
 
 async function queuedClaudeSwitch(t) {
@@ -342,12 +348,12 @@ for (const [mode, delayMs] of [['applyRouting', 1500], ['reconcileLead', 3000]])
     });
     await withinReal(switching, 'switching');
     await withinReal(f.router.settled(), 'router.settled');
-    assert.deepEqual(f.receiptsOf('q1'), ['queued', 'delivered', 'rejected'], 'queued owner message is rejected instead of lost');
     assert.deepEqual(f.receiptsOf(f.roleId), ['queued', 'delivered', 'rejected'], 'unread role notice is rejected instead of lost');
     if (mode === 'applyRouting') {
-      await flushMicrotasks();
-      assert.equal(f.fake.inputs.length, 4, 'role notice resent once on the new model');
-      const retryId = f.fake.inputs[3].uuid;
+      await withinReal(f.waitInputs(5), 'both messages on the new model');
+      const [owner, notice] = f.fake.inputs.slice(3), retryId = notice.uuid;
+      assert.deepEqual([owner.message.content, String(notice.message.content).includes(f.roleId)], ['owner follow-up', true], 'each is resent once, the owner message first');
+      assert.deepEqual([f.receiptsOf('q1').includes('rejected'), new Set(f.fake.inputs.map(({ uuid }) => uuid)).size], [false, 5]);
       assert.notEqual(retryId, f.roleId);
       assert.equal(f.fake.calls.at(-1).options.model, 'claude-sonnet-5-5');
       f.fake.emit({
@@ -357,8 +363,9 @@ for (const [mode, delayMs] of [['applyRouting', 1500], ['reconcileLead', 3000]])
       await flushMicrotasks();
       await f.host.flushRoleEnds('t');
       assert.equal(f.notices.has(`finished:${f.roleId}`), true);
-      assert.equal(f.fake.inputs.length, 4);
+      assert.equal(f.fake.inputs.length, 5);
     } else {
+      assert.deepEqual(f.receiptsOf('q1'), ['queued', 'delivered', 'rejected'], 'queued owner message is rejected instead of lost');
       const { runtimeSessionId, switchState } = f.router.snapshot('t');
       assert.equal(switchState?.phase, 'preparing');
       f.router.answer('t', runtimeSessionId, 'draft', {

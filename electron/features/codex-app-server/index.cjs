@@ -7,7 +7,7 @@ const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
 const { createEvents, turnCompletion, limitNotice, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
-const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
+const { mergeLimits, accountConnection, restrictedLimits, nextReset } = require('./account.cjs');
 const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported, startupMessage, INIT_PROMPT } = require('./compatibility.cjs');
 const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/codex-account-usage.cjs');
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
@@ -29,6 +29,7 @@ let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
+const loadFailureWords = () => require(path.join(__dirname, 'failure-words.cjs'));
 // Only the app's main process starts a Codex without a launcher of its caller's: the helper that serves a role brings its own.
 const loadOwnProcesses = () => require(path.join(__dirname, '../agents/own-processes.cjs'));
 const spawnOwned = (...args) => loadOwnProcesses().spawnOwned(...args);
@@ -136,22 +137,6 @@ function rejectSandbox(requested, applied, place, phase = 'start') {
   throw Object.assign(new Error(SANDBOX_REFUSALS[phase][requested === 'workspace-write' && place ? place : requested]),
     { code: 'sandbox_mismatch', requestedSandbox: requested, appliedSandbox: typeof applied?.type === 'string' ? applied.type : null });
 }
-// A failed /permissions request in the owner's words. One that reached Codex and was not answered may have been applied.
-function permissionsFailure(error, sent) {
-  if (['sandbox_mismatch', 'closed', 'stopped'].includes(error.code)) return error;
-  // Config validation can use the same RPC code as an unsupported field. Keep the policy cause, never its raw words.
-  if (/workspace-write|sandbox[_ ]mode/i.test(error.serverMessage || '')
-    && /not allowed|not permitted|disallowed|forbidden/i.test(error.serverMessage || '')
-    && /requirements|managed|policy|allowed values/i.test(error.serverMessage || '')) {
-    return Object.assign(new Error('Codex 的托管策略不允许所选沙箱，本会话权限未更改。请联系管理员或选择策略允许的权限。'),
-      { code: 'permissions_policy_refused', cause: error });
-  }
-  const reason = error.code === 'rpc_timeout' ? sent ? 'Codex 没有及时确认权限更改，可能已经应用，请用 /status 查看。' : 'Codex 没有及时回应，本会话权限未更改。请稍后重试。'
-    : !error.stage && [-32600, -32601, -32602].includes(error.code) ? '这个版本的 Codex 不支持在会话中切换权限，本会话权限未更改。请升级 Codex 或新建会话。'
-      : Number.isInteger(error.code) ? 'Codex 拒绝了权限更改，本会话权限未更改。'
-        : sent ? '与 Codex 的连接已断开，未能确认权限是否已更改。' : '与 Codex 的连接已断开，本会话权限未更改。';
-  return Object.assign(new Error(reason), { code: 'permissions_failed', cause: error });
-}
 
 // A rejected request can echo the whole configuration, even in a malformed error code. Only carry known
 // classifications across the startup boundary, after any protocol-specific handling of the reply.
@@ -208,11 +193,11 @@ const SECRET_FIELD = new RegExp(String.raw`(${CREDENTIAL}\\*["']\s*[:=]\s*)${AUT
 const ARGUMENT_PREFIX = String.raw`(--[\w.-]*${CREDENTIAL}(?:\s*[:=]\s*|\s+)|${CREDENTIAL}\s*[:=]\s*)`;
 // An argument may join any number of quoted and unquoted parts without a space between them.
 const SECRET_ARGUMENT = new RegExp(String.raw`${ARGUMENT_PREFIX}${AUTH_SCHEME}(?:${QUOTED_SECRET}|[^\s"'\x60])+`, 'gi');
+const maskCredentials = text => text.replace(SECRET_FIELD, '$1$2$3<secret>$2$3').replace(SECRET_ARGUMENT, '$1$2$3<secret>$2$3');
 function lastError(stderr = '', hosts) {
   // A full stdio-rpc tail may begin inside a credential. Only use a complete line in that case.
   if (stderr.length === 4096) stderr = stderr.replace(/^[^\n]*(?:\n|$)/, '');
-  const replacement = '$1$2$3<secret>$2$3';
-  const mask = text => text.replace(SECRET_FIELD, replacement).replace(SECRET_ARGUMENT, replacement).trimEnd().split(/[\r\n]/).pop();
+  const mask = text => maskCredentials(text).trimEnd().split(/[\r\n]/).pop();
   const last = stderrTail(stderr, { hosts, limit: 200, mask });
   return last.replace(/^…?\S*?\d{4}-\d\d-\d\dT[\d:.]+Z\s+[A-Z]+\s+[\w:]+:\s*/, '').trim() || null;
 }
@@ -387,7 +372,11 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       const settle = settleImage && (async (item, mode) => { const later = await settleImage(item, spec, mode); return closed ? null : later; });
       let currentUsage = null;
       function emitEvent(event) { if (event.type === 'usage.updated') currentUsage = event.payload; emit(event); }
-      const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply, timers), receipts = new Map(), finished = new Set();
+      const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply, timers,
+        (error, compaction) => words?.explain(error, compaction)), receipts = new Map(), finished = new Set();
+      const words = spec.owner === 'dispatch' ? null : loadFailureWords().createFailureWords({ spec, now, translate,
+        clean: text => maskCredentials(events.clean(text)),
+        resetsAt: () => nextReset(scopes.get(spec.scopeId || spec.runtimeSessionId), now()) });
       let rpc, child, requests, state = 'stopped', stateReason = null, closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
@@ -489,7 +478,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         if (finished.has(turn.id)) return;
         if (active && events.binding.turnId === turn.id) { live?.again(raw); return; }
         live?.begin(raw, clientMessageId, receipts.get(clientMessageId)?.echoFingerprint);
-        events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
+        events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn(manualCommand === 'compact');
         startingTurn?.resolve();
         const entry = receipts.get(clientMessageId);
         if (entry) entry.turnId = turn.id;
@@ -638,7 +627,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           live?.finish(id, turn);
           if (interrupted) stoppingTurn.resolve();
           events.flushUsage();
-          const outcome = turnCompletion(interrupted ? { ...turn, status: 'interrupted', error: null } : turn, currentUsage);
+          const outcome = turnCompletion(interrupted ? { ...turn, status: 'interrupted', error: null } : turn, currentUsage,
+            words && (error => words.failure(error, events.compactionFailed())));
           const scope = spec.scopeId || spec.runtimeSessionId, previous = scopes.get(scope);
           const limited = outcome.status === 'failed' && limitNotice(outcome.terminalReason);
           if (limited || previous?.notice && outcome.status === 'completed' && !outcome.error && !manualCommand) {
@@ -737,7 +727,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
             inputReceipt(target.id, 'delivered');
           } catch (error) {
             if (!closed) {
-              inputReceipt(target.id, error.uncertain ? 'unknown' : 'rejected');
+              if (error.uncertain) inputReceipt(target.id, 'unknown');
+              else inputReceipt(target.id, 'rejected', undefined, refusalReason(error));
               events.publish('error', {
                 code: 'reset_continue_failed', message: translate('自动重置后未能继续本条消息，请核对会话后继续。'),
                 retryable: false, willRetry: false, stage: 'turn',
@@ -1059,13 +1050,13 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           return handleOpenFailure(failure, stage, hosts, silent);
         }
       }
-      function inputReceipt(id, status, turnId = events.binding.turnId) {
+      function inputReceipt(id, status, turnId = events.binding.turnId, reason) {
         const entry = receipts.get(id);
         if (entry?.status === 'consumed') return;
         // A completed item can confirm the resend before the RPC replies, even if that reply is lost.
         if (entry?.ownerInput && entry.status === 'queued' && ['delivered', 'consumed'].includes(status)) replaceUnsent(entry.fingerprint);
         if (entry) entry.status = status;
-        events.publish('input.receipt', { clientMessageId: id, status }, { turnId });
+        events.publish('input.receipt', { clientMessageId: id, status, ...(reason && { reason }) }, { turnId });
       }
       // A resend has a new ID. Retire one matching owner draft only after Codex accepts the new input.
       function replaceUnsent(fingerprint) {
@@ -1077,30 +1068,52 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           return;
         }
       }
+      function refusalReason(error) {
+        if (words) return words.refusal(error);
+        // The helper of a role sends such a message again once the role is resumed, and knows it by this code.
+        if (error.code === -32602) return 'worker_ended';
+        const line = lastError(error.serverMessage || '');
+        return line ? `Codex 没有接受这条消息：${line}` : 'Codex 没能处理这条消息。请重新发送。';
+      }
       function failedInput(input, error) {
         const { clientMessageId: id } = input, entry = receipts.get(id);
         turnEntries.delete(entry);
         delete entry.input;
-        const status = error.uncertain ? 'unknown' : 'rejected';
+        const status = error.uncertain ? 'unknown' : 'rejected', reason = error.uncertain ? undefined : refusalReason(error);
         // The queued receipt already reached the router, so its fallback for a refusal without a receipt cannot retain this draft.
         if (status === 'rejected' && entry.ownerInput && entry.status !== 'consumed') {
           entry.unsent = true;
           const content = { ...userContent(input.text, id, input.images), unsent: true };
           events.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content }, { itemId: id });
         }
-        inputReceipt(id, status);
+        inputReceipt(id, status, undefined, reason);
         if (error.uncertain) setState('disconnected', 'input_delivery_unknown');
-        return { clientMessageId: id, status, ...(!error.uncertain && error.code === -32602 ? { reason: 'worker_ended' } : {}) };
+        return { clientMessageId: id, status, ...(reason && { reason }) };
       }
-      async function fallbackFromSteer(error, entry, clientId, userInput, base, generation, stop) {
-        // A steer refused after a plain stop is never started again as a turn of its own.
-        if (error.uncertain || error.code !== -32602 || generation !== routingGeneration || stop !== stops) throw error;
-        const read = await rpc.request('thread/read', { threadId: events.binding.providerSessionId, includeTurns: false });
-        const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-        if (generation !== routingGeneration || stop !== stops) throw error;
-        const previous = page?.data?.find(turn => turn.id === entry.turnId);
-        if (read?.thread?.id !== events.binding.providerSessionId || read.thread.status?.type !== 'idle' || !['completed', 'failed', 'interrupted'].includes(previous?.status)) throw error;
-        // Only an explicit rejected steer plus an idle thread proves the input did not execute.
+      const turnSettings = () => [routingGeneration, spec.permissions, ownAgentsOff(spec)].join();
+      async function fallbackFromSteer(error, entry, clientId, userInput, base, settings, stop) {
+        // Codex 0.180 says so when the turn has ended.
+        if (error.serverMessage === 'no active turn to steer') error.code = -32602;
+        // A steer refused around a plain stop or a change of settings is never started again as a turn of its own.
+        const keep = () => { if (error.uncertain || error.code !== -32602 || settings !== turnSettings() || stop !== stops) throw error; };
+        const { threadId } = base;
+        let previous;
+        // Only the refusal plus an idle thread after the same turn lets the input start. A read without that proof is repeated.
+        for (let tries = 3; !previous;) {
+          keep();
+          let thread, turn;
+          try {
+            ({ thread } = await rpc.request('thread/read', { threadId, includeTurns: false }));
+            [turn] = (await rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' })).data;
+          } catch {}
+          keep();
+          await changingOptions;
+          keep();
+          if (thread?.id === threadId && thread.status?.type === 'idle' && turn?.id === entry.turnId
+            && ['completed', 'failed', 'interrupted'].includes(turn.status)) previous = turn;
+          else if (!--tries) throw error;
+          else await new Promise(resolve => timers.setTimeout(resolve, 100));
+        }
         notification('turn/completed', { turn: previous });
         if (active || startingTurn) throw error;
         delete entry.turnId;
@@ -1110,6 +1123,14 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         if (canReset) entry.input = userInput;
         clientMessageId = clientId; origin = 'user';
         await sendTurn(base);
+      }
+      // A model change can come between Codex's refusal of a service tier and the next try: the message waits for it and goes with the new seat.
+      async function sendNewTurn(base, order) {
+        for (;;) {
+          try { return await sendTurn(base); } catch (error) { if (error.message !== 'routing_changed') throw error; }
+          while (routing) await routing;
+          if (order.stops !== stops) throw stopped('stopped');
+        }
       }
       async function deliverMessage(input, { clientId, fingerprint, order, owned }) {
         inputReceipt(clientId, 'queued');
@@ -1130,7 +1151,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           while (routing) await routing;
           // A plain stop made since this send covers it: nothing is written, and the owner gets the input back unsent.
           if (order.stops !== stops) throw stopped('stopped');
-          const steering = active, generation = routingGeneration;
+          const steering = active, settings = turnSettings();
           const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
           if (steering) entry.turnId = events.binding.turnId;
           entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
@@ -1140,10 +1161,10 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           let result, newTurn = !steering;
           try {
             if (steering) result = await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId });
-            else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
+            else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendNewTurn(base, order); }
           } catch (error) {
             if (!steering) throw error;
-            await fallbackFromSteer(error, entry, clientId, userInput, base, generation, order.stops);
+            await fallbackFromSteer(error, entry, clientId, userInput, base, settings, order.stops);
             newTurn = true;
           }
           if (!newTurn && result?.turnId !== entry.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
@@ -1396,7 +1417,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           spec.permissions = mode;
         } catch (error) {
           waiting?.(false);
-          const failure = permissionsFailure(error, sent || updating && error.uncertain === true);
+          const failure = loadFailureWords().permissionsFailure(error, sent || updating && error.uncertain === true);
           if (failure !== error) failure.message = translate(failure.message);
           throw failure;
         }

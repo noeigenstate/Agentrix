@@ -7,6 +7,7 @@ type Manifest = Readonly<{
   shortLabel: string;
   brand?: 'anthropic' | 'openai' | 'antigravity';
   command: string;
+  signedOut?: string;
   usage?: Readonly<{ label?: string; showUnavailable?: boolean; apiSpend?: boolean; resetCredits?: boolean; provider?: string;
     inputExcludesCache?: boolean; quotaUnavailable?: string; hideWithoutUsage?: boolean;
     quotaGroup?: (model: string) => string; quotaGroups?: Readonly<Record<string, string>> }>;

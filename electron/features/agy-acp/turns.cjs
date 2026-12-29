@@ -3,10 +3,9 @@ const { turnItems, toolOutput, parseTimestamp } = require('./events.cjs');
 const { readActualModel, transcriptOffset } = require('./models.cjs');
 const { errorWithCode, SESSION_ID, TRANSPORT } = require('./session.cjs');
 const { toolIntent } = require('./requests.cjs');
-const { turnRefusal } = require('./messages.cjs');
+const { turnRefusal, refusalMessage } = require('./messages.cjs');
 const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
-const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
 // session/prompt stays open for the whole turn; silence (and TASK_WAIT_LIMIT_MS during silent background waits) bounds it.
 const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: null });
@@ -282,8 +281,8 @@ class TurnQueue {
   // The last limits.updated of this conversation.
   limits = null;
 
-  constructor({ events, spec, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited = new Set() }) {
-    Object.assign(this, { events, spec, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited });
+  constructor({ events, spec, words, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited = new Set() }) {
+    Object.assign(this, { events, spec, words, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff, limited });
   }
 
   // Binds the queue to a new process, which starts with nothing running.
@@ -291,6 +290,10 @@ class TurnQueue {
     Object.assign(this, { rpc, requests, profile, sessionId, openTaskLog, turnTimeoutMs, cancelTimeoutMs });
     this.running = runningWork(sessionId, openTaskLog?.());
   }
+
+  // Why a message was not sent: the owner's sentence, or for a role a code the page has words for.
+  unsent(why) { return this.words?.UNSENT[why] ?? 'input_rejected'; }
+  lost(code) { return this.words?.lostMessage(code, false) ?? 'worker_ended'; }
 
   awaitingApproval() {
     const turn = this.active;
@@ -376,8 +379,10 @@ class TurnQueue {
     }
   }
 
-  receipt(entry, status) {
+  // `reason`: why a rejected one was not sent, a sentence for the owner or a code the page has words for.
+  receipt(entry, status, reason) {
     entry.status = status;
+    if (status === 'rejected') entry.reason = reason ?? 'input_rejected';
     // pump takes the message before publishing it.
     if (status === 'rejected' && this.owner && entry.message && !entry.message.internal) {
       entry.unsentKey = ownerKey(entry.message);
@@ -387,19 +392,25 @@ class TurnQueue {
       delete entry.content;
       delete entry.message;
     }
-    this.events.publish('input.receipt', { clientMessageId: entry.id, status });
-    return { clientMessageId: entry.id, status };
+    const told = this.told(entry);
+    this.events.publish('input.receipt', told);
+    return { ...told };
   }
 
-  settle(turn, outcome, delivery, result) {
+  told({ id, status, reason }) { return { clientMessageId: id, status, ...(reason && { reason }) }; }
+
+  // `reason`: why the message was not sent, when the turn's own sentence does not say it.
+  settle(turn, outcome, delivery, { result, reason = outcome.message } = {}) {
     if (!turn || this.active !== turn || turn.settling) return;
     turn.settling = true;
     clearTimeout(turn.cancelTimer);
     this.requests.clear();
-    this.receipt(turn.entry, delivery);
+    this.receipt(turn.entry, delivery, reason);
     turn.items.finish(outcome.terminalReason === 'end_turn' ? 'completed' : outcome.status);
     const tokens = this.events.tokens(result?.usage), terminalReason = reasonText(outcome.terminalReason);
-    this.events.publish('turn.completed', { ...outcome, terminalReason, error: outcome.error == null ? null : reasonText(outcome.error),
+    // A role's run keeps the code, which its lead's list has words for.
+    const error = outcome.error == null ? null : reasonText(this.owner && outcome.message || outcome.error);
+    this.events.publish('turn.completed', { ...outcome, terminalReason, error,
       durationMs: Math.max(0, this.now() - turn.startedAt), tokens });
     if (outcome.status === 'completed') this.clearLimits();
     this.active = null;
@@ -428,7 +439,8 @@ class TurnQueue {
 
   complete(turn, result) {
     const outcome = turnOutcome(turn.cancelling ? { stopReason: 'cancelled' } : result);
-    this.settle(turn, outcome, 'consumed', result);
+    const message = this.words?.stopMessage(outcome);
+    this.settle(turn, { ...outcome, ...(message && { message }) }, 'consumed', { result });
   }
 
   async run(turn) {
@@ -464,11 +476,11 @@ class TurnQueue {
       if (this.active !== turn) return;
       const code = errorCode(error);
       if (error.uncertain) this.onDisconnect(code);
-      else if (turn.cancelling) this.settle(turn, turnOutcome({ stopReason: 'cancelled' }), turn.written ? 'unknown' : 'rejected');
+      else if (turn.cancelling) this.settle(turn, turnOutcome({ stopReason: 'cancelled' }), turn.written ? 'unknown' : 'rejected', { reason: this.unsent('stopped') });
       else {
-        const refusal = turnRefusal(error, this.spec);
-        if (refusal.limit) this.reportLimit(refusal.limit);
-        this.settle(turn, { status: 'failed', terminalReason: refusal.code, error: refusal.message ?? refusal.code, ...(refusal.message && { message: refusal.message }) }, 'rejected');
+        const { code: terminalReason, limit } = turnRefusal(error), message = this.words ? this.words.refusedMessage(error, this.spec) : refusalMessage(error);
+        if (limit) this.reportLimit(limit);
+        this.settle(turn, { status: 'failed', terminalReason, error: terminalReason, ...(message && { message }) }, 'rejected');
       }
     } finally {
       if (!this.active && !this.stopped) this.pump();
@@ -496,22 +508,23 @@ class TurnQueue {
     void this.run(turn);
   }
 
-  async send(input, available) {
+  // `refusal`: why the session can take no message now, null when it can.
+  async send(input, refusal) {
     const id = input?.clientMessageId, text = input?.text ?? '';
     if (typeof id !== 'string' || !id || typeof text !== 'string') throw errorWithCode('invalid_input');
     const content = promptContent(input.roomNote ? [text, input.roomNote].filter(Boolean).join('\n\n') : text, input.images);
     const previous = this.receipts.get(id), key = fingerprint(content);
     if (previous) {
       if (previous.key !== key) throw errorWithCode('input_id_conflict');
-      return { clientMessageId: id, status: previous.status };
+      return this.told(previous);
     }
-    if (!available || this.stopped || this.queue.length >= MAX_QUEUE) return { clientMessageId: id, status: 'rejected' };
+    if (refusal) return { clientMessageId: id, status: 'rejected', reason: refusal };
     const message = { text, clientMessageId: id };
     if (input.internal === true) message.internal = true;
     else if (this.owner && input.images?.length) message.images = [...input.images];
     const entry = { id, content, message, key };
     this.receipts.set(id, entry);
-    if (this.receipts.size > MAX_RECEIPTS) this.receipts.delete(this.receipts.keys().next().value);
+    if (this.receipts.size > MAX_RECEIPTS) this.forgetReceipt();
     this.queue.push(entry);
     if (this.owner && !message.internal) this.replaceUnsent(message);
     const accepted = this.receipt(entry, 'queued');
@@ -519,15 +532,20 @@ class TurnQueue {
     return accepted;
   }
 
-  rejectQueue() {
-    for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected');
+  // The oldest one that is settled: a message that still waits keeps its receipt.
+  forgetReceipt() {
+    for (const [id, entry] of this.receipts) if (!entry.content) { this.receipts.delete(id); return; }
+  }
+
+  rejectQueue(reason) {
+    for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected', reason);
   }
 
   // A plain stop also rejects every queued input, so the owner gets it back unsent; keepQueue stops only the current turn.
   async interrupt(options = {}) {
     const turn = this.active, keepQueue = options?.keepQueue === true;
     if (this.stopped) return;
-    if (!keepQueue) this.rejectQueue();
+    if (!keepQueue) this.rejectQueue(this.unsent('stopped'));
     if (!this.awaitingApproval()) return;
     turn.cancelling = true;
     if (turn.result) {
@@ -545,7 +563,7 @@ class TurnQueue {
         turn.cancelTimer.unref?.();
       }
     } else {
-      this.settle(turn, { status: 'interrupted', terminalReason: 'cancelled', error: null }, 'rejected');
+      this.settle(turn, { status: 'interrupted', terminalReason: 'cancelled', error: null }, 'rejected', { reason: this.unsent('stopped') });
       this.pump();
     }
   }
@@ -558,9 +576,13 @@ class TurnQueue {
     if (status === 'interrupted' && turn?.written && !turn.cancelling && !turn.result) {
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); } catch {}
     }
-    this.rejectQueue();
+    // Otherwise the session was closed, a code the page has words for.
+    const lost = status === 'unknown', reason = lost ? this.lost(terminalReason) : terminalReason;
+    const message = lost && this.words?.lostMessage(terminalReason, turn?.written);
+    this.rejectQueue(reason);
     if (turn?.result) this.complete(turn, turn.result);
-    else this.settle(turn, { status, terminalReason, error: status === 'unknown' ? terminalReason : null }, turn?.written ? 'unknown' : 'rejected');
+    else this.settle(turn, { status, terminalReason, error: lost ? terminalReason : null, ...(message && { message }) },
+      turn?.written ? 'unknown' : 'rejected', { reason });
   }
 }
 

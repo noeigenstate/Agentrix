@@ -75,8 +75,8 @@ export function itemState(item: NativeItem, settled = false): StepMark {
 }
 
 // ── States ──
-// The word for a turn that failed with no message of its own.
-export const turnFailed = () => t('本轮出错');
+// What is said of a turn that failed with no words of its own.
+export const turnFailed = (name: string) => t('{name} 这一轮没有完成，也没有说明原因。请再试一次。', { name });
 
 // A session over ACP (its transport, agent-events' NativeTransport) takes one message per turn: the protocol has no way to add to a turn in hand, so one sent
 // meanwhile waits for the turn's end. The other transports read it at their next pause: the pending bubble's own words say that.
@@ -159,12 +159,37 @@ const CAUSE_WORDS: Record<string, string> = {
 export const knownCause = (cause: string) => (Object.hasOwn(CAUSE_WORDS, cause) ? t(CAUSE_WORDS[cause]) : /^-?\d+$/.test(cause) ? null : reasonWords(cause));
 // What stopped a switch is always told: a code we do not know reads as an unknown problem, never as the code.
 const causeWords = (cause: string | null | undefined) => (cause ? knownCause(cause) ?? t('未能识别的问题') : null);
+// A code of several words is never the owner's; a single word may be all a failed call said.
+const SEVERAL = /^[a-z]+(?:_[a-z0-9]+)+$/;
+// The error of a call that failed, in words.
+export const errorWords = (error: string) => reasonWords(error) ?? (SEVERAL.test(error) ? causeWords(error)! : error);
+
+// The codes that say only of a message why it was not taken, with what to do next. name: the tool it was for.
+const SEND_WORDS: Record<string, string> = {
+  input_rejected: '{name} 没有收下这条消息，请再发一次。', worker_ended: '{name} 在收到这条消息前就结束了，请再发一次。',
+  interrupted: '本轮已停止，这条消息没有发出。需要的话，请再发一次。', sdk_failed: 'Claude Code 的连接已断开，这条消息没有送达。请重新连接后再发一次。',
+  wake_failed: '{name} 没能重新启动。请再发一次；仍不行时，请在终端确认它能正常启动。',
+  approval_policy_mismatch: 'Codex 没有采用要求的审批设置，这条消息没有发出。请重新开始对话后再发一次。',
+};
+const sendCause = (reason: string, name: string) => (Object.hasOwn(SEND_WORDS, reason) ? t(SEND_WORDS[reason], { name }) : knownCause(reason));
+// Why main did not take a message, as its draft keeps it (draft-handoff.ts ranks them): main's sentence, or its code while the page has words for that; '' for
+// none. Said by a rejected receipt, or by the error of a call that failed.
+export function keptReason(reason: string | null | undefined) {
+  const words = reason ? sendCause(reason, '') : null;
+  return words && reason && SEVERAL.test(reason) ? reason : words ?? '';
+}
+export function refusalReason(result: Result<unknown>) {
+  if (result.ok) return keptReason((result.value as Partial<Receipt> | null | undefined)?.reason);
+  return SEVERAL.test(result.error) || Object.hasOwn(SEND_WORDS, result.error) ? keptReason(result.error) : errorWords(result.error);
+}
+// A kept reason in words, null for none; and what is said then (name: the tool; none for a member, whom the line names already).
+export const returnedWords = (kept: string, name: string) => (SEVERAL.test(kept) ? sendCause(kept, name) : kept || null);
+export const unexplained = (name = '') => (name ? t('{name} 没有说明原因，请再发一次。', { name }) : t('没有说明原因，请再发一次。'));
 
 // Why main did not take a message, null when it did: the error of a call that failed, or the reason of one it answered with a rejected receipt.
-export function refusalWords(result: Result<unknown>): string | null {
-  if (!result.ok) return reasonWords(result.error) ?? (/^[a-z]+(?:_[a-z0-9]+)+$/.test(result.error) ? causeWords(result.error) : result.error);
-  const receipt = result.value as Partial<Receipt> | null | undefined;
-  return receipt?.status === 'rejected' ? (receipt.reason ? knownCause(receipt.reason) : null) ?? t('未送达') : null;
+export function refusalWords(result: Result<unknown>, name = ''): string | null {
+  if (!result.ok) return Object.hasOwn(SEND_WORDS, result.error) ? sendCause(result.error, name) : errorWords(result.error);
+  return (result.value as Partial<Receipt> | null | undefined)?.status === 'rejected' ? returnedWords(refusalReason(result), name) ?? unexplained(name) : null;
 }
 
 // What main's status of a message says outright of the one it went to, the lead's receipt and a role's delivery alike. One that is queued, waits for somebody
@@ -279,8 +304,13 @@ export const switchNoteCode = (state: SwitchState | null | undefined) =>
   (state?.cause && knownCause(state.cause) === null && switchNote(state)?.includes(t('未能识别的问题')) ? state.cause : undefined);
 
 // ── How a turn ended ──
-// A sentence main wrote for the owner, translated like any interface text (one without an English line stays as written); none gives none.
+// A sentence main wrote for the owner, translated like any interface text; none gives none.
 export const sentence = (message: string | null | undefined) => (message ? t(message) : null);
+// Why a turn did not complete: main's sentence, translated like any interface text, else the first code there are words for; null for none.
+export const endedWords = (said: readonly (string | null | undefined)[], name: string) => {
+  for (const each of said) { const words = each ? Object.hasOwn(CUT_OFF_WORDS, each) ? cutOffWords(each, name) : knownCause(each) : null; if (words) return words; }
+  return null;
+};
 const exact = (value: number) => value.toLocaleString('en-US');
 
 // A turn's tokens in words. Claude counts the cached and cache-written input apart from `input`; Codex's `input` already holds its cache, and reasoning is part of
@@ -301,7 +331,8 @@ export function turnFacts(end: TurnEnd | null | undefined, provider: NativeAgent
   if (end.durationMs) facts.durationMs = end.durationMs;
   if (spend) facts.spend = end.costEstimated === false ? spend : t('约 {amount}', { amount: spend });
   if (tokens) facts.tokens = tokens;
-  if (!completed && end.message) facts.message = t(end.message);
+  const told = !completed && end.message && knownCause(end.message);
+  if (told) facts.message = told;
   return Object.keys(facts).length ? facts : undefined;
 }
 

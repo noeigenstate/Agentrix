@@ -138,6 +138,7 @@ export type RoomDelivery = {
   target: RoomTarget;
   runId: string | null;
   status: RoomDeliveryStatus;
+  // Of one started or resumed: why it is still held until the computer has room for it.
   reason?: string;
   expiresAt?: number;
   blockedBy?: { seat: string; name: string };
@@ -147,6 +148,8 @@ export type RoomDelivery = {
   // The message that sent it to this member again after it refused this one.
   resentAs?: string;
 };
+// It started the member with the message, or its last conversation again.
+export const isStart = (status: RoomDeliveryStatus) => status === 'started' || status === 'resumed';
 // What main's word on one member of a message says outright: it has the message (one the owner withdrew, or sent the member again since, is owed to nobody
 // either), it refused it, or nobody can tell. One offline, or queued behind another role's file changes, may still go either way (null); queued behind nobody, the message is in the
 // inbox of the role at work: it is owed to nobody as long as main says no more, and main may still say that the role refused it.
@@ -208,6 +211,8 @@ export const isPerson = (name: string, person: string) => name === person || !(i
 export const personOf = (target: RoomTarget): string => seatOf(target) ?? STRANGER + ('runId' in target ? target.runId : '');
 // A target by what main knows it by: the run where the owner chose a copy, else the seat.
 export const wayTo = (target: RoomTarget): string => target.runId ? STRANGER + target.runId : 'seat' in target ? target.seat : STRANGER;
+// The same of a receipt as the window keeps it: the run where main names a copy, or where nobody knows the seat.
+export const noteWay = ({ seat, runId = '', copy }: { seat?: string | null; runId?: string; copy?: { runId: string } }) => wayTo(copy ?? (seat ? { seat } : { runId }));
 export const samePerson = (a: { target: RoomTarget }, b: { target: RoomTarget }) => isPerson(wayTo(a.target), wayTo(b.target));
 // A message's members each once, by their seats where they are known: the words on one person's seat and run are one word, and who has it has it.
 export const perPerson = (deliveries: readonly RoomDelivery[]): readonly RoomDelivery[] => mergeWords([], deliveries.map(word => {

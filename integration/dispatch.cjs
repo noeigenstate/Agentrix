@@ -2998,7 +2998,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             await activeRuntime.close(); activeRuntime = null; controlClient?.close(); controlClient = null;
             const stage = ['resolve_executable', 'spawn', 'initialize', 'capability_probe', 'thread_start', 'thread_resume']
               .includes(error.stage) ? error.stage : 'startup';
-            const category = error.category && /^(?:rpc_-\d+|request_failed|unexpected_success)$/.test(error.category) ? error.category
+            const category = error.category && /^(?:rpc_-\d+|request_failed|unexpected_success|auth)$/.test(error.category) ? error.category
               : Number.isInteger(error.code) ? `rpc_${error.code}`
               : ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'codex_cli_required', 'rpc_timeout', 'process_failed', 'process_exited', 'disconnected',
                 'frame_limit', 'write_failed', 'invalid_response', 'invalid_json', 'invalid_frame', 'invalid_payload', 'truncated_frame', 'sandbox_mismatch',

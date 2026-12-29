@@ -135,9 +135,13 @@ test('only the latest saved effort and speed become visible or allow another inp
   assert.equal(spec.effort, undefined);
   assert.ok(router.switchState('t').changeId > prior);
   assert.partialDeepStrictEqual(router.switchState('t'), { phase: 'switching', toEffort: 'high', toFast: 'ultrafast' });
-  assert.equal((await router.send('t', runtimeSessionId, { clientMessageId: 'hold', text: 'next' }, 'owner')).status, 'rejected');
+  const input = { clientMessageId: 'hold', text: 'next' }, send = t.mock.method(runtime, 'send');
+  const held = router.send('t', runtimeSessionId, input, 'owner');
+  await Promise.resolve();
+  assert.equal(send.mock.callCount(), 0, 'another input waits for the latest values');
   last.resolve();
   await Promise.all([earlier, latest]);
+  assert.deepEqual([await held, send.mock.callCount()], [input, 1]);
   assert.deepEqual([spec.effort, spec.fast, router.switchState('t').outcome], ['high', 'ultrafast', 'switched']);
 });
 
@@ -165,10 +169,14 @@ test('a third model waits for the cancelled resume to exit while another pane ca
   await router.start('other', { agent: 'codex', resume: true });
   await router.applyRouting('other', { model: 'independent' });
   const models = () => created.filter(row => row.spec.providerSessionId === 't').map(row => row.spec.model);
-  const held = await router.send('t', runtimeSessionId, { clientMessageId: 'hold', text: 'wait' }, 'owner');
-  assert.deepEqual([models(), held.reason], [[undefined, 'B'], 'switch_in_progress']);
+  const input = { clientMessageId: 'hold', text: 'wait' }, taken = [];
+  for (const { spec, runtime } of created) t.mock.method(runtime, 'send', () => { taken.push(spec.model); });
+  const held = router.send('t', runtimeSessionId, input, 'owner');
+  await Promise.resolve();
+  assert.deepEqual(models(), [undefined, 'B']);
   exit.resolve();
   await Promise.all([second, third]);
+  assert.deepEqual([await held, taken], [input, []], 'the message waits and goes to the third model alone');
   assert.deepEqual([models(), router.switchState('t').outcome], [[undefined, 'B', 'C'], 'switched']);
 });
 
@@ -344,8 +352,8 @@ test('a start that fails leaves no session on the pane and hands main one senten
   assert.equal(f.router.snapshot('t'), null);
   assert.deepEqual(f.settled, [['t', 'Codex app-server 连接失败，请重试。']]);
   await assert.rejects(send(), { message: '会话已变化，请刷新后重试。' });
-  // The send made while that start was in flight waited for it and is refused with the session it named.
-  assert.equal((await starting).message, '会话已变化，请刷新后重试。');
+  // The send made while that start was in flight waited for it and is refused with that start's own sentence.
+  assert.equal((await starting).message, 'Codex app-server 连接失败，请重试。');
   assert.deepEqual(f.sent, []);
   const next = sshCodex(t);
   await next.router.start('t', { agent: 'codex' });

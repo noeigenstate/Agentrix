@@ -171,12 +171,13 @@ function registerImageIpc({ handle, app, findProject, getSession, clipboard, nat
     if (!data.length || data.length > 25 * 1024 * 1024) throw new Error('图片太大（超过 25 MB），请压缩后再粘贴。');
     if (project.kind === 'ssh') {
       if (!s?.terminal?.request) throw new Error('SSH 连接已断开，请重新连接。');
-      const transfer = await s.terminal.request('image-start', { extension, size: data.length });
+      const limits = { timeoutMessage: '图片上传超时，请重试。' };
+      const transfer = await s.terminal.request('image-start', { extension, size: data.length }, limits);
       try {
         for (let offset = 0; offset < data.length; offset += 256 * 1024) {
-          await s.terminal.request('upload-chunk', { transfer: transfer.id, offset, data: data.subarray(offset, offset + 256 * 1024).toString('base64') });
+          await s.terminal.request('upload-chunk', { transfer: transfer.id, offset, data: data.subarray(offset, offset + 256 * 1024).toString('base64') }, limits);
         }
-        return (await s.terminal.request('upload-finish', { transfer: transfer.id })).path;
+        return (await s.terminal.request('upload-finish', { transfer: transfer.id }, limits)).path;
       } catch (error) { await s.terminal.request('upload-cancel', { transfer: transfer.id }).catch(() => {}); throw error; }
     }
     const folder = path.join(app.getPath('userData'), 'attachments');

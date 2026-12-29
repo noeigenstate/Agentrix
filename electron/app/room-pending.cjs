@@ -62,7 +62,7 @@ function validPayload({ entry, images, groups, unpublished }) {
   if (images.length) return pictures.count === images.length;
   // follow() saves only a late result after a failed publication. It has no retry groups or original images.
   return groups === undefined && unpublished === true && !deliveries.some(pendingDelivery)
-    && deliveries.some(item => token(item.runId) && ['delivered', 'failed'].includes(item.status));
+    && deliveries.some(item => token(item.runId) && ['delivered', 'failed', 'unknown'].includes(item.status));
 }
 
 function change(record, index, delivery, initial = false) {
@@ -157,6 +157,12 @@ async function readOriginal(required, read) {
   return original;
 }
 
+const inInbox = item => item.status === 'queued' && !item.blockedBy && !!item.runId;
+// Taken by a run's inbox, or perhaps taken: only such a delivery can still be settled by a later word of that run.
+const undecided = (item, runId) => item.runId === runId && (item.status === 'unknown' || inInbox(item));
+// The loss of its run settles only what is still queued: a doubt told before keeps its own reason.
+const leftQueued = (item, runId) => item.runId === runId && inInbox(item);
+
 // Merge per recipient. A late receipt can settle a queued or uncertain delivery, never undo a settled one.
 function reconcile(record, original) {
   const deliveries = record.entry.deliveries.map((item, i) => {
@@ -192,6 +198,8 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
   scheduleTimer = setTimeout, cancelTimer = clearTimeout, translate = text => text }) {
   const records = new Map(), operations = new Map(), unverified = new Set(), markers = new Set();
   const submission = new WeakMap(), refreshing = new Map(), attempts = new Map();
+  // Refusals that came before the outcome of their own send was saved, by message and run.
+  const refusals = new Map();
   let sequence = 0;
   // Keep updating the original file on case-sensitive disks until the recovered message is settled.
   const legacyFiles = new Map();
@@ -399,6 +407,26 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     if (!entry.deliveries.some(pendingDelivery)) await discard(entry.id);
     else await persist({ ...record, unpublished: false });
   }
+  const overtaken = (id, item) => {
+    const refusal = refusals.get(id + ':' + item.runId);
+    return refusal && undecided(item, item.runId) ? lateReceipt(item, refusal) : item;
+  };
+  // Under the message's lock. `original` has the words of a send of this process.
+  async function amend(room, id, runId, result, original, open = undecided) {
+    const pending = records.get(id), entry = pending?.entry ?? await latest?.(room, id);
+    if (!entry?.deliveries?.some(item => open(item, runId))) return entry;
+    const deliveries = entry.deliveries.map(item => open(item, runId) ? lateReceipt(item, result) : item);
+    // Only the outcomes can change. A late refusal needs the original quoted words, targets and previews.
+    if (!pending) {
+      await save({ ...room, segmentId: entry.segmentId }, original ?? entry, deliveries, []);
+      return null;
+    }
+    const next = { ...pending, entry: { ...entry, deliveries }, unpublished: true };
+    records.set(id, next);
+    if (!next.memoryOnly) await write(next);
+    await finish(room, next);
+    return null;
+  }
   // Only the initial outcome crosses IPC or goes to disk. A late receipt joins the same lock as retries and withdrawal.
   function follow(room, original, delivery) {
     const { late, runId } = delivery;
@@ -407,19 +435,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     const { id } = original;
     void late.then(result => {
       if (!result || disposed) return;
-      return serialized(id, async () => {
-        const pending = records.get(id);
-        const entry = pending?.entry ?? await latest(room, id);
-        const matches = item => item.runId === runId && (item.status === 'unknown' || item.status === 'queued' && !item.blockedBy);
-        if (!entry?.deliveries?.some(matches)) return;
-        const deliveries = entry.deliveries.map(item => matches(item) ? lateReceipt(item, result) : item);
-        // Only the outcomes can change. A late refusal needs the original quoted words, targets and previews.
-        if (!pending) return save(room, original, deliveries, []);
-        const next = { ...pending, entry: { ...entry, deliveries }, unpublished: true };
-        records.set(id, next);
-        if (!next.memoryOnly) await write(next);
-        await finish(room, next);
-      });
+      return serialized(id, () => amend(room, id, runId, result, original));
     }).catch(report);
   }
   async function save(room, entry, deliveries, images, groups) {
@@ -672,7 +688,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
         if (!next) return;
         if (delivery && !claimError) {
           follow({ ...room, segmentId: entry.segmentId }, entry, delivery);
-          next = change(next, index, { runId: null, ...delivery, ...(pendingDelivery(delivery) && { expiresAt }) });
+          next = change(next, index, { runId: null, ...overtaken(id, delivery), ...(pendingDelivery(delivery) && { expiresAt }) });
           try { await write(next); }
           finally { records.set(id, next); }
         }
@@ -702,7 +718,26 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       await ready;
       return serialized(entry.id, () => {
         for (const delivery of deliveries) follow(room, entry, delivery);
-        return save(room, entry, deliveries, images, groups);
+        return save(room, entry, deliveries.map(item => overtaken(entry.id, item)), images, groups);
+      });
+    },
+    // A run's refusal of a message it had in its inbox, also one of an earlier start of the app.
+    async refuse(room, id, runId, result) {
+      await ready;
+      return serialized(id, async () => {
+        await reopen(id, room.project.id, room.terminalId, room);
+        const entry = await amend(room, id, runId, result);
+        if (!entry || entry.deliveries && !entry.deliveries.some(pendingDelivery)) return;
+        refusals.set(id + ':' + runId, result);
+        if (refusals.size > 128) refusals.delete(refusals.keys().next().value);
+      });
+    },
+    // The run is gone without a word on what it left queued.
+    async lose(room, id, runId, result) {
+      await ready;
+      return serialized(id, async () => {
+        await reopen(id, room.project.id, room.terminalId, room);
+        await amend(room, id, runId, result, undefined, leftQueued);
       });
     },
     async refreshRoom(projectId, terminalId) {
@@ -747,6 +782,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       records.clear();
       attempts.clear();
       refreshing.clear();
+      refusals.clear();
       unverified.clear();
       markers.clear();
       legacyFiles.clear();
@@ -754,4 +790,4 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
   };
 }
 
-module.exports = { createRoomPending, hasSegment, pendingDelivery, messageIdPattern, OFFLINE_TTL, token, validTargets };
+module.exports = { createRoomPending, hasSegment, inInbox, pendingDelivery, messageIdPattern, OFFLINE_TTL, token, validTargets };

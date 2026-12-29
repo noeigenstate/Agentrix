@@ -21,6 +21,10 @@ const copiesAtWork = (room, seat, runs) => roleRuns(room, seat, runs).filter(act
 const SSH_MAX_IMAGES = 4;
 const SSH_MAX_RAW_BYTES = 4 * 1024 * 1024;
 const SSH_MAX_DATA_URL_BYTES = 5_600_000;
+const MB = 1024 * 1024;
+// Encoded bytes a member takes with one message, as its helper checks them again: at work through its inbox
+// (features/team/inbox.cjs), at a start from its own folder (features/agents/dispatch-memory.cjs).
+const RUNNING_IMAGE_BYTES = 2 * MB, LAUNCH_IMAGE_BYTES = 12 * MB;
 const SSH_IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
 
 function imageMagicMatches(subtype, data) {
@@ -31,6 +35,15 @@ function imageMagicMatches(subtype, data) {
   if (subtype === 'jpeg') return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
   if (subtype === 'webp') return data.length >= 12 && data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP';
   return false;
+}
+
+// The size and the limit as the owner's files have them: a data URL is a third larger. Null when the pictures fit.
+function oversize(images, limit) {
+  if (images.reduce((size, image) => size + image.length, 0) <= limit) return null;
+  const raw = images.reduce((size, image) => size + (image.length - image.indexOf(',') - 1) * 3 / 4, 0);
+  const most = limit / MB * 3 / 4;
+  // Just over the limit never reads as the limit itself.
+  return { size: Math.max(Math.round(raw / MB * 10), Math.round(most * 10) + 1) / 10, limit: most };
 }
 
 function checkSshImages(images) {
@@ -84,12 +97,11 @@ function checkSendBase({ text, images = [], targets, withLead, resendOf } = {}, 
   return { text, images, targets, withLead: withLead === true, resendOf };
 }
 
-function checkSendImages(images, ssh = false) {
-  if (ssh) {
-    checkSshImages(images);
-  } else if (!validImages(images) || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024) {
-    throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
-  }
+function checkSendImages(images, ssh = false, translate = defaultTranslate) {
+  if (ssh) return checkSshImages(images);
+  const over = images.every(image => typeof image === 'string') && oversize(images, LAUNCH_IMAGE_BYTES);
+  if (over) throw new Error(translate('图片共 {size} MB，发给角色最多 {limit} MB。请压缩或减少图片后再发。', over));
+  if (!validImages(images)) throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
 }
 
 // Select the pane's channel in the same turn as send(). Only an unwritten request can follow a replacement.
@@ -115,13 +127,18 @@ async function submitRemote(checkTarget, operation, runId, messageId, send, acti
       return observer && !written && !['offline', 'rejected', 'failed'].includes(result?.status) ? null : result;
     } catch (error) {
       if (observer && !written && checkTarget().session?.remoteConnection !== channel) continue;
-      if (inbox && (written || !observer)) return { status: 'unknown' };
+      if (!inbox) throw error;
+      const lost = error.code === 'ssh_disconnected';
+      // The server answered with a refusal: the message is not in the inbox.
+      if (error.remoteError) return { status: 'rejected', reason: error.code ?? error.message };
+      if (written || !observer) return { status: 'unknown', reason: lost ? error.code : error.message };
+      if (lost) return { status: 'rejected', reason: error.code };
       throw error;
     } finally { observer?.dispose(); guard?.dispose(); }
   }
 }
 
-async function submitInbox(intervene, room, runId, { text, messageId, images }, imageIds, activate, checkTarget) {
+async function submitInbox({ intervene, noteControl }, room, runId, { text, messageId, images }, imageIds, activate, checkTarget) {
   const { terminalId } = room;
   const callId = `dispatch:${runId}`;
   let queued = false, handoff, receipt;
@@ -131,6 +148,7 @@ async function submitInbox(intervene, room, runId, { text, messageId, images }, 
     queued = true;
     request.onHandoff = onHandoff;
     request.checkTarget = checkTarget;
+    request.onControl = controlId => noteControl(runId, controlId, messageId);
     if (room.project.kind === 'ssh') {
       request.submitRemote = send => submitRemote(checkTarget, 'dispatch-intervene', runId, messageId, send, onHandoff);
     }
@@ -148,26 +166,27 @@ async function submitInbox(intervene, room, runId, { text, messageId, images }, 
 }
 
 // A role runs one task at a time: a message to a running role joins its run.
-async function joinRun({ intervene, authorize, revoke, awaitStart, translate, current, submissionRoom, checkTarget }, room, run, target, message, batch, upload) {
+// `runEnded` in the answer: the run is over or closing and nothing was written, so the message can go with a resume.
+async function joinRun(deps, room, run, target, message, batch, upload) {
+  const { authorize, revoke, awaitStart, translate, current, submissionRoom, checkTarget } = deps;
   const { messageId, images } = message;
   const { claim, item: retry } = batch;
   const proofRoom = room;
   const seat = seatIn(room, run.seat);
   const check = () => checkTarget?.(room, seat, run.id) ?? room;
-  const fail = reason => failed(target, translate(reason), run.id);
+  const fail = (reason, values) => failed(target, translate(reason, values), run.id);
   // While several copies of the seat work, the receipt names the one that got the message.
   const copies = copiesAtWork(room, seat), one = copies.length > 1 && copies.find(copy => copy.id === run.id);
   const receiver = one ? { receiver: roomSeatName(room, one.seat) } : {};
-  if (room.project.kind !== 'ssh' && images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
-    return fail('发给运行中角色的附件合计不得超过 2 MB。');
-  }
+  const over = room.project.kind !== 'ssh' && oversize(images, RUNNING_IMAGE_BYTES);
+  if (over) return fail('图片共 {size} MB，发给正在运行的角色最多 {limit} MB。请压缩图片，或等它结束后再发。', over);
   // A proof belongs to one run. A new lead may have kept it, replaced it or made its seat unavailable.
   async function refreshRecipient() {
     room = await submissionRoom(room.project.id, room.terminalId, room.submittedSegmentId);
     checkTarget?.(room, seat);
     const latest = room.runs.find(item => item.id === run.id);
     if (!latest || !active(latest) || seatIn(room, latest.seat) !== seat) {
-      throw new Error('这个席位或运行在本窗格中不可用。');
+      throw Object.assign(new Error('这个席位或运行在本窗格中不可用。'), { runEnded: !!latest && !active(latest) });
     }
     run = latest;
   }
@@ -179,7 +198,9 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
     if (!proof) return noProof();
     written = !proof.write;
     if (!current(room)) await refreshRecipient();
-    if (run.state === 'starting' && !await awaitStart(room, run.id, seat)) return fail('角色未能确认启动。');
+    const begun = run.state !== 'starting' || await awaitStart(room, run.id, seat);
+    if (begun?.stoppedWaiting) return fail('角色在等电脑空出资源时被停下，没有收到消息，请再发一次。');
+    if (!begun) return fail('角色未能确认启动。');
     let { imageIds } = message;
     if (upload && !imageIds) {
       const uploaded = await upload();
@@ -193,10 +214,11 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
     if (claim && !await claim({ candidateRunId: run.id })) { written = false; return null; }
     if (!current(room)) await refreshRecipient();
     check();
-    const submitted = submitInbox(intervene, room, run.id, message, imageIds, proof.activate, check);
+    const submitted = submitInbox(deps, room, run.id, message, imageIds, proof.activate, check);
     batch.submitted?.();
     const receipt = await submitted;
     const refusal = reason => fail(reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'));
+    if (receipt.runEnded) return { runEnded: true, runId: run.id, reason: receipt.reason };
     if (receipt.status === 'rejected' || receipt.status === 'failed') return refusal(receipt.reason);
     keepProof = true;
     const delivered = { target, runId: run.id, status: 'delivered', ...receiver };
@@ -214,6 +236,7 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
   } catch (error) {
     // No inbox write occurred. A held retry can reuse its inactive reservation.
     if (error?.conductorOff) written = false;
+    if (error?.runEnded) return { runEnded: true, runId: run.id, reason: error.message };
     throw error;
   } finally {
     if (written && !keepProof) await revoke(proofRoom, messageId, run.id);
@@ -274,13 +297,17 @@ function createRoomDelivery(deps) {
       if (result.busyRun && (strictResume || other)) return fail(target, '这个角色正在做另一项任务，没能接着上次的对话。', prior?.id);
       if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch, upload);
       if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
+      // The server may have started the role before its channel went: the message is not called unsent.
+      if (result.status === 'unknown') return { target, runId: null, status: 'unknown', reason: translate(result.reason) };
       if (!result.runId) return fail(target, result.reason || '角色启动失败。', result.failedRunId);
       if (prior) continued.set(result.runId, conversationOf(prior));
+      // A start held until the computer has room has the message in its brief: settled like any start, never kept as waiting mail.
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
+        ...(result.status === 'waiting' && { reason: translate(result.reason) }),
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
       if (error?.conductorOff) return batch.item ? null : wait(conductorOff);
-      return fail(target, error?.message || '角色未能收到消息。', error?.failedRunId ?? prior?.id);
+      return fail(target, /[\u4e00-\u9fff]/.test(error?.message) ? error.message : '角色未能收到消息。', error?.failedRunId ?? prior?.id);
     }
   };
 }
@@ -301,14 +328,20 @@ function memberOf(room, role) {
 
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true, checkTarget, sent = () => false,
   saved = async () => undefined, latest, settled, recovered, revoke = () => {},
-  authorize = () => true, awaitStart = () => true, completeTargets = () => {}, previewImage = src => src, now = Date.now,
+  authorize = () => true, awaitStart = () => true, awaitEnd = () => false, completeTargets = () => {}, previewImage = src => src, now = Date.now,
   pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, roomClosed,
   translate = defaultTranslate }) {
   const resuming = new Set(), sending = new Map(), sendingIds = new Map();
   // The conversation each run started here goes on with: the roster has its session only once the run has reported it.
   const continued = new Map(), conversationOf = run => continued.get(run.id) ?? run.session ?? run.id;
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
-  const deliver = createRoomDelivery({ intervene, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom,
+  // The control each owner message went into a run's inbox as: the run's later word names the control only.
+  const controls = new Map();
+  function noteControl(runId, controlId, messageId) {
+    controls.set(runId + ':' + controlId, messageId);
+    if (controls.size > 1024) controls.delete(controls.keys().next().value);
+  }
+  const deliver = createRoomDelivery({ intervene, noteControl, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom,
     continued, conversationOf });
   const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
     report, translate, sent, saved, latest, settled, recovered, recipientOf,
@@ -376,19 +409,40 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     const key = keyOf(room, prior ? seatIn(room, prior.seat) : target.seat);
     if (resuming.has(key)) return batch.item ? null : failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
     const submitted = Promise.withResolvers();
-    batch.submitted = submitted.resolve;
-    return enqueue(key, null, async () => {
-      // Even an empty queue can have had a launch finish during a preview or a record write.
-      const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
-      if (!latest) return batch.item ? null : failed(target, translate('这个席位或运行在本窗格中不可用。'));
-      if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
-      const chosen = targetRun(latest, target);
-      // An ended copy is answered by the run that goes on with its conversation, if one does.
-      const run = target.runId && chosen && !active(chosen)
-        ? latest.runs.find(other => active(other) && conversationOf(other) === conversationOf(chosen)) ?? chosen : chosen;
-      if (batch.item) return latest.conductor ? retryDelivery(latest, target, run, text, messageId, images, batch) : null;
-      return deliver(latest, target, run, text, messageId, images, false, batch);
+    let handedOver = false;
+    batch.submitted = () => { handedOver = true; submitted.resolve(); };
+    const attempt = (batch, ended) => deliverOnce(room, target, text, messageId, images, batch, ended);
+    // A run can end while the message is on its way. The second and last try goes as to an idle member, with pictures of its own.
+    const again = ended => attempt({ ...batch, shared: {} }, ended);
+    const result = await enqueue(key, null, async () => {
+      const first = await attempt(batch);
+      return first?.runEnded && !handedOver ? again(first) : first;
     }, submitted.promise);
+    // The seat's turn went to the next message with the first try.
+    return result?.runEnded ? enqueue(key, null, () => again(result)) : result;
+  }
+
+  async function deliverOnce(room, target, text, messageId, images, batch, ended) {
+    // Even an empty queue can have had a launch finish during a preview or a record write.
+    const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
+    if (!latest) return batch.item ? null : failed(target, translate('这个席位或运行在本窗格中不可用。'));
+    if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
+    const refused = ({ runId, reason }) => failed(target, translate(reason || '角色未能收到消息。'), runId);
+    if (ended) {
+      // Only a run seen to have ended frees its seat. A closing one still has its process.
+      const over = latest.runs.find(run => run.id === ended.runId);
+      if (!over || active(over) && !await awaitEnd(latest, over)) return refused(ended);
+      latest.runs = latest.runs.map(run => run === over && active(run) ? { ...run, state: 'done' } : run);
+      if (batch.item && !await batch.claim({ preparing: true })) return null;
+    }
+    const chosen = targetRun(latest, target);
+    // An ended copy is answered by the run that goes on with its conversation, if one does.
+    const run = target.runId && chosen && !active(chosen)
+      ? latest.runs.find(other => active(other) && conversationOf(other) === conversationOf(chosen)) ?? chosen : chosen;
+    if (batch.item && !latest.conductor) return null;
+    const result = await (batch.item ? retryDelivery(latest, target, run, text, messageId, images, batch)
+      : deliver(latest, target, run, text, messageId, images, false, batch));
+    return ended && result?.runEnded ? refused(result) : result;
   }
 
   async function latestRoom(projectId, terminalId, submittedSegmentId) {
@@ -427,7 +481,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     if (await pending.has(id) || await sent(input, id) === true) throw new Error('留言编号重复。');
     if (!initial.conductor) throw new Error(conductorOff);
     const ssh = initial.project.kind === 'ssh';
-    checkSendImages(images, ssh);
+    checkSendImages(images, ssh, translate);
     return { items: await previews(images, turn), ssh };
   }
 
@@ -443,7 +497,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
         const room = !turn.cancelled && await submissionRoom(projectId, terminalId, turn.segmentId);
         if (turn.cancelled) throw turn.cancelled;
         if (!room.conductor) throw new Error(conductorOff);
-        if (ssh !== (room.project.kind === 'ssh')) checkSendImages(checked.images, !ssh);
+        if (ssh !== (room.project.kind === 'ssh')) checkSendImages(checked.images, !ssh, translate);
         sendingIds.set(id, null); // Keep the id reserved through delivery.
         return send(room, id, checked, items, sendTo);
       });
@@ -530,6 +584,17 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const checked = checkSendBase(payload);
       const id = Object.hasOwn(payload, 'messageId') ? payload.messageId : randomUUID();
       return submit({ ...payload, projectId, terminalId }, id, checked);
+    },
+    // A run refused a message its inbox had. The record of the message, not today's roster, says whose it was.
+    controlOwner: (runId, controlId) => controls.get(runId + ':' + controlId) ?? null,
+    async refuseDelivery(projectId, terminalId, messageId, runId, reason) {
+      const room = await getScope(projectId, terminalId);
+      return pending.refuse({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status: 'failed', reason: translate(reason) });
+    },
+    // A run was lost with a message it had not answered for. A word of the run itself, before or after this, wins.
+    async loseDelivery(projectId, terminalId, messageId, runId, { status, reason }) {
+      const room = await getScope(projectId, terminalId);
+      return pending.lose({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status, reason: translate(reason) });
     },
     stopAndResume, hasPending: pending.has, hasWaitingMail: pending.hasWaiting, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
     forgetTerminal(terminalId) {

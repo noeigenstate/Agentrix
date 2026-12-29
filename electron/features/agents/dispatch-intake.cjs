@@ -144,6 +144,7 @@ function createBrokerImageStash(now = Date.now) {
 function classifyUploadError(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
   const message = typeof error?.message === 'string' ? error.message : '';
+  if (code === 'ssh_worker_outdated') return Object.assign(codedError(code, '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。'), { cause: error });
   if (code === 'remote_image_quota_exceeded' || code === 'broker_quota_exceeded' || /暂存空间已满|暂存已达上限|quota/i.test(message)) {
     return Object.assign(codedError('remote_image_quota_exceeded', '远程图片暂存空间已满，请稍后再试。'), { cause: error });
   }
@@ -544,9 +545,14 @@ function createDispatchIntake(deps) {
     if (remote && deps.stashRemoteEnd?.(s, project, event, verify ? call : undefined) === false) return DispatchInbox.RETRY;
     const release = notify && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
+    // The run may have ended first, which the card's own check refuses. The signed refusal still settles the room's message.
+    const refusal = event.type === 'dispatch-receipt' && event.status === 'rejected' && (accepted || signed)
+      && deps.roomHost?.messageRefused?.(project, s.terminalId, { runId: event.id, controlId: event.messageId, cwd: call?.cwd,
+        reason: event.reason, agent: call?.sourceAgent }).catch(error => deps.report?.(error));
     // A retry after an unreadable room still owns its wake even though the card is already done.
     if (!accepted && !(verify && call?.done && signed)) {
       release?.(false);
+      await refusal;
       return accepted;
     }
     const updated = calls.byId(`dispatch:${event.id}`);
@@ -567,7 +573,10 @@ function createDispatchIntake(deps) {
       try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
     }
     if (!stale || lifecycle && accepted) (stale || SCHEDULED_CALL_EVENTS.has(event.type) ? deps.scheduleState ?? broadcast : broadcast)?.();
-    if (!lifecycle) return true;
+    if (!lifecycle) {
+      await refusal;
+      return true;
+    }
     const observed = !stale && deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
     if (!ending) return true;
     const unavailable = verify && (await observed)?.available === false;
@@ -812,7 +821,7 @@ function createDispatchIntake(deps) {
         }
       }
     }
-    const result = await remote.request('dispatch-intervene', payload, { timeout: 16000 });
+    const result = await remote.request('dispatch-intervene', payload, { timeout: 16000, timeoutMessage: 'timeout' });
     if (stashedClaudeRef && result?.status === 'rejected') brokerImages.clear(target.terminalId, target.runId, control.id);
     return result;
   }
@@ -832,11 +841,13 @@ function createDispatchIntake(deps) {
     const remote = deps.sessions.get(terminalId)?.remoteConnection;
     if (!remote || remote.closed || !/^[a-f\d-]{36}$/i.test(runId) || typeof cwd !== 'string') return null;
     const result = await remote.request('dispatch-run', { runId, cwd }, { timeout: 10000 }).catch(() => null);
+    // `gone`: the server answered, and no helper of this run is left there.
+    const gone = !!result && (result.alive === false || result.alive !== true && !result.receipt);
     const receipt = result?.receipt;
-    if (!receipt || typeof receipt !== 'object') return null;
+    if (!receipt || typeof receipt !== 'object') return gone ? { gone } : null;
     const session = typeof receipt.startedSession === 'string' && receipt.startedSession && receipt.startedSession.length <= 160
       ? receipt.startedSession : receipt.started?.session;
-    return session && !receipt.started ? { ...receipt, started: { session } } : receipt;
+    return { ...receipt, ...(session && !receipt.started && { started: { session } }), ...(gone && { gone }) };
   }
   function dispatchedOnly(s) {
     const calls = s?.calls?.snapshot(null) || [];

@@ -72,7 +72,8 @@ export type AgentEventPayloads = {
   'plan.updated': { explanation: string | null; steps: { step: string; status: 'pending' | 'in-progress' | 'completed' }[] };
   'request.opened': RequestPayload;
   'request.resolved': { requestId: string; resolution: 'allowed' | 'denied' | 'answered' | 'cancelled' | 'expired'; reason: string | null };
-  'input.receipt': { clientMessageId: string; status: 'queued' | 'delivered' | 'consumed' | 'rejected' | 'unknown' };
+  // reason: why a rejected message came back, main's sentence for the owner or a code the page has words for.
+  'input.receipt': { clientMessageId: string; status: 'queued' | 'delivered' | 'consumed' | 'rejected' | 'unknown'; reason?: string };
   'usage.updated': UsagePayload;
   'context.compacting': { active: boolean };
   'context.compacted': { trigger: 'auto' | 'manual'; preTokens: number | null; postTokens: number | null };

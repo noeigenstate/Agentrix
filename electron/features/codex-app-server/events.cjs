@@ -88,6 +88,7 @@ const settleReplayed = (payload, turnStatus) => UNFINISHED.includes(payload.stat
 // A role's finish_role call its result server accepted: the handback is saved, so the helper need not wait for the turn's last reply.
 const handedBack = (spec, item) => spec.owner === 'dispatch' && item.type === 'mcpToolCall' && item.server === 'agentrix_role'
   && item.tool === 'finish_role' && item.status === 'completed' && !item.error && item.result?.isError !== true;
+// What happened alone: for a role, an error Codex tries again after, and one of a compaction. The owner's turn end has the next step too (failure-words.cjs).
 const ERRORS = {
   contextWindowExceeded: '输入超过上下文长度，本轮未能完成。', sessionBudgetExceeded: 'Codex 本轮预算已用完。',
   usageLimitExceeded: 'Codex 用量已达上限。', apiKeySpendLimitExceeded: '这个 API 密钥的花费上限已到。',
@@ -111,11 +112,13 @@ function errorCause(code, willRetry) {
 // The limit notice a failed turn's reason raises (restrictedLimits' code), or null.
 const SPENT = new Set(['usageLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded']);
 const limitNotice = reason => SPENT.has(reason) ? 'spend_limit' : reason === 'rateLimitExceeded' ? 'rate_limited' : null;
-function turnCompletion(turn, usage) {
+// failure(error): the owner's sentence for a turn that failed; without it the class alone is told.
+function turnCompletion(turn, usage, failure) {
   const status = ['completed', 'failed', 'interrupted'].includes(turn.status) ? turn.status : 'failed';
   const code = errorCode(turn.error?.codexErrorInfo);
   const reason = Object.hasOwn(ERRORS, code) ? code : turn.error ? 'unknown' : status;
-  const message = ERRORS[reason] || (status === 'completed' ? '本轮已完成。' : status === 'interrupted' ? '本轮已中断。' : 'Codex 本轮执行失败');
+  const message = failure && (turn.error || status === 'failed') ? failure(turn.error)
+    : ERRORS[reason] || (status === 'completed' ? '本轮已完成。' : status === 'interrupted' ? '本轮已中断。' : 'Codex 本轮执行失败');
   return { status, error: status === 'failed' || turn.error ? message : null, terminalReason: reason, message,
     durationMs: Number.isSafeInteger(turn.durationMs) && turn.durationMs >= 0 ? turn.durationMs : null, apiDurationMs: null,
     costUsdMicros: null, costEstimated: null, tokens: usage?.round || null };
@@ -208,9 +211,9 @@ const WARNINGS = new Set(['warning', 'guardianWarning', 'configWarning']), OWN_W
 // generated in this process; history replayed on resume says 'history' or 'later' (features/generated-images).
 // What Codex says of a helper in the lead's own steps: the calls that give it work, and the states of one that works no more.
 const HELPER_WORK = ['spawnAgent', 'sendInput', 'resumeAgent'], HELPER_OVER = ['completed', 'failed', 'errored', 'shutdown', 'notFound'];
-function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply, timers = globalThis) {
+function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply, timers = globalThis, explain = null) {
   const rates = new TokenRates('codex');
-  let sequence = 0, dropped = false, compacting = false, turnClientId = null, turnClientItemId = null;
+  let sequence = 0, dropped = false, compacting = false, compactionFailed = false, turnClientId = null, turnClientItemId = null;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
   const clean = secretCleaner(spec), helpers = new Map(), ended = new Set(), helperTurns = new Map(), warned = new Set();
   const completedSizes = new Map(), activeTools = new Set();
@@ -427,6 +430,10 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
           try { code = ({ invalid_request_error: 'badRequest', authentication_error: 'unauthorized', rate_limit_error: 'rateLimitExceeded', api_error: 'internalServerError' })[JSON.parse(params.error.message)?.error?.type]; } catch { }
         }
         message = translate('上下文压缩失败。') + translate(Object.hasOwn(ERRORS, code) ? ERRORS[code] : '服务未能完成压缩。');
+        compactionFailed ||= !params.willRetry;
+      } else if (!params.willRetry && code !== 'serverOverloaded') {
+        // A busy service, or an error without a reason, stays short here: the turn's end follows with the next step.
+        message = explain?.(params.error, compactionFailed) ?? message;
       }
       if (!compacting || !params.willRetry) { compacting = false; publish('context.compacting', { active: false }); }
       publish('error', { code: 'provider_error', message, retryable: !!params.willRetry, willRetry: !!params.willRetry, stage: 'turn' });
@@ -466,14 +473,17 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         completed.add(itemId); publish('item.upsert', final, { itemId });
       }
     },
-    beginTurn() {
-      dropped = false; compacting = false; baseline = cumulative;
+    // compaction: the turn is a /compact, whose error can come before its item.
+    beginTurn(compaction = false) {
+      dropped = false; compacting = false; compactionFailed = compaction; baseline = cumulative;
       clearTimers(); lastUsageAt = -Infinity; lastPublishedUsage = null;
       for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i]?.type)) events.splice(i, 1);
     },
     // The process that ran the sub-agents is gone, and they with it.
     forgetChildren() { children.clear(); helpers.clear(); ended.clear(); },
     compacting: () => compacting,
+    // Whether an error of this turn is a compaction's, so none of its text may be shown.
+    compactionFailed: () => compacting || compactionFailed,
     activity: () => ({ known: true, count: children.size + activeTools.size }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
       events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload: materialize(payload) }))]
@@ -482,4 +492,4 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
   };
 }
 
-module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion, limitNotice, inlineImage, userContent };
+module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion, errorCode, limitNotice, inlineImage, userContent };

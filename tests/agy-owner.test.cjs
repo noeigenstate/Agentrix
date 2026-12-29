@@ -184,7 +184,6 @@ test('agy applies the changed lead model and effort before a queued turn starts'
     const draft = await send(runtime, 'keep this'), stopped = done(events);
     const first = runtime.applyRouting({ model: 'gemini-4-carbon', effort: 'high' });
     assert.throws(() => runtime.answer(requestId, { decision: 'allow' }), { code: 'request_expired' });
-    assert.ok(events.all.some(event => event.payload.content?.clientMessageId === draft.clientMessageId && event.payload.content.unsent));
     const nextId = randomUUID(), second = events.wait(event => event.type === 'turn.started' && event.payload.clientMessageId === nextId);
     assert.equal((await runtime.send({ clientMessageId: nextId, text: 'OK' })).status, 'queued');
     const changed = runtime.applyRouting({ model: neon, effort: 'xhigh' });
@@ -194,8 +193,10 @@ test('agy applies the changed lead model and effort before a queued turn starts'
     const { turnId } = await second;
     const finished = event => event.type === 'turn.completed' && event.turnId === turnId;
     assert.partialDeepStrictEqual((events.all.find(finished) ?? await events.wait(finished)).payload, { status: 'completed', terminalReason: 'end_turn' });
+    const told = events.all.filter(event => event.type === 'input.receipt' && event.payload.clientMessageId === draft.clientMessageId);
+    assert.deepEqual(told.map(event => event.payload.status), ['queued', 'delivered', 'consumed'], 'the message that waited goes out once');
     const methods = (await log()).filter(row => ['session/cancel', 'session/set_config_option', 'session/prompt'].includes(row.method));
-    assert.deepEqual(methods.slice(-5).map(row => row.params.value ?? row.params.prompt?.[0].text ?? row.method), ['ALLOW', 'session/cancel', neon, 'xhigh', 'OK']);
+    assert.deepEqual(methods.slice(-6).map(row => row.params.value ?? row.params.prompt?.[0].text ?? row.method), ['ALLOW', 'session/cancel', neon, 'xhigh', 'keep this', 'OK']);
   } finally { await runtime.close(); }
 });
 

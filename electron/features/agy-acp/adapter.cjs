@@ -36,7 +36,7 @@ const nativePolicy = {
   }),
   newConversationIdentity: started => started.providerSessionId,
   startupCode: 'agy_start_failed',
-  get startupMessage() { return require('./messages.cjs').startupMessage; },
+  get startupMessage() { return require('./failure-words.cjs').startupMessage; },
 };
 
 // An SSH conversation's transcript tail, read on the server in agy's own data folder (worker agy_transcript), for the times of the
@@ -45,7 +45,7 @@ async function serverTranscript(channel, sessionId) {
   const { Readable } = require('node:stream');
   const value = await channel.request('agy-transcript', { sessionId }, { timeout: 16000 });
   const text = typeof value?.data === 'string' ? Buffer.from(value.data, 'base64').toString('utf8') : '';
-  return value && { ...await require('./index.cjs').readTranscriptLines(Readable.from([text]), value.tail === true), mtimeMs: value.mtimeMs, birthtimeMs: value.birthtimeMs };
+  return value && { ...await require('./replay-transcript.cjs').readTranscriptLines(Readable.from([text]), value.tail === true), mtimeMs: value.mtimeMs, birthtimeMs: value.birthtimeMs };
 }
 
 // Nobody sees this wait for free memory and CPU, so it waits no longer than a conversation of the owner.

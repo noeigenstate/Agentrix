@@ -30,7 +30,7 @@ test('N3: finish received 1.15 seconds before idle completes at that idle withou
 test('F19 an intervention rejected after idle cannot strand a previously requested finish', async () => {
   const f = fixture({ rejectedIntervention: true }); await tick(); f.complete(); await f.control({ type: 'finish' });
   const intervention = f.control({ type: 'intervene', messageId: 'rejected', text: 'Synthetic' });
-  await tick(); f.state('idle'); f.release(); assert.equal(await intervention, 'rejected');
+  await tick(); f.state('idle'); f.release(); assert.deepEqual(await intervention, { status: 'rejected', reason: 'input_rejected' });
   assert.deepEqual(await f.result, { status: 'completed' });
 });
 test('N3: intervention starts another turn and consumes no stale finish request from the previous turn', { timeout: 5000 }, async () => {

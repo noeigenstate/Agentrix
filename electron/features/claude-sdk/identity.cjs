@@ -65,22 +65,38 @@ function billingIdentityError(source, { beforeInput = false, messageType, tokenS
   identityFailures.add(error); return error;
 }
 
+// Addresses in what a process or the provider wrote: a URL, what a network error names, a bare host name.
+const HOSTS = [[/\b[a-z][\w+.-]*:\/\/[^\s"'<>]+/gi, '<host>'], [/\b(E(?:NOTFOUND|AI_AGAIN|CONN[A-Z]+|TIMEDOUT|HOSTUNREACH))\s+[^\s)]+/g, '$1 <host>'],
+  [/(?<![\w@.-])(?:[\w-]+\.)+(?:com|net|org|io|dev|cn|ai|app|cloud|local|internal|corp|lan)\b(?::\d+)?/gi, '<host>']];
+// The saved key, anything shaped like an Anthropic key, and addresses, masked after the escapes are stripped and before the
+// shared credential rules (see stderrTail's order).
+const maskOf = key => text => HOSTS.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement),
+  (key ? text.split(key).join('<key>') : text).replace(/sk-ant-[\w-]+/gi, '<key>'));
+const exitedNonzero = error => error?.errorClass === 'process_exited_nonzero' && Number.isInteger(error.exitCode);
+const killedBySignal = error => error?.errorClass === 'process_killed_by_signal' && typeof error.signal === 'string';
+
+// Why a started Claude Code is gone, from the same fields as a failed start, with the end of what it wrote to stderr.
+function endedWords(error, { stderr = '', key = null } = {}) {
+  const tail = stderrTail(String(stderr), { mask: maskOf(key) }), output = tail && `错误输出：${tail}`;
+  if (exitedNonzero(error)) return `Claude Code 意外退出（退出码 ${error.exitCode}），请重新连接后继续。${output}`;
+  if (killedBySignal(error)) return `Claude Code 被终止（信号 ${error.signal}），请重新连接后继续。${output}`;
+  return `Claude Code 的连接断开了，请重新连接后继续。${output}`;
+}
+
 // Why a start failed before any input, from the SDK error's own fields (errorClass, exitCode, signal; an errno code
 // for a process that never ran), the redacted end of the stderr the caller collected, or the SDK's own error in one
 // redacted line. The saved key never appears.
 function startWhy(error, stderr, key) {
-  // The saved key, and anything shaped like an Anthropic key, masked after the escapes are stripped and before the
-  // shared credential rules (see stderrTail's order).
-  const mask = text => (key ? text.split(key).join('<key>') : text).replace(/sk-ant-[\w-]+/gi, '<key>');
+  const mask = maskOf(key);
   if (error?.code === 'sdk_initialization_timeout') {
     return { text: 'Claude Code 初始化 {seconds} 秒仍未完成，尚未发送消息。请稍后重试。', values: { seconds: Math.max(1, Math.round((error.elapsedMs ?? 0) / 1000)) } };
   }
   if (error?.code === 'process_stop_timeout') return { text: '上一个 Claude Code 还没有退出，尚未发送消息。请稍后再发送一次。', values: {} };
   const tail = stderrTail(String(stderr), { mask }), output = tail ? '，尚未发送消息。错误输出：{stderr}' : '，尚未发送消息，也没有错误输出。';
-  if (error?.errorClass === 'process_exited_nonzero' && Number.isInteger(error.exitCode)) {
+  if (exitedNonzero(error)) {
     return { text: `Claude Code 启动后退出（退出码 {code}）${output}`, values: { stderr: tail, code: error.exitCode } };
   }
-  if (error?.errorClass === 'process_killed_by_signal' && typeof error.signal === 'string') {
+  if (killedBySignal(error)) {
     return { text: `Claude Code 启动后被终止（信号 {signal}）${output}`, values: { stderr: tail, signal: error.signal } };
   }
   if (typeof error?.code === 'string' && /^E[A-Z0-9]{2,20}$/.test(error.code)) {
@@ -109,4 +125,4 @@ function startupFailure(error, { stderr = '', key = null } = {}) {
   });
 }
 
-module.exports = { billingIdentityError, billingSource, loginRequired, startupFailure, routeFailure, whyText, CREDITS_LOW, creditsLow, LIMIT_MESSAGES };
+module.exports = { billingIdentityError, billingSource, loginRequired, startupFailure, routeFailure, whyText, CREDITS_LOW, creditsLow, LIMIT_MESSAGES, maskOf, endedWords };

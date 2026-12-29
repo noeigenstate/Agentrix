@@ -536,13 +536,15 @@ if (process.argv[2] === 'lead-role-peer') {
     const claim = t.mock.method(f.host.roomHost, 'claimNote');
     f.save(seat, true, { reviewer: { enabled: true } });
     const confirm = await server.waiting.promise;
-    assert.equal((await f.owner('held')).status, 'rejected');
-    assert.equal(claim.mock.callCount(), 0);
+    const held = f.owner('held');
+    const notice = await f.router.send('pane', f.runtimeSessionId, { clientMessageId: randomUUID(), text: 'notice' }, 'system');
+    assert.equal(notice.reason, 'switch_in_progress');
+    assert.deepEqual([claim.mock.callCount(), server.turns.length], [0, 1], 'the message waits for the settings reply');
     confirm();
     await f.settle();
-    await f.owner('next');
+    assert.equal((await held).status, 'delivered');
     const { model, effort, input } = server.turns[1];
-    assert.deepEqual({ model, effort }, seat);
+    assert.deepEqual({ model, effort, text: input[0].text }, { ...seat, text: 'held' });
     assert.match(receivedGuide(input.at(-1).text), /^\| orchestrator \|.*Codex.*\| gpt-5\.4 · medium \| this session \|/m);
     server.finish();
     await f.owner('again');
@@ -550,7 +552,7 @@ if (process.argv[2] === 'lead-role-peer') {
     server.finish();
   });
 
-  test('duplicate Codex input during a switch stays unsent across a team save', limits, async t => {
+  test('duplicate Codex input during a switch goes out once, after it and with the team saved meanwhile', limits, async t => {
     const server = codexServer(), seat = { model: 'gpt-5.4', effort: 'medium' };
     const f = await fixture(t, { runtime: () => server.codex, initialRoles: {} });
     await f.owner('first');
@@ -562,11 +564,13 @@ if (process.argv[2] === 'lead-role-peer') {
     f.save(seat, true, { reviewer: { enabled: true } });
     const duplicate = submit();
     confirm();
-    assert.deepEqual((await Promise.all([original, duplicate])).map(result => result.status), ['rejected', 'rejected']);
+    assert.deepEqual((await Promise.all([original, duplicate])).map(result => result.status), ['delivered', 'delivered']);
     await f.settle();
+    server.finish();
     for (const text of ['next', 'again']) { await f.owner(text); server.finish(); }
-    assert.deepEqual(server.turns.map(turn => turn.input[0].text.split('\n')[0]), ['first', 'next', 'again']);
-    assert.deepEqual(server.turns.map(turn => turn.input.some(part => /reviewer = /.test(part.text))), [false, true, false]);
+    assert.deepEqual(server.turns.map(turn => turn.input[0].text.split('\n')[0]), ['first', 'held', 'next', 'again']);
+    assert.partialDeepStrictEqual(server.turns[1], seat, 'it went out after the settings reply');
+    assert.deepEqual(server.turns.map(turn => turn.input.some(part => /reviewer = /.test(part.text))), [false, true, false, false]);
   });
 
   const nextEvent = (f, type, match = () => true) => new Promise(resolve => {
@@ -681,7 +685,7 @@ if (process.argv[2] === 'lead-role-peer') {
   });
 
   for (const stop of [false, true]) test('Antigravity queues owner input during a member-only save ' +
-    (stop ? 'and returns it on stop even at capacity' : 'ahead of later system input'), limits, async t => {
+    (stop ? 'and returns it on stop, however many wait' : 'ahead of later system input'), limits, async t => {
     const { f, inputs, prompts } = await agySession(t);
     const { payload } = await ownerEvent(f, 'ALLOW', 'request.opened');
     f.save(flash, true, developer);
@@ -691,10 +695,10 @@ if (process.argv[2] === 'lead-role-peer') {
     const system = send({ clientMessageId: 'system', text: 'system' }, 'system');
     if (stop) {
       const rest = Array.from({ length: 30 }, () => send({ clientMessageId: randomUUID(), text: 'wake' }, 'system'));
-      const overflow = f.owner('overflow'), idle = nextEvent(f, 'session.state', row => row.state === 'idle');
+      const last = f.owner('last'), idle = nextEvent(f, 'session.state', row => row.state === 'idle');
       await f.router.interrupt('pane', f.runtimeSessionId);
-      const batch = await Promise.all([owner, duplicate, system, ...rest, overflow]);
-      assert.deepEqual(batch.map(row => row.status), [...Array(33).fill('queued'), 'rejected']);
+      const batch = await Promise.all([owner, duplicate, system, ...rest, last]);
+      assert.deepEqual(batch.map(row => row.status), Array(34).fill('queued'));
       assert.deepEqual(receipts(f, message.clientMessageId), ['queued', 'rejected']);
       assert.deepEqual(f.events.find(event => event.payload.content?.unsent && event.itemId === message.clientMessageId)?.payload.content, { ...message, unsent: true });
       await idle;
@@ -710,20 +714,20 @@ if (process.argv[2] === 'lead-role-peer') {
     checkGuide(prompts()[1], flash);
   });
 
-  for (const move of [false, true]) test('Antigravity cancels an approval and returns queued input on a model change' +
-    (move ? ' across a lead switch and disconnect' : ''), limits, async t => {
+  for (const move of [false, true]) test('Antigravity cancels an approval and ' +
+    (move ? 'returns queued input on a model change across a lead switch and disconnect' : 'sends queued input once on the new model'), limits, async t => {
     const { f, prompts } = await agySession(t);
     const { payload, providerSessionId } = await ownerEvent(f, 'ALLOW', 'request.opened');
     f.save(flash, true, { reviewer: { enabled: true } });
     const queued = await f.owner('OK');
     assert.equal(queued.status, 'queued');
     if (move) await recordSession(path.join(f.root, 'profile'), providerSessionId);
-    const refused = nextEvent(f, 'input.receipt', row => row.clientMessageId === queued.clientMessageId && row.status === 'rejected');
+    const outcome = nextEvent(f, 'input.receipt', row => row.clientMessageId === queued.clientMessageId && row.status === (move ? 'rejected' : 'consumed'));
     f.save(move ? CODEX : neon, true, developer);
     assert.deepEqual(f.router.answer('pane', f.runtimeSessionId, payload.requestId, { decision: 'allow' }), { accepted: false });
-    await refused;
+    await outcome;
     await f.settle();
-    assert.equal(prompts().length, 1);
+    assert.equal(prompts().length, move ? 1 : 2);
     if (move) {
       assert.equal(f.router.switchState('pane').outcome, 'switched');
       f.runtimes.at(-1).state('disconnected'); await f.settle();
@@ -732,8 +736,11 @@ if (process.argv[2] === 'lead-role-peer') {
       assert.equal(restored.providerSessionId, providerSessionId);
       assert.match(prompts().at(-1), /^continue\n\n[\s\S]*developer = /);
     } else {
-      await ownerEvent(f, 'next');
+      assert.match(prompts()[1], /^OK\n/);
+      assert.equal(receipts(f, queued.clientMessageId).includes('rejected'), false);
       checkGuide(prompts()[1], neon);
+      await ownerEvent(f, 'next');
+      assert.equal(prompts()[2], 'next');
     }
     await ownerEvent(f, 'again');
     assert.equal(prompts().at(-1), 'again');

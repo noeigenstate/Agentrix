@@ -1664,7 +1664,7 @@ test('a failed session whose conversation is known offers 重新连接此对话 
     assert.deepEqual([errorsOf(view).length, whyOf(view)], [0, [`总指挥 未送达：${words}`]], 'a session that goes on says why once, on the draft');
     view.show(failedWith(stream(), known));
     assert.deepEqual([cut(view).agent, cut(view).reason, cut(view).conversation], ['claude', words, CONVERSATION]);
-    assert.deepEqual([errorsOf(view), alertOf(view), whyOf(view)], [[], undefined, ['总指挥 未送达']], 'the line with the way back is the one place that says it');
+    assert.deepEqual([errorsOf(view), alertOf(view), whyOf(view)], [[], undefined, ['总指挥 未送达：原因见上方提示。']], 'the line with the way back is the one place that says it');
     assert.equal(view.box().props.placeholder, '连接已断开，重新连接后可以继续发消息');
     assert.ok(fresh(view)); fresh(view).props.onClick(); assert.deepEqual(view.dismissed, ['t1']);
   } finally { view.done(); }
@@ -3053,7 +3053,7 @@ test('a message sent while a mark is still checked waits for the answer, goes on
   assert.deepEqual([card.talks, card.sends, card.shown(view)], [[[['backend', 'frontend'], 'look', []]], [], ['', [], null, []]], 'two presses, one message');
   card.members = async () => ({ ok: true, value: TEAM }); await card.mark(view, 'backend');
   read = await check(); await card.post(view, 'again'); read.resolve({ ok: true, value: TEAM.slice(0, 2) }); await card.draw(view);
-  assert.deepEqual([card.talks.length, card.shown(view), alertOf(view)], [1, ['again', ['backend'], null, []], '会话或路由已变化，请查看当前模型路由。']);
+  assert.deepEqual([card.talks.length, card.shown(view), alertOf(view)], [1, ['again', ['backend'], null, []], '前端 已从团队移除或停用，已取消 @。']);
   card.members = async () => ({ ok: true, value: TEAM }); await card.mark(view, 'test');
   read = await check(); await card.post(view); view.type('again, and more'); view.tree(); read.resolve({ ok: true, value: TEAM }); await card.draw(view);
   assert.deepEqual([card.talks.length, card.shown(view)[0]], [1, 'again, and more'], 'words written meanwhile are the owner’s to send');
@@ -3320,10 +3320,10 @@ test('each unsent message says in its own entry who refused it and why: told ane
 test('a reason main gives after the refusal itself still comes to the entry: with its answer, from its room, and on a draft taken back and left meanwhile', async t => {
   const card = switchCard(t), view = card.open('rs1'), answer = Promise.withResolvers(), rejected = id => view.ev('input.receipt', { clientMessageId: id, status: 'rejected' });
   card.lead = id => { view.show([...idle(view.ev), rejected(id)]); return answer.promise; };
-  await card.post(view, 'one'); assert.deepEqual(whyOf(view), ['总指挥 未送达'], 'the event alone gives none');
+  await card.post(view, 'one'); assert.deepEqual(whyOf(view), ['总指挥 未送达：Claude Code 没有说明原因，请再发一次。'], 'the event alone gives none');
   card.role = () => new Promise(() => {}); await card.mark(view, 'backend'); await card.post(view, 'two'); assert.equal(whyOf(view).length, 1);
   tellRoom(card.ids[0], { status: 'failed', reason: 'gave up' });
-  assert.deepEqual(whyOf(view), ['总指挥 未送达', '后端 未送达：gave up']);
+  assert.deepEqual(whyOf(view), ['总指挥 未送达：Claude Code 没有说明原因，请再发一次。', '后端 未送达：gave up']);
   card.takeBack(view); card.takeBack(view);
   answer.resolve({ ok: true, value: { status: 'rejected', reason: 'switch_in_progress' } }); await card.draw(view);
   assert.deepEqual([card.unsent(view), whyOf(view)], [[['one', '发给 总指挥']], ['总指挥 未送达：会话正在切换，请稍后重试。']]);
@@ -4003,9 +4003,9 @@ test('what a draft lacks and that it may have arrived is said among the unsent o
   };
   card.role = async () => roomAnswer({ backend: 'unknown' }); await card.write(view, 'old'); await card.post(view);
   card.hook.module.bringBack({ terminalId: 't1', messageId: 'm1', text: '', quote: null, missing: 1, refused: [{ person: 'backend', member: TEAM[1] }] }); await card.draw(view);
-  assert.deepEqual([card.unsent(view), whyOf(view)], [[['old', `${MARKED}${DOUBT}`], ['', '发给 后端']], [null, `后端 未送达 · ${LOST}`]]);
+  assert.deepEqual([card.unsent(view), whyOf(view)], [[['old', `${MARKED}${DOUBT}`], ['', '发给 后端']], [null, `后端 未送达：没有说明原因，请再发一次。 · ${LOST}`]]);
   card.takeBack(view); assert.deepEqual(hintsOf(view), [UNSURE]); await again('rs2', 4);
-  assert.deepEqual([hintsOf(view), whyOf(view)], [[UNSURE], [`后端 未送达 · ${LOST}`]]);
+  assert.deepEqual([hintsOf(view), whyOf(view)], [[UNSURE], [`后端 未送达：没有说明原因，请再发一次。 · ${LOST}`]]);
   card.takeBack(view); await again('rs3', 5);
   assert.deepEqual([hintsOf(view), card.unsent(view)], [[LOST], [['old', `${MARKED}${DOUBT}`]]]);
   await card.picture(view, 'B'); assert.ok(!hintsOf(view).includes(LOST));
@@ -4015,7 +4015,7 @@ test('重新发送 for a member nobody knows answers the click: the words wait w
   const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view);
   room.push('m1', {}, { ...SAID, deliveries: [{ target: { runId: 'gone' }, runId: null, status: 'failed', reason: 'x' }] });
   room.press(view); await card.draw(view); room.press(view); await card.draw(view);
-  assert.deepEqual([card.unsent(view), whyOf(view), room.html(view).match(/重新发送/g)], [[['old', '带引用']], [WHOM], null]);
+  assert.deepEqual([card.unsent(view), whyOf(view), room.html(view).match(/重新发送/g)], [[['old', '带引用']], [`未送达：x · ${WHOM}`], null]);
   card.takeBack(view); await card.post(view);
   assert.deepEqual([card.sends, card.talks, card.shown(view), hintsOf(view)], [[], [], ['old', [], 'the plan', []], []], 'nothing is guessed');
   const alerts = () => elements(view.tree()).filter(node => node.props?.role === 'alert').map(({ props }) => props.children);

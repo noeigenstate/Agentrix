@@ -230,12 +230,14 @@ function cachedPaneLive(terminalId: string, pane: Pane, drawn: ReadonlySet<strin
   return value;
 }
 
-function saidElsewhere(pane: Pane, owner: readonly SayItem[], sent: ReadonlyArray<{ messageId: string }>, drawn: ReadonlySet<string>): Array<SayItem & { earlier?: true }> {
+// alone: the messages the lead got as well and refused, which the room draws itself (draft-handoff.ts).
+const NO_IDS: ReadonlySet<string> = new Set();
+function saidElsewhere(pane: Pane, owner: readonly SayItem[], sent: ReadonlyArray<{ messageId: string }>, drawn: ReadonlySet<string>, alone = NO_IDS): Array<SayItem & { earlier?: true }> {
   if (!owner.length) return [];
   const sentIds = sent.length ? new Set(sent.map(({ messageId }) => messageId)) : null;
   return owner.flatMap(item => {
     const id = roomKey(item.key), { withLead, earlier } = pane.get(id)!;
-    return withLead || earlier || drawn.has(id) || sentIds?.has(id) ? [{ ...item, earlier }] : [];
+    return withLead && !alone.has(id) || earlier && !withLead || drawn.has(id) || sentIds?.has(id) ? [{ ...item, earlier }] : [];
   });
 }
 
@@ -254,10 +256,12 @@ export function useSaidElsewhere(projectId: string, terminalId: string, sent: Re
 }
 
 // Both a pane's live items and its owner messages drawn elsewhere, from one terminal subscription and one liveItems pass.
-export function usePaneLive(projectId: string, terminalId: string, sent: ReadonlyArray<{ messageId: string }>, drawn: ReadonlySet<string>, paused = false) {
+export function usePaneLive(projectId: string, terminalId: string, sent: ReadonlyArray<{ messageId: string }>, drawn: ReadonlySet<string>, paused = false, alone = NO_IDS) {
   const pane = usePaneEntries(projectId, terminalId, paused);
-  const { items, owner } = useMemo(() => cachedPaneLive(terminalId, pane, drawn), [pane, drawn, terminalId]);
-  const elsewhere = useMemo(() => saidElsewhere(pane, owner, sent, drawn), [pane, owner, sent, drawn]);
+  const { items: live, owner } = useMemo(() => cachedPaneLive(terminalId, pane, drawn), [pane, drawn, terminalId]);
+  const items = useMemo(() => { const own = owner.filter(({ key }) => { const id = roomKey(key); return alone.has(id) && !drawn.has(id) && pane.get(id)!.withLead; });
+    return own.length ? [...live, ...own] : live; }, [live, owner, drawn, alone, pane]);
+  const elsewhere = useMemo(() => saidElsewhere(pane, owner, sent, drawn, alone), [pane, owner, sent, drawn, alone]);
   return { items, elsewhere };
 }
 

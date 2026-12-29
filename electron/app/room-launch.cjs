@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
+const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
@@ -103,6 +104,12 @@ const REMOTE_IMAGE_REASONS = Object.freeze({
   broker_quota_exceeded: '图片暂存已达上限，请稍后再试。',
   remote_image_quota_exceeded: '远程图片暂存空间已满，请稍后再试。',
 });
+// What remote-connection.cjs says of the channel itself comes before any words of the error.
+const REMOTE_CHANNEL_REASONS = Object.freeze({
+  ssh_disconnected: 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。',
+  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+});
+const REMOTE_LAUNCH_UNSURE = 'SSH 连接已断开，无法确认角色是否已启动。请重新连接后查看，再决定是否重发。';
 const REMOTE_LAUNCH_FALLBACK = '远程角色未能启动，请重试。';
 const CLI_MISSING_EXACT = new RegExp(
   '\\b(?:codex|agy|claude)_cli_required\\b'
@@ -114,7 +121,7 @@ const CLI_MISSING_EXACT = new RegExp(
 const SPAWN_CMD = String.raw`(?:"[^"\r\n]+"|'[^'\r\n]+'|(?:\.\.?[\\/]|~[\\/]|\/|[A-Za-z]:[\\/])[^\r\n]*?|[^\s"']+)`;
 const SPAWN_ENOENT = new RegExp(`\\bspawn\\s+(${SPAWN_CMD})\\s+ENOENT\\b`, 'gi');
 const SPAWN_PERM = new RegExp(`\\bspawn\\s+(${SPAWN_CMD})\\s+(?:EACCES|EPERM)\\b`, 'gi');
-const AUTH_CODE = /\b(?:not_logged_in|codex_auth_required|agy_auth_required|claude_login_required|claude_auth_required|auth_required|authentication_failed)\b/;
+const AUTH_CODE = /\b(?:not_logged_in|codex_auth_required|agy_auth_required|claude_login_required|claude_auth_required|auth_required|authentication_failed|capability_probe\/auth)\b/;
 const PERMISSION_CODE = new Set(['permission', 'refused', 'permissions_policy_refused', 'EACCES', 'EPERM']);
 const PERMISSION_DETAIL = /\b(?:permissions_policy_refused|(?:resolve_executable|spawn)\/(?:EACCES|EPERM))\b/;
 
@@ -158,6 +165,12 @@ function remoteLaunchFailure(code, reason, agent) {
   return REMOTE_LAUNCH_FALLBACK;
 }
 
+function remoteErrorReason(error, agent) {
+  if (Object.hasOwn(REMOTE_CHANNEL_REASONS, error?.code ?? '')) return REMOTE_CHANNEL_REASONS[error.code];
+  const message = typeof error?.message === 'string' ? error.message.trim() : '';
+  return /[一-鿿]/.test(message) ? message : remoteLaunchFailure(error?.code, message, agent);
+}
+
 const ownerInstructions = readOnly => `这是主人直接发起的${readOnly ? '只读对话' : '可改项目文件的任务'}。`
   + '若 reply_owner 尚未接受该消息编号，直接在最终答复里回答主人。';
 
@@ -169,7 +182,7 @@ async function prepareRemoteImages(room, role, runId, { images, imageIds }, { up
       stashBrokerImages(room, runId, runId, images, { kind: 'launch' });
       return { ok: true, fields: { brokerImageRef: runId }, stashed: true };
     } catch (error) {
-      return { ok: false, reason: /[一-鿿]/.test(error?.message ?? '') ? error.message : remoteLaunchFailure(error?.code, error?.message, role.agent) };
+      return { ok: false, reason: remoteErrorReason(error, role.agent) };
     }
   }
   if (Array.isArray(imageIds) && imageIds.length) return { ok: true, fields: { imageIds } };
@@ -180,15 +193,43 @@ async function prepareRemoteImages(room, role, runId, { images, imageIds }, { up
     if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return { ok: false, reason: '图片上传中断，消息未发出，请重连后再试。' };
     return { ok: true, fields: { imageIds: uploaded.imageIds } };
   } catch (error) {
-    return { ok: false, reason: /[一-鿿]/.test(error?.message ?? '') ? error.message : remoteLaunchFailure(error?.code, error?.message, role.agent) };
+    return { ok: false, reason: remoteErrorReason(error, role.agent) };
   }
 }
 
+const START_FALLBACK = '角色未能启动，请重试。';
+// What the helper says of a start it refused or gave up on.
+const START_REASONS = [
+  [/\bdispatch\.seat_busy\b/, '这个角色正在做另一项任务，请等它结束后再发。'],
+  [/\bdispatch\.role_limit\b/, '运行中的角色已达上限，请等一些任务结束后再发。'],
+  [/\bat capacity\b/i, '当前模型繁忙，请稍后再发，或给这个角色换一个模型。'],
+  [/^timeout\b|\brpc_timeout\b|\bnot (?:reported|confirmed) within\b/, '角色启动超时，请稍后重新发送。'],
+];
+
+// What the owner reads of a start that failed: what happened and what to do, or the helper's own words where no sentence fits.
 function startFailure(event, agent) {
-  if (!event) return '角色未能启动。';
-  if (/[一-鿿]/.test(event.message ?? '')) return event.message;
-  if (missingCli(`${event.code ?? ''} ${event.message ?? ''}`, agent)) return '找不到这个角色需要的 CLI，请先安装。';
-  return `角色未能启动。${event.message || ''}`;
+  if (!event) return START_FALLBACK;
+  const { code = '', message = '' } = event, raw = `${code} ${message}`;
+  if (/[一-鿿]/.test(message)) return message.replace(/^Codex app-server startup failed \([^)]*\)：/, '');
+  if (missingCli(raw, agent)) return '找不到这个角色需要的 CLI，请先安装。';
+  if (authFailure(code, raw)) return adapterOf(agent)?.manifest.signedOut ?? '这个角色使用的 CLI 尚未登录，请先登录后再发。';
+  if (permissionFailure(code, raw, agent)) return '角色启动被拒绝，请检查权限后再试。';
+  return START_REASONS.find(([pattern]) => pattern.test(raw))?.[1] ?? (message ? `角色未能启动。${message}` : START_FALLBACK);
+}
+
+const heldReason = ({ reason }) => reason === 'cpu' ? '电脑处理器繁忙，角色会在有空闲后自动启动，不用重发。' : '电脑内存不足，角色会在有空闲后自动启动，不用重发。';
+
+// A start held until this computer has room goes on by itself with the message in its brief, so its wait is the answer.
+// Any other start is awaited to its end.
+async function startOrWait(dispatch, args, options, report) {
+  const events = [], held = Promise.withResolvers();
+  const start = dispatch.startDetached(args, { ...options, onEvent(event) {
+    events.push(event);
+    if (event.type === 'dispatch.waiting' && event.kind === 'resources') held.resolve(event);
+  } });
+  const waiting = await Promise.race([start.then(() => null), held.promise]);
+  if (waiting) void start.catch(report);
+  return { events, waiting };
 }
 
 async function launchRemoteRole(room, role, request, deps) {
@@ -235,8 +276,9 @@ async function launchRemoteRole(room, role, request, deps) {
     await unadmit?.(room, binding);
     if (prepared.stashed) clearBrokerImages?.(room, runId);
     if (error?.conductorOff || error?.prepareAgain) throw error;
-    const message = typeof error?.message === 'string' ? error.message.trim() : '';
-    return { reason: /[一-鿿]/.test(message) ? message : remoteLaunchFailure(error?.code, message, role.agent) };
+    // Written to the server before the channel went: the role may be at work, so the message is not called unsent.
+    if (error?.code === 'ssh_disconnected' && room.launchAttempt?.handoff) return { status: 'unknown', reason: REMOTE_LAUNCH_UNSURE };
+    return { reason: remoteErrorReason(error, role.agent) };
   }
   if (response?.status === 'started' && response.runId === runId) return { runId };
   await unadmit?.(room, binding);
@@ -315,11 +357,10 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
           calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId };
         return saved;
       };
-      const events = [];
       const args = [role.agent, '--detach', '--seat', role.id, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
         ...workerOf(role.agent).roleArgs(readOnly), ...allow.flatMap(glob => ['--allow', glob]),
         '--cwd', cwd, '--brief', brief, '--out', out, ...(previous ? ['--resume', previous.session] : [])];
-      await dispatch.startDetached(args, { env, store, roleArtifacts: artifacts, stdout: null, onEvent: event => events.push(event),
+      const { events, waiting } = await startOrWait(dispatch, args, { env, store, roleArtifacts: artifacts, stdout: null,
         async beforeLaunch(_id, options) {
           try {
             if (!readOnly && options?.roleAccess && options.roleAccess !== 'all') throw new Error('角色权限已变化，请重新发送。');
@@ -335,9 +376,9 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
             await store.update(binding.id, { settled: true, exitCode: 1 }).catch(report);
             throw error;
           }
-        } });
-      result = events.find(event => ['dispatch.started', 'dispatch.detached'].includes(event.type));
-      if (result && binding?.id === result.id) return { runId: result.id };
+        } }, report);
+      result = waiting ?? events.find(event => ['dispatch.started', 'dispatch.detached'].includes(event.type));
+      if (result && binding?.id === result.id) return { runId: result.id, ...(waiting && { status: 'waiting', reason: heldReason(waiting) }) };
       const failure = events.find(event => event.type === 'dispatch.start-failed' || event.type === 'dispatch.failed');
       if (previous && /thread_resume|resume|session.*not found/i.test(`${failure?.code} ${failure?.message}`)
         && !/timeout|timed out/i.test(`${failure?.code} ${failure?.message}`)) return { resumeUnavailable: true };

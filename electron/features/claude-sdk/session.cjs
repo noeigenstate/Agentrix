@@ -10,7 +10,9 @@ const { refusedCommand } = require('../agents/refused-commands.cjs');
 const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
-const { billingIdentityError, startupFailure, LIMIT_MESSAGES } = require('./identity.cjs');
+const { billingIdentityError, startupFailure, endedWords, LIMIT_MESSAGES } = require('./identity.cjs');
+const { apiErrorKind } = require('../../conversation-record.cjs');
+const { UNSENT, replyFailure, withReset } = require('./failure-words.cjs');
 const { stderrCollector } = require('../agents/start-failure.cjs');
 const { inputQueue, queryOptions, ultracodeOn, ownAgentRefusal, turnState, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
@@ -461,7 +463,8 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   // A query on another credential than a new one would take: the key was saved, replaced or cleared, or the saved key's
   // route closed or opened again (a busy query keeps its route until its turn ends).
-  const outdated = run => run.keyVersion !== dependencies.credentialVersion?.() || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
+  const keyChanged = run => run.keyVersion !== dependencies.credentialVersion?.();
+  const outdated = run => keyChanged(run) || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, version = null, release = false, starting = false, started = false, closed = false, stopping = false;
@@ -731,9 +734,17 @@ function createClaudeSession(spec, emit, dependencies) {
       options.hooks[name] = [{ hooks: [async (input, ...rest) => { run.process.observeHook(input); return inner ? inner(input, ...rest) : {}; }] }];
     }
   }
-  function receipt(id, status) {
+  // `reason`: why a message comes back, in words for the owner.
+  function receipt(id, status, reason) {
     if (!sent.has(id) || sent.get(id) === status) return;
-    sent.set(id, status); publish('input.receipt', { clientMessageId: id, status });
+    sent.set(id, status); publish('input.receipt', { clientMessageId: id, status, ...(reason && { reason }) });
+  }
+  // Why a message that was not sent comes back: the error that stopped it when it speaks to the owner, else what the session is now.
+  function whyUnsent(error) {
+    if (error?.code === 'interrupted') return UNSENT.stopped;
+    if (closed || stopping) return UNSENT.closed;
+    if (error?.beforeInput) return error.message;
+    return canContinue() ? UNSENT.failed : UNSENT.unavailable;
   }
   // The inputs a frame says its turn took, in the order it took them: the whole batch (`user_message_uuid` is its last), then
   // any folded in. A turn this session has not begun yet (its first frames come before the reply that begins it) holds them
@@ -867,17 +878,33 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   // Only a query with no background tasks is renewed: one with tasks keeps its credential, and the session's messages
   // and automatic turns go on with it until they finish; its next turn end (pump) or next message then renews it.
-  const renewable = run => outdated(run) && !run.background.size;
+  const renewable = run => !run.busy && outdated(run) && !run.background.size;
   async function renewCredentials(run) {
     cancelQuery(run, 'credentials_changed'); await run.task;
   }
   // Stop covers only inputs already sent when it was pressed. Its result can arrive after more sends.
   function markInterrupted(run, expand = false) {
     if (!run.interruptedInputs) {
-      run.interruptedInputs = new Set(sent.keys());
+      // What waits in the session (afterDrop) never reached this query, so its stop says nothing of it.
+      const waiting = new Set(run.afterDrop?.map(item => item.clientMessageId));
+      run.interruptedInputs = new Set([...sent.keys()].filter(id => !waiting.has(id)));
       run.interruptedAt = now();
       run.stopResultTimedOut = null;
     } else if (expand) for (const id of sent.keys()) run.interruptedInputs.add(id);
+  }
+  // A plain stop has Claude Code drop the messages it has not read, so its query and the background work in it go on. The pump waits for the
+  // list (`recalling`), which tells what came back. A Claude Code that cannot do it (an older one on a server) takes a plain interrupt.
+  function interruptQuery(run, recall) {
+    if (!recall || !run.recallsQueue) return run.query.interrupt();
+    const asked = run.query.interrupt({ cancelQueued: true });
+    run.recalling = asked.then(receipt => { for (const id of receipt?.cancelled || []) run.recalled.add(id); }, () => {});
+    return asked;
+  }
+  // What Claude Code dropped comes back; whatever else was sent before the stop is settled by the turn's result as ever.
+  function settleRecalled(run, interrupted) {
+    const ids = [...interrupted || []].filter(id => run.recalled.has(id));
+    run.recalling = null; run.recalled.clear();
+    if (ids.length) settleInterrupted(ids, new Set(ids), true, UNSENT.stopped);
   }
   // Wait for the stopped turn's result while another input, or an unread internal notice that started this turn, is still pending.
   const hasPendingStopInput = run => !!run.interruptedInputs
@@ -909,14 +936,14 @@ function createClaudeSession(spec, emit, dependencies) {
     const busy = run && !run.closing && (run.busy || turnId);
     const end = !keepQueue && busy ? run.stoppedResult ??= Promise.withResolvers() : null;
     if (busy) {
-      if (!keepQueue && run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0));
+      if (!keepQueue && run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0), UNSENT.stopped);
       markInterrupted(run, !keepQueue);
       if (!keepQueue) run.dropQueue = true;
     }
     requests.cancel();
     const shellsStopped = stopShells(true);
     if (busy || waiting && run && !run.closing) {
-      try { await run.query.interrupt(); }
+      try { await interruptQuery(run, !keepQueue && busy && hasPendingStopInput(run)); }
       catch (error) { if (end && run.stoppedResult === end) run.stopResultTimedOut = end; throw error; }
     }
     await shellsStopped;
@@ -938,18 +965,19 @@ function createClaudeSession(spec, emit, dependencies) {
     tellConsumed();
     for (const id of ids) if (pendingInput(id)) receipt(id, 'unknown');
   }
-  function rejectDeferred(items) {
-    for (const item of items) if (sent.get(item.clientMessageId) === 'queued') receipt(item.clientMessageId, 'rejected');
+  function rejectDeferred(items, reason) {
+    for (const item of items) if (sent.get(item.clientMessageId) === 'queued') receipt(item.clientMessageId, 'rejected', reason);
   }
   // Pre-stop inputs still in JS queue or strictly after the turn's acknowledged inputs were never read by the model.
   // Delivered inputs without acknowledgement proof stay uncertain (unknown) so callers never replay possibly read work.
-  function settleInterrupted(interrupted, unreadSet, drop) {
+  function settleInterrupted(interrupted, unreadSet, drop, reason) {
     tellConsumed();
     for (const id of interrupted) {
       const status = sent.get(id);
       if (status !== 'queued' && status !== 'delivered') continue;
-      if (unreadSet.has(id)) { if (drop) receipt(id, 'rejected'); continue; }
-      receipt(id, drop && status === 'queued' ? 'rejected' : 'unknown');
+      if (unreadSet.has(id) && !drop) continue;
+      if (drop && (unreadSet.has(id) || status === 'queued')) receipt(id, 'rejected', reason);
+      else receipt(id, 'unknown');
     }
   }
   function pushDeferred(run, items) {
@@ -962,6 +990,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }
   }
   async function deliverDeferred(items) {
+    const stopsBefore = stops;
     try {
       while (routing) await routing;
       if (closed || stopping || !canContinue()) throw new Error('rejected');
@@ -969,6 +998,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (providerBlocked(true)) throw providerFailure;
       if (closed || stopping || !canContinue()) throw new Error('rejected');
       if (!active) await openCli(false);
+      if (stops !== stopsBefore) throw Object.assign(new Error('本轮已中断。'), { code: 'interrupted' });
       if (closed || stopping || !active || !canContinue()) throw new Error('rejected');
       const run = active;
       for (const item of items) {
@@ -979,8 +1009,8 @@ function createClaudeSession(spec, emit, dependencies) {
         if (!turnId && !waits) begin(item.internal ? 'automatic' : 'user', item.clientMessageId);
         pushDeferred(run, [item]);
       }
-    } catch {
-      rejectDeferred(items);
+    } catch (error) {
+      rejectDeferred(items, whyUnsent(error));
       if (!closed && !stopping && !active?.busy && !['failed', 'disconnected', 'stopped'].includes(state)) setState('idle');
     }
   }
@@ -997,6 +1027,7 @@ function createClaudeSession(spec, emit, dependencies) {
       limits = observed; publish('limits.updated', limits);
       if (observed.notice && message.type !== 'rate_limit_event') run.limitCandidate = observed.notice;
     }
+    if (message.type === 'assistant' && typeof message.error === 'string') run.refusedReply = message;
     // A key revoked mid-session (or a sign-in that expired) leaves the route unavailable until it is fixed.
     if (message.error === 'authentication_failed') {
       failed('invalid_key', null, run);
@@ -1008,14 +1039,15 @@ function createClaudeSession(spec, emit, dependencies) {
     if (message.type !== 'result' || (message.is_error !== true && !hardLimit)) return;
     const candidate = !run.interruptedInputs && (!message.terminal_reason || LIMIT_TERMINALS.has(message.terminal_reason)) ? run.limitCandidate : null;
     const terminalNotice = hardLimit
-      ? { code: 'rate_limited', resetsAtMs: limits?.notice?.resetsAtMs ?? null, message: LIMIT_MESSAGES.rate_limited } : null;
+      ? { code: 'rate_limited', resetsAtMs: limits?.notice?.resetsAtMs ?? null,
+        message: limits?.notice?.code === 'rate_limited' ? limits.notice.message : LIMIT_MESSAGES.rate_limited } : null;
     const notice = observed?.notice || candidate || terminalNotice;
     if (!notice) return;
     run.limitReason = refusalReason(notice.code); run.limitMessage = notice.message; run.quotaRejected = true;
-    providerFailure = Object.assign(new Error(notice.message), { code: run.limitReason, beforeInput: true });
+    providerFailure = Object.assign(new Error(withReset(notice.message, notice.resetsAtMs, now())), { code: run.limitReason, beforeInput: true });
     // A role's own credits refusal on the sign-in is not the owner's to wait out; on the key it moves everyone to the sign-in.
     if (run.key || spec.owner !== 'dispatch' || run.limitReason !== 'credits_exhausted') failed(run.limitReason, providerFailure, run);
-    publish('error', { code: notice.code, message: LIMIT_MESSAGES[run.limitReason], retryable: false, willRetry: false, stage: 'turn' });
+    publish('error', { code: notice.code, message: notice.message, retryable: false, willRetry: false, stage: 'turn' });
   }
   function observeBackground(run, message) {
     if (message.type !== 'system') return;
@@ -1062,11 +1094,13 @@ function createClaudeSession(spec, emit, dependencies) {
     normalize.settleTools(run.interruptedInputs ? 'interrupted' : 'unknown');
     publish('error', { code, message, retryable: false, willRetry: false, stage: 'runtime' });
     requests.cancel();
-    if (run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0));
+    if (run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0), message);
     unknownInput();
-    if (turnId) endTurn(turnResult({}, { interrupted: !!run.interruptedInputs }));
+    if (turnId) endTurn({ ...turnResult({}, { interrupted: !!run.interruptedInputs }), ...(!run.interruptedInputs && { message }) });
     setState(next, code);
   }
+  // What the CLI wrote to stderr, which the SDK's error holds only for a process the SDK started itself. A server's stays there.
+  const outputOf = run => spec.kind === 'ssh' ? undefined : { stderr: run.stderr.text(), key: run.key };
   async function pump(run) {
     let idle = false, deferred = [];
     try {
@@ -1078,6 +1112,7 @@ function createClaudeSession(spec, emit, dependencies) {
           && run.turnInputs?.some(input => input.clientMessageId === prompted)) run.routingGeneration = routingGeneration;
         if (message.type === 'system' && !message.parent_tool_use_id) {
           if (message.subtype === 'init') {
+            run.recallsQueue = Array.isArray(message.capabilities) && message.capabilities.includes('interrupt_cancel_queued_v1');
             run.slashCommands = Array.isArray(message.slash_commands) ? message.slash_commands : null;
             run.terminalCommands = Array.isArray(message.terminal_slash_commands) ? message.terminal_slash_commands : null;
             commandCache.slash = run.slashCommands; commandCache.terminal = run.terminalCommands;
@@ -1117,8 +1152,9 @@ function createClaudeSession(spec, emit, dependencies) {
           // an explicitly observed compact followed by a failed final result.
           if (run.compactionStarted && message.type === 'assistant' && message.error && message.message?.model === '<synthetic>') {
             // Masked before it is cut: a secret cut short is no longer recognized.
-            run.compactFailure = clean((Array.isArray(message.message.content) ? message.message.content : [])
-              .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')).slice(0, 2000);
+            run.compactFailure = apiErrorKind(message) ? replyFailure(message, { key: run.key, remote: !!remote })
+              : clean((Array.isArray(message.message.content) ? message.message.content : [])
+                .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')).slice(0, 2000);
           }
         }
         consumed(run, message);
@@ -1130,7 +1166,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (hasModelReply(message)) {
           run.modelReplied = true;
           // Clear a rate-limit candidate only after a completed non-error assistant reply, not a single streamed delta.
-          if (message.type === 'assistant' && !message.isSidechain && !message.error) run.limitCandidate = null;
+          if (message.type === 'assistant' && !message.isSidechain && !message.error) run.limitCandidate = run.refusedReply = null;
         }
         if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.usage) {
           run.lastUsage = tokensOf(message.message.usage); run.lastModel = message.message.model;
@@ -1149,6 +1185,10 @@ function createClaudeSession(spec, emit, dependencies) {
         if (rates.nativeClaude(message, rateAt)) scheduleRateUsage(message, rateAt);
         const context = normalize(message, { live: true });
         if (message.type !== 'result' || message.parent_tool_use_id) continue;
+        if (run.recalling) {
+          await waitWithin(run.recalling, STOP_RESULT_TIMEOUT_MS);
+          if (closed || run.closing) break;
+        }
         const resultId = message.uuid || message.result_index;
         if (resultId !== undefined && results.has(resultId)) continue;
         if (resultId !== undefined) results.add(resultId);
@@ -1177,7 +1217,8 @@ function createClaudeSession(spec, emit, dependencies) {
         // A background sub-agent outlives the turn, and so does what it asks the owner.
         requests.cancel(agentId => run.background.has(agentId));
         const interrupted = run.interruptedInputs;
-        const outcome = turnResult(message, { interrupted: !!interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded });
+        const outcome = turnResult(message, { interrupted: !!interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded,
+          failure: run.refusedReply && replyFailure(run.refusedReply, { key: run.key, remote: !!remote }) });
         if (run.modelRefusal && outcome.status === 'failed') outcome.error = outcome.message = run.modelRefusal;
         if (run.compactionStarted && !run.limitMessage && !context?.compacted && outcome.status === 'failed' && message.local_command !== 'compact') {
           outcome.error = outcome.message = run.compactFailure || '上下文压缩失败。' + outcome.message;
@@ -1197,48 +1238,62 @@ function createClaudeSession(spec, emit, dependencies) {
         if (providerId && (message.is_error !== true || run.executed || run.modelReplied)) resumable = true;
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
         run.interruptedInputs = null; run.interruptedAt = null; run.stopResultTimedOut = null; run.stream = null;
-        run.turnEnded = false; run.turn.clear(); run.deniedCalls.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null; run.modelRefusal = null;
+        run.turnEnded = false; run.turn.clear(); run.deniedCalls.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
+        run.modelRefusal = null; run.refusedReply = null;
         run.compactionStarted = false; run.compactFailure = null;
         const dropQueue = run.dropQueue;
         run.dropQueue = false;
         const afterDrop = run.afterDrop?.splice(0) || [];
         const blocked = limited || !canContinue();
+        // What came after the key changed waits for this query's end: it is no input of it.
+        const waiting = keyChanged(run) ? afterDrop : [], waitingIds = new Set(waiting.map(item => item.clientMessageId));
         const drop = !!(interrupted && (routing || dropQueue));
+        settleRecalled(run, interrupted);
         const unreadPre = interrupted && !blocked ? unreadAfter(message, interrupted) : [];
         const hasPreQueue = drop && !blocked && (message.queued_turn_count > 0 || unreadPre.length > 0
           || [...interrupted].some(id => sent.get(id) === 'queued'));
         if (stopping) {
           // close() owns shutdown and background-task teardown; a late result only settles inputs.
-          run.busy = false; rejectDeferred(afterDrop);
-          if (blocked) settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true);
-          else if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue);
+          run.busy = false; rejectDeferred(afterDrop, UNSENT.closed);
+          if (blocked) settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true, UNSENT.closed);
+          else if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue, UNSENT.closed);
           run.stoppedResult?.resolve(); run.stoppedResult = null;
           continue;
         }
         if (blocked) {
-          run.busy = false; rejectDeferred(afterDrop);
-          settleInterrupted(sent.keys(), new Set(unreadAfter(message)), true);
+          run.busy = false;
+          const why = whyUnsent(limited ? providerFailure : null);
+          // A limit of the key this query ran on is none of the new one's.
+          if (waiting.length && canContinue() && renewable(run)) { deferred = waiting; providerFailure = null; }
+          else { rejectDeferred(afterDrop, why); waitingIds.clear(); }
+          settleInterrupted([...sent.keys()].filter(id => !waitingIds.has(id)), new Set(unreadAfter(message)), true, why);
           if (run.background.size) { setState(requests.size() ? 'waiting' : 'idle'); run.stoppedResult?.resolve(); run.stoppedResult = null; continue; }
-          idle = true; cancelQuery(run, limited ? 'provider_limit' : 'path_changed'); break;
+          idle = !deferred.length; cancelQuery(run, limited ? 'provider_limit' : 'path_changed'); break;
         }
-        if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), hasPreQueue);
-        if (hasPreQueue) {
-          // A plain SDK interrupt leaves queued commands in the CLI. Retire that queue before new input can reach it.
+        // A plain SDK interrupt leaves queued commands in the CLI. Retire that queue before new input can reach it, but never for a stop
+        // while background work runs in it: the messages then stay with Claude Code, which goes on with them.
+        const retire = hasPreQueue && (!!routing || !run.background.size);
+        if (interrupted) settleInterrupted(interrupted, new Set(unreadPre), retire, dropQueue ? UNSENT.stopped : UNSENT.changed);
+        if (retire) {
           deferred = afterDrop;
           idle = !deferred.length;
           cancelQuery(run, 'routing_changed'); break;
         }
-        if (afterDrop.length) pushDeferred(run, afterDrop);
+        if (afterDrop.length && !waiting.length) pushDeferred(run, afterDrop);
         // queued_turn_count can predate a post-stop send, a mid-turn follow-up or a worker's last input.
-        const unread = (spec.owner === 'dispatch' || interrupted) && [...sent.keys()].some(pendingInput) || unreadAfter(message).length > 0;
-        if (!(message.queued_turn_count > 0) && !unread) {
+        const unread = (spec.owner === 'dispatch' || interrupted ? [...sent.keys()].filter(pendingInput) : unreadAfter(message)).some(id => !waitingIds.has(id));
+        if (message.queued_turn_count > 0 || unread) run.afterDrop = waiting;
+        else {
           run.busy = false;
+          if (waiting.length && renewable(run)) { deferred = waiting; cancelQuery(run, 'path_changed'); break; }
           // Background tasks live in the role's process: it stays for them, for a further turn, and for the close that stops them.
           if (spec.owner === 'dispatch' && !run.background.size) { idle = true; cancelQuery(run, 'idle'); break; }
           // The billing choice or the key changed during this turn: the query ends with it, so no automatic turn bills the old
           // credential and the next message opens one on the new. A query with background tasks keeps them (and its credential).
           if (renewable(run)) { idle = true; cancelQuery(run, 'path_changed'); break; }
-          setState(requests.size() ? 'waiting' : 'idle');
+          // Background work keeps its query and its key, and the messages go on in it.
+          if (waiting.length) { run.busy = true; pushDeferred(run, waiting); }
+          else setState(requests.size() ? 'waiting' : 'idle');
         }
         run.stoppedResult?.resolve(); run.stoppedResult = null;
       }
@@ -1247,7 +1302,7 @@ function createClaudeSession(spec, emit, dependencies) {
         // A worker's stream that ends between turns is its normal end: the worker settles the completed turn and resumes unread input.
         if (turnId || spec.owner !== 'dispatch') {
           closed = true;
-          streamFailure(run, 'disconnected', 'sdk_failed', 'Claude Code 连接已断开。');
+          streamFailure(run, 'disconnected', 'sdk_failed', endedWords(null, outputOf(run)));
         } else { normalize.flushPending(); normalize.settleTools('unknown'); unknownInput(); requests.cancel(); setState('stopped'); }
       }
     } catch (error) {
@@ -1262,12 +1317,12 @@ function createClaudeSession(spec, emit, dependencies) {
             deferred = run.afterDrop?.splice(0) || [];
             idle = !deferred.length;
             requests.cancel();
-            settleInterrupted(run.interruptedInputs, new Set(), !!run.dropQueue);
+            settleRecalled(run, run.interruptedInputs);
+            settleInterrupted(run.interruptedInputs, new Set(), !!run.dropQueue, UNSENT.stopped);
           } else {
-            // The SDK's error holds what the CLI wrote only for a process the SDK started itself.
-            const failure = startupFailure(error, spec.kind !== 'ssh' ? { stderr: run.stderr.text(), key: run.key } : undefined), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
+            const failure = startupFailure(error, outputOf(run)), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
             failed(code, failure, run);
-            streamFailure(run, 'failed', code, code === 'billing_identity_mismatch' ? failure.message : 'Claude API 会话无法继续。');
+            streamFailure(run, 'failed', code, failure.code === 'sdk_startup_failed' ? endedWords(error, outputOf(run)) : failure.message);
           }
         }
       }
@@ -1276,6 +1331,7 @@ function createClaudeSession(spec, emit, dependencies) {
       for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
       if (!closed && !stopping && run.closing !== 'parked' && state !== 'stopped') publish('context.compacting', { active: false });
       cancelQuery(run, 'ended');
+      if (run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0), whyUnsent());
       if (active === run) { requests.cancel(); active = null; }
       if (idle && !closed && !stopping) setState('idle');
       run.stoppedResult?.resolve(); run.stoppedResult = null;
@@ -1382,7 +1438,7 @@ function createClaudeSession(spec, emit, dependencies) {
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(), routingGeneration,
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), activeSubagents: new Set(),
       stderr: stderrCollector(), turn: turnState(), process: createProcessTracker(spec), woken: isWake,
-      replyOwners: new Map(), deniedCalls: new Set(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null };
+      recallsQueue: false, recalling: null, recalled: new Set(), replyOwners: new Map(), deniedCalls: new Set(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     opening = run;
@@ -1518,14 +1574,14 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping) throw new Error('会话已停止。');
     return { clientMessageId, status: 'consumed', local: clean.value(local) };
   }
-  function rejectUnsent(clientMessageId, text, images, internal, shellContent, reason) {
+  function rejectUnsent(clientMessageId, text, images, internal, shellContent, reason, why) {
     if (!shellContent && !sent.has(clientMessageId)) {
       sent.set(clientMessageId, 'rejected');
       if (internal !== true) {
         publish('item.upsert', { kind: 'user-message', status: 'interrupted',
           content: { text, ...(images.length ? { images } : {}), clientMessageId, unsent: true } }, { itemId: clientMessageId });
       }
-      publish('input.receipt', { clientMessageId, status: 'rejected' });
+      publish('input.receipt', { clientMessageId, status: 'rejected', reason: why });
     }
     return { status: 'rejected', reason };
   }
@@ -1536,10 +1592,7 @@ function createClaudeSession(spec, emit, dependencies) {
     while (routing || deferring) await (routing || deferring);
     const blocked = providerBlocked(internal === true);
     if (blocked) return blocked;
-    if (active && outdated(active)) {
-      if (active.busy) return { status: 'rejected' };
-      if (renewable(active)) await renewCredentials(active);
-    }
+    if (active && renewable(active)) await renewCredentials(active);
     if (stops !== stopsBefore) return interrupted;
     if (ended()) throw new Error('会话已停止。');
     if (!active) {
@@ -1547,7 +1600,7 @@ function createClaudeSession(spec, emit, dependencies) {
       catch (error) { if (error?.code === 'interrupted') return interrupted; throw error; }
     }
     if (closed || stopping) throw new Error('会话已停止。');
-    if (!active || !canContinue()) return { status: 'rejected' };
+    if (!active || !canContinue()) return { status: 'rejected', reason: whyUnsent() };
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
     if (renewable(active)) {
       await renewCredentials(active);
@@ -1585,19 +1638,23 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     if (!ultracodeSettled(run)) run.ultracodeUnsure = true;
     const waits = active.busy && spec.owner !== 'dispatch';
+    // The credential never changes within a turn: what comes after the key changed waits for the turn's end (pump).
+    const forNewKey = active.busy && keyChanged(active);
     if (!active.busy) active.generation = dependencies.generation?.();
     active.busy = true;
     (active.turnInputs ||= []).push({ clientMessageId, text, images });
-    if (shellContent) { active.executed = true; (active.shellInputs ||= new Set()).add(clientMessageId); }
+    if (shellContent && !forNewKey) { active.executed = true; (active.shellInputs ||= new Set()).add(clientMessageId); }
     sent.set(clientMessageId, 'queued');
     if (internal === true) internalIds.add(clientMessageId);
-    if (!turnId && !waits) begin(internal === true ? 'automatic' : 'user', clientMessageId);
+    if (!turnId && !waits && !forNewKey) begin(internal === true ? 'automatic' : 'user', clientMessageId);
     publish('input.receipt', { clientMessageId, status: 'queued' });
     if (!shellContent) publish('item.upsert', { kind: 'user-message', status: 'completed',
       content: { text, clientMessageId, ...(images.length ? { images } : {}), ...(internal === true ? { internal: true } : {}) } },
       { itemId: clientMessageId });
     const payload = { type: 'user', uuid: clientMessageId, session_id: providerId || '', parent_tool_use_id: null, message: { role: 'user', content: shellContent || content } };
-    if (active.dropQueue) (active.afterDrop ||= []).push({ clientMessageId, payload, turnInput: { clientMessageId, text, images }, internal: internal === true, shell: !!shellContent });
+    if (active.dropQueue || forNewKey) {
+      (active.afterDrop ||= []).push({ clientMessageId, payload, turnInput: { clientMessageId, text, images }, internal: internal === true, shell: !!shellContent });
+    }
     else active.queue.push(payload);
     return { status: 'queued' };
   }
@@ -1631,7 +1688,7 @@ function createClaudeSession(spec, emit, dependencies) {
     while (routing || deferring) await (routing || deferring);
     const blocked = providerBlocked(internal === true);
     if (blocked) return blocked;
-    if (!canContinue()) return { status: 'rejected' };
+    if (!canContinue()) return { status: 'rejected', reason: whyUnsent() };
     if (/^\/(?:clear|reset|new)(?:\s|$)/.test(text)) throw new Error('原生会话不支持此命令。');
     const prompt = roomNote ? [text, roomNote].filter(Boolean).join('\n\n') : text;
     const content = images.length ? [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...images.map(image => {
@@ -1668,12 +1725,13 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   // A message that waited for the wake. Stopped meanwhile, or left without a CLI, it goes back to the owner as unsent.
   async function deliverAwake(message, shellContent, stopsBefore, lost) {
-    const giveBack = reason => rejectUnsent(message.clientMessageId, message.text, message.images, message.internal, shellContent, reason);
     let failure = null;
+    const giveBack = reason => rejectUnsent(message.clientMessageId, message.text, message.images, message.internal, shellContent, reason,
+      whyUnsent(reason === 'interrupted' ? { code: reason } : failure ?? wakeFailure));
     // The host's own wake first makes room for the process; without a host the session starts it itself.
-    if (!lost() && (parked || waking)) await (async () => { await spec.requestWake?.(); if (!lost()) await wake(); })().catch(error => { failure = error?.code || 'wake_failed'; });
+    if (!lost() && (parked || waking)) await (async () => { await spec.requestWake?.(); if (!lost()) await wake(); })().catch(error => { failure = error; });
     if (stopping) throw new Error('会话已停止。');
-    const reason = lost() || failure;
+    const reason = lost() || failure && (failure.code || 'wake_failed');
     if (reason) return giveBack(reason);
     try {
       const receipt = await deliverMessage(message, shellContent, stopsBefore);
@@ -1734,7 +1792,10 @@ function createClaudeSession(spec, emit, dependencies) {
       endRested();
       normalize.settleTools('interrupted');
       tellConsumed();
-      for (const [id, status] of sent) if (status === 'queued' || status === 'delivered') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
+      for (const [id, status] of sent) if (status === 'queued' || status === 'delivered') {
+        if (status === 'queued') receipt(id, 'rejected', UNSENT.closed);
+        else receipt(id, 'unknown');
+      }
       if (!disconnected) setState('stopped');
       let ended = !run;
       const ending = Promise.resolve(run?.task).catch(() => {}).then(() => { ended = true; });

@@ -235,31 +235,38 @@ export function nativeEntries(model: TakenModel, sent: readonly SentMessage[] = 
 }
 
 export type SentMessage = { id: string; text: string; images?: string[]; at: number };
-export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<string>; lost: ReadonlySet<string> };
+// missing: how many pictures main's record left out of a refused message that this window has not either.
+export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<string>; lost: ReadonlySet<string>; missing: ReadonlyMap<string, number> };
+
+// One whose pictures are gone can have nothing left to send again.
+export const hasContent = ({ text, images }: Pick<PendingPrompt, 'text' | 'images'>) => !!text.trim() || !!images?.length;
 
 // What the owner sent that the conversation does not show: sent here and not echoed yet (sending), held in the runtime's queue (queued), or
 // refused (lost, never delivered, so the owner may send it again). A receipt of unknown delivery stays "sending": it is neither lost nor resent.
 export function nativePending(model: NativeModel, sent: readonly SentMessage[], discarded: ReadonlySet<string> = new Set()): NativePending {
   const users = itemsInOrder(model).filter(item => item.kind === 'user-message' && !internal(item));
-  const prompts = new Map<string, PendingPrompt>(), queued = new Set<string>(), lost = new Set<string>();
+  const prompts = new Map<string, PendingPrompt>(), queued = new Set<string>(), lost = new Set<string>(), missing = new Map<string, number>();
   const add = (id: string, prompt: Omit<PendingPrompt, 'id' | 'role'>) => { if (!discarded.has(id)) prompts.set(id, { id, role: 'user', ...prompt }); };
   for (const item of users) {
     const id = idOf(item);
     if (item.content.discarded !== true && held(model, item)) {
       (refused(model, item) ? lost : queued).add(id);
+      // An older record says only that some are gone.
+      const { imagesOmitted, missingImages } = item.content;
+      if (lost.has(id) && imagesOmitted === true) missing.set(id, typeof missingImages === 'number' && missingImages > 0 ? missingImages : 1);
       add(id, { text: userText(item), at: item.at ?? 0, sending: false, images: picturesOf(item) });
     }
   }
   const known = new Set(users.map(idOf));
   for (const message of sent) {
     const status = model.receipts[message.id], present = prompts.get(message.id);
-    if (present) { prompts.set(message.id, { ...present, at: earliest(present.at, message.at), images: present.images ?? message.images }); continue; }
+    if (present) { if (message.images?.length && !present.images) missing.delete(message.id); prompts.set(message.id, { ...present, at: earliest(present.at, message.at), images: present.images ?? message.images }); continue; }
     if (known.has(message.id)) continue;
     if (status === 'rejected') lost.add(message.id); else if (status === 'queued') queued.add(message.id);
     add(message.id, { text: message.text, at: message.at, sending: !status || status === 'unknown', images: message.images });
   }
-  for (const id of discarded) { lost.delete(id); queued.delete(id); }
-  return { prompts: [...prompts.values()].sort((a, b) => a.at - b.at), queued, lost };
+  for (const id of discarded) { lost.delete(id); queued.delete(id); missing.delete(id); }
+  return { prompts: [...prompts.values()].sort((a, b) => a.at - b.at), queued, lost, missing };
 }
 
 // The message the runtime sends next once the turn in hand ends: the oldest it holds.

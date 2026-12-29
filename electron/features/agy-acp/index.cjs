@@ -1,14 +1,13 @@
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { TextDecoder } = require('node:util');
-const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
+const { createEvents, turnItems, parseTimestamp } = require('./events.cjs');
 const { createRequests, cleanText } = require('./requests.cjs');
-const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
+const { readActualModel, isCatalogModel, observedModel } = require('./models.cjs');
 const { createConnection, projectExtensions, initialize, openSession, configure, setConfig, effectiveOptions, routeGap, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
-const { observationCommands, refusalMessage } = require('./messages.cjs');
+const { observationCommands, startupMessage, loadFailureWords } = require('./messages.cjs');
 const { listHistory } = require('./history.cjs');
 const { agyProfileDir } = require('./profile.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
@@ -21,9 +20,9 @@ const occupied = new Map();
 const lockKey = (profile, sessionId) => `${process.platform === 'win32' ? profile.toLowerCase() : profile}\0${sessionId.toLowerCase()}`;
 // Loaded only for a profile of ours: an SSH server does not get this module.
 const localLogs = () => require(path.join(__dirname, 'wal.cjs'));
-const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
+const loadCatalog = () => require(path.join(__dirname, 'catalog.cjs'));
+const loadReplay = () => require(path.join(__dirname, 'replay-transcript.cjs'));
 const TASK_LOG_READ_LIMIT = 4 * 1024 * 1024;
-const TRANSCRIPT_EVENT_CAP = 4000;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
 const STARTED_OVER = '原 Antigravity 对话不在本项目的资料目录中，无法接回，已开始新对话。';
 
@@ -80,62 +79,6 @@ function openTaskLog(profile, sessionId) {
   };
 }
 
-async function readTranscriptFile(file, stat) {
-  const start = stat.size > TRANSCRIPT_TAIL_BYTES ? stat.size - TRANSCRIPT_TAIL_BYTES : 0;
-  return readTranscriptLines(fsSync.createReadStream(file, { encoding: 'utf8', start }), start > 0);
-}
-
-async function readTranscriptLines(source, skipFirst) {
-  const lines = createInterface({ input: source, crlfDelay: Infinity });
-  const events = [];
-  let firstAt = null, lastAt = null;
-  const push = entry => {
-    events.push(entry);
-    if (events.length >= TRANSCRIPT_EVENT_CAP + 2000) events.splice(0, events.length - TRANSCRIPT_EVENT_CAP);
-  };
-  try {
-    for await (const line of lines) {
-      if (skipFirst) { skipFirst = false; continue; }
-      if (!line.trim()) continue;
-      let row;
-      try { row = JSON.parse(line); } catch { continue; }
-      const at = parseTimestamp(row?.created_at ?? row?.createdAt ?? row?.timestamp ?? row?.at);
-      if (at === null) continue;
-      if (firstAt === null || at < firstAt) firstAt = at;
-      if (lastAt === null || at > lastAt) lastAt = at;
-      if (row.type === 'USER_INPUT') push({ kind: 'user-message', at, text: normalizeMatchText(row.content) });
-      else if (row.type === 'PLANNER_RESPONSE') {
-        if (Array.isArray(row.tool_calls)) {
-          for (const call of row.tool_calls) push({ kind: 'tool', at, tool: typeof call?.name === 'string' ? call.name : '' });
-        }
-        if (typeof row.content === 'string' && row.content.trim()) push({ kind: 'agent-message', at, text: normalizeMatchText(row.content) });
-      }
-    }
-  } catch { return { events: [], firstAt: null, lastAt: null }; }
-  finally { lines.close(); source.destroy(); }
-  return { events, firstAt, lastAt };
-}
-
-async function readReplayTranscript(profile, sessionId) {
-  const dir = sessionBrainDir(profile, sessionId);
-  if (!dir) return null;
-  const dirStat = await fs.lstat(dir).catch(() => null);
-  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
-  const logsDir = path.join(dir, '.system_generated', 'logs');
-  let fallbackStat = dirStat;
-  for (const name of ['transcript.jsonl', 'transcript_full.jsonl']) {
-    const file = path.join(logsDir, name);
-    const stat = await fs.lstat(file).catch(() => null);
-    if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
-    if (fallbackStat === dirStat) fallbackStat = stat;
-    const parsed = await readTranscriptFile(file, stat);
-    if (parsed.events.length || parsed.firstAt !== null) {
-      return { ...parsed, mtimeMs: stat.mtimeMs, birthtimeMs: stat.birthtimeMs };
-    }
-  }
-  return { events: [], firstAt: null, lastAt: null, mtimeMs: fallbackStat.mtimeMs, birthtimeMs: fallbackStat.birthtimeMs };
-}
-
 // The commands agy lists for a session. Its own are described here in the window's words, others (skills) in their author's.
 const COMMAND_LIMIT = 300, COMMAND_WORDS = { usage: '查看额度', compact: '压缩上下文' };
 function commandRows(listed) {
@@ -178,7 +121,9 @@ class AgySession {
     this.spec = { ...spec, agent: 'agy' };
     Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext, translate });
     this.events = createEvents(this.spec, emit, now, timers);
-    this.turns = new TurnQueue({ events: this.events, spec: this.spec, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
+    // A role has no reader for the sentences: it ends with its codes.
+    this.words = spec.owner === 'dispatch' ? null : loadFailureWords();
+    this.turns = new TurnQueue({ events: this.events, spec: this.spec, words: this.words, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
       onActivity: this.reportActivity, limited,
       beforeTurn: () => this.applyPendingRouting(), ownAgentsOff: () => ownAgentsOff(this.spec),
       onDisconnect: code => { this.disconnect(code); void this.connection.close().catch(() => {}); } });
@@ -312,7 +257,7 @@ class AgySession {
       try { await this.closeConnection(); } catch {}
       if (!this.closing) {
         const code = errorCode(error);
-        const message = ['agy_cli_outdated', 'agy_role_server_conflict'].includes(code) ? error.message : refusalMessage(error) ?? code;
+        const message = ['agy_cli_outdated', 'agy_role_server_conflict'].includes(code) ? error.message : (this.words?.startupMessage ?? startupMessage)(error, spec);
         this.events.publish('error', { code, message, stage: 'startup', retryable: false, willRetry: false });
         this.setState('failed', code);
       }
@@ -485,7 +430,7 @@ class AgySession {
     this.events.provider(this.sessionId);
     this.events.turn(id);
     this.historyItems = turnItems(this.events, id, true);
-    const transcriptPromise = (this.profile ? readReplayTranscript(this.profile, this.sessionId)
+    const transcriptPromise = (this.profile ? loadReplay().readReplayTranscript(sessionBrainDir(this.profile, this.sessionId))
       : SESSION_ID.test(this.sessionId) && spec.serverTranscript ? spec.serverTranscript(this.sessionId) : Promise.resolve(null)).catch(() => null);
     try {
       const session = await openSession(this.connection, spec, true);
@@ -537,7 +482,11 @@ class AgySession {
       throw error;
     } finally {
       this.configuring = false;
-      if (!betweenTurns && this.routingChanges.length) this.turns.pump();
+      if (!betweenTurns) {
+        // Messages sent meanwhile go now, unless the program is left on settings nobody chose.
+        if (this.stagedOptions && !this.routingChanges.length) this.turns.rejectQueue(this.turns.unsent('settings'));
+        if (this.routingChanges.length || this.turns.queue.length) this.turns.pump();
+      }
     }
     return this.modelOptions();
   }
@@ -592,7 +541,7 @@ class AgySession {
     const change = { patch, ...Promise.withResolvers() };
     this.routingChanges.push(change);
     if (this.routingChanges.length === 1) {
-      void this.turns.interrupt().catch(error => this.disconnect(errorCode(error)));
+      void this.turns.interrupt({ keepQueue: true }).catch(error => this.disconnect(errorCode(error)));
     }
     this.turns.pump();
     return change.promise;
@@ -600,13 +549,13 @@ class AgySession {
 
   applyPendingRouting() {
     const pending = this.routingChanges.at(-1);
-    if (!pending) return false;
+    if (!pending) return !!this.configuring;
     if (this.applying || this.configuring) return true;
     this.applying = true;
     const settle = (method, value) => {
       this.applying = false;
       if (this.routingChanges.at(-1) === pending) {
-        if (method === 'reject') this.turns.rejectQueue();
+        if (method === 'reject') this.turns.rejectQueue(this.turns.unsent('settings'));
         for (const change of this.routingChanges.splice(0)) change[method](value);
       }
       this.turns.pump();
@@ -653,11 +602,12 @@ class AgySession {
     this.pendingSends = (this.pendingSends ?? 0) + 1;
     try { await this.awake(); }
     finally { this.pendingSends--; }
-    return stops === this.stops ? this.deliver(input) : { clientMessageId: input.clientMessageId, status: 'rejected' };
+    return stops === this.stops ? this.deliver(input) : { clientMessageId: input.clientMessageId, status: 'rejected', reason: this.turns.unsent('stopped') };
   }
   deliver(input) {
-    const available = this.usable && ((!this.configuring && !this.stagedOptions) || this.routingChanges.length > 0);
-    return this.turns.send(input, available);
+    const refusal = this.closing ? 'session_closed' : this.disconnected ? this.turns.lost(this.disconnectReason) : !this.usable ? this.turns.unsent('notReady')
+      : this.stagedOptions && !this.configuring && !this.routingChanges.length ? this.turns.unsent('settings') : null;
+    return this.turns.send(input, refusal);
   }
   interrupt(options) {
     if (!options?.keepQueue) this.stops++;
@@ -723,10 +673,10 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = glo
     // The catalog probe runs in a throwaway profile beside the neutral one.
     models: (spec, { signal } = {}) => {
       const { cwd, env = process.env, rpcTimeoutMs } = spec;
-      return probeModels(connect, spec.kind === 'ssh' ? { spec, signal, clientVersion, rpcTimeoutMs, report }
+      return loadCatalog().probeModels(connect, spec.kind === 'ssh' ? { spec, signal, clientVersion, rpcTimeoutMs, report }
         : { cwd: path.resolve(cwd), env, profile: agyProfileDir({ dataDir, env }), signal, clientVersion, rpcTimeoutMs, report });
     },
   };
 }
 
-module.exports = { createAgyRuntime, occupied, lockKey, readActualModel, readTranscriptLines };
+module.exports = { createAgyRuntime, occupied, lockKey, readActualModel };

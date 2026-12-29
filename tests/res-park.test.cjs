@@ -375,14 +375,14 @@ test('a failed wake tells its reason once, gives the text back unsent and is tri
   await timers.tick(IDLE_PARK_MS.idle);
   const send = (id, clientMessageId, source = 'owner') => h.router.send(id, sids[id], { clientMessageId, text: clientMessageId }, source);
   for (const id of ['silent', 'telling']) {
-    const rt = h.runtimes.get(id), refused = { status: 'rejected', reason: 'spawn_failed' };
+    const rt = h.runtimes.get(id), refused = { status: 'rejected', reason: 'spawn_failed' }, told = { ...refused, reason: '找不到程序。' };
     ctl[id].failWake = Object.assign(new Error('找不到程序。'), { code: 'spawn_failed' });
-    assert.deepEqual(await Promise.all([send(id, 'f1'), send(id, 'f2')]), [refused, refused]);
+    assert.deepEqual(await Promise.all([send(id, 'f1'), send(id, 'f2')]), [told, told]);
     assert.equal(rt.wakes, 1, 'messages that waited for one wake share its failure');
     assert.deepEqual([await send(id, 'n1', 'system'), await send(id, 'n2', 'system'), rt.wakes], [refused, refused, 1]);
     await timers.tick(IDLE_PARK_MS.idle);
     assert.deepEqual([rt.wakes, timers.active()], [1, 0], 'the sweep does not try again');
-    assert.deepEqual([await send(id, 'f3'), rt.wakes], [refused, 2]);
+    assert.deepEqual([await send(id, 'f3'), rt.wakes], [told, 2]);
     assert.deepEqual(of(id, 'error', () => true).map(p => p.message), Array(2).fill(id === 'telling' ? 'told by the runtime' : '找不到程序。'));
     assert.deepEqual(of(id, 'item.upsert', p => p.content?.unsent).map(p => p.content.text), ['f1', 'f2', 'f3']);
     assert.deepEqual([disconnected(id), rt.sent.length, h.router.isParked(id), flushed.length], [0, 0, true, 0]);
@@ -399,19 +399,19 @@ test('a failed wake tells its reason once, gives the text back unsent and is tri
   assert.deepEqual([h.runtimes.get('gone').wakes, disconnected('gone'), h.router.isParked('gone')], [1, 1, false], 'what cannot go on waits for Reconnect');
 });
 
-test('a failed start whose code is a number is told by the code of the start failure', async t => {
+test('a failed start whose code is a number is told by the words or the code of the start failure', async t => {
   const timers = trackTimers(t), failWake = () => Object.assign(new Error('rpc_rejected'), { code: -32600 });
-  for (const [agent, reason] of [['codex', 'codex_start_failed'], ['claude', 'wake_failed']]) {
+  for (const [agent, reason, words] of [['codex', 'codex_start_failed', 'Codex app-server 连接失败，请重试。'], ['claude', 'wake_failed', 'wake_failed']]) {
     const h = makeHarness(t, { runtimeControl: { t1: { failWake: failWake() } } }), { runtimeSessionId: sid } = await h.router.start('t1', { agent });
     await timers.tick(IDLE_PARK_MS.idle);
-    for (const source of ['owner', 'system']) {
-      assert.deepEqual(await h.router.send('t1', sid, { clientMessageId: source, text: 'x' }, source), { status: 'rejected', reason }, source);
+    for (const [source, told] of [['owner', words], ['system', reason]]) {
+      assert.deepEqual(await h.router.send('t1', sid, { clientMessageId: source, text: 'x' }, source), { status: 'rejected', reason: told }, source);
     }
     assert.deepEqual(h.events.filter(e => e.type === 'error').map(e => e.payload.code), [reason]);
   }
 });
 
-test('messages taken back by a model or depth change during a resume say that the session is switching', async t => {
+test('messages sent before or during a model or depth change that ends a resume wait for it and go once, in order; a notice comes back', async t => {
   const timers = trackTimers(t);
   for (const disconnects of [false, true]) {
     const closeGate = Promise.withResolvers(), closing = Promise.withResolvers();
@@ -428,15 +428,19 @@ test('messages taken back by a model or depth change during a resume say that th
       await closeGate.promise;
       return close();
     };
-    const held = [send('m1'), send('m2'), send('n1', 'system')];
+    const held = [send('m1'), send('m2')], notice = send('n1', 'system');
     await drain();
     const changed = h.router.applyRouting('t1', { model: 'gpt-6.2-sol', effort: 'low', fast: false });
     await closing.promise;
-    assert.deepEqual(await Promise.all(held), Array(3).fill({ status: 'rejected', reason: 'switch_in_progress' }));
-    assert.equal((await send('m3')).reason, 'switch_in_progress', 'and so does one sent before the change is done');
+    assert.deepEqual(await notice, { status: 'rejected', reason: 'switch_in_progress' });
+    held.push(send('m3'));
+    await drain();
+    assert.deepEqual([rt.sent, h.runtimes.get('t1') === rt], [[], true], 'nothing goes out before the change is done');
     closeGate.resolve();
     await changed;
-    assert.deepEqual(h.events.filter(e => e.payload.content?.unsent).map(e => e.itemId), ['m1', 'm2', 'm3']);
+    assert.deepEqual((await Promise.all(held)).map(({ status }) => status), Array(3).fill('delivered'));
+    assert.deepEqual([rt.sent, h.runtimes.get('t1').sent.map(m => m.text)], [[], ['m1', 'm2', 'm3']]);
+    assert.deepEqual(h.events.filter(e => e.payload.content?.unsent), []);
     const next = h.events.findLast(e => e.runtimeSessionId).runtimeSessionId;
     assert.equal((await h.router.send('t1', next, { clientMessageId: 'm4', text: 'm4' }, 'owner')).status, 'delivered');
   }

@@ -2,17 +2,20 @@ const { accountScopeId, extractCodexCreditFields, hasAvailableCredits } = requir
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const time = value => count(value) !== null && Number.isSafeInteger(value * 1000) ? value * 1000 : null;
 
+// A turn's end says the same, so the page tells it once.
+const USAGE_SPENT = 'Codex 用量已达上限。请等额度恢复后重新发送，或换用其他模型。';
+// When the first used-up window opens again, or null.
+const nextReset = (limits, now) => Object.values(limits?.limitsById || {}).flatMap(bucket => [bucket.primary, bucket.secondary])
+  .filter(window => window?.usedPercent >= 100 && window.resetsAtMs >= now).map(window => window.resetsAtMs).sort((a, b) => a - b)[0] ?? null;
 function restrictedLimits(previous, code, scopeId, now) {
-  const reset = Object.values(previous?.limitsById || {}).flatMap(bucket => [bucket.primary, bucket.secondary])
-    .filter(window => window?.usedPercent >= 100 && window.resetsAtMs >= now).map(window => window.resetsAtMs).sort((a, b) => a - b)[0] ?? null;
-  const line = code === 'credits_required' ? 'Codex 额度不足，需要补充额度后继续。' : code === 'spend_limit' ? 'Codex 用量已达上限。' : 'Codex 请求受到限流。';
+  const line = code === 'credits_required' ? 'Codex 额度不足，需要补充额度后继续。' : code === 'spend_limit' ? USAGE_SPENT : 'Codex 请求受到限流。';
   return { scopeId, billingRoute: previous?.billingRoute || 'unknown', observedAtMs: now, state: 'unavailable', limitsById: previous?.limitsById || {},
     resetCredits: previous?.resetCredits || null, ordinaryUsageAllowed: false,
     ...(previous?.credits !== undefined && { credits: previous.credits }),
     ...(previous?.spendControlReached !== undefined && { spendControlReached: previous.spendControlReached }),
     ...(previous?.rateLimitReachedType !== undefined && { rateLimitReachedType: previous.rateLimitReachedType }),
     source: 'codex-app-server', providerStatus: 'rejected',
-    notice: { code, resetsAtMs: reset, message: line } };
+    notice: { code, resetsAtMs: nextReset(previous, now), message: line } };
 }
 
 function mergeLimits(previous, update, scopeId, now = Date.now()) {
@@ -79,4 +82,4 @@ function accountConnection(result, observedAt = Date.now(), accountKey) {
   const kind = result?.account === null ? 'none' : ['apiKey', 'amazonBedrock', 'gcp'].includes(type) ? 'api' : ['chatgpt', 'chatgptAuthTokens'].includes(type) ? 'subscription' : 'unknown';
   return { kind, source: 'codex-app-server account/read', observedAt, ...(kind === 'unknown' ? {} : { scopeId: accountScopeId(result.account, accountKey) }) };
 }
-module.exports = { mergeLimits, tokenUsage, accountConnection, restrictedLimits };
+module.exports = { mergeLimits, tokenUsage, accountConnection, restrictedLimits, nextReset, USAGE_SPENT };

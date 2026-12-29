@@ -6,7 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote } = require('./room-send.cjs');
-const { hasSegment, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
+const { hasSegment, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomTargetHandoff, roomTargetRevocation, roomRunRecord } = require('../features/memory/room-records.cjs');
@@ -565,24 +565,29 @@ function createRoomStartWaits(checkTarget) {
   function expire(item) {
     let call;
     try { call = checkTarget(item.room, item.seat).session?.calls?.calls?.get(item.id); } catch { /* The conversation or its seat is gone. */ }
+    item.held = !!call?.waitingFor;
     const left = call?.waitingFor ? START_LIMIT : (call?.heldUntil ?? -Infinity) + START_LIMIT - Date.now();
     if (left > 0) limit(item, Math.min(left, START_LIMIT));
     else resolve(item, false);
   }
   return {
+    // True once the role has begun, also when it is over again. One stopped while it still waited for the computer never began: `stoppedWaiting`.
     wait(room, id, seat) {
       room = checkTarget(room, seat);
       const call = room.session?.calls?.calls?.get(id);
-      if (call?.done || call && !call.unconfirmed) return !call.done;
+      if (call?.done || call && !call.unconfirmed) return !call.unconfirmed;
+      const held = !!call?.waitingFor;
       if (pending.has(id)) return pending.get(id).promise;
-      const item = { ...Promise.withResolvers(), id, seat, room, terminalId: room.terminalId };
+      const item = { ...Promise.withResolvers(), id, seat, room, held, terminalId: room.terminalId };
       limit(item, START_LIMIT);
       pending.set(id, item);
       return item.promise;
     },
     observe(session, call) {
       const item = pending.get(call?.key);
-      if (item && item.terminalId === session.terminalId && (call.done || !call.unconfirmed)) resolve(item, !call.done);
+      if (item && item.terminalId === session.terminalId && (call.done || !call.unconfirmed)) {
+        resolve(item, !call.unconfirmed || item.held && call.heldUntil == null && { stoppedWaiting: true });
+      }
     },
     forget(terminalId) {
       for (const item of pending.values()) if (item.terminalId === terminalId) resolve(item, false);
@@ -609,15 +614,92 @@ function inspectRoomRoster(integrationDir, runs) {
   });
 }
 
-async function confirmRoleStop(run, stillCurrent, readReceipt, { now = Date.now, pause = delay } = {}) {
+// `verdict` is undefined while the receipt does not say yet.
+async function pollReceipt(run, stillCurrent, readReceipt, verdict, { now = Date.now, pause = delay } = {}) {
   const deadline = now() + 10_000;
   do {
     if (!stillCurrent()) return null;
-    const receipt = await readReceipt(run.cwd, run.id).catch(() => null);
-    if (receipt?.settled === true) return receipt.ended && receipt.executionExited === true ? receipt : null;
+    const result = verdict(await readReceipt(run.cwd, run.id).catch(() => null));
+    if (result !== undefined) return result;
     if (now() >= deadline) return null;
     await pause(100);
   } while (true);
+}
+
+const confirmRoleStop = (run, stillCurrent, readReceipt, options) => pollReceipt(run, stillCurrent, readReceipt,
+  receipt => receipt?.settled === true ? receipt.ended && receipt.executionExited === true ? receipt : null : undefined, options);
+// A role closes its inbox before its process is done, and its seat is free after that. No receipt proves nothing.
+const awaitRoleEnd = (run, stillCurrent, readReceipt) => pollReceipt(run, stillCurrent, readReceipt,
+  receipt => receipt?.ended || receipt?.settled ? true : !receipt || receipt.gone ? false : undefined);
+
+// The owner's message a run's inbox control carried, from the project record: the app may have started again since.
+const OWNER_MARK = /^\[Agentrix\] 主人 @你（message_id=([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})）/;
+async function recordedOwner(memory, project, { runId, controlId, cwd }) {
+  const query = { runId, sessionId: null, messageIds: [controlId], types: ['intervention'] };
+  const result = await memory.openProjectMemory(project, 'run-facts', query, cwd || project.path);
+  const fact = result?.available && result.facts?.find(item => item.id === runId && item.messageId === controlId);
+  return fact ? fact.room?.ownerMessageId ?? OWNER_MARK.exec(fact.text)?.[1] ?? null : null;
+}
+
+// The messages the inbox of a run at work holds, by run. A helper that ends its run refuses first what it did not read; one that
+// is killed, or whose SSH channel is lost, says nothing: its end, or its absence after a restart or reconnect, settles them.
+const QUEUED_RUN_LIMIT = 512, QUEUED_SEGMENTS = 5;
+function createQueuedDeliveries({ context, scope, read, readRun, lostDelivery, lose, report }) {
+  const queued = new Map(), signedEnds = new Map(), scanned = new Map();
+  function note(room, { id }, deliveries) {
+    for (const item of deliveries ?? []) {
+      if (!inInbox(item)) { queued.get(item.runId)?.ids.delete(id); continue; }
+      const held = queued.get(item.runId) ?? { terminalId: room.terminalId, ids: new Set() };
+      held.ids.add(id);
+      bounded(queued, item.runId, held, QUEUED_RUN_LIMIT);
+      // The run can end before the outcome of the send is saved.
+      if (room.session?.calls?.calls?.get(item.runId)?.done) void check(room.project.id, room.terminalId, item.runId);
+    }
+  }
+  async function settle(room, runId, held) {
+    const call = room.session?.calls?.calls?.get(runId), local = room.project.kind !== 'ssh';
+    if (call && !call.done) return;
+    if (signedEnds.has(runId)) return queued.delete(runId);
+    const cwd = call?.cwd ?? (await scope(room.project.id, room.terminalId)).runs.find(run => run.id === runId)?.cwd ?? room.cwd;
+    const receipt = local || !call ? await readRun(room, cwd, runId) : null;
+    const over = call?.done || receipt?.ended || receipt?.settled || receipt?.gone || local && receipt === null;
+    if (!over || !lostDelivery) return;
+    // Only the helper itself names its agent in the end it writes. Over SSH its refusals can be lost with the channel.
+    if (local && receipt?.ended?.agent) return queued.delete(runId);
+    const disconnected = !local && (!call || call.failure?.stoppedBy === 'connection');
+    for (const ownerMessageId of [...held.ids]) {
+      await lose(room.project.id, room.terminalId, ownerMessageId, runId, await lostDelivery({ runId, cwd, ownerMessageId, local, disconnected }));
+    }
+    if (queued.get(runId) === held) queued.delete(runId);
+  }
+  // Once for each conversation a pane is found in: what an earlier start of the app left queued.
+  async function scan(room) {
+    const conversation = conversationOf(room);
+    if (!room.segmentId || scanned.get(room.terminalId) === conversation) return;
+    for (const segmentId of room.segmentIds.slice(-QUEUED_SEGMENTS)) {
+      const page = await read(room, 'room-records', { segmentId, limit: PAGE_ROWS });
+      if (page?.available !== true) return;
+      for (const { entry } of page.rows ?? []) if (entry.speaker?.kind === 'owner') note(room, entry, entry.deliveries);
+    }
+    bounded(scanned, room.terminalId, conversation, 256);
+  }
+  async function check(projectId, terminalId, runId) {
+    try {
+      const room = context(projectId, terminalId);
+      if (!runId) await scan(room);
+      for (const [id, held] of [...queued]) if (held.terminalId === terminalId && (!runId || id === runId)) await settle(room, id, held);
+    } catch (error) { if (!isRoomClosed(error) && !error?.notReady) report(error); }
+  }
+  return { note, check,
+    ended(projectId, terminalId, runId, event) {
+      if (event?.version === 1 && event.type === 'dispatch-end') bounded(signedEnds, runId, true, 1024);
+      if (queued.has(runId)) void check(projectId, terminalId, runId);
+    },
+    forgetTerminal(terminalId) {
+      scanned.delete(terminalId);
+      for (const [id, held] of queued) if (held.terminalId === terminalId) queued.delete(id);
+    },
+  };
 }
 
 function combineNotes(first, second) {
@@ -1048,9 +1130,8 @@ function createTargetCheck(context) {
     const call = runId && latest.session?.calls?.calls?.get(runId);
     const ids = latest.roles.map(role => role.id);
     const lostRun = runId && (!latest.includesRun({ id: runId }) || latest.project.kind === 'ssh' && !call);
-    if (latest.leadSeat === seat || !ids.includes(seat) || lostRun || call && (call.done || seatOf(call.seat ?? call.declaredSpelling, ids) !== seat)) {
-      throw new Error('这个席位或运行在本窗格中不可用。');
-    }
+    const gone = latest.leadSeat === seat || !ids.includes(seat) || lostRun || call && seatOf(call.seat ?? call.declaredSpelling, ids) !== seat;
+    if (gone || call?.done) throw Object.assign(new Error('这个席位或运行在本窗格中不可用。'), { runEnded: !gone });
     return { ...room, ...latest };
   };
 }
@@ -1165,15 +1246,20 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forRoom(room), stored?.registered);
     return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
   }
-  const { hasPending, ...api } = createRoomSend({
+  const receiptReader = room => async (cwd, id) => room?.project?.kind === 'ssh' ? readRemoteReceipt?.(room, cwd, id) ?? null : readReceipt(cwd, id);
+  const { hasPending, controlOwner, refuseDelivery, loseDelivery, ...api } = createRoomSend({
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
     blockedWriter: (room, prior) => blockedWriter(room, prior, remoteWriters),
     sent, saved, recovered: notes.delivered, latest: storage.latest,
-    record: messages.record, authorize: messages.authorize, revoke: messages.revoke, completeTargets: messages.completeTargets, settled: messages.settled,
+    record: messages.record, authorize: messages.authorize, revoke: messages.revoke, settled: messages.settled,
+    async completeTargets(room, entry, deliveries) { await messages.completeTargets(room, entry, deliveries); inboxes.note(room, entry, deliveries); },
     intervene, launch, awaitStart: starts.wait, stop, current, checkTarget, translate, previewImage,
-    confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent, (cwd, id) =>
-      room?.project?.kind === 'ssh' ? (readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)) : readReceipt(cwd, id)),
+    confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent, receiptReader(room)),
+    awaitEnd: (room, run) => awaitRoleEnd(run, () => current(room), receiptReader(room)),
   });
+  // Given the bootstrap, a local read also judges a run whose helper is gone (dispatch-intake.cjs readRoleReceipt).
+  const inboxes = createQueuedDeliveries({ context, scope, read, report, lose: loseDelivery, lostDelivery: intervene?.lostDelivery,
+    readRun: (room, cwd, id) => room.project.kind === 'ssh' ? readRemoteReceipt?.(room, cwd, id) : readReceipt(cwd, id, room.session?.bootstrapFile) });
   const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
   const syncOwnerRun = row => {
     const local = ownerRuns.local.get(row.id);
@@ -1185,18 +1271,32 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     report, say: notes.say, stageReply: notes.stageReply, isRevoked: messages.isRevoked,
   });
   function forgetTerminal(terminalId) {
-    starts.forget(terminalId); notes.forgetTerminal(terminalId); storage.forgetTerminal(terminalId);
+    starts.forget(terminalId); inboxes.forgetTerminal(terminalId); notes.forgetTerminal(terminalId); storage.forgetTerminal(terminalId);
     const sshCleanup = sshForget.forget(terminalId);
     messages.forgetTerminal(terminalId); clearBrokerImages?.({ terminalId }); observations.forgetTerminal(terminalId);
     const mail = api.forgetTerminal(terminalId).catch(report);
     return sshCleanup ? Promise.all([mail, sshCleanup]).then(() => {}) : mail;
   }
   return { ...api, ...observations, forgetTerminal,
+    async refreshRoom(projectId, terminalId) {
+      await api.refreshRoom(projectId, terminalId);
+      await inboxes.check(projectId, terminalId);
+    },
     dispose() { const cleanup = sshForget.dispose(); notes.flush(); api.dispose(); return cleanup; },
     observe(project, session, call, event) {
       starts.observe(session, call);
-      if (call?.done) void api.refreshRoom(project.id, session.terminalId).catch(report);
+      if (call?.done) {
+        void api.refreshRoom(project.id, session.terminalId).catch(report);
+        inboxes.ended(project.id, session.terminalId, call.key, event);
+      }
       return observations.observe(project, session, call, event);
+    },
+    // A run gave a message back unread after its inbox had taken it (dispatch-intake.cjs).
+    async messageRefused(project, terminalId, { reason, agent, ...control }) {
+      const id = controlOwner(control.runId, control.controlId) ?? (project.kind === 'ssh' ? null : await recordedOwner(memory, project, control));
+      if (!id) return;
+      const words = intervene.refusalReason?.(reason, agent, project.kind !== 'ssh') ?? '角色没有收下这条消息，请稍后再发。';
+      await refuseDelivery(project.id, terminalId, id, control.runId, words).catch(error => { if (error?.roomClosed !== true) throw error; });
     },
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)),
     // The part of the conversation a change of the team is shown in, or null before it has begun. A closed pane throws.

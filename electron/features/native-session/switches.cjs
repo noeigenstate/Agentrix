@@ -547,6 +547,11 @@ function createSwitches({
       if (entry && entry.state.phase !== 'stable' && !entry.retry) kick(entry);
     },
     state: id => entries.get(id)?.state || null,
+    // The in-place change on its way to this pane: settles with it. null when there is none, and for a move to another CLI.
+    inPlace(id) {
+      const entry = entries.get(id);
+      return entry?.routing && entry.state.phase !== 'stable' ? entry.task ?? Promise.resolve() : null;
+    },
     rebindFailure(previous, session) {
       const entry = entries.get(session.spec.terminalId);
       if (entry?.session.record !== previous || entry.state.outcome !== 'failed') return false;

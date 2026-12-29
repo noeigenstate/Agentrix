@@ -90,8 +90,11 @@ export type AgentUsage = { provider: string | null; context: { used: number; win
 export type RolePermissionsNotice = { projectId: string; terminalId: string; message: string };
 
 // The words typed in a message box and not sent (electron/app/typed-drafts.cjs). missing: how many pictures were with them; nobody: they were for members, whom the
-// owner has to name again; revision: how often the terminal's drafts had changed.
-export type TypedDraft = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; nobody?: true; revision: number };
+// owner has to name again; why: main's reason for each one who refused them, where they are a message that came back; revision: how often the terminal's drafts had
+// changed; returned: the refused messages that wait among the unsent ones, the oldest first.
+type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; nobody?: true; why?: Readonly<Record<string, string>> };
+export type ReturnedDraft = KeptWords & { id: string };
+export type TypedDraft = KeptWords & { revision: number; returned?: ReturnedDraft[] };
 export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.

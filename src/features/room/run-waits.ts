@@ -3,13 +3,14 @@
 import type { ResourceWait, Workspace } from '../../shared/types';
 import { sameValue, usePausableStore } from './useRoomLive';
 
-type Waits = Record<string, ResourceWait>;
+// Each run the workspace has, null for one that waits for nothing.
+type Waits = Record<string, ResourceWait | null>;
 const DISPATCH = 'dispatch:', NONE: Waits = {};
 let waits = NONE, stop: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 const heldIn = ({ projects }: Workspace): Waits => Object.fromEntries(projects.flatMap(({ terminals }) => terminals.flatMap(({ agentUsage }) => agentUsage?.calls ?? [])
-  .flatMap(call => call.items.flatMap(({ id, waitingFor }) => waitingFor && id.startsWith(DISPATCH) ? [[id.slice(DISPATCH.length), waitingFor] as const] : []))));
+  .flatMap(call => call.items.flatMap(({ id, waitingFor }) => id.startsWith(DISPATCH) ? [[id.slice(DISPATCH.length), waitingFor ?? null] as const] : []))));
 function take(workspace: Workspace) {
   const next = heldIn(workspace);
   if (sameValue(waits, next)) return;
@@ -29,6 +30,9 @@ export function subscribeWaits(listener: () => void) {
   stop ??= listen();
   return () => { listeners.delete(listener); if (!listeners.size) { stop?.(); stop = null; } };
 }
+
+/** The same of every run the workspace has; empty while not live. */
+export const useRunWaits = (live: boolean) => usePausableStore(subscribeWaits, () => waits, NONE, !live);
 
 /** What this run waits for before it starts, null while it is not held. */
 export const useRunWait = (runId: string, live: boolean) => usePausableStore(subscribeWaits, () => waits[runId] ?? null, null, !live, runId);

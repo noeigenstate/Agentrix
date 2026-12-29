@@ -1,4 +1,4 @@
-const { exact, id, text, assert, validImages, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
+const { exact, id, assert, assertMessage, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
 const { CODEX_PERMISSIONS } = require('../../codex-permissions.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
@@ -42,7 +42,7 @@ function registerIpc({ handle, listen, router, settings, claude, remoteModels })
   });
   handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images) => {
     binding(terminalId, runtimeSessionId);
-    assert(id(clientMessageId) && text(value, 262144, !!images?.length) && validImages(images));
+    assert(id(clientMessageId)); assertMessage(value, images);
     return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images }, 'owner');
   });
   // options: none for a plain stop that empties the queue, or { keepQueue } to stop only the current turn.
@@ -92,7 +92,7 @@ function registerIpc({ handle, listen, router, settings, claude, remoteModels })
     }
   });
   handle('native:shell', (terminalId, runtimeSessionId, clientMessageId, command) => {
-    binding(terminalId, runtimeSessionId); assert(id(clientMessageId) && text(command, 262144) && command === command.trim());
+    binding(terminalId, runtimeSessionId); assert(id(clientMessageId) && command); assertMessage(command); assert(command === command.trim());
     return router.shell(terminalId, runtimeSessionId, clientMessageId, command);
   });
   handle('native:settings-get', () => settings.get());

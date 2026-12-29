@@ -1759,6 +1759,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     ...(deps.stderrTail && { redact: deps.stderrTail }),
   }) : null);
   return { directory, diagnosticLog, processBudget: deps.processBudget, claude: deps.claudeRuntime, codex, ...providers,
+    // The permissions of a session whose own settings name none: Claude Code reads them as it runs.
+    ownerPermissions: () => deps.store.settings?.claudePermissions,
     resolveSpec(id, agent, resume, validateOnly, launch) {
       const spec = deps.nativeSpec(id, agent, resume, validateOnly, launch);
       // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.

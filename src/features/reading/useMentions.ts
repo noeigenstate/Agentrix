@@ -4,7 +4,7 @@ import { CONVERSATION_LEFT, conversationIn, knowTeam, type RoomMember, type Room
 import { t } from '../../shared/i18n';
 import { onWorkspaceGone, terminalGone } from '../../shared/workspace-gone.ts';
 import { insertMention, mentionHighlights, mentionToken } from './mention-tokens';
-import { copiesOf, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention,
+import { copiesOf, memberLabel, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention,
   type MemberMatch, type MentionRequest, type MentionTarget } from './room-mentions.ts';
 
 export type MentionItem = { kind: 'member' } & MemberMatch | { kind: 'file'; file: MentionFile };
@@ -133,9 +133,9 @@ function prove(terminalId: string, seat: string, { draft, mark, held, restore }:
       if (!of) mark(targets => targets.map(target => target.seat === seat && !target.copy ? now : target));
       return true;
     }
-    let dropped = false;
-    mark(targets => { const next = targets.filter(target => target.seat !== seat); dropped = next.length < targets.length; return dropped ? next : targets; });
-    if (dropped) { restore?.(); report(result.ok ? t('会话或路由已变化，请查看当前模型路由。') : result.error); }
+    let dropped: MentionTarget | undefined;
+    mark(targets => { dropped = targets.find(target => target.seat === seat); return dropped ? targets.filter(target => target.seat !== seat) : targets; });
+    if (dropped) { restore?.(); report(result.ok ? t('{name} 已从团队移除或停用，已取消 @。', { name: memberLabel(dropped, t) }) : result.error); }
     return !dropped;
   });
 }

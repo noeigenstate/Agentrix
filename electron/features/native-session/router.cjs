@@ -42,6 +42,31 @@ function transientStartCode(error, nativePolicy) {
   if (TRANSIENT_START.has(code)) return code;
   return error?.stage === 'capability_probe' && TRANSIENT_START.has(error.category) ? error.category : null;
 }
+// The codes the page has words for (native-words.ts), so one may stand where nobody wrote a sentence.
+const TOLD_CODES = new Set([...FATAL_RECONNECT_CODES, ...TRANSIENT_START, 'write_failed', 'EPIPE', 'EACCES', 'EPERM', 'process_stop_timeout',
+  'codex_start_failed', 'agy_start_failed', 'api_unavailable'].filter(code => !['probe_timeout', 'connection_reset'].includes(code)));
+const BARE_CODE = /^[a-z][\w.-]*$/i, GENERIC_START = '没有启动成功。', REASON_LIMIT = 2000;
+const START_FAILED = '会话没有启动成功，这条消息没有发出。请重新启动后再发一次。';
+const CHANGE_LOST = '切换没有完成，会话也没能恢复，这条消息没有发出。请重新连接后再发一次。';
+const MOVED_ON = '对话已换成另一段，这条消息没有发出。请确认后再发一次。';
+const LOOSER_PERMISSIONS = '权限在切换期间放宽了，这条消息没有发出。请确认后再发一次。';
+const OTHER_ACCOUNT = '账号或计费方式在切换期间变了，这条消息没有发出。请确认后再发一次。';
+const UNDELIVERED = '还有消息没有送达。请等它送达，或先按停止，再开始新对话。';
+// What a failure itself says to the owner of a message it stopped: its sentence, else a code the page can word.
+function ownReason(error, { nativePolicy, spec }, fallback) {
+  const { code, message, syscall } = error ?? {};
+  const stopped = ['interrupted', 'session_closed'].find(known => code === known || message === known);
+  if (stopped) return stopped;
+  // One written for the owner stands before a CLI's general words for a start that failed.
+  const sentence = [/[\u4e00-\u9fff]/.test(message) ? message : null, nativePolicy.startupMessage?.(error, spec), syscall ? null : message]
+    .find(text => typeof text === 'string' && text.trim() && !BARE_CODE.test(text.trim()) && text.trim() !== GENERIC_START);
+  if (sentence) return sentence.trim().slice(0, REASON_LIMIT);
+  return [code, message, nativePolicy.startupCode].find(known => TOLD_CODES.has(known)) ?? fallback;
+}
+// How much a permission setting lets a session do without asking.
+const PERMISSION_RANK = { ask: 0, risky: 1, config: 1, full: 2 };
+// A message that waits with main instead of going out or coming back.
+const HOLD = Symbol('hold');
 const UNFINISHED_STATUS = new Set(['running', 'in-progress', 'pending']);
 const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHistory && spec.owner !== 'dispatch' && spec.initialReplayLimit === undefined
   ? { initialReplayLimit: INITIAL_REPLAY_LIMIT } : {};
@@ -96,7 +121,8 @@ function inputStatus(previous, next, live = false) {
   const before = inputEvidence[previous] ?? 0, after = inputEvidence[next] ?? 0;
   return after > before || live && after === before ? next : previous;
 }
-function recordInputStatus(record, clientMessageId, status) {
+function recordInputStatus(record, clientMessageId, status, reason) {
+  if (status === 'rejected') (record.refusals ||= new Map()).set(clientMessageId, reason || record.refusals?.get(clientMessageId) || 'input_rejected');
   const prior = record.inputs.get(clientMessageId);
   if (prior === 'queued' && status !== 'queued') record.queuedCount = Math.max(0, (record.queuedCount || 0) - 1);
   else if (prior !== 'queued' && status === 'queued') record.queuedCount = (record.queuedCount || 0) + 1;
@@ -108,8 +134,26 @@ function recordInputStatus(record, clientMessageId, status) {
     record.inputs.delete(id);
     record.leadInputs?.delete(id);
     record.notices?.delete(id);
+    record.refusals?.delete(id);
     if (record.inputs.size <= MAX_INPUT_RECEIPTS) break;
   }
+}
+// What a message that was already answered is told again, with the reason it came back for.
+function answered(record, clientMessageId) {
+  const status = record.inputs.get(clientMessageId);
+  return { clientMessageId, status, ...(status === 'rejected' && { reason: record.refusals.get(clientMessageId) }) };
+}
+// A message sent again to the runtime that gave it back goes under a new id, for that runtime refuses one it has seen. Everybody else
+// knows it by its own: null drops a late event about a sending that is over.
+function ownName(record, event) {
+  if (!record.aliases?.size) return event;
+  const { payload } = event, named = payload.content?.clientMessageId ?? payload.clientMessageId ?? event.itemId;
+  const id = record.aliases.get(named) ?? named, wire = record.wires?.get(id);
+  if (wire && wire !== named && !event.replay) return null;
+  if (id === named) return event;
+  return { ...event, itemId: event.itemId === named ? id : event.itemId, payload: { ...payload,
+    ...(payload.clientMessageId === named && { clientMessageId: id }),
+    ...(payload.content?.clientMessageId === named && { content: { ...payload.content, clientMessageId: id } }) } };
 }
 const EXTERNAL_CURSOR = /^ext:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function registerExternalCursor(record, providerCursor) {
@@ -362,7 +406,7 @@ function createRouter({
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, observeSubagents = null,
   settleStart = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
-  membersWorking = () => 0, stopMembers = async () => {},
+  membersWorking = () => 0, stopMembers = async () => {}, ownerPermissions = () => undefined,
   isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
   onForgetProject = null, onClose = null, processAlive = runningProcess,
   diagnosticLog = null, processBudget = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
@@ -410,6 +454,11 @@ function createRouter({
   // The record a pane's /new starts and has not taken yet: closing the pane or the router closes it too.
   const conversations = new Map(), routes = new Map();
   const revision = id => routes.get(id)?.version ?? 0;
+  // The owner's messages on their way in each pane (underWay), and those that wait for a change of its session to end (items, in the order
+  // they were sent, and current, the one being given out).
+  const panes = new Map();
+  let sendOrder = 0, accountEpoch = 0;
+  const holding = id => !!(panes.get(id)?.items.length || panes.get(id)?.current);
   function pendingRoute(id) {
     const version = busy.get(id) ?? reconnecting.get(id)?.version;
     return version !== undefined && version !== revision(id) ? routes.get(id) : null;
@@ -457,7 +506,7 @@ function createRouter({
     if (status.requests?.length || record.openRequests?.size) return false;
     if ((record.ownerSends || 0) > 0 || (record.queuedCount || 0) > 0 || (record.activeSends || 0) > 0) return false;
     if (modeChanges.state(record) || record.modeFlight || hasPendingMode(id)) return false;
-    if (!settledPhase(id) || record.routing || record.routingTarget || pendingRoute(id)
+    if (!settledPhase(id) || record.routing || record.routingTarget || pendingRoute(id) || holding(id)
       || leadCandidates.has(record) || restoredPanes.has(id) || switches.recovering(id)) return false;
     if (hasOpenDispatch(id) || hasWaitingRoomMail(id) || isCardFocused(id) || hasCardDraft(id, record)) return false;
     return runtimeParkable(record.runtime);
@@ -537,8 +586,9 @@ function createRouter({
     const code = typeof error?.code === 'number' ? record.nativePolicy.startupCode || 'wake_failed' : error?.code || 'wake_failed';
     const reason = record.nativePolicy.startupMessage?.(error, record.spec) || told;
     // A bare code (rpc_timeout) is no reason for the owner.
-    const message = /^[a-z][\w.-]*$/i.test(reason) ? '没有启动成功。' : reason;
-    const failure = record.wakeFailure = Object.assign(new Error(message), { code, cause: error });
+    const message = BARE_CODE.test(reason) ? GENERIC_START : reason;
+    // `reason`: what the owner's messages that waited for this wake come back with.
+    const failure = record.wakeFailure = Object.assign(new Error(message), { code, cause: error, reason: ownReason(error, record, 'wake_failed') });
     record.wakeFailures++;
     if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return failure;
     recordDiagnostic('wake_failed', record, { error, reason });
@@ -550,6 +600,23 @@ function createRouter({
       record.stream.publish('session.state', { state: 'disconnected', reason });
     }
     return failure;
+  }
+  // A wake that fails for a passing reason is tried once more, for every order that waits for it: none has been written yet. What the runtime
+  // told of the first try is kept back until that is known.
+  async function launchWake(record, stops) {
+    const { terminalId: id } = record.spec;
+    record.wakeErrors = [];
+    try { await launch(record, 'wake'); return; }
+    catch (error) {
+      const again = transientStartCode(error, record.nativePolicy) && isParked(record) && record.stops === stops && !closed && !record.disposed
+        && !record.stopping && !record.releasing && !record.retiring && sessions.get(id) === record;
+      if (!again) {
+        for (const event of record.wakeErrors) publishEvent(record, event);
+        throw error;
+      }
+      recordDiagnostic('startup_retry', record, { error });
+    } finally { record.wakeErrors = null; }
+    await launch(record, 'wake');
   }
   function wakeRecord(record) {
     if (!record || closed || record.disposed || record.stopping || record.releasing) return Promise.resolve(false);
@@ -563,7 +630,7 @@ function createRouter({
       if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
       if (!isParked(record) || typeof record.runtime.wake !== 'function') return false;
       if (record.stops !== stops) throw interrupted();
-      try { await launch(record, 'wake'); }
+      try { await launchWake(record, stops); }
       catch (error) { throw error?.code === 'interrupted' ? error : failWake(record, error); }
       if (closed || record.disposed || record.stopping || record.releasing || sessions.get(id) !== record) return false;
       const status = runtimeStatus(record);
@@ -682,9 +749,9 @@ function createRouter({
     if (!settledPhase(record.spec.terminalId) || record.retiring) throw new Error('会话正在切换，请稍后重试。');
   }
   function unsent(record, message, reason) {
-    recordInputStatus(record, message.clientMessageId, 'rejected');
+    recordInputStatus(record, message.clientMessageId, 'rejected', reason);
     record.stream.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content: { text: message.text, images: message.images, clientMessageId: message.clientMessageId, unsent: true } }, { itemId: message.clientMessageId });
-    record.stream.publish('input.receipt', { clientMessageId: message.clientMessageId, status: 'rejected' });
+    record.stream.publish('input.receipt', { clientMessageId: message.clientMessageId, status: 'rejected', reason });
     return { status: 'rejected', reason };
   }
   function makeRecord(spec, staged = false, onStageLost) {
@@ -876,6 +943,7 @@ function createRouter({
     next.handoff = record.handoff;
     next.roomSegmentId = roomSegmentIdOf(record);
     next.roomStartedAt = record.roomStartedAt;
+    next.aliases = record.aliases;
     next.lock = lock;
     if (lock) occupied.add(lock);
     entry.attempt = next;
@@ -1088,19 +1156,21 @@ function createRouter({
     if (closed || record.reconnecting || event.replay || event.type !== 'input.receipt'
       || event.provider !== record.spec.agent || !ownEvent(record, event)) return;
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
-    if (!receiveInput(record, event)) return;
+    event = ownName(record, event);
+    if (!event || takeBack(record, event)) return;
+    event = receiveInput(record, event);
+    if (!event) return;
     rememberRuntimeEvent(record.spec, event);
     record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
     record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: false, occurredAtMs: event.occurredAtMs, silent: false });
   }
-  function forward(record, event, memoryOnly = false) {
-    const { spec, nativePolicy } = record, { agent, terminalId: id } = spec, active = sessions.get(id) === record;
-    if (record.retiring) { if (active && !memoryOnly) forwardRetiringReceipt(record, event); return; }
-    if (!active && !record.releasing) return;
-    if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
-    if (!ownEvent(record, event)) return;
-    event = afterSwitchStop(record, event);
-    if (!event) return;
+  function publishEvent(record, event) {
+    trackStreamMeta(record, event);
+    record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
+    record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
+  }
+  // An Agentrix wake-up must not be shown or remembered as the owner's message.
+  function markOwnWords(record, event) {
     if (event.type === 'turn.started') {
       if (record.automaticInputs?.delete(event.payload.clientMessageId)) {
         event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
@@ -1109,58 +1179,53 @@ function createRouter({
         boundMap(record.internalTurns ||= new Map(), event.turnId, event.payload.clientMessageId);
       }
     }
-    // An Agentrix wake-up must not be shown or remembered as the owner's message.
-    event = markOwnerMentionItem(markInternalItem(record, event));
-    record.epoch = event.connectionEpoch; record.sequence = event.sequence;
-    if (!nativePolicy.structuredHistory && event.providerSessionId) record.providerSessionId = event.providerSessionId;
-    if (event.provider === agent) rememberRuntimeEvent(spec, event);
-    if (closed || !active || record.reconnecting || record.retiring) return;
-    // The local lead's turn, as its role tools read it: the owner's words that started it and the batch of the roles it starts
-    // (lead-runs.cjs). A turn that ends, or that a new one replaces, lists that batch.
-    const turn = record.leadTurn?.id;
-    if (!event.replay && spec.owner === 'gui' && spec.bootstrapFile && trackLeadTurn(record, event, { steered: nativePolicy.steersTurn === true })) {
-      writeLeadTurn(spec.bootstrapFile, record);
-      if (turn && record.leadTurn?.id !== turn) void leadTurnEnded(spec, turn);
-    }
-    if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
-    trackStoppedWork(record, event);
-    if (event.provider === agent) roomEvent(record, event);
-    if (event.providerSessionId && !nativePolicy.structuredHistory && !nativePolicy.rememberModelOptions
-      && (!remoteNative(spec) || !event.replay && (event.type === 'turn.started' || record.turnActive))) rememberSession(record, event.providerSessionId);
-    if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
-      saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
-    }
+    return markOwnerMentionItem(markInternalItem(record, event));
+  }
+  // The local lead's turn, as its role tools read it: the owner's words that started it and the batch of the roles it starts
+  // (lead-runs.cjs). A turn that ends, or that a new one replaces, lists that batch.
+  function followLeadTurn(record, event) {
+    const { spec, nativePolicy } = record, turn = record.leadTurn?.id;
+    if (event.replay || spec.owner !== 'gui' || !spec.bootstrapFile || !trackLeadTurn(record, event, { steered: nativePolicy.steersTurn === true })) return;
+    writeLeadTurn(spec.bootstrapFile, record);
+    if (turn && record.leadTurn?.id !== turn) void leadTurnEnded(spec, turn);
+  }
+  function followTurn(record, event) {
+    if (!turnBoundary(event)) return;
     if (event.type === 'turn.started') {
       if (!event.replay) { record.liveTurnId = event.turnId; record.restoredUntouched = false; record.idleSince = null; }
       record.turnActive = true; record.lastTurnStatus = null; record.confirmedRoute = null;
+      return;
     }
-    if (event.type === 'turn.completed') {
-      record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
-      if (!event.replay) {
-        record.restoredUntouched = false;
-        record.idleSince = now();
-        if (event.payload.status === 'completed') record.reconnectedAt = null;
-      }
+    record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
+    if (event.replay) return;
+    record.restoredUntouched = false;
+    record.idleSince = now();
+    if (event.payload.status === 'completed') record.reconnectedAt = null;
+  }
+  // False when the state goes no further: a move to another CLI that failed, or an idle session that is reconnected, tells its own.
+  function followState(record, event) {
+    const { terminalId: id, runtimeSessionId } = record.spec, { state, reason } = event.payload;
+    if (ended.has(state) && switches.failed(id, runtimeSessionId)) return false;
+    const previousState = record.lastState;
+    record.lastState = state;
+    if (state === 'idle' && !record.turnActive && record.idleSince == null) record.idleSince = now();
+    // A turn the saved API key refused is carried on, once the session is idle, with the sign-in it now runs on: the owner
+    // asked once. A lead switch decides for its own sessions, and a session the owner stopped stays stopped.
+    if (state === 'idle' && !event.replay && record.runtime.leftKey?.() && !record.ownerStopped && settledPhase(id)) {
+      carryOn(record).catch(error => recordDiagnostic('sign_in_continue_failed', record, { error }));
     }
-    if (event.type === 'session.state' && ended.has(event.payload.state) && switches.failed(id, spec.runtimeSessionId)) return;
-    if (event.type === 'session.state') {
-      const previousState = record.lastState;
-      record.lastState = event.payload.state;
-      if (event.payload.state === 'idle' && !record.turnActive && record.idleSince == null) record.idleSince = now();
-      // A turn the saved API key refused is carried on, once the session is idle, with the sign-in it now runs on: the owner
-      // asked once. A lead switch decides for its own sessions, and a session the owner stopped stays stopped.
-      if (event.payload.state === 'idle' && !event.replay && record.runtime.leftKey?.() && !record.ownerStopped && settledPhase(id)) {
-        carryOn(record).catch(error => recordDiagnostic('sign_in_continue_failed', record, { error }));
-      }
-      if (ended.has(event.payload.state)) settleTurnEnds(record);
-      if (event.payload.state === 'disconnected') {
-        if (canAutoReconnectIdle(id, record, previousState)) {
-          if (neededNow(id, record)) { reconnectIdle(id, record, event); return; }
-          record.leftDown = event;
-        }
-        recordDiagnostic('disconnected', record, { code: event.payload.reason, reason: event.payload.reason });
-      }
+    if (ended.has(state)) settleTurnEnds(record);
+    if (state !== 'disconnected') return true;
+    if (canAutoReconnectIdle(id, record, previousState)) {
+      if (neededNow(id, record)) { reconnectIdle(id, record, event); return false; }
+      record.leftDown = event;
     }
+    recordDiagnostic('disconnected', record, { code: reason, reason });
+    return true;
+  }
+  // What the pane keeps of a session's events: its conversation, the seat it runs on and its account's windows.
+  function followIdentity(record, event) {
+    const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     if (record.providerSessionId && !record.lock && !record.releasing) {
       record.lock = `${agent}:${record.providerSessionId}`; occupied.add(record.lock);
     }
@@ -1176,10 +1241,37 @@ function createRouter({
     }
     if (!event.replay && event.type === 'limits.updated' && nativePolicy.select && !unsubscribeAvailability) reconcile();
     if (!event.replay && event.type === 'routing.updated') record.toldRoute = event.payload;
-    trackStreamMeta(record, event);
-    if (event.type === 'input.receipt' && !receiveInput(record, event)) return;
-    record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
-    record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
+  }
+  function forward(record, event, memoryOnly = false) {
+    const { spec, nativePolicy } = record, { agent, terminalId: id } = spec, active = sessions.get(id) === record;
+    if (record.retiring) { if (active && !memoryOnly) forwardRetiringReceipt(record, event); return; }
+    if (!active && !record.releasing) return;
+    if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
+    if (!ownEvent(record, event)) return;
+    event = ownName(record, event);
+    event = event && afterSwitchStop(record, event);
+    if (!event || active && takeBack(record, event)) return;
+    event = markOwnWords(record, event);
+    record.epoch = event.connectionEpoch; record.sequence = event.sequence;
+    if (!nativePolicy.structuredHistory && event.providerSessionId) record.providerSessionId = event.providerSessionId;
+    if (event.provider === agent) rememberRuntimeEvent(spec, event);
+    if (closed || !active || record.reconnecting || record.retiring) return;
+    followLeadTurn(record, event);
+    if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
+    trackStoppedWork(record, event);
+    if (event.provider === agent) roomEvent(record, event);
+    if (event.providerSessionId && !nativePolicy.structuredHistory && !nativePolicy.rememberModelOptions
+      && (!remoteNative(spec) || !event.replay && (event.type === 'turn.started' || record.turnActive))) rememberSession(record, event.providerSessionId);
+    if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
+      saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
+    }
+    followTurn(record, event);
+    if (event.type === 'session.state' && !followState(record, event)) return;
+    followIdentity(record, event);
+    if (record.wakeErrors && !event.replay && event.type === 'error' && event.payload.stage === 'startup') { record.wakeErrors.push(event); return; }
+    if (event.type === 'input.receipt') event = receiveInput(record, event);
+    if (!event) return;
+    publishEvent(record, event);
     if (!event.replay && event.type !== 'item.delta') {
       switches.observe(id); modeChanges.observe(record);
       if (['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'input.receipt'].includes(event.type)) parker.sync();
@@ -1241,6 +1333,8 @@ function createRouter({
     record.internalInputs?.clear();
     record.internalItems?.clear();
     record.inputs.clear();
+    record.refusals?.clear();
+    record.unread?.clear();
     record.queuedCount = 0;
     record.handoff = null;
     record.notices?.clear();
@@ -1599,6 +1693,8 @@ function createRouter({
     }
     return background || state !== 'idle' ? '请等待当前任务结束后再开始新对话。' : null;
   }
+  // A message still on its way would vanish with the conversation it was sent to.
+  const undelivered = (id, record) => (panes.get(id)?.underWay || holding(id) || record.queuedCount > 0 ? UNDELIVERED : null);
   // /new ends the members at work in the conversation it leaves, so only on the owner's word. Without it nothing is done and the refusal
   // carries their count. `working`: that count, on its way. `renew` takes the pane at once (busy), so no notice and no second /new comes between.
   async function leaveMembers({ spec: { terminalId: id } }, working, stop, renew) {
@@ -1847,7 +1943,7 @@ function createRouter({
     const target = record.stream;
     for (const event of source?.snapshot().events || []) {
       if (!['item.upsert', 'input.receipt', 'usage.updated', 'plan.updated', 'turn.diff'].includes(event.type)) continue;
-      if (event.type === 'input.receipt') recordInputStatus(record, event.payload.clientMessageId, event.payload.status);
+      if (event.type === 'input.receipt') recordInputStatus(record, event.payload.clientMessageId, event.payload.status, event.payload.reason);
       target.turn(event.turnId);
       target.publish(event.type, event.payload, { itemId: event.itemId, replay: true, occurredAtMs: event.occurredAtMs ?? event.receivedAtMs, silent: true });
     }
@@ -2045,6 +2141,7 @@ function createRouter({
       if (transition.routing) {
         delete old.resuming;
         record.replaced = new Set(old.replaced).add(old.spec.runtimeSessionId);
+        record.aliases = old.aliases;
       }
       commitRoom(captured, spec, commit, record);
       finishPreparation?.(true);
@@ -2128,27 +2225,31 @@ function createRouter({
       onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId });
     }
   }
-  function receiveInput(record, { payload: { clientMessageId, status }, replay }) {
-    if (inputStatus(record.inputs.get(clientMessageId), status, !replay) !== status) return false;
-    recordInputStatus(record, clientMessageId, status);
+  // The event as it is passed on, a rejected receipt always with its reason; null for one that says nothing new.
+  function receiveInput(record, event) {
+    const { payload, replay } = event, { clientMessageId, status, reason } = payload;
+    if (inputStatus(record.inputs.get(clientMessageId), status, !replay) !== status) return null;
+    recordInputStatus(record, clientMessageId, status, reason);
+    if (['consumed', 'rejected', 'unknown'].includes(status)) record.unread?.delete(clientMessageId);
     if (status === 'rejected') clearPendingInternal(record, clientMessageId);
     if (!replay) {
       settleNotice(record, clientMessageId, status);
       if ((status === 'delivered' || status === 'consumed') && record.leadInputs?.has(clientMessageId)) acceptLeadInput(record, record.leadInputs.get(clientMessageId));
     }
-    return true;
+    return status !== 'rejected' || reason ? event : { ...event, payload: answered(record, clientMessageId) };
   }
-  function submissionResult(record, message, receipt, atSend, ownerMessage, waiting) {
-    const { clientMessageId } = message, previous = record.inputs.get(clientMessageId);
+  function submissionResult(record, item, receipt, atSend, ownerMessage, waiting) {
+    const { message } = item, { clientMessageId } = message, previous = record.inputs.get(clientMessageId);
     const status = inputStatus(previous, receipt.status);
-    if (status === 'rejected' && !previous) return unsent(record, message, receipt.reason || 'input_rejected');
+    if (status === 'rejected' && previous !== status && (!previous || item.answer)) return unsent(record, message, receipt.reason || 'input_rejected');
     if (status !== previous) {
-      recordInputStatus(record, clientMessageId, status);
-      if (previous) record.stream.publish('input.receipt', { clientMessageId, status });
+      recordInputStatus(record, clientMessageId, status, receipt.reason);
+      if (previous) record.stream.publish('input.receipt', answered(record, clientMessageId));
     }
     if (acceptedInput(status) && (!waiting || record.leadInputs.has(clientMessageId))) acceptLeadInput(record, ownerMessage);
     const reply = inputStatus(atSend, receipt.status);
-    return reply === receipt.status ? receipt : { ...receipt, status: reply };
+    if (reply !== 'rejected') return reply === receipt.status ? receipt : { ...receipt, status: reply };
+    return { ...receipt, status: reply, reason: receipt.reason || record.refusals?.get(clientMessageId) || 'input_rejected' };
   }
   const switches = createSwitches({
     ...switchOptions,
@@ -2188,7 +2289,8 @@ function createRouter({
     switchPhase: record => switches.state(record.spec.terminalId)?.phase,
     async stopTurn(record) {
       const done = turnEnd(record);
-      try { await record.runtime.interrupt(); await done; } finally { done.settle(); }
+      // Only the reply is stopped: what waits unread in the session stays with it.
+      try { await record.runtime.interrupt({ keepQueue: true }); await done; } finally { done.settle(); }
     },
     publish: (record, type, payload) => record.stream.publish(type, payload),
   });
@@ -2383,10 +2485,11 @@ function createRouter({
       note?.delivered?.();
     }
   }
-  async function sendWithRoomNote(record, message) {
+  // `wire`: the message as the runtime is given it, where that is not under its own id.
+  async function sendWithRoomNote(record, message, wire = message) {
     const { spec, runtime } = record, id = message.clientMessageId;
     const prior = record.notices?.get(id);
-    const send = note => runtime.send(note ? { ...message, roomNote: note.text } : message);
+    const send = note => runtime.send(note ? { ...wire, roomNote: note.text } : wire);
     // Freeze the decision, including an absent note, before the provider can see a duplicate.
     if (prior) return send(prior.note);
     const note = claimRoomNote(spec.projectId, spec.terminalId, record.routingTarget ? { ...spec, ...record.routingTarget } : spec);
@@ -2428,23 +2531,27 @@ function createRouter({
     }
     return null;
   }
-  async function ensureAwakeForSend(id, record, message, { automatic, observation, before, arrived }) {
+  async function ensureAwakeForSend(item, record, observation) {
+    const { id, message, automatic, before, arrived } = item, submission = !automatic && !observation;
+    // A change of the model reopens the same conversation in another record, which the message then goes to.
+    const moved = () => submission && record.stops === arrived.stops && !closed && !record.disposed && !record.stopping
+      && !!(changing(id) || sessions.get(id)?.replaced?.has(record.spec.runtimeSessionId));
     const rejectOrUnsent = (reason, error) => {
+      const live = sessions.get(id);
+      if (submission && !closed && live !== record && live?.replaced?.has(record.spec.runtimeSessionId)) return unsent(live, message, error?.reason ?? reason);
       if (closed || record.disposed || record.stopping || sessions.get(id) !== record) {
         if (automatic) return { status: 'rejected', reason: 'session_closed' };
         throw new Error('session_closed');
       }
       if (observation) throw error || new Error('会话已断开，消息尚未发送。请先重新连接后再发。');
       if (automatic) return { status: 'rejected', reason };
-      return unsent(record, message, reason);
+      return unsent(record, message, error?.reason ?? reason);
     };
-    const duplicate = () => record.inputs.has(message.clientMessageId)
-      ? { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) } : null;
     const blocked = () => {
+      if (moved()) return hold(item);
       if (closed || record.disposed || record.stopping || sessions.get(id) !== record) return rejectOrUnsent('session_closed');
-      const seen = duplicate();
-      if (seen) return seen;
-      if (!settledPhase(id) || record.retiring || before !== revision(id)) {
+      if (!item.taken && record.inputs.has(message.clientMessageId)) return answered(record, message.clientMessageId);
+      if (!settledPhase(id) || record.retiring || !submission && before !== revision(id)) {
         if (observation) throw new Error('会话正在切换，请稍后重试。');
         return automatic ? { status: 'rejected', reason: 'switch_in_progress' } : unsent(record, message, 'switch_in_progress');
       }
@@ -2461,9 +2568,280 @@ function createRouter({
     try { await wakeFor(record, arrived); }
     catch (error) {
       // A model or depth change that ended the wake is the reason, not the end it caused.
-      if (!record.retiring || error.code === 'interrupted') return rejectOrUnsent(error.code || 'wake_failed', error);
+      if (error.code === 'interrupted' || !record.retiring && !moved()) return rejectOrUnsent(error.code || 'wake_failed', error);
     }
     return blocked();
+  }
+  function paneOf(id) {
+    if (!panes.has(id)) panes.set(id, { underWay: 0, items: [], current: null, flushing: false, failure: null });
+    return panes.get(id);
+  }
+  function dropPane(id, pane) {
+    if (!pane.underWay && !pane.flushing && !pane.items.length && panes.get(id) === pane) panes.delete(id);
+  }
+  // The change of model, effort or mode of this pane's own conversation that is on its way: a promise that settles with it, or null.
+  function changing(id) {
+    const record = sessions.get(id);
+    return switches.inPlace(id) ?? record?.modeWait ?? record?.modeFlight ?? null;
+  }
+  // What the owner saw when sending: a message that waited goes out under nothing looser, and on no other account.
+  function termsOf({ spec, nativePolicy }) {
+    const { native } = nativeAdapterOf(spec.agent);
+    const account = nativePolicy.select && spec.kind !== 'ssh' ? `${accountEpoch}:${native.route?.().billing ?? ''}` : null;
+    return { permissions: PERMISSION_RANK[spec.permissions ?? ownerPermissions()] ?? null, account,
+      scope: accountLimits.get(spec.projectId)?.[spec.agent]?.accountScopeId ?? null };
+  }
+  function brokenTerms({ terms }, record) {
+    const latest = termsOf(record);
+    if (terms.permissions !== null && latest.permissions > terms.permissions) return LOOSER_PERMISSIONS;
+    return terms.account !== latest.account || terms.scope && latest.scope && terms.scope !== latest.scope ? OTHER_ACCOUNT : null;
+  }
+  // Keeps the owner's message until the change on its way is over. Its answer (item.answer) comes then.
+  function hold(item) {
+    const pane = paneOf(item.id);
+    if (!item.answer) {
+      item.answer = Promise.withResolvers();
+      // One the session gave back was answered before, so nobody may be waiting.
+      item.answer.promise.catch(() => {});
+    }
+    if (!pane.items.includes(item)) {
+      const at = pane.items.findIndex(({ order }) => order > item.order);
+      pane.items.splice(at < 0 ? pane.items.length : at, 0, item);
+    }
+    if (!pane.flushing) { pane.flushing = true; void flushHolds(item.id, pane); }
+    return HOLD;
+  }
+  async function changeOver(id, pane) {
+    pane.failure = null;
+    for (let step; !closed && (step = changing(id));) {
+      pane.failure = null;
+      try { await step; } catch (error) { pane.failure = error; }
+      // Another change may follow at once: the message goes out on the last one.
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+  async function flushHolds(id, pane) {
+    for (;;) {
+      await changeOver(id, pane);
+      const item = pane.items.shift();
+      if (!item) break;
+      pane.current = item;
+      await release(item, pane.failure);
+      pane.current = null;
+    }
+    pane.flushing = false;
+    dropPane(id, pane);
+    if (closed) return;
+    switches.observe(id);
+    if (sessions.has(id)) flushHeld(sessions.get(id));
+    parker.sync();
+  }
+  async function release(item, failure) {
+    const { id, message } = item, record = sessions.get(id);
+    const lost = () => record.retiring || isolated(record) || record.releasing || ended.has(record.lastState) || ended.has(runtimeStatus(record).state);
+    try {
+      let result;
+      if (closed || !record) result = { status: 'rejected', reason: 'session_closed' };
+      // The same conversation, reopened or not, keeps its part of the project's record; /new and a move to another CLI begin one.
+      else if (roomSegmentIdOf(record) !== roomSegmentIdOf(item.record)) result = unsent(record, message, MOVED_ON);
+      else if (failure && lost()) result = unsent(record, message, ownReason(failure, record, CHANGE_LOST));
+      else {
+        Object.assign(item, { runtimeSessionId: record.spec.runtimeSessionId, before: revision(id), handed: false });
+        result = await deliver(item);
+      }
+      if (result !== HOLD) item.answer.resolve(result);
+    } catch (error) {
+      if (item.answered && sessions.get(id) === record && !closed) tellLost(item, record, error);
+      item.answer.reject(error);
+    }
+  }
+  // A message whose send() returned long ago has only its events left to say what became of it.
+  function tellLost({ message, handed }, record, error) {
+    const { clientMessageId } = message;
+    if (!handed) unsent(record, message, ownReason(error, record, 'input_rejected'));
+    else if (inputStatus(record.inputs.get(clientMessageId), 'unknown', true) === 'unknown') {
+      recordInputStatus(record, clientMessageId, 'unknown');
+      record.stream.publish('input.receipt', answered(record, clientMessageId));
+    }
+  }
+  function returnHeld(id, reason) {
+    const record = sessions.get(id);
+    for (const item of panes.get(id)?.items.splice(0) ?? []) {
+      item.answer.resolve(closed || !record ? { status: 'rejected', reason } : unsent(record, item.message, reason));
+    }
+  }
+  // A change that interrupts makes the session give its unread messages back. While it is on its way they wait here instead, and
+  // nobody is told: true for the events that say so. The owner's own stop during it gives them back for good.
+  function takeBack(record, event) {
+    const { payload } = event, receipt = event.type === 'input.receipt';
+    if (event.replay || !(receipt ? payload.status === 'rejected' : event.type === 'item.upsert' && payload.content?.unsent)) return false;
+    const item = record.unread?.get(receipt ? payload.clientMessageId : payload.content.clientMessageId ?? event.itemId);
+    if (!item) return false;
+    if (item.taken) return true;
+    if (record.stops !== item.arrived.stops || !changing(item.id)) return false;
+    if (receipt) {
+      item.taken = true;
+      settleNotice(record, item.message.clientMessageId, 'rejected');
+      hold(item);
+    }
+    return true;
+  }
+  // The start this send waited for: one that failed says why.
+  async function untilStarted(id) {
+    const run = starting.get(id);
+    if (!run) return;
+    await run.promise;
+    if (sessions.has(id) || !run.error && !run.controller.signal.aborted) return;
+    throw new Error(run.error ? ownReason(run.error, { nativePolicy: nativeAdapterOf(run.agent).nativePolicy, spec: run.spec }, START_FAILED) : 'session_closed');
+  }
+  // One attempt to give a message to its session: the answer, or HOLD when it waits with main.
+  async function deliver(item) {
+    const { id, message, automatic } = item, { clientMessageId } = message;
+    // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and reads
+    // the record again.
+    if (automatic && startingPane(id)) return { status: 'rejected', reason: 'starting' };
+    if (automatic && reconnectingPane(id)) return { status: 'rejected', reason: 'reconnecting' };
+    // The owner's held messages go first; flushHolds has the notices looked at again after them.
+    if (automatic && holding(id)) return { status: 'rejected', reason: 'switch_in_progress' };
+    if (starting.has(id)) await untilStarted(id);
+    const record = current(id, item.runtimeSessionId = addressed(id, item.runtimeSessionId)), { nativePolicy } = record;
+    item.arrived = arrival(record);
+    if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
+    const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
+    const submission = !observation && !automatic;
+    if (!item.taken && record.inputs.has(clientMessageId)) return answered(record, clientMessageId);
+    if (submission) {
+      if (!item.record) Object.assign(item, { record, terms: termsOf(record) });
+      const pane = panes.get(id), same = [pane?.current, ...pane?.items ?? []].find(other => other && other !== item && other.message.clientMessageId === clientMessageId);
+      if (same) return same.answer.promise;
+      if (!isolated(record) && !reconnectingPane(id) && (changing(id) || !item.answer && holding(id))) return hold(item);
+    }
+    if (!automatic && !observation && record.wakeFailure && !isolated(record)
+      && (record.lastState === 'disconnected' || runtimeStatus(record).state === 'disconnected')) {
+      return unsent(record, message, record.retiring ? 'switch_in_progress' : record.wakeFailure.reason);
+    }
+    const refused = rejectInactiveSend(id, record, automatic);
+    if (refused) return refused;
+    if (isolated(record)) {
+      const recovery = recoverPane(id, record).then(() => true, () => false);
+      if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
+      if (await recovery) { item.runtimeSessionId = sessions.get(id)?.spec.runtimeSessionId; return deliver(item); }
+      current(id, record.spec.runtimeSessionId);
+      if (observation) throw new Error('会话正在切换，请稍后重试。');
+      return unsent(record, message, 'switch_in_progress');
+    }
+    if (!settledPhase(id) || record.retiring || !submission && item.before !== revision(id)) {
+      if (observation) throw new Error('会话正在切换，请稍后重试。');
+      return automatic ? { status: 'rejected', reason: 'switch_in_progress' } : unsent(record, message, 'switch_in_progress');
+    }
+    if (automatic && (ended.has(record.lastState) || ended.has(runtimeStatus(record).state))) return { status: 'rejected', reason: 'session_closed' };
+    if (nativePolicy.select) {
+      const selected = selection(record.spec, true);
+      if (selected.path !== nativePolicy.path) {
+        reconcile();
+        if (observation) throw new Error(nativePolicy.observationUnavailable);
+        return automatic ? { status: 'rejected', reason: selected.reason || 'api_unavailable' } : unsent(record, message, selected.reason || 'api_unavailable');
+      }
+    }
+    return submit(item, record, observation);
+  }
+  async function submit(item, record, observation) {
+    const { id, message, automatic } = item, { clientMessageId } = message, submission = !observation && !automatic;
+    record.activeSends = (record.activeSends || 0) + 1;
+    // One the session answers without its process neither waits for a wake nor starts one. With a picture it is a message.
+    const processless = observation && record.nativePolicy.observationsWithoutProcess && !message.images?.length;
+    const ordered = processless ? null : serializeWakeOrder(record);
+    try {
+      if (ordered) {
+        if (ordered.wait) await ordered.wait;
+        const early = await ensureAwakeForSend(item, record, observation);
+        if (early) return early;
+      }
+      const broken = submission && brokenTerms(item, record);
+      if (broken) return unsent(record, message, broken);
+      return await handOver(item, record, observation);
+    } catch (error) {
+      if (submission && !record.inputs.has(clientMessageId)
+        && (switches.awaitingLeadInput(id, record.spec.runtimeSessionId) || !!record.ownerInterrupted)) recordInputStatus(record, clientMessageId, 'unknown');
+      if (automatic) clearPendingInternal(record, clientMessageId);
+      throw error;
+    } finally {
+      record.activeSends = Math.max(0, (record.activeSends || 0) - 1);
+      ordered?.release();
+      parker.sync();
+    }
+  }
+  // The message as this runtime is given it: one it gave back goes under a new id.
+  function wireOf(item, record) {
+    const { message } = item, { clientMessageId } = message;
+    const again = item.given === record;
+    record.wires?.delete(clientMessageId);
+    item.given = record;
+    item.taken = false;
+    boundMap(record.unread ||= new Map(), clientMessageId, item);
+    if (!again) return message;
+    const wire = randomUUID();
+    boundMap(record.aliases ||= new Map(), wire, clientMessageId);
+    boundMap(record.wires ||= new Map(), clientMessageId, wire);
+    return { ...message, clientMessageId: wire };
+  }
+  async function handOver(item, record, observation) {
+    const { id, message, source, automatic } = item, { clientMessageId } = message, { spec } = record;
+    const submission = !observation && !automatic, ownerMessage = source === 'owner' && !observation;
+    record.restoredUntouched = false;
+    if (!record.turnActive) record.idleSince = now();
+    if (submission) record.ownerInput = true;
+    if (!observation) record.switchStop = false;
+    if (automatic) { (record.automaticInputs ||= new Set()).add(clientMessageId); rememberInternal(record, message); }
+    else if (submission) record.ownerStopped = false;
+    const waiting = submission && (switches.awaitingLeadInput(id, spec.runtimeSessionId) || !!record.ownerInterrupted);
+    if (waiting) (record.leadInputs ||= new Map()).set(clientMessageId, ownerMessage);
+    if (rooms && ownerMessage) rememberRoomInput(record, message);
+    if (ownerMessage && spec.bootstrapFile) rememberOwnerInput(record, message);
+    if (!observation) rememberRuntimeInput(spec, message, source);
+    const wire = submission ? wireOf(item, record) : message;
+    const attempt = item.attempt = {};
+    // The session gave it back while this call was still open: what the call says then is of a sending that is over.
+    const over = () => item.taken || item.attempt !== attempt;
+    item.handed = true;
+    if (ownerMessage) record.ownerSends = (record.ownerSends || 0) + 1;
+    try {
+      const sending = ownerMessage && !/^\s*[!/]/.test(message.text) ? sendWithRoomNote(record, message, wire)
+        : record.runtime.send(automatic ? { ...message, internal: true } : wire);
+      const atSend = record.inputs.get(clientMessageId);
+      let receipt = await sending;
+      if (over()) return HOLD;
+      if (receipt.clientMessageId && wire !== message) receipt = { ...receipt, clientMessageId };
+      if (receipt.status === 'rejected' && submission) {
+        // Refused by a session that is being changed, and by it alone: the message waits for the change like any other.
+        if (record.stops === item.arrived.stops && changing(id) && record.inputs.get(clientMessageId) !== 'rejected') { item.taken = true; return hold(item); }
+        record.unread.delete(clientMessageId);
+      }
+      if (submission) return submissionResult(record, item, receipt, atSend, ownerMessage, waiting);
+      if (automatic && receipt.status === 'queued') recordInputStatus(record, clientMessageId, 'queued');
+      if (automatic && receipt.status === 'rejected') clearPendingInternal(record, clientMessageId);
+      return !automatic && receipt.status === 'rejected' && !record.inputs.has(clientMessageId)
+        ? unsent(record, message, receipt.reason || 'input_rejected') : withQuota(record, message, receipt);
+    } catch (error) {
+      if (over()) return HOLD;
+      throw error;
+    } finally {
+      if (ownerMessage) { record.ownerSends--; switches.observe(id); }
+    }
+  }
+  async function send(id, runtimeSessionId, message, source = 'unknown') {
+    const item = { id, runtimeSessionId, message, source, automatic: source === 'system', before: revision(id), order: ++sendOrder };
+    if (item.automatic) return deliver(item);
+    const pane = paneOf(id);
+    pane.underWay++;
+    try {
+      const result = await deliver(item);
+      return result === HOLD ? await item.answer.promise : result;
+    } finally {
+      item.answered = true;
+      pane.underWay--;
+      dropPane(id, pane);
+    }
   }
   // An answer about the quota with the account's windows usage() was last given, and when they were read. Nothing is read for it.
   function withQuota({ spec, nativePolicy }, { text }, receipt) {
@@ -2486,7 +2864,7 @@ function createRouter({
     };
   }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
-  const policyChanged = () => { for (const record of sessions.values()) record.runtime.policyChanged?.(); };
+  const policyChanged = () => { accountEpoch++; for (const record of sessions.values()) record.runtime.policyChanged?.(); };
   return { start, startupBlocked, setStartupBlocked, warm, focusChanged, draftChanged,
     isParked: id => isParked(sessions.get(id)),
     pendingStarts: () => [...starting.values()].map(run => run.spec).filter(spec => spec?.owner === 'gui'),
@@ -2593,7 +2971,7 @@ function createRouter({
       if (busy.has(id) || !left && leaving.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable')) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
-      const unfinished = reroute ? null : unfinishedWork(previous);
+      const unfinished = reroute ? null : unfinishedWork(previous) ?? undelivered(id, previous);
       if (unfinished) throw new Error(unfinished);
       const working = reroute || left ? 0 : membersWorking(id);
       if (working) return leaveMembers(previous, working, stop, () => newConversation(id, runtimeSessionId, { left: true }));
@@ -2687,92 +3065,7 @@ function createRouter({
       if (current(id, runtimeSessionId) !== record) throw new Error('会话已变化，请刷新后重试。');
       return commands;
     },
-    send: async function send(id, runtimeSessionId, message, source = 'unknown') {
-      // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and
-      // reads the record again, so a start that failed or was replaced refuses it as a changed session.
-      const before = revision(id), automatic = source === 'system';
-      if (automatic && startingPane(id)) return { status: 'rejected', reason: 'starting' };
-      if (automatic && reconnectingPane(id)) return { status: 'rejected', reason: 'reconnecting' };
-      if (starting.has(id)) await starting.get(id).promise;
-      runtimeSessionId = addressed(id, runtimeSessionId);
-      const record = current(id, runtimeSessionId), { nativePolicy } = record, arrived = arrival(record);
-      if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
-      const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
-      if (record.inputs.has(message.clientMessageId)) return { clientMessageId: message.clientMessageId, status: record.inputs.get(message.clientMessageId) };
-      if (!automatic && !observation && record.wakeFailure && !isolated(record)
-        && (record.lastState === 'disconnected' || runtimeStatus(record).state === 'disconnected')) {
-        return unsent(record, message, record.retiring ? 'switch_in_progress' : record.wakeFailure.code || 'wake_failed');
-      }
-      const refused = rejectInactiveSend(id, record, automatic);
-      if (refused) return refused;
-      if (isolated(record)) {
-        const recovery = recoverPane(id, record).then(() => true, () => false);
-        if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
-        if (await recovery) return send(id, sessions.get(id)?.spec.runtimeSessionId, message, source);
-        current(id, runtimeSessionId);
-        if (observation) throw new Error('会话正在切换，请稍后重试。');
-        return unsent(record, message, 'switch_in_progress');
-      }
-      const switchState = switches.state(id), phase = switchState?.phase;
-      const submission = !observation && !automatic, ownerMessage = source === 'owner' && !observation;
-      if (phase && phase !== 'stable' || record.retiring || before !== revision(id)) {
-        if (observation) throw new Error('会话正在切换，请稍后重试。');
-        return automatic ? { status: 'rejected', reason: 'switch_in_progress' } : unsent(record, message, 'switch_in_progress');
-      }
-      if (automatic && (ended.has(record.lastState) || ended.has(runtimeStatus(record).state))) return { status: 'rejected', reason: 'session_closed' };
-      if (nativePolicy.select) {
-        const selected = selection(record.spec, true);
-        if (selected.path !== nativePolicy.path) {
-          reconcile();
-          if (observation) throw new Error(nativePolicy.observationUnavailable);
-          return automatic ? { status: 'rejected', reason: selected.reason || 'api_unavailable' } : unsent(record, message, selected.reason || 'api_unavailable');
-        }
-      }
-      record.activeSends = (record.activeSends || 0) + 1;
-      // One the session answers without its process neither waits for a wake nor starts one. With a picture it is a message.
-      const processless = observation && nativePolicy.observationsWithoutProcess && !message.images?.length;
-      const ordered = processless ? null : serializeWakeOrder(record);
-      let countedOwner = false;
-      try {
-        if (ordered) {
-          if (ordered.wait) await ordered.wait;
-          const early = await ensureAwakeForSend(id, record, message, { automatic, observation, before, arrived });
-          if (early) return early;
-        }
-        record.restoredUntouched = false;
-        if (!record.turnActive) record.idleSince = now();
-        if (submission) record.ownerInput = true;
-        if (!observation) record.switchStop = false;
-        if (automatic) { (record.automaticInputs ||= new Set()).add(message.clientMessageId); rememberInternal(record, message); }
-        else if (submission) record.ownerStopped = false;
-        const waiting = submission && (switches.awaitingLeadInput(id, runtimeSessionId) || !!record.ownerInterrupted);
-        if (waiting) (record.leadInputs ||= new Map()).set(message.clientMessageId, ownerMessage);
-        if (ownerMessage) { record.ownerSends = (record.ownerSends || 0) + 1; countedOwner = true; }
-        if (rooms && ownerMessage) rememberRoomInput(record, message);
-        if (ownerMessage && record.spec.bootstrapFile) rememberOwnerInput(record, message);
-        if (!observation) rememberRuntimeInput(record.spec, message, source);
-        const sending = ownerMessage && !/^\s*[!/]/.test(message.text) ? sendWithRoomNote(record, message)
-          : record.runtime.send(automatic ? { ...message, internal: true } : message);
-        const atSend = record.inputs.get(message.clientMessageId);
-        const receipt = await sending;
-        if (submission) return submissionResult(record, message, receipt, atSend, ownerMessage, waiting);
-        if (automatic && receipt.status === 'queued') recordInputStatus(record, message.clientMessageId, 'queued');
-        if (automatic && receipt.status === 'rejected') clearPendingInternal(record, message.clientMessageId);
-        return !automatic && receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId)
-          ? unsent(record, message, receipt.reason || 'input_rejected') : withQuota(record, message, receipt);
-      }
-      catch (error) {
-        if (!automatic && !observation && !record.inputs.has(message.clientMessageId)
-          && (switches.awaitingLeadInput(id, runtimeSessionId) || !!record.ownerInterrupted)) recordInputStatus(record, message.clientMessageId, 'unknown');
-        if (automatic) clearPendingInternal(record, message.clientMessageId);
-        throw error;
-      } finally {
-        if (countedOwner) { record.ownerSends--; switches.observe(id); }
-        record.activeSends = Math.max(0, (record.activeSends || 0) - 1);
-        ordered?.release();
-        parker.sync();
-      }
-    },
+    send,
     interrupt(id, runtimeSessionId, options) {
       const record = current(id, runtimeSessionId);
       ownerStop(record);
@@ -2782,11 +3075,13 @@ function createRouter({
         record.stoppedWork = { laterTurn: false, count: 0 };
         // A new chat, a reopening or a reconnect waits for room in a record of its own.
         for (const { spec, roomWait } of roomWaits) if (spec.terminalId === id) roomWait.abort();
+        returnHeld(id, 'interrupted');
       }
       // Only a stop while it opens, reconnects or switches keeps the notices held for that; a round stopped later is woken by a member's end as before.
       if (startingPane(id) || reconnectingPane(id) || !settledPhase(id)) record.ownerInterrupted = true;
       if ((record.announced || record.roomWait) && starting.has(id)) return stopOpening(record);
-      return record.runtime.interrupt(options);
+      // Each runtime has a default of its own: a plain stop always empties the queue.
+      return record.runtime.interrupt({ keepQueue: options?.keepQueue === true });
     },
     answer(id, runtimeSessionId, requestId, answer) {
       if (answer.mode) {
@@ -2823,6 +3118,7 @@ function createRouter({
         throw error;
       }
       ownerStop(record);
+      returnHeld(id, 'session_closed');
       const conversation = conversations.get(id);
       if (conversation) conversation.abort.abort();
       const conversationClose = conversation ? closeRecord(conversation) : null;
@@ -2935,7 +3231,7 @@ function createRouter({
     // The credential a new query takes changed (Settings → Claude 计费方式): idle queries on the old one end now, busy ones at
     // their turn's end; none is asked about.
     policyChanged,
-    keySave(key) { const result = api.credentials.save(key); reconcile(true); return result; },
+    keySave(key) { const result = api.credentials.save(key); accountEpoch++; reconcile(true); return result; },
     // The same settle point without asking for a pass: whatever was already requested has run and every change has settled.
     settled: () => Promise.resolve(reconcileQueued)
       .then(() => Promise.allSettled([...reconnecting.values()].map(entry => entry.task)))
@@ -2961,6 +3257,7 @@ function createRouter({
     waitingFor: startRoom.waitingFor,
     async forget(id) {
       const ownDispose = resolvingSpec.has(id);
+      returnHeld(id, 'session_closed');
       const gen = ownDispose ? (forgotten.get(id) || 0) : (forgotten.get(id) || 0) + 1;
       if (!ownDispose) {
         forgotten.set(id, gen);
@@ -3029,6 +3326,7 @@ function createRouter({
     },
     async close() {
       closed = true; unsubscribeAvailability?.();
+      for (const id of panes.keys()) returnHeld(id, 'session_closed');
       parker.clear(); draftPanes.clear(); focusedId = null;
       deltaScheduler.clear();
       const allRecords = [...sessions.values(), ...conversations.values()];

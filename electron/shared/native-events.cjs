@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'mode.updated', 'request.opened']);
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
 const NOTICE_TYPES = new Set(['context.compacted', 'item.dropped', 'session.notice']);
-const TEXT_LIMIT = 262144;
+const TEXT_LIMIT = 262144, REASON_LIMIT = 2000;
 const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
 const isHistoryEvent = event => event.type === 'item.upsert' || NOTICE_TYPES.has(event.type);
@@ -22,10 +22,12 @@ function isVisibleHistoryEvent(event) {
   return kind === 'command' && typeof event.itemId === 'string' && event.itemId.startsWith('shell:');
 }
 
-function capPayloadImages(type, payload) {
+// A receipt's reason and an item's pictures, kept to what an event may carry. Left-out pictures are counted.
+function capPayload(type, payload) {
+  if (type === 'input.receipt' && payload.reason?.length > REASON_LIMIT) return { ...payload, reason: payload.reason.slice(0, REASON_LIMIT) };
   if (type !== 'item.upsert' || !payload.content?.images?.length || jsonBytes(payload) <= 1024 * 1024) return payload;
   const { images, ...content } = payload.content;
-  return { ...payload, content: { ...content, images: [], imagesOmitted: true } };
+  return { ...payload, content: { ...content, images: [], imagesOmitted: true, missingImages: images.length + (content.missingImages ?? 0) } };
 }
 
 // Two lone surrogates cost six JSON bytes each. Joined, they cost four UTF-8 bytes.
@@ -152,7 +154,7 @@ function createEventStream(spec, emit, now = Date.now) {
   function publish(type, payload, { itemId = null, replay = false, occurredAtMs = null, silent = false } = {}) {
     const notice = type === 'session.notice' && `notice:${payload.code}:${payload.reason ?? payload.path ?? ''}`;
     if (notice && (entries.has(notice) || seenNotices?.has(notice))) return entries.get(notice)?.event ?? seenNotices.get(notice);
-    payload = capPayloadImages(type, payload);
+    payload = capPayload(type, payload);
     const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, connectionEpoch: epoch,
       provider, transport,
       projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
@@ -186,7 +188,7 @@ function createEventStream(spec, emit, now = Date.now) {
       provider, transport,
       projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
       providerSessionId: eventProviderId, runId: spec.runId || null, turnId: eventTurnId, itemId,
-      receivedAtMs: now(), occurredAtMs, replay: true, type, payload: capPayloadImages(type, payload) };
+      receivedAtMs: now(), occurredAtMs, replay: true, type, payload: capPayload(type, payload) };
   }
   function snapshot(options) {
     const ordered = storedEvents().sort((a, b) => a.sequence - b.sequence);

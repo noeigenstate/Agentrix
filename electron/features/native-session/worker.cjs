@@ -177,7 +177,7 @@ async function deliverWorkerIntervene(controlMessage, { spec, resolveImageRef, e
     const result = await send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images, ...(internal && { internal }) });
     if (result?.status === 'consumed') consumeFor(controlMessage.messageId);
     if (result.status === 'rejected') { pendingConsume.delete(controlMessage.messageId); restore(previous); }
-    return result.status === 'rejected' && result.reason ? result : result.status;
+    return result.status === 'rejected' ? { ...result, reason: result.reason || 'input_rejected' } : result.status;
   } catch (error) { pendingConsume.delete(controlMessage.messageId); restore(previous); throw error; }
 }
 

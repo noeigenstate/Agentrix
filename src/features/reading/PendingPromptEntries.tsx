@@ -9,12 +9,13 @@ import { omitted as omittedPicture, unavailable as unavailablePicture } from '..
 import { showPopup } from '../files/file-popup';
 import { t } from '../../shared/i18n';
 import { dayClock } from '../../shared/time';
+import { resourceWords } from '../../shared/project-state.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
 import { leadingMark, markedWords, memberLabel, shippedLabel, type DeliveryNote, type RoomSent, type TeamName } from './room-mentions.ts';
 import { quotedSpeaker } from './quoted-speaker.ts';
-import type { RoomDeliveryStatus } from '../../shared/room-types.ts';
+import { isStart, type RoomDeliveryStatus } from '../../shared/room-types.ts';
 import type { FeedInsert } from './ConversationFeed';
 import './pending-prompts.css';
 import './room-mentions.css';
@@ -97,18 +98,19 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // cannot read a message mid-turn); the stop is only ever the owner's click.
 // lead: the lead's name, so a message the owner marked for it shows its mark as the box did. onOpenTerminal: the terminal
 // popup, where the owner checks a message whose pictures may or may not have arrived. receipts: those of the members a message went to as well.
+// missing: how many of an undelivered message's pictures are gone, said before it can be sent again.
 // A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
 // while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
-export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
+export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false, missing = () => undefined,
   resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members, receipts = () => undefined }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
   members?: readonly TeamName[];
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
-  undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
+  undelivered?: (prompt: PendingPrompt) => boolean; missing?: (prompt: PendingPrompt) => number | undefined; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
   onOpenTerminal?: () => void; receipts?: (prompt: PendingPrompt) => Receipts | undefined;
 }) {
   return prompts.map(prompt => {
-    const lost = undelivered(prompt), waiting = queued(prompt), said = receipts(prompt), words = said?.withLead?.shown?.(prompt.text) ?? { text: prompt.text };
+    const lost = undelivered(prompt), gone = lost && missing(prompt), waiting = queued(prompt), said = receipts(prompt), words = said?.withLead?.shown?.(prompt.text) ?? { text: prompt.text };
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
       <UserMessage {...words} images={prompt.images} lead={lead} members={members} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
@@ -117,7 +119,8 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
       {lost && <div className="reading-undelivered" role="alert"><small>{prompt.undelivered
         ? t(prompt.imageCount ? '未送达：请重新附加图片后发送。' : '未送达：助手没有收到这条消息') : prompt.imageCount
         ? t('图片是否送达尚未确认。请先在终端中检查对话，再决定是否重新发送。') : unconfirmedNote ?? t('未送达：助手没有收到这条消息')}</small>
-        {!prompt.imageCount && <button type="button" className="text-button" disabled={prompt.undelivered && resendBlocked}
+        {!!gone && <small>{t('原来的 {count} 张图片没有保留，请重新附图', { count: gone })}</small>}
+        {!prompt.imageCount && <button type="button" className="text-button" disabled={resendBlocked}
           onClick={() => onResend?.(prompt)}>{t('重新发送')}</button>}
         {!!prompt.imageCount && !prompt.undelivered && onOpenTerminal && <button type="button" className="text-button" onClick={onOpenTerminal}>{t('打开终端小窗')}</button>}
         <button type="button" className="text-button" onClick={() => onDiscard?.(prompt)}>{t(prompt.undelivered ? '丢弃' : '移除')}</button></div>}
@@ -140,11 +143,15 @@ const noteName = ({ name, seat }: Pick<DeliveryNote, 'name' | 'seat'>) => seat ?
 const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: readonly TeamName[]) =>
   blockedOwn || members?.includes(blockedBy.replace(/ #[2-9]$/, '')) ? blockedBy : shippedLabel(blockedBy, t);
 // The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits (with
-// its day when that is not today); a queued role behind another role's file changes names that role; why the run is read-only follows.
+// its day when that is not today); a queued role behind another role's file changes names that role; one held until the computer has room for it says that it
+// waits, by main's sentence where there is one; why the run is read-only follows.
 const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
-  const { status, reason, expiresAt, blockedBy, accessNote, receiver } = note, name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
+  const { status, reason, expiresAt, blockedBy, accessNote, receiver, waitingFor } = note, name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : status === 'failed' && reason ? t('未送达：{reason}', { reason })
+    : status === 'unknown' && reason ? t('送达状态未知：{reason}', { reason })
+    : isStart(status) && reason ? t('等待启动：{reason}', { reason })
+    : isStart(status) && waitingFor ? resourceWords(waitingFor, t)
       : status === 'queued' && blocker ? t(/\d$/.test(blocker) ? '排队中：{who} 正在改文件' : '排队中：{who}正在改文件', { who: blocker })
         : receiver && !named && RECEIVED_WORDS[status] ? t(RECEIVED_WORDS[status], { name }) : t(DELIVERY_WORDS[status]);
   const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: dayClock(expiresAt, Date.now()) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
@@ -201,9 +208,10 @@ export function RoomSentEntries({ messages, actions }: { messages: readonly Room
 
 // Your messages to members go into the conversation by time, among the room's own items. The bubble sent from here is drawn while this window holds it:
 // it has the receipts and the pictures, so the room leaves its own copy of the message out (room-live's withoutSent). One the history above the
-// switch line draws (`above`, by message id) is the history's to draw, and one the lead got as well is the lead's bubble (RoomSent.lead).
+// switch line draws (`above`, by message id) is the history's to draw, and one the lead got as well is the lead's bubble (RoomSent.lead), unless the lead
+// refused it (`alone`): no bubble of the lead's is there then.
 export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
-  actions?: SentActions): readonly FeedInsert[] {
-  return [...inserts, ...messages.filter(message => !message.lead && !above.has(message.messageId))
+  actions?: SentActions, alone?: ReadonlySet<string>): readonly FeedInsert[] {
+  return [...inserts, ...messages.filter(message => (!message.lead || alone?.has(message.messageId)) && !above.has(message.messageId))
     .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
 }

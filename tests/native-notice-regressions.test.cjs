@@ -1047,7 +1047,7 @@ test('forwardRetiringReceipt forwards matching-provider retiring receipts to obs
       const foreign = { ...raw, provider: 'codex', transport: 'codex-app-server', sequence: stream.snapshot().lastSequence + 100, replay: false };
       assert.ok(foreign.connectionEpoch && foreign.sequence > 100, 'the receipt gets as far as the check of its CLI');
       rt.emitRaw(foreign);
-      stream.publish('input.receipt', { clientMessageId: 'owner-q', status: 'rejected' });
+      for (const clientMessageId of ['owner-q', 'notice-q']) stream.publish('input.receipt', { clientMessageId, status: 'rejected' });
     },
     observeNativeMemory: (_spec, event) => {
       if (event.type === 'input.receipt') memoryEvents.push({ id: event.payload.clientMessageId, status: event.payload.status });
@@ -1060,13 +1060,16 @@ test('forwardRetiringReceipt forwards matching-provider retiring receipts to obs
   const { runtimeSessionId } = await h.router.start('t1', { agent: 'claude' });
   const rt0 = h.created[0];
   await h.router.send('t1', runtimeSessionId, { clientMessageId: 'owner-q', text: 'keep me clean' }, 'owner');
+  await h.router.send('t1', runtimeSessionId, { clientMessageId: 'notice-q', text: 'a role has finished' }, 'system');
   await h.router.applyRouting('t1', { model: 'model-b', effort: 'low', fast: false });
   await h.router.settled();
+  await waitFor(() => h.created[1].sends.length, 'the owner message goes out again', SOON);
   assert.ok(rt0.closes >= 1);
   assert.deepEqual(
-    memoryEvents.filter(e => e.id === 'owner-q'),
-    [{ id: 'owner-q', status: 'queued' }, { id: 'owner-q', status: 'rejected' }],
-    'retiring rejected receipt must reach observeNativeMemory so owner input memory clears it',
+    memoryEvents.filter(e => e.id === 'notice-q').map(e => e.status), ['queued', 'rejected'],
+    'retiring rejected receipt must reach observeNativeMemory so input memory clears it',
   );
+  assert.deepEqual([memoryEvents.filter(e => e.id === 'owner-q').map(e => e.status), h.created[1].sends.map(({ text }) => text)],
+    [['queued', 'queued'], ['keep me clean']], 'an owner message given back by the change is no refusal: it goes once to the reopened session');
   assert.equal(memoryEvents.some(e => e.id === 'owner-foreign'), false, 'foreign provider receipt must not reach observeNativeMemory');
 });

@@ -13,7 +13,7 @@ import { TimelineStep, UserMessage } from '../reading/feed-parts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { PlacedWords } from '../native-session/composer-text.ts';
-import { reasonWords } from '../native-session/native-words.ts';
+import { knownCause } from '../native-session/native-words.ts';
 import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
@@ -37,8 +37,10 @@ const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
 const useStore = <T,>(watch: (listener: () => void) => () => void, read: () => T) => useSyncExternalStore(watch, read, read);
 const failed = (): Notice => ({ text: t('没有启动成功。'), retry: true });
-// Main's reason in words; a code nobody put in words (rpc_timeout) is never shown as it is.
-const failedWords = (reason: string) => reasonWords(reason) ?? t('没有启动成功。');
+// Main's reason in words; a code nobody put in words is never shown as it is.
+const failedWords = (reason: string) => knownCause(reason) ?? t('没有启动成功。');
+// A start whose conversation never showed knows no cause itself: main's reason for the pane (error) says it.
+const withCause = (notice: Notice, error: string | null): Notice => error && notice.text === t('没有启动成功。') ? { ...notice, text: failedWords(error) } : notice;
 
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
 function useSeat(projectId: string) {
@@ -247,7 +249,7 @@ export function LeadStart({
   const retry = () => { askPast(); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
-  const notice = start?.notice ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);
+  const notice = (start?.notice && withCause(start.notice, error)) ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
   const name = agent ? labelOf(agent) : t('总指挥');

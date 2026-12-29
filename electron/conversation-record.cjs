@@ -81,6 +81,25 @@ const clean = text => stripWrappers(String(text || ''))
   .trim();
 const claudeApiError = record => record?.type === 'assistant' && (record.isApiErrorMessage === true || typeof record.error === 'string');
 const BILLING_REJECTION = '服务端拒绝了这次请求：余额不足。如果你确认有余额，请核对这个 key 所属的组织。';
+// What stopped a request, by Claude Code's own error name or its words. No connection comes first: it is reported under several names.
+const API_ERROR_KINDS = [
+  ['network', '', /unable to connect to api|connection error|request timed out|fetch failed|proxy authentication|\bE(?:CONN[A-Z]+|NOTFOUND|AI_AGAIN|TIMEDOUT|HOSTUNREACH)\b/i],
+  ['sign_in', 'authentication_failed', /not logged in|please run \/login|oauth token (?:has )?expired/i],
+  ['model', 'model_not_found', /issue with the selected model/i],
+  ['overloaded', 'overloaded', /\boverloaded\b|\bat capacity\b|API Error: 529\b/i],
+  ['server', 'server_error', /API Error: 5\d\d\b/i],
+];
+const API_ERROR_WORDS = {
+  network: 'Claude Code 连接不上服务。请检查网络或代理后再发送。',
+  sign_in: 'Claude 尚未登录或身份验证失败。',
+  model: 'Claude Code 用不了所选的模型。请换一个模型后再发送。',
+  overloaded: 'Claude 服务繁忙，Claude Code 没能完成这一轮。请稍后再发送。',
+  server: 'Claude 服务暂时出错，Claude Code 没能完成这一轮。请稍后再发送。',
+};
+function apiErrorKind(record) {
+  const text = messageText(record.message?.content);
+  return API_ERROR_KINDS.find(([, name, words]) => name === record.error || words.test(text))?.[0] ?? null;
+}
 function apiErrorText(record) {
   const text = clean(messageText(record.message?.content));
   if (record.error === 'billing_error') return BILLING_REJECTION;
@@ -88,10 +107,9 @@ function apiErrorText(record) {
   // but never render a raw API error body or machine code as an assistant reply.
   if (/^(?:You've hit your limit|Not logged in|Credit balance is too low|Prompt is too long)\b/i.test(text) && !/[{}]/.test(text)) return text;
   if (/enforced_spend_limit_reached|You have reached your specified API usage limits/i.test(text)) return 'API 用量已达上限。';
-  if (record.error === 'authentication_failed') return 'Claude 尚未登录或身份验证失败。';
   if (record.error === 'rate_limit') return 'API 请求受到限流。';
   if (/prompt.{0,12}too long|context.{0,12}(?:long|limit)/i.test(text)) return '输入超过上下文长度，本轮未能完成。';
-  return 'API 请求失败，本轮未能完成。';
+  return API_ERROR_WORDS[apiErrorKind(record)] ?? 'API 请求失败，本轮未能完成。';
 }
 function claudeText(record) {
   if (!record || record.isSidechain || record.parent_tool_use_id || record.isMeta || record.is_meta || claudeOwnRecord(record) || claudeApiError(record)) return null;
@@ -101,4 +119,4 @@ function claudeText(record) {
   }
   return record.type === 'assistant' ? clean(messageText(record.message?.content)) : null;
 }
-module.exports = { clean, claudeText, claudeApiError, apiErrorText, BILLING_REJECTION };
+module.exports = { clean, claudeText, claudeApiError, apiErrorText, apiErrorKind, API_ERROR_WORDS, BILLING_REJECTION };

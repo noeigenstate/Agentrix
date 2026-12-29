@@ -2,20 +2,36 @@ const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const roomQueue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
 const { projectTeam } = require('../team/team.cjs');
-const { controlOf, recordControl, validText, runId } = require('../team/inbox.cjs');
+const { controlOf, recordControl, neverTaken, validText, runId } = require('../team/inbox.cjs');
 const { workerOf, workerManifest } = require('../cli-adapters/workers.cjs');
 
 const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
+const SETTLED = ['delivered', 'consumed', 'rejected'];
 const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
 const NO_FACTS = { read: async () => [] };
+const CHANNEL_GONE = '角色的消息通道不可用，消息没有送达，请稍后再发。';
+const TEXT_LENGTH = '插话须为 1 至 4000 个字符。', TEXT_CONTROL = '消息里有无法发送的控制字符，请删掉后再发。';
+// The answer never came: what was written may be read, so nothing here asks for the same words again.
+const UNANSWERED = '服务器没有及时回应，不能确定消息是否送达。请先看角色的回答，再决定是否重发。';
+const UNKNOWN_REASONS = Object.freeze({
+  timeout: UNANSWERED,
+  ssh_disconnected: 'SSH 连接已断开，不能确定消息是否送达。重新连接后请先看角色的回答，再决定是否重发。',
+  worker_lost: '角色意外结束，不能确定它是否看到了这条消息。请先看角色的回答，再决定是否重发。',
+});
+// The server refused these before its inbox was written: the run is over, or closing.
+const ENDED_UNREAD = new Set(['inbox_closed', 'worker_unavailable']);
 const REMOTE_INTERVENE_REASONS = Object.freeze({
+  ssh_disconnected: 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。',
+  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+  worker_attachments_unavailable: '角色结束时没能保留图片，消息没有送达，请重新发送。',
+  control_unavailable: '角色结束前未收到消息，请再发一次。',
   git_required: '远程目录不是 Git 仓库，角色运行中收不到插话，请等它结束后再 @。',
   not_a_git_repository: '远程目录不是 Git 仓库，角色运行中收不到插话，请等它结束后再 @。',
   inbox_closed: '角色正在结束，收不到这条插话，请等它结束后再 @。',
   inbox_full: '角色的待处理消息太多，暂时收不下新插话，请等它处理完或结束后再 @。',
   worker_unavailable: '远程角色已结束或暂时联系不上，请等它结束后再 @。',
-  worker_ended_before_read: '角色结束前未收到消息，请等它结束后再 @。',
-  worker_ended_without_resume: '角色结束前未收到消息，请等它结束后再 @。',
+  worker_ended_before_read: '角色结束前未收到消息，请再发一次。',
+  worker_ended_without_resume: '角色结束前未收到消息，请再发一次。',
   invalid_cwd: '远程目录无效或超出项目范围，插话未送达，请等角色结束后重新 @。',
   invalid_text: '消息内容不符合远程插话要求，请修改后再发。',
   request_too_large: '消息内容过长，请精简后再发。',
@@ -43,11 +59,12 @@ const REMOTE_INTERVENE_REASONS = Object.freeze({
   attachments_rejected: '这个角色收不了图片：当前会话拒绝了附件。',
   broker_quota_exceeded: '图片暂存已达上限，请稍后再试。',
   remote_image_quota_exceeded: '远程图片暂存空间已满，请稍后再试。',
-  worker_ended: '角色结束前未收到消息，请等它结束后再 @。',
+  worker_ended: '角色结束前未收到消息，请再发一次。',
 });
-const REMOTE_INTERVENE_FALLBACK = '远程角色暂时收不到这条插话，请等它结束后再 @。';
+const REMOTE_INTERVENE_FALLBACK = '远程角色暂时收不到这条插话，请等它结束后再 @。', INTERVENE_FALLBACK = '角色没有收下这条消息，请稍后再发。';
+const chinese = text => /[\u4e00-\u9fff]/.test(text);
 
-function remoteInterventionReason(code, agent) {
+function interventionReason(code, agent, local = false) {
   const key = typeof code === 'string' ? code.trim() : '';
   if (key === 'image_unsupported') {
     return workerOf(agent)?.imageInputBySession
@@ -55,18 +72,34 @@ function remoteInterventionReason(code, agent) {
       : '这个角色收不了图片：当前使用的工具没有图片输入。';
   }
   if (key && Object.hasOwn(REMOTE_INTERVENE_REASONS, key)) return REMOTE_INTERVENE_REASONS[key];
-  if (/[\u4e00-\u9fff]/.test(key)) return key.slice(0, 300);
-  return REMOTE_INTERVENE_FALLBACK;
+  if (chinese(key)) return key.slice(0, 300);
+  return local ? INTERVENE_FALLBACK : REMOTE_INTERVENE_FALLBACK;
+}
+
+const unknownReason = code => typeof code !== 'string' ? undefined : UNKNOWN_REASONS[code] ?? (chinese(code) ? code.slice(0, 300) : undefined);
+
+// What became of a room message that its run left queued when it was lost. A server's inbox is out of reach from here.
+async function lostDelivery({ runId: id, cwd, ownerMessageId, local, disconnected }) {
+  const team = local && typeof cwd === 'string' && projectTeam(cwd);
+  if (team && await neverTaken(team, id, ownerMessageId)) return { status: 'failed', reason: REMOTE_INTERVENE_REASONS.worker_ended_before_read };
+  return { status: 'unknown', reason: disconnected ? UNKNOWN_REASONS.ssh_disconnected : UNKNOWN_REASONS.worker_lost };
+}
+
+// `runEnded`: nothing was written, so the room may resume the role with the same message.
+const runEnded = stopping => Object.assign(new Error(stopping ? '角色已结束。' : '角色已结束，没有收到这条消息，请再发一次。'), { runEnded: true });
+function admissionFailure(error, stopping) {
+  if (error.code === 'worker_unavailable') return runEnded(stopping);
+  if (/收件箱已满/.test(error.message)) return new Error('角色的待处理消息已满，请等它处理一些后再发。', { cause: error });
+  return /收件箱/.test(error.message) ? new Error(CHANNEL_GONE, { cause: error }) : error;
 }
 
 function followRoomReceipt(target, receipt, pushed) {
   if (!pushed?.late || pushed.status !== 'unknown') return;
   const { runId, local, agent } = target;
   receipt.late = pushed.late.then(result => {
-    if (result?.runId !== runId || result.messageId !== receipt.id || !['delivered', 'consumed', 'rejected'].includes(result.status)) return;
+    if (result?.runId !== runId || result.messageId !== receipt.id || !SETTLED.includes(result.status)) return;
     if (result.status !== 'rejected') return { status: result.status };
-    const reason = local ? result.reason?.slice(0, 300) : remoteInterventionReason(result.reason, agent);
-    return { status: 'rejected', ...(reason && { reason }) };
+    return { status: 'rejected', reason: interventionReason(result.reason, agent, local) };
   });
 }
 
@@ -78,14 +111,17 @@ async function submitRemoteIntervention(target, control, receipt, { text, images
   const result = await (queued.submitRemote ? queued.submitRemote(send) : send().catch(() => ({ status: 'unknown' })));
   if (!result) {
     receipt.status = 'rejected';
-    receipt.reason = remoteInterventionReason(images?.length || control.room.imageIds?.length ? 'upload_interrupted' : 'worker_unavailable', target.agent);
+    receipt.reason = interventionReason(images?.length || control.room.imageIds?.length ? 'upload_interrupted' : 'ssh_disconnected', target.agent);
     return receipt;
   }
   receipt.status = RECEIPT_STATUSES.includes(result?.status) ? result.status : 'unknown';
   if (receipt.status === 'rejected') {
-    receipt.reason = remoteInterventionReason(result?.reason, target.agent);
+    receipt.reason = interventionReason(result?.reason, target.agent);
+    if (ENDED_UNREAD.has(result?.reason)) receipt.runEnded = true;
     return receipt;
   }
+  const doubt = receipt.status === 'unknown' && unknownReason(result?.reason);
+  if (doubt) receipt.reason = doubt;
   try { noteInput(target, control.id, { text, at: control.at }); } catch {}
   if (receipt.status === 'queued' && workerOf(target.agent)?.sshBroker && pushControl) {
     try {
@@ -94,9 +130,9 @@ async function submitRemoteIntervention(target, control, receipt, { text, images
         ...(images?.length ? { imageRef: control.id } : {}),
       });
       followRoomReceipt(target, receipt, pushed);
-      if (['delivered', 'consumed', 'rejected'].includes(pushed?.status)) {
+      if (SETTLED.includes(pushed?.status)) {
         receipt.status = pushed.status;
-        if (receipt.status === 'rejected') receipt.reason = remoteInterventionReason(pushed?.reason, target.agent);
+        if (receipt.status === 'rejected') receipt.reason = interventionReason(pushed?.reason, target.agent);
       }
     } catch { /* Server inbox already persisted the control; 250ms polling will deliver it. */ }
   }
@@ -113,7 +149,10 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
   };
   function submit(terminalId, callId, text, stopping, ownerMessageId, images, options) {
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
-    if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
+    if (!stopping && !validText(text)) {
+      const readable = typeof text === 'string' && text.trim() && text.length <= 4000;
+      return Promise.reject(new Error(readable ? TEXT_CONTROL : TEXT_LENGTH));
+    }
     const previous = pending.get(terminalId) || Promise.resolve();
     // A submit can be wrapped by the host. Tell the sender synchronously that this is only a local reservation.
     const queued = ownerMessageId && { terminalId, callId, ownerMessageId };
@@ -124,12 +163,14 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       // from the renderer. Repeat that check while admitting the durable inbox record.
       queued?.checkTarget?.();
       const target = await resolve(terminalId, callId);
-      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target) || target.done) throw new Error('子代理已结束或尚未就绪。');
+      if (target?.done) throw runEnded(stopping);
+      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target)) throw new Error('角色还没准备好，请稍后再试。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const imageIds = Array.isArray(options?.imageIds) && options.imageIds.length ? options.imageIds : null;
       const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }), ...(imageIds && { imageIds }) } : null;
       const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner', ...(options?.noResume && { noResume: true }) } : { text, ...(room && { room }) }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
+      if (room) queued.onControl?.(control.id);
       const record = recorder(target, receipt);
       const notify = async () => {
         const current = await resolve(terminalId, callId);
@@ -138,13 +179,14 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
         const sameBinding = queued?.checkTarget && target.route === 'dispatch'
           ? current?.route === 'dispatch' && current.runId === target.runId && current.local === target.local && current.cwd === target.cwd && current.projectPath === target.projectPath
           : current?.parentSessionId === target.parentSessionId;
-        if (!sameBinding || !current?.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !ready(current)) {
-          throw new Error('工作者会话已变化，消息未发送。');
+        if (current?.done) throw runEnded(stopping);
+        if (!sameBinding || !current?.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || !ready(current)) {
+          throw new Error('角色的会话已变化，消息没有送达，请再发一次。');
         }
         return current;
       };
       if (target.route === 'parent') {
-        if (!sendDirect) throw new Error('此工作者的插话通道不可用。');
+        if (!sendDirect) throw new Error(CHANNEL_GONE);
         const team = typeof target.projectPath === 'string' && projectTeam(target.projectPath);
         const deliver = async () => { await notify(); await sendDirect(target, control); queued?.onHandoff?.(); };
         if (team) await team.recordControl(callId, target.title, control, deliver, record);
@@ -164,10 +206,11 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       if (!stopping && room && target.local === false && interveneRemote && runId(target.runId) && callId === `dispatch:${target.runId}` && typeof target.cwd === 'string') {
         return submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput, queued });
       }
-      if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
+      if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}`
+        || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error(CHANNEL_GONE);
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
-      if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error('此工作者的插话通道不可用。');
-      await team.queueControl(target.runId, control, notify, record);
+      if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error(CHANNEL_GONE);
+      await team.queueControl(target.runId, control, notify, record).catch(error => { throw admissionFailure(error, stopping); });
       queued?.onHandoff?.();
       if (!room) { try { onControl(target, receipt, stopping); } catch {} }
       if (!stopping) { try { noteInput(target, control.id, { text, at: control.at }); } catch {} }
@@ -176,9 +219,13 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
           const result = await pushControl(target.runId, { messageId: control.id, type: stopping ? 'stop' : 'intervene',
             ...(!stopping && { text }), ...(room && { room: true }) });
           if (room) followRoomReceipt(target, receipt, result);
-          if (RECEIPT_STATUSES.includes(result?.status)) receipt.status = result.status;
-          if (receipt.status === 'rejected' && typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
-        } catch { receipt.status = 'unknown'; }
+          // The inbox holds a message already and is read without the wake-up: only what became of it is news. A stop needs its answer.
+          if ((stopping ? RECEIPT_STATUSES : SETTLED).includes(result?.status)) receipt.status = result.status;
+          if (receipt.status === 'rejected') {
+            if (room) receipt.reason = interventionReason(result.reason, target.agent, true);
+            else if (typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
+          }
+        } catch { if (stopping) receipt.status = 'unknown'; }
       }
       return receipt;
     });
@@ -188,7 +235,9 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
   }
   return {
     interveneAgent: (terminalId, callId, text) => submit(terminalId, callId, text, false),
-    interveneRoom: (terminalId, callId, text, ownerMessageId, images, options) => submit(terminalId, callId, text, false, ownerMessageId, images, options),
+    // `refusalReason(code, agent, local)`: the words for a refusal that reaches the room after its send was answered.
+    interveneRoom: Object.assign((terminalId, callId, text, ownerMessageId, images, options) =>
+      submit(terminalId, callId, text, false, ownerMessageId, images, options), { refusalReason: interventionReason, lostDelivery }),
     // noResume: the role ends for good, also with messages waiting that would have it go on.
     stopAgent: (terminalId, callId, { noResume = false } = {}) => submit(terminalId, callId, '', true, undefined, undefined, { noResume }),
     async receipts(terminalId, callId) {

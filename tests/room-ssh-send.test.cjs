@@ -138,11 +138,15 @@ function sshMember(f, key, seat) {
 
 const linkChanges = ['lead', 'disabled', 'new', 'off', 'same', 'reconnected', 'ended', 'closed', 'twice', 'twice-disabled'];
 for (const change of linkChanges) test(`SSH checks the recipient when the link becomes ready (${change})`, async t => {
-  const f = sshFixture(t), runId = randomUUID(), requested = Promise.withResolvers(), writes = [];
+  const f = sshFixture(t), runId = randomUUID(), requested = Promise.withResolvers(), writes = [], launches = [];
   function connect(name) {
     const remote = new RemoteConnection(f.project, {
       auth: { hasPending: () => false }, sessionKey: randomUUID(), integrationDir: path.dirname(require.resolve('../integration/dispatch.cjs')),
     }, () => ({ attach: () => 1, detach() {}, send(message) {
+      if (message.op === 'dispatch-launch') {
+        launches.push(message);
+        queueMicrotask(() => remote.receive({ type: 'response', id: message.id, ok: true, value: { status: 'started', runId: message.runId } }));
+      }
       if (message.op !== 'dispatch-intervene') return true;
       writes.push([name, message.runId]);
       queueMicrotask(() => remote.receive({ type: 'response', id: message.id, ok: true, value: { status: 'delivered' } }));
@@ -181,7 +185,11 @@ for (const change of linkChanges) test(`SSH checks the recipient when the link b
   const { deliveries, messageId } = await sending;
   const proof = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'seg-1', target: { messageId, runId } });
   const sent = { same: 'first', reconnected: 'dispatch-intervene', closed: 'second', twice: 'third' }[change];
-  assert.deepEqual([writes, deliveries[0].status, remote.pending.size], [sent ? [[sent, runId]] : [], sent ? 'delivered' : change === 'off' ? 'waiting' : 'failed', 0]);
+  const status = sent ? 'delivered' : { off: 'waiting', ended: 'started' }[change] ?? 'failed';
+  assert.deepEqual([writes, deliveries[0].status, remote.pending.size], [sent ? [[sent, runId]] : [], status, 0]);
+  // A member that ended gets the message with one new run. The ended run gets neither the message nor the right to answer it.
+  assert.deepEqual(launches.map(message => message.runId), change === 'ended' ? [deliveries[0].runId] : []);
+  assert.notEqual(launches[0]?.runId, runId);
   assert.deepEqual([proof.proved, await sshAnswer(f, messageId, runId)], [!!sent, !!sent]);
 });
 
@@ -420,7 +428,8 @@ for (const retry of [false, true]) test(`a local intervention queue cannot grant
   unblock.resolve({ status: 'delivered' });
   await Promise.all([front, second]);
   assert.deepEqual([early, await reply(), f.requests.map(r => r.data.runId)], [false, false, [review]]);
-  assert.equal(f.pushed.findLast(entry => entry.id === id).deliveries[0].status, 'failed');
+  const [told] = f.pushed.findLast(entry => entry.id === id).deliveries;
+  assert.deepEqual([told.status, told.runId], ['waiting', retry ? null : runId], 'its member ended unread and is offline: the message waits for it');
   f.host.dispose();
 });
 
@@ -501,6 +510,29 @@ test('SSH running intervention wakes Claude via pushControl, falls back to queue
   assert.equal(dropped.deliveries[0].status, 'unknown');
 });
 
+for (const lost of ['connection', 'reconnected']) test(`a message queued on a server is uncertain once its run is gone (${lost})`, async t => {
+  let run = { alive: true, receipt: null };
+  const f = sshFixture(t, { handlers: { 'dispatch-intervene': async () => ({ status: 'queued' }), 'dispatch-run': async () => run } });
+  t.after(() => f.host.dispose());
+  const key = randomUUID();
+  sshMember(f, key, 'docs');
+  const { messageId, deliveries } = await f.host.send(f.project.id, f.terminalId, { text: '请看', targets: [{ seat: 'docs' }] });
+  const told = () => f.pushed.findLast(entry => entry.id === messageId).deliveries[0];
+  assert.equal(deliveries[0].status, 'queued');
+  if (lost === 'connection') {
+    const call = Object.assign(f.callsMap.get(key), { done: true, failure: { reason: 'killed', stoppedBy: 'connection' } });
+    await f.host.observe(f.project, f.session, call, { type: 'dispatch-end', id: key, reason: 'killed', stoppedBy: 'connection' });
+  } else f.callsMap.clear();
+  await f.host.refreshRoom(f.project.id, f.terminalId);
+  if (lost === 'reconnected') {
+    assert.equal(told().status, 'queued', 'the server still has its helper');
+    run = { alive: false, receipt: { startedSession: 'talk' } };
+    await f.host.refreshRoom(f.project.id, f.terminalId);
+  }
+  assert.deepEqual([told().status, told().runId], ['unknown', key]);
+  assert.match(told().reason, /^SSH 连接已断开，不能确定消息是否送达/);
+});
+
 test('SSH dispatch-launch failure codes and empty blockedBy title fall back cleanly in Chinese', async t => {
   let launchReply = async () => ({ status: 'failed', code: 'conductor_required', reason: 'Conductor mode is off.' });
   const f = sshFixture(t, {
@@ -546,7 +578,7 @@ test('non-room interveneAgent on an SSH role rejects as unavailable without send
 
   await assert.rejects(
     f.interventions.interveneAgent(f.terminalId, `dispatch:${sshRun}`, '直接插话'),
-    /此工作者的插话通道不可用/,
+    /角色的消息通道不可用，消息没有送达/,
   );
   assert.equal(f.requests.length, 0);
 });

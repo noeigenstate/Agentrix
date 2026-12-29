@@ -9,7 +9,7 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { Bell, Robot, WarningCircle } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
-import { copyTarget, deliveryTold, isPerson, isStranger, personOf, ROOM_RETURNED, runOf, unlisted, wayTo,
+import { copyTarget, deliveryTold, isPerson, isStart, isStranger, noteWay, personOf, ROOM_RETURNED, runOf, unlisted, wayTo,
   type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
 import type { Phase, RemoteRunView, RunView } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -29,22 +29,22 @@ import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markd
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from '../reading/feed-parts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
-import { failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
+import { begunRuns, failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type TeamItem, type WakeItem } from './room-live';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
 import { TeamChange } from './TeamChange';
-import { useRunWait } from './run-waits';
-import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
+import { useRunWait, useRunWaits } from './run-waits';
+import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneEntries, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
 
 type Dispatch = Extract<LiveBlock, { kind: 'dispatch' }>;
 type Team = ReturnType<typeof useTeam>;
 type Props = { projectId: string; terminalId: string; onError: (message: string) => void };
 // What the view that keeps the window's send records gives: the members of each of the room's messages (by id) it has in hand already (draft-handoff.ts, rooms),
-// and the owner's 重新发送 of a message for the others; owed: who they are once the team is read.
-export type Resend = { recorded: ReadonlyMap<string, readonly string[]>;
+// the messages the lead got as well and refused (alone), and the owner's 重新发送 of a message for the others; owed: who they are once the team is read.
+export type Resend = { recorded: ReadonlyMap<string, readonly string[]>; alone?: ReadonlySet<string>;
   send: (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[],
     owed?: (team: readonly RoomMember[]) => readonly DeliveryNote[]) => void };
 
@@ -264,7 +264,8 @@ function TeamEntry({ item: { change }, projectId, terminalId }: { item: TeamItem
 }
 
 // Main's receipts by seat as the bubbles say them, each role by the team's name.
-const notesOf = (team: Team, deliveries: readonly SeatDelivery[]) => deliveries.map(said => deliveryNote(said, said.seat, seat => nameOf(team, seat)));
+const notesOf = (team: Team, deliveries: readonly SeatDelivery[]) => deliveries.map(({ copy, ...said }): DeliveryNote =>
+  ({ ...deliveryNote(said, said.seat, seat => nameOf(team, seat)), ...(copy && { copy }) }));
 // Whom a receipt is of, by the name the drafts keep too (room-types.ts).
 const whoOf = ({ seat, runId = '' }: SeatDelivery) => personOf(seat === null ? { runId } : { seat });
 
@@ -275,14 +276,26 @@ function useWithdraw(projectId: string, terminalId: string, onError: (message: s
   report.current = onError;
   return useMemo(() => (messageId: string, delivery: DeliveryNote) => {
     const conversation = roomConversation(terminalId);
-    if (delivery.seat || delivery.runId) void withdrawFromRoom({ projectId, terminalId, messageId, seat: delivery.seat, runId: delivery.runId })
+    const runId = delivery.copy?.runId ?? delivery.runId;
+    if (delivery.seat || runId) void withdrawFromRoom({ projectId, terminalId, messageId, seat: delivery.seat, runId })
       .then(error => { if (error && roomConversation(terminalId) === conversation) report.current(error); });
   }, [projectId, terminalId]);
 }
 
 // Who refused the owner's message, was not sent it again and is on no draft of this window: 重新发送 is for them alone.
 const refusedBy = ({ key, speaker, deliveries }: SayItem, resend: Resend | undefined) => resend && speaker.kind === 'owner' ? deliveries.filter(delivery =>
-  deliveryTold(delivery) === 'refused' && !resend.recorded.get(roomKey(key))?.some(person => isPerson(person, whoOf(delivery)))) : [];
+  deliveryTold(delivery) === 'refused' && !resend.recorded.get(roomKey(key))?.some(person => isPerson(person, noteWay(delivery)))) : [];
+
+// Receipts with what the workspace says of the runs they started: one held for memory or CPU says so, and main's reason for that goes once the run is at work.
+const NONE_BEGUN: ReadonlySet<string> = new Set();
+const mayWait = (deliveries: readonly DeliveryNote[], begun = NONE_BEGUN) => deliveries.some(({ status, startedAs }) => isStart(status) && !!startedAs && !begun.has(startedAs));
+function withWaits(deliveries: readonly DeliveryNote[], waits: ReturnType<typeof useRunWaits>, begun = NONE_BEGUN): readonly DeliveryNote[] {
+  const now = deliveries.map((note): DeliveryNote => {
+    const { startedAs, reason, ...rest } = note, wait = startedAs ? begun.has(startedAs) ? null : waits[startedAs] : undefined;
+    return wait ? { ...note, waitingFor: wait } : wait === null && reason && isStart(note.status) ? { ...rest, startedAs } : note;
+  });
+  return now.some((note, index) => note !== deliveries[index]) ? now : deliveries;
+}
 
 type At = Pick<Props, 'projectId' | 'terminalId'>;
 // A message with pictures goes back to the owner's unsent drafts (ROOM_RETURNED), its quote apart from its words again: the room keeps previews of them at
@@ -291,7 +304,7 @@ async function giveBack({ key, text, imageCount }: SayItem, { projectId, termina
   const conversation = roomConversation(terminalId), room = window.agentrix.room as Partial<RoomHistoryApi> | undefined;
   const answer = await room?.members?.(projectId, terminalId).catch(() => null), team = answer?.ok ? answer.value : [];
   if (roomConversation(terminalId) !== conversation) return;
-  const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said), runId = runOf(terminalId, roomKey(key), person);
+  const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said), runId = said.copy?.runId ?? runOf(terminalId, roomKey(key), person);
     if (runId && !isStranger(person)) return { person: wayTo({ runId }), member: copyTarget(team, { runId }), reason: said.reason };
     return { person, member: isStranger(person) ? null : team.find(member => member.seat === person) ?? unlisted(person), reason: said.reason }; });
   const { quote, who, rest } = splitQuote(text);
@@ -321,7 +334,7 @@ function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; r
 // shows them), and a role's words in the room: its answer to the owner under the quote of what it answers.
 function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayItem; resend?: Resend } & Props) {
   const team = useTeam(projectId), speaker = item.speaker, withdraw = useWithdraw(projectId, terminalId, onError);
-  const owner = speaker.kind === 'owner', notes = notesOf(team, item.deliveries), again = notesOf(team, refusedBy(item, resend));
+  const owner = speaker.kind === 'owner', said = notesOf(team, item.deliveries), notes = withWaits(said, useRunWaits(mayWait(said))), again = notesOf(team, refusedBy(item, resend));
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未核实的消息')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
       <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
@@ -393,8 +406,13 @@ function useStableItems(scope: string, items: LiveItem[]): LiveItem[] {
 }
 
 function useRoomSent(projectId: string, terminalId: string, paused: boolean) {
-  const key = paneKey(projectId, terminalId);
-  return useStable(key, usePausableStore(watchRoomSent, () => roomSent(terminalId), EMPTY_SENT, paused, key));
+  const key = paneKey(projectId, terminalId), pane = usePaneEntries(projectId, terminalId, paused);
+  const sent = useStable(key, usePausableStore(watchRoomSent, () => roomSent(terminalId), EMPTY_SENT, paused, key)), begun = useMemo(() => begunRuns(pane.values()), [pane]);
+  const waits = useRunWaits(!paused && sent.some(({ deliveries }) => mayWait(deliveries, begun)));
+  return useStable(key, useMemo(() => {
+    const now = sent.map(message => { const deliveries = withWaits(message.deliveries, waits, begun); return deliveries === message.deliveries ? message : { ...message, deliveries }; });
+    return now.some((message, index) => message !== sent[index]) ? now : sent;
+  }, [sent, waits, begun]));
 }
 
 // A pane's live items as the conversation takes them between its turns, with the owner's messages this window sent to members as its own bubbles
@@ -406,11 +424,11 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   resend?: Resend, paused = false): readonly FeedInsert[] {
   const key = paneKey(projectId, terminalId);
   const above = usePausableStore(subscribeShown, () => historyShown(projectId, terminalId), EMPTY_SHOWN, paused, key);
-  const { items: rawItems, elsewhere } = usePaneLive(projectId, terminalId, sent, above, paused);
   const pauseSignal = usePauseSignal(paused), language = useSyncExternalStore(subscribeLanguage, currentLanguage, currentLanguage);
   const activeResend = useRef<{ key: string; value: Resend | undefined }>({ key, value: resend });
   if (!paused || activeResend.current.key !== key) activeResend.current = { key, value: resend };
-  const shownResend = activeResend.current.value;
+  const shownResend = activeResend.current.value, alone = shownResend?.alone;
+  const { items: rawItems, elsewhere } = usePaneLive(projectId, terminalId, sent, above, paused, alone);
   const items = useStableItems(key, rawItems);
   const refused = useStable(key, useMemo(() => shownResend
     ? elsewhere.filter(item => refusedBy(item, shownResend).length > 0) : [], [elsewhere, shownResend]));
@@ -426,7 +444,7 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
       language={language} /> })),
-  sent, above, actions),
+  sent, above, actions, alone),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
   [items, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);

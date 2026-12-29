@@ -561,7 +561,7 @@ test('the owner’s message to roles, drawn from the room’s record once the wi
       { target: { runId: 'run-b' }, runId: 'run-b', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }] });
   sent.blocks.push({ kind: 'images', items: [{ status: 'ready', src: 'data:image/jpeg;base64,AA' }], count: 1 });
   const [say] = live.liveItems(live.asHeld([dispatch('run-b', 'backend', 'running'), sent])).filter(item => item.kind === 'say');
-  assert.deepEqual(say.deliveries, [{ seat: 'frontend', status: 'resumed' }, { seat: 'backend', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }],
+  assert.deepEqual(say.deliveries, [{ seat: 'frontend', runId: 'run-f', status: 'resumed' }, { seat: 'backend', copy: { runId: 'run-b' }, status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }],
     'a run’s receipt by its seat, main’s reason as main gave it');
   const draw = recorded => html(React.createElement(view.RoomLiveItem, { item: say, projectId: 'p', terminalId: 't', onError() {}, resend: { recorded: new Map(recorded), send() {} } }));
   const bubble = draw([['m5', ['backend']]]);

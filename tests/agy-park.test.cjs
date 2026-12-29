@@ -5,7 +5,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { temporary, session, recordEvents, recordSession } = require('./helpers/agy-runtime.cjs');
-const { startupMessage } = require('../electron/features/agy-acp/messages.cjs');
+const { startupMessage, UNSENT } = require('../electron/features/agy-acp/messages.cjs');
 const { createAgyRuntime } = require('../electron/features/agy-acp/index.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 
@@ -234,7 +234,7 @@ test('a stop takes back a message that waits for the wake, and a close ends the 
   await held.promise;
   await runtime.interrupt();
   peers[1].say({ id: peers[1].written.at(-1).id, result: { sessionId: SESSION, configOptions: [] } });
-  assert.deepEqual(await sending, { clientMessageId: 'later', status: 'rejected' });
+  assert.deepEqual(await sending, { clientMessageId: 'later', status: 'rejected', reason: UNSENT.stopped });
   await runtime.park();
   held = Promise.withResolvers();
   const waking = assert.rejects(runtime.wake());

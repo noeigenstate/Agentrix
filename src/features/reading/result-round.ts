@@ -102,13 +102,15 @@ export type LatestResult = {
   facts?: ResultFacts;
   // The round closed on its answer, whose tags open the checks (reply-lead.ts).
   answered?: true;
+  // The round failed before anything came back for its last message, so no turn of the agent's is there to carry the row: the view draws it by itself.
+  unanswered?: true;
 };
 
 // The first line a step printed, cut to one short sentence: why it failed.
 export const failureReason = (output: string) => { const line = output.split(/\r?\n/).find(row => row.trim())?.trim() || ''; return line.length > 140 ? `${line.slice(0, 139)}…` : line; };
 
 // The latest round, once it has ended: its kind and what it left. Null while the agent works or waits (nothing to hand
-// in yet), and for a round that left neither a reply, a picture nor files. Only this round carries the result card.
+// in yet), and for a round that left neither a reply, a picture nor files, unless its source says it failed (`unanswered`). Only this round carries the result card.
 // failure: how the round failed when the source says so (a native session's turn.completed), when no step of it did.
 // facts: what that source said about the end; stopped: the source says the round was stopped, which it is even when its last step failed.
 export function latestResult(entries: readonly ConversationEntry[], { idle, interrupted, failure: reported = '', facts, stopped = false }: { idle: boolean; interrupted: boolean; failure?: string; facts?: ResultFacts; stopped?: boolean }): LatestResult | null {
@@ -116,7 +118,11 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   if (!idle || start < 0) return null;
   const round = entries.slice(start + 1), last = round.at(-1);
   // A round that stopped at a message that joined it never answered that message, so it has nothing to hand in.
-  if (!last || last.joined) return null;
+  if (!last || last.joined) {
+    const asks = asksOf(entries, start), { id, at } = last ?? entries[start];
+    return !reported || stopped || !asks.length ? null : { kind: 'failed', anchor: id, request: requestOf(entries, start), startedAt: entries[start].at, endedAt: at, asks,
+      reply: '', written: [], checks: [], picture: null, failure: reported, unanswered: true };
+  }
   const reply = replyOf(round);
   const base = {
     request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),

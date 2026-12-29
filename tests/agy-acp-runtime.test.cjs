@@ -911,7 +911,7 @@ test('agy owner snapshots keep pictures, including pictures alone, and mark ones
     await idle;
   }
   const items = runtime.snapshot().events.filter(event => event.payload.kind === 'user-message');
-  assert.deepEqual(items.map(event => event.payload.content), [caption, picture, { ...input('', 'large'), images: [], imagesOmitted: true }]);
+  assert.deepEqual(items.map(event => event.payload.content), [caption, picture, { ...input('', 'large'), images: [], imagesOmitted: true, missingImages: 1 }]);
 });
 
 test('an agy owner stop keeps each unstarted message once, including on disconnect, and never returns an internal message', async t => {

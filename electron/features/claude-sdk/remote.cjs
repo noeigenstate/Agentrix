@@ -4,6 +4,8 @@ const { REQUIRED } = require('../claude-runtime/locator.cjs');
 const FAILURES = {
   claude_cli_required: '远端未找到 Claude Code。请在远端登录 shell 中安装并登录 Claude Code，确认 type -P claude 能找到它。',
   claude_cli_outdated: '远端 Claude Code 版本过低，请在远端升级 Claude Code 后重试。',
+  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+  ssh_disconnected: 'SSH 连接已断开，请重新连接。',
 };
 
 // An SSH project's session runs the server's own Claude Code over the project's channel: found on the server's login PATH and
@@ -120,7 +122,9 @@ async function shortPlanUsage(remote, loadSdk) {
 const CANCEL_ERROR_NAMES = new Set(['AbortError', 'CancelError', 'CanceledError', 'CancelledError', 'CancellationError']);
 function remoteFailure(error) {
   const message = FAILURES[error?.code] || (typeof error?.message === 'string' && error.message.trim()) || 'Claude API 会话无法启动。';
-  const failure = Object.assign(new Error(message), { code: error?.code || 'ssh_start_failed', beforeInput: true });
+  // A channel lost during the start is a failed start to the session.
+  const code = error?.code === 'ssh_disconnected' ? null : error?.code;
+  const failure = Object.assign(new Error(message), { code: code || 'ssh_start_failed', beforeInput: true });
   if (CANCEL_ERROR_NAMES.has(error?.name)) failure.name = error.name;
   return failure;
 }

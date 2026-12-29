@@ -135,7 +135,7 @@ test('the member list’s @ marks at once by the team as last told; a mark main 
   await box.reads[1].answer({ ok: true, value: TEAM }); assert.deepEqual([box.seats(), box.node.focused, box.state.errors], [['backend'], 1, []]);
   await box.mark('toggle', 'backend'); assert.deepEqual([box.seats(), box.reads.length], [[], 2]);
   await box.mark('add', 'backend'); await box.reads[2].answer({ ok: true, value: TEAM.slice(0, 1) });
-  assert.deepEqual([box.seats(), box.state.errors], [[], ['会话或路由已变化，请查看当前模型路由。']]);
+  assert.deepEqual([box.seats(), box.state.errors], [[], ['{name} 已从团队移除或停用，已取消 @。']]);
   await box.mark('add', 'lead'); await box.reads[3].answer({ ok: false, error: 'offline' });
   assert.deepEqual([box.seats(), box.state.errors.at(-1)], [[], 'offline']);
 });
@@ -146,7 +146,7 @@ test('the Orchestrator’s card (clear) puts the focus in the message box, also 
 });
 
 const { anotherConversation } = require('../src/shared/room-types.ts');
-const GONE = '会话或路由已变化，请查看当前模型路由。', names = mentions => mentions.items.map(({ member }) => member.name);
+const GONE = '{name} 已从团队移除或停用，已取消 @。', names = mentions => mentions.items.map(({ member }) => member.name);
 
 test('only the newest read of the team is kept, whichever answers last, a refusal too; another conversation begins with none and takes no answer of the one before', async t => {
   const box = slowBox(t); box.render(); box.idle.shift()(); box.type('@');

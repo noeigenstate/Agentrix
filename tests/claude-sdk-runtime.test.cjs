@@ -478,7 +478,7 @@ test('input gets a rejection when a route change aborts initialization and the r
   let reads = 0;
   const f = sessionFixture(t, { canContinue: () => ++reads !== 2 });
   await f.session.start();
-  assert.deepEqual(await f.session.send({ clientMessageId: 'first', text: 'test' }), { status: 'rejected' });
+  assert.deepEqual(await f.session.send({ clientMessageId: 'first', text: 'test' }), { status: 'rejected', reason: 'Claude Code 没能接收这条消息。请再发送一次。' });
   assert.equal(f.fake.inputs.length, 0);
   const idle = f.idle();
   assert.equal((await f.session.send({ clientMessageId: 'second', text: 'test' })).status, 'queued');
