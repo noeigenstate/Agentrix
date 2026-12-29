@@ -16,9 +16,9 @@
    where the scroller cuts them, so a copy of the block still has them. The eight lines are counted from there. */
 .reading-code.has-head > pre > code { display: block; margin-top: calc(var(--code-head) * -1lh); }
 .reading-code.has-head.is-folded > pre > code { max-height: calc((8 + var(--code-head)) * 1lh); }
-/* The line that opens and closes it, as high as the bar, takes the place of the space under the code. */
-.reading-code.is-long > pre { padding-bottom: 0; }
-.reading-code > [data-code-more] { display: block; width: 100%; height: var(--h-control); padding: 0 var(--space-4); border: 0; background: none; color: var(--text-2);
+/* The line that opens and closes it, as high as the bar, stands under a hairline as the bar stands over one. */
+.reading-code.is-long > pre { padding-bottom: var(--space-2); }
+.reading-code > [data-code-more] { display: block; width: 100%; height: var(--h-control); padding: 0 var(--space-4); border: 0; border-top: 1px solid var(--hairline); background: none; color: var(--text-2);
   font-size: calc(var(--fs-meta) * var(--reading-text)); text-align: left; }
 .reading-code > [data-code-more]:hover { background: var(--bg-hover); color: var(--text-1); }
 .reading-code > [data-code-more]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control); }

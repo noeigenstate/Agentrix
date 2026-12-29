@@ -473,7 +473,7 @@ test("Claude's usage keeps plan limits without token rows, a source line, reset 
       assert.doesNotMatch(html, /额度来自|Limits from|data-usage-detail/, 'no line says where the limits came from');
       assert.ok(html.includes(`aria-valuenow="${percent}"`)); assert.match(html, /aria-valuenow="84"/);
       assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 0);
-      assert.equal((html.match(/is-warn/g) || []).length, percent >= 90 ? 1 : 0, 'only a window from 90% takes the warning colour');
+      assert.equal((html.match(/activity-metric is-high/g) || []).length, percent >= 80 ? 2 : 1, 'only a window from 80% takes the red colour');
       // The window's own reset time stays; only the reset control goes.
       assert.equal((html.match(/<small>[^<]*(?:重置|Resets)/gi) || []).length, 2);
       assert.doesNotMatch(html, /activity-reset|activity-estop|重置额度|limit-reset/i);
@@ -723,14 +723,15 @@ test('the clock reads m:ss and h:mm:ss', () => {
   assert.deepEqual([0, 999, 9000, 134000, 3600000, 3909000, -5].map(elapsedClock), ['0:00', '0:00', '0:09', '2:14', '1:00:00', '1:05:09', '0:00']);
 });
 
-test('metrics are label | meter | figure blocks: one number format, a warning colour only from 90% and 未知 for an unknown allowance', () => {
+test('metrics are label | meter | figure blocks: one number format, green, yellow from 50% and red from 80%, and 未知 for an unknown allowance', () => {
   const metric = html => /<div class="activity-metric[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(html)[0];
   const at = percent => agentSection(usageMarkup('zh', { agentUsage: { limits: [{ minutes: 300, percent, resetsAt: null }], limitsAt: 1,
     round: { input: 186000, cached: 0, output: 2000 }, total: { input: 2300000, cached: 0, output: 80000 } } }), 'Claude');
-  assert.doesNotMatch(metric(at(89.4)), /is-warn/);
-  assert.match(metric(at(90)), /activity-metric is-warn activity-limit/);
+  assert.deepEqual([27, 49.5, 79, 79.5].map(percent => /data-level="(\w+)"/.exec(metric(at(percent)))[1]), ['low', 'mid', 'mid', 'high']);
+  assert.doesNotMatch(metric(at(79)), /is-high/);
+  assert.match(metric(at(80)), /activity-metric is-high activity-limit/);
   const full = at(93);
-  assert.ok(/<div class="activity-metric is-warn activity-limit"[^>]*><span class="activity-metric-label">5 小时额度<\/span><span class="activity-meter"/.test(full), 'the title is the label of the meter line, with no separate heading');
+  assert.ok(/<div class="activity-metric is-high activity-limit"[^>]*><span class="activity-metric-label">5 小时额度<\/span><span class="activity-meter"/.test(full), 'the title is the label of the meter line, with no separate heading');
   assert.ok(full.includes('>93%<'));
   assert.doesNotMatch(full, /本轮|本次对话|输入 \d/, 'the session’s round and conversation tokens have no row');
   const unknown = agentSection(usageMarkup('zh', { agentUsage: { limits: [{ minutes: 300, percent: null, resetsAt: null }], limitsAt: 1, round: null, total: null } }), 'Claude');
@@ -739,8 +740,10 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   const css = readCss('src/features/agents/activity-pane.css');
   assertRule(css, '.activity-metric', { 'grid-template-columns': '88px minmax(0, 1fr) 48px', 'grid-template-rows': '32px' });
   assertRule(css, '.activity-metric.activity-tokens > small', { 'grid-area': '1 / 2 / auto / -1' }, 'the breakdown starts in the meters column, on the label line');
-  assertRule(css, '.activity-metric.is-warn > b', { color: 'var(--warning)' });
-  assertRule(css, '.activity-metric.is-warn .activity-meter i', { background: 'var(--warning)' });
+  assertRule(css, '.activity-metric.is-high > b', { color: 'var(--danger-text)' });
+  assertRule(css, '.activity-meter i', { background: 'var(--success)' });
+  assertRule(css, '.activity-meter[data-level="mid"] i', { background: 'var(--warning)' });
+  assertRule(css, '.activity-meter[data-level="high"] i', { background: 'var(--danger)' });
   // Compact bar rows leave room for the routing key below both accounts.
   assertRule(css, '.api-agent .activity-metrics', { gap: '2px' });
   assertRule(css, '.api-agent .activity-metric', { 'grid-template-rows': '20px' });

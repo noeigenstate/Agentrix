@@ -214,16 +214,19 @@ contextBridge.exposeInMainWorld('agentrix', {
   nativeSession: {
     // Whether the pane's message box holds a draft and whether the owner is in it; main keeps the process of such a session.
     composer: (terminalId, state) => ipcRenderer.invoke('native:composer', terminalId, state),
-    // The words typed in the message boxes and not sent, for the next start of the app. keepTyped goes before any message sent after it.
+    // The words typed in the message boxes and not sent, for the next start of the app. keepTyped goes before any message sent after it, and answers with the
+    // names of the terminal's pictures main has now.
     typedDrafts: () => ipcRenderer.invoke('drafts:typed'),
-    keepTyped: (terminalId, typed) => ipcRenderer.send('drafts:keep', terminalId, typed),
+    keepTyped: (terminalId, typed) => { ipcRenderer.send('drafts:keep', terminalId, typed); return ipcRenderer.invoke('drafts:typed', terminalId); },
     onDraftsClosed: callback => listen('drafts:closed', callback),
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
     openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),
     history: (terminalId, agent) => ipcRenderer.invoke('native:history', terminalId, agent),
     remoteModels: (terminalId, agent) => ipcRenderer.invoke('native:remote-models', terminalId, agent),
-    send: (terminalId, runtimeSessionId, clientMessageId, text, images) => ipcRenderer.invoke('native:send', terminalId, runtimeSessionId, clientMessageId, text, images),
+    // shown: the CLI and access the owner was shown for a message sent during a move to another CLI; main compares it and never acts on it.
+    send: (terminalId, runtimeSessionId, clientMessageId, text, images, shown) =>
+      ipcRenderer.invoke('native:send', terminalId, runtimeSessionId, clientMessageId, text, images, shown),
     interrupt: (terminalId, runtimeSessionId, options) => ipcRenderer.invoke('native:interrupt', terminalId, runtimeSessionId, options),
     stop: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:stop', terminalId, runtimeSessionId),
     answer: (terminalId, runtimeSessionId, requestId, answer) => ipcRenderer.invoke('native:answer', terminalId, runtimeSessionId, requestId, answer),

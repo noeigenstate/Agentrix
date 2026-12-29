@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, Flask, FolderSimplePlus, GearSix } from '@phosphor-icons/react';
 import { shortcut } from '../shortcuts/shortcuts';
+import { BrandMark } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
 
 const MENU_GAP = 4;
@@ -65,7 +66,7 @@ export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onRe
 
   return <>
     <button type="button" ref={trigger} className={`titlebar-brand ${updateReady ? 'update-ready' : ''}`} aria-haspopup="menu" aria-expanded={open} aria-busy={opening || undefined} onClick={toggle}>
-      <span className="brand-mark"><i /><i /><i /><i /></span><span>Agentrix</span>
+      <BrandMark /><span>Agentrix</span>
     </button>
     {place && createPortal(<div ref={menu} className="dropdown app-menu" role="menu" aria-label={t('应用菜单')} tabIndex={-1} style={place} onKeyDown={onKeyDown} onBlur={onBlur}>
       <Item icon={<FolderSimplePlus size={16} />} label={t('新建项目')} keys={shortcut('addProject')} onSelect={() => choose(onAddProject)} />

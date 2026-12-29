@@ -1,5 +1,8 @@
 import { observeMotion } from '../../shared/motion.ts';
 import { isSeen } from '../../shared/seen.ts';
+import { rgb } from './diagram-look.ts';
+import { createLayersView, holdLayers, type LayersView } from './diagram-layers-view.ts';
+import type { Layered } from './diagram-layers.ts';
 import type { Painter } from './diagram-stage-gl.ts';
 
 // The moving layer over a drawn flowchart (markdown-diagram.ts): a soft shadow under each box, light flowing along each
@@ -11,13 +14,15 @@ import type { Painter } from './diagram-stage-gl.ts';
 // diagram's layer there and copies it onto that diagram's plain 2D canvas. A diagram moves only while it is on screen, the
 // window is in front and shown, motion is on, the GPU renderer is chosen, WebGL works and frames stay in budget; otherwise
 // the drawing is the still picture it was before.
+// A ```3d block (diagram-layers-view.ts) shares all of this. It moves on the same terms but stands still, as it was last drawn, while the
+// window is behind; where nothing may move at all, or WebGL is not there, it is its flat drawing.
 export type Shape = { x: number; y: number; hw: number; hh: number; kind: number; radius: number; at: number };
 // A line's points every step px from its start, and the colour (0-1 rgb) of the box it leaves, which its lights take.
 export type Route = { points: Float32Array; mask: Float32Array; length: number; step: number; at: number; ink: number[] };
 export type Layout = { width: number; height: number; shapes: Shape[]; routes: Route[]; settled: number };
 type Entry = {
   picture: HTMLElement; svg: SVGSVGElement; key: string; source: string; visible: boolean; lift: string;
-  canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; aim: number[]; tilt: number[];
+  canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; aim: number[]; tilt: number[]; view?: LayersView;
 };
 // A drawing being read, a little each turn: svg is its picture now in place, which a growing reply replaces in between.
 type Reading = { key: string; svg: SVGSVGElement; steps: Generator<void, Layout | null> };
@@ -45,8 +50,9 @@ let observer: IntersectionObserver | undefined, gl: WebGL2RenderingContext | nul
 let loading: Promise<void> | undefined, broken = false, focused = false, raf = 0, turn = 0, reading: Reading | undefined, last = 0, spent = 0, frames = 0, measured = 0;
 
 // The system's "reduce motion" stops diagrams whatever the app's animation setting, as does that setting's "off".
-const stopped = () => broken || !focused || !isSeen() || document.documentElement.dataset.renderer === 'dom'
+const barred = () => broken || document.documentElement.dataset.renderer === 'dom'
   || document.documentElement.dataset.motion === 'off' || matchMedia(REDUCED).matches;
+const stopped = () => barred() || !focused || !isSeen();
 
 function keep<T>(map: Map<string, T>, key: string, value: T) {
   map.set(key, value);
@@ -97,9 +103,6 @@ function* routeOf(path: () => SVGPathElement | null, length: number, step: numbe
   }
   return { points, mask, length, step, at: 0, ink: [] };
 }
-
-// A painted colour as 0-1 rgb; the fallback when it is none.
-const rgb = (color: string, fallback: number[]) => /^rgb/.test(color) ? color.match(/[\d.]+/g)!.slice(0, 3).map(channel => Number(channel) / 255) : fallback;
 
 // Each box's step in the flow: the boxes nothing leads to first, then each box one after the first that leads to it;
 // a box only a loop reaches starts after all of them.
@@ -191,7 +194,7 @@ function stage(entry: Entry) {
 // A diagram on screen that could move but has no layer yet.
 function waits(entry: Entry) {
   const layout = layouts.get(entry.key);
-  return entry.visible && entry.picture.isConnected && layout !== null && !(entry.canvas && layout);
+  return !entry.view && entry.visible && entry.picture.isConnected && layout !== null && !(entry.canvas && layout);
 }
 
 // Diagrams seen for the first time get their layers one after another, each turn reading for SLICE ms or putting one
@@ -227,7 +230,9 @@ function rest(entry: Entry) {
 function forget(entry: Entry) {
   entry.canvas?.remove(); observer?.unobserve(entry.picture); entries.delete(entry.picture);
   if (![...entries.values()].some(({ key }) => key === reading?.key)) reading = undefined;
+  entry.view?.free();
   if (entry.picture.isConnected) settle(entry.picture);
+  if (!entries.size) painter?.rest();
 }
 
 function context() {
@@ -242,7 +247,29 @@ function context() {
 
 function load() {
   loading ??= import('./diagram-stage-gl.ts').then(({ createPainter }) => createPainter(gl!.canvas as HTMLCanvasElement, gl!))
-    .then(made => { painter = made; }, () => { broken = true; update(); });
+    .then(made => { painter = made; update(); }, () => { broken = true; update(); });
+}
+
+// Whether a block in layers has a frame to draw now: behind another window only one it owes, so it never stands empty.
+const due = ({ view, visible }: Entry, now: number) => !!view && visible && isSeen() && (view.owes() || focused && view.moves(now));
+// In layers, or flat; one or the other within the layout that puts it in, so its height never changes after.
+function showLayers({ view, picture }: Entry) {
+  if (barred() || !context()) view!.free(); else view!.attach(picture);
+}
+// Draws the blocks in layers that have a frame to draw, building one new scene at most, and tells how many there are.
+function drawLayers(now: number, step: number, still: boolean) {
+  const owed = [...entries.values()].filter(entry => due(entry, now)), fresh = owed.find(({ view }) => !view!.built());
+  for (const entry of painter ? owed : []) {
+    if (!entry.view!.built() && entry !== fresh) continue;
+    if (still || !entrances.has(entry.source)) keep(entrances, entry.source, still ? -Infinity : now);
+    entry.view!.draw(painter!, now, step, Math.min(now - entrances.get(entry.source)!, 1e6), still);
+  }
+  return owed.length;
+}
+function redraw(view: LayersView) {
+  const entry = [...entries.values()].find(entry => entry.view === view);
+  if (entry?.visible && painter && view.built() && isSeen()) view.draw(painter, performance.now(), 0, Math.min(performance.now() - (entrances.get(entry.source) ?? -Infinity), 1e6), !focused);
+  else update();
 }
 
 function update() {
@@ -250,11 +277,12 @@ function update() {
   let moving = false;
   for (const entry of [...entries.values()]) {
     if (!entry.picture.isConnected) forget(entry);
+    else if (entry.view) { showLayers(entry); moving ||= due(entry, performance.now()); }
     else if (live && entry.visible && entry.canvas && stage(entry)) moving = true;
     else rest(entry);
   }
   if (live && [...entries.values()].some(waits)) turn ||= window.setTimeout(prepare);
-  if (moving) { load(); raf ||= requestAnimationFrame(frame); }
+  if (moving) { load(); if (live || painter) raf ||= requestAnimationFrame(frame); }
 }
 
 function draw(entry: Entry, layout: Layout, now: number, step: number) {
@@ -274,17 +302,19 @@ function draw(entry: Entry, layout: Layout, now: number, step: number) {
 
 function frame(now: number) {
   raf = 0;
-  if (stopped()) return update();
+  if (stopped()) { if (!barred()) drawLayers(now, 0, true); return update(); }
   const started = performance.now(), step = now - (last || now);
   let moving = 0;
   for (const entry of [...entries.values()]) {
     if (!entry.picture.isConnected) { forget(entry); continue; }
+    if (entry.view) continue;
     const layout = layouts.get(entry.key);
     if (!entry.visible || !entry.canvas || entry.canvas.hidden || !layout) continue;
     moving++;
     if (entry.picture.classList.contains('is-entering') && now - (entrances.get(entry.source) ?? -Infinity) >= layout.settled) settle(entry.picture);
     if (painter) draw(entry, layout, now, step);
   }
+  moving += drawLayers(now, step, false);
   // Frames that keep costing more than the budget would slow the conversation's scrolling: the diagrams go still.
   const cost = Math.min(performance.now() - started, STALL);
   if (painter && moving) spent = frames++ ? spent * .95 + cost * .05 : cost;
@@ -305,13 +335,20 @@ function aimAt(event: PointerEvent) {
 function watch() {
   if (observer) return;
   observer = new IntersectionObserver(seen => {
-    for (const { target, isIntersecting } of seen) { const entry = entries.get(target as HTMLElement); if (entry) entry.visible = isIntersecting; }
+    for (const { target, isIntersecting } of seen) {
+      const entry = entries.get(target as HTMLElement);
+      if (!entry) continue;
+      if (isIntersecting && !entry.visible) entry.view?.wake();
+      entry.visible = isIntersecting;
+    }
     update();
   });
   focused = document.hasFocus();
   addEventListener('focus', () => { focused = true; update(); });
   addEventListener('blur', () => { focused = false; update(); });
   document.addEventListener('visibilitychange', update);
+  // Another scale of the screen: what stands still is drawn once more.
+  addEventListener('resize', () => { for (const { view } of entries.values()) view?.outdate(); update(); });
   observeMotion(update);
   new MutationObserver(update).observe(document.documentElement, { attributes: true, attributeFilter: ['data-renderer'] });
   addEventListener('pointermove', aimAt, { passive: true });
@@ -319,15 +356,17 @@ function watch() {
 }
 
 // Called with each picture markdown-diagram.ts puts in place. still: the block was written "mermaid static". Only a
-// flowchart moves; other kinds of diagram stay still.
-export function stageDiagram(picture: HTMLElement, key: string, source: string, still: boolean) {
-  const prior = [...entries.values()].find(entry => entry.key === key && !entry.picture.isConnected);
+// flowchart moves; other kinds of diagram stay still. layers: of a ```3d block, with the words that say how it is turned.
+export function stageDiagram(picture: HTMLElement, key: string, source: string, still: boolean, layers?: { layered: Layered; hint: string }) {
+  const prior = [...entries.values()].find(entry => entry.key === key && !entry.picture.isConnected && !entry.view === !layers);
   const shown = entries.get(picture), svg = picture.shadowRoot?.querySelector<SVGSVGElement>('.drawing > svg');
   if (shown) forget(shown);
   if (still || !svg || !/^flowchart/.test(svg.getAttribute('aria-roledescription') ?? '')) return;
   watch();
   const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
+  if (layers) entry.view = prior?.view ?? createLayersView(layers.layered, layers.hint, update, redraw);
   entries.set(picture, entry); observer!.observe(picture);
+  if (entry.view) { showLayers(entry); if (prior) prior.view = undefined; }
   // The reply's other diagrams still to come find their own last pictures; the frame and update() sweep the rest.
   if (prior) forget(prior);
   // A reply that grows is laid out anew: the new picture of a moving diagram takes its last frame at once, never blinking still.
@@ -337,8 +376,14 @@ export function stageDiagram(picture: HTMLElement, key: string, source: string, 
   entry.svg.style.translate = entry.lift = prior.lift;
 }
 
+// A block whose picture waits for its turn to go in has its height already.
+export function holdPlace(picture: HTMLElement, layered: Layered) { if (!barred() && context()) holdLayers(picture, layered); }
+// The diagrams of a reply that left the page are let go at once, moving or not.
+export function sweepStage() { for (const entry of [...entries.values()]) if (!entry.picture.isConnected) forget(entry); }
+
 // What the window's diagrams are doing, for the tests and the measurements.
 export const diagramStageState = () => ({
-  contexts: gl ? 1 : 0, layouts: measured, scenes: painter?.built() ?? 0, running: raf !== 0, frameMs: spent,
+  contexts: gl ? 1 : 0, layouts: measured, scenes: painter?.built() ?? 0, running: raf !== 0, frameMs: spent, held: painter?.held(),
+  layered: [...entries.values()].filter(({ view }) => view?.shown()).length,
   moving: [...entries.values()].filter(entry => entry.canvas && !entry.canvas.hidden).length,
 });

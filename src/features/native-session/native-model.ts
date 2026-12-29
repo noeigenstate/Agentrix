@@ -26,7 +26,7 @@ import type { AgentEvent, AgentProvider, LimitsPayload, ModeChange, NativeHistor
 export type Payload = Record<string, unknown>;
 export type NativeItem = {
   id: string; kind: string; status: string | null; content: Payload; turnId: string | null; at: number | null; model: string | null;
-  // Streamed pieces; a completed snapshot that carries its own text replaces them.
+  // Streamed words, whole from their beginning; a snapshot that carries its own text replaces them.
   deltas: { text: string; output: string; plan: string };
 };
 // How a turn ended, as its provider said: the reason code, the sentence main wrote for it, and the facts the result gave (each null when it gave none).
@@ -108,6 +108,13 @@ const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(
 // The words a message or plan gives itself: a text, or the text blocks of a list. The view reads them so too (native-words.ts).
 export const textOf = (value: unknown) => (Array.isArray(value) ? value.map(entry => typeof entry === 'string' ? entry : text(object(entry).text) ?? '').filter(Boolean).join('\n')
   : text(value) ?? '');
+// The words an item's content gives for each streamed channel, '' for none: a message's from its text or its content, a plan's from its text.
+export const givenWords = {
+  text: (content: Payload) => textOf(content.text) || textOf(content.content),
+  output: (content: Payload) => text(content.output) ?? '',
+  plan: (content: Payload) => textOf(content.text),
+};
+const CHANNELS = Object.keys(givenWords) as (keyof typeof givenWords)[];
 
 // A link nobody can read is kept as it came: without it the card would ask to allow something the owner cannot see.
 const linkOf = (value: unknown) => (value == null ? undefined : text(object(value).url) ?? JSON.stringify(value));
@@ -196,15 +203,11 @@ function upsert(draft: NativeModel, event: AgentEvent, payload: Payload) {
   const base = touch(draft, event, text(payload.kind) ?? 'other');
   if (!base) return;
   const content = object(payload.content), dropped = content.discarded === true, deltas = { ...base.deltas };
-  // A stream a newer message replaced is dropped whole, with the pieces already heard; a completed snapshot that gives its own words replaces them, read
-  // as the view reads them (textOf): a message's from its text or its content, a plan's from its text.
-  const said = textOf(content.text) !== '', words = said || textOf(content.content) !== '';
-  if (dropped || words) deltas.text = '';
-  if (dropped || said) deltas.plan = '';
-  if (dropped || filled(content.output)) deltas.output = '';
+  // A stream a newer message replaced is dropped whole, with the pieces already heard; a snapshot that gives its own words replaces them.
+  for (const channel of CHANNELS) if (dropped || givenWords[channel](content)) deltas[channel] = '';
   // The time the record itself gives (a replayed item's own) is the item's; an item first heard as a delta had only the time it was heard.
   const merged = { ...base.content, ...content };
-  if (words && !dropped) delete merged.discarded;
+  if (!dropped && givenWords.text(content)) delete merged.discarded;
   own(draft, 'items')[base.id] = { ...base, kind: text(payload.kind) ?? base.kind, status: text(payload.status) ?? base.status, at: event.occurredAtMs ?? base.at, content: merged, deltas };
 }
 
@@ -213,7 +216,10 @@ function delta(draft: NativeModel, event: AgentEvent, payload: Payload) {
   if (channel === 'reasoning-summary') return;
   const base = touch(draft, event, DELTA_KIND[channel] ?? 'other');
   if (!base || base.content.discarded === true) return;
-  if (channel === 'output' || channel === 'plan' || channel === 'text') own(draft, 'items')[base.id] = { ...base, deltas: { ...base.deltas, [channel]: base.deltas[channel] + piece } };
+  if (channel !== 'output' && channel !== 'plan' && channel !== 'text') return;
+  // A stream begins with the words its item already has (a snapshot holds what was written before it as content), as main joins them (native-events.cjs).
+  const before = base.deltas[channel] || givenWords[channel](base.content);
+  own(draft, 'items')[base.id] = { ...base, deltas: { ...base.deltas, [channel]: before + piece } };
 }
 
 // A line of the conversation that is no item of the provider's: it stands where the event came, named by its sequence so a replay makes the same line,
@@ -270,9 +276,10 @@ function hearSpeed(draft: NativeModel, sequence: number, payload: Payload, repla
 }
 
 // The message a turn began with where its start was not heard (a snapshot leaves out that of a turn that has ended): the first the turn holds.
-function openerOf(model: NativeModel, turnId: string | null) {
-  const first = turnId ? itemsInOrder(model).find(item => item.kind === 'user-message' && item.turnId === turnId) : undefined;
-  return first ? text(first.content.clientMessageId) || first.id : null;
+// Read from the draft itself: itemsInOrder keeps its list by the order, which this fold still adds to.
+function openerOf({ order, items }: NativeModel, turnId: string | null) {
+  const first = turnId ? order.find(id => items[id].kind === 'user-message' && items[id].turnId === turnId) : undefined;
+  return first === undefined ? null : text(items[first].content.clientMessageId) || first;
 }
 
 function handle(draft: NativeModel, event: AgentEvent) {

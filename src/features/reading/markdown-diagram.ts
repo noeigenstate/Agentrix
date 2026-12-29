@@ -1,6 +1,7 @@
 import createDOMPurify from 'dompurify';
-import { DIAGRAM_SOURCE, DIAGRAM_STILL } from './markdown-marks.ts';
-import { stageDiagram } from './diagram-stage.ts';
+import { DIAGRAM_LAYERED, DIAGRAM_SOURCE, DIAGRAM_STILL } from './markdown-marks.ts';
+import { readLayers, type Layered } from './diagram-layers.ts';
+import { holdPlace, stageDiagram, sweepStage } from './diagram-stage.ts';
 import { DIAGRAM_SHEET, dressDiagram } from './diagram-look.ts';
 import { KEPT_CHARACTERS, LIMITS, LOCKED, OUTSIDE, SHOWN, cleanSheet, cleanStyle, drawingSize, prepareDiagram, type Prepared, type Refusal } from './diagram-guard.ts';
 
@@ -8,13 +9,15 @@ import { KEPT_CHARACTERS, LIMITS, LOCKED, OUTSIDE, SHOWN, cleanSheet, cleanStyle
 // at startup. A drawing is kept by font and source, so a reply that grows under a drawn diagram puts the same picture
 // back before the next paint (several heavy ones frame by frame) instead of drawing it again; a diagram that cannot be
 // drawn stays a code block, and one the window refuses (diagram-guard.ts) a code block with a line saying why. A drawn
-// flowchart gets its moving layer (diagram-stage.ts) unless written ```mermaid static. Each picture lives in its own shadow
+// flowchart gets its moving layer (diagram-stage.ts) unless written ```mermaid static; one written ```3d is drawn the same way and shown
+// as layers in depth, or as that flat drawing where it cannot be. Each picture lives in its own shadow
 // root: the app's style sheets do not reach the drawing, and the class names and ids its text chose do not reach the app.
 // Its look, colours included, is diagram-look.ts's sheet; the frame is a card whose source and copy buttons show on hover
 // or focus.
 type MermaidApi = typeof import('mermaid')['default'];
 // A drawing, why there is none, or null when Mermaid cannot read it.
-type Drawing = { markup: string } | Refusal | null;
+// layers: of one shown by a ```3d block, null when it has none.
+type Drawing = { markup: string; layers?: Layered | null } | Refusal | null;
 const drawings = new Map<string, Drawing>();
 let mermaid: Promise<MermaidApi> | undefined, sequence = 0, kept = 0;
 
@@ -78,13 +81,13 @@ const TYPE = 14, SMALL = 12, TITLE = 18, WIDTH = 540;
 // Every drawing starts from Mermaid's neutral theme, the only one that writes no colour of its own into a drawing: the colours are
 // the window's (diagram-look.ts). Text is measured at the size it is drawn in, boxes padded as Mermaid's own dark theme pads
 // them and only as wide as their words (at least 80px), diamonds kept small. A flowchart's lines are smooth curves, its
-// labels wrapped at about eight CJK characters: the heaviest flowchart the limits let through stays within a reply's size.
+// labels wrapped at about ten CJK characters: the heaviest flowchart the limits let through stays within a reply's size.
 // A sequence's participants are as tall as a flowchart's boxes, and the space beside them is the card's. A radar chart adds
 // 50 on each side for its words; a gantt chart's sections have room for six CJK characters.
 const CONFIG = {
   theme: 'neutral',
   themeVariables: { fontSize: `${TYPE}px`, nodePaddingX: 16, nodePaddingY: 12, pieTitleTextSize: `${TITLE}px`, pieSectionTextSize: `${TYPE}px`, pieLegendTextSize: `${TYPE}px` },
-  flowchart: { curve: 'basis', rankSpacing: 48, nodeSpacing: 32, padding: 8, minNodeWidth: 80, wrappingWidth: 116 },
+  flowchart: { curve: 'basis', rankSpacing: 48, nodeSpacing: 32, padding: 8, minNodeWidth: 80, wrappingWidth: 144 },
   sequence: { width: 120, height: 40, diagramMarginX: 8 },
   gantt: { useWidth: WIDTH, leftPadding: 84, fontSize: SMALL, sectionFontSize: SMALL },
   xyChart: { width: WIDTH, height: 360, titleFontSize: TITLE, xAxis: { titleFontSize: TYPE }, yAxis: { titleFontSize: TYPE } },
@@ -238,6 +241,16 @@ function diagramSheet() {
   return sheet;
 }
 
+// Read once, from the drawing's attributes.
+function layersOf(drawing: { markup: string; layers?: Layered | null }) {
+  if (drawing.layers === undefined) {
+    const box = document.createElement('div'); box.innerHTML = drawing.markup;
+    const svg = box.querySelector('svg')!;
+    drawing.layers = /^flowchart/.test(svg.getAttribute('aria-roledescription') ?? '') ? readLayers(svg) : null;
+  }
+  return drawing.layers;
+}
+
 // A diagram the window refuses, or one past a reply's first SHOWN, says why in one line above its source.
 function refuse(frame: HTMLElement, label: string) {
   const line = document.createElement('p'); line.className = 'reading-diagram-note'; line.textContent = label;
@@ -248,8 +261,8 @@ function refuse(frame: HTMLElement, label: string) {
 export const hasDiagrams = (html: string | null | undefined) => !!html?.includes(DIAGRAM_SOURCE);
 
 // The source button's words, showing the drawing and showing the source, and the line above a diagram not drawn by its reason ('more': a
-// reply draws SHOWN).
-export type DiagramLabels = Record<'source' | 'preview' | 'more' | Refusal, string>;
+// reply draws SHOWN); turn: how a diagram in layers is turned.
+export type DiagramLabels = Record<'source' | 'preview' | 'more' | 'turn' | Refusal, string>;
 
 // The face diagrams are drawn in, the window's own (--font-ui). A reply with a diagram asks for it before its new words go
 // into the page (Markdown.tsx), and it is read again only when the page's root changes (a face set on it).
@@ -286,13 +299,17 @@ function place(reply: HTMLElement, labels: DiagramLabels) {
     }
     if (!drawing) continue;
     try {
+      const layered = typeof drawing !== 'string' && pre.classList.contains(DIAGRAM_LAYERED) ? layersOf(drawing) : null;
       if (typeof drawing === 'string') refuse(frame, labels[drawing]);
       else if (room < ROOM && drawing.markup.length > room) {
-        if (!frame.classList.contains('is-diagram')) show(frame, `${drawing.markup.slice(0, drawing.markup.indexOf('>') + 1)}</svg>`, labels);
+        if (!frame.classList.contains('is-diagram')) {
+          const picture = show(frame, `${drawing.markup.slice(0, drawing.markup.indexOf('>') + 1)}</svg>`, labels);
+          if (layered) holdPlace(picture, layered);
+        }
         waits = true; continue;
       } else {
         spend(drawing.markup.length);
-        stageDiagram(show(frame, drawing.markup, labels), key, source, pre.classList.contains(DIAGRAM_STILL));
+        stageDiagram(show(frame, drawing.markup, labels), key, source, pre.classList.contains(DIAGRAM_STILL), layered ? { layered, hint: labels.turn } : undefined);
       }
     } catch { /* the reply's other diagrams go on */ }
     frame.dataset.drawn = key;
@@ -306,5 +323,5 @@ export function drawDiagrams(reply: HTMLElement, labels: DiagramLabels) {
   waiting.set(reply, labels);
   if (!working) void drawWaiting();
 }
-// A reply taken away waits for nothing and is held by nothing here.
-export const leaveDiagrams = (reply: HTMLElement) => { waiting.delete(reply); };
+// A reply taken away waits for nothing and is held by nothing here, nor on the graphics card.
+export const leaveDiagrams = (reply: HTMLElement) => { waiting.delete(reply); sweepStage(); };

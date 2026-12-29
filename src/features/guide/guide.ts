@@ -3,8 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "没发出写原因", text: "消息没发出去时会直接写明原因和下一步，比如没有登录、服务超时或额度用完；成员启动失败也一样。", highlight: true },
-  { title: "消息少退回", text: "Codex 刚答完、密钥正在更换或电脑正忙时，消息会先等一下再自动发出，不再退回给你。", highlight: true },
-  { title: "退回的还在", text: "退回的消息在重启软件或开始新对话后还在，可以一条条取回。", highlight: true },
-  { title: "停止不卡住", text: "在 Claude Code 两轮回答之间按停止，后面的消息不会再一直排着发不出去。" },
+  { title: "新标志", text: "软件换了新标志：两个相同的半环错开相扣。项目在等你时，托盘图标会多一个珊瑚色圆点。", highlight: true },
+  { title: "切换时能发", text: "切换到另一个 CLI 的途中也能发消息。输入框上方会写明发给谁、用什么权限，等待时可以取回。", highlight: true },
+  { title: "退回不缺图", text: "没发出的消息退回时，图片和收件人都在，重启软件后也一样。", highlight: true },
+  { title: "额度看颜色", text: "额度条不到一半是绿色，到 50% 变黄，到 80% 变红。", highlight: true },
+  { title: "图片不丢", text: "回答和成员汇报里提到的图片，没有预览时会留下文字链接，不再直接消失。" },
+  { title: "分层图示", text: "讲分层结构时，回答里可以出现能拖动旋转的立体图。" },
+  { title: "更省资源", text: "多个项目同时工作时，总览里的小卡片占用的处理器和内存更少。" },
 ];

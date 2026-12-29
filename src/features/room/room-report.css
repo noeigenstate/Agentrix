@@ -2,7 +2,7 @@
    one Markdown text, so everything in it is laid out by the conversation's own rules (reading.css); what is written here gives it what only the lead's reply
    is given by its scope there, and its opening, its tags and its rest the gaps of a reply led by its conclusion (reply-lead.css). The member window's final
    report is the same parts (ReportWords.tsx). */
-.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: 0 16px 0 var(--turn-pad); }
+.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: 0 0 0 var(--turn-pad); }
 .room-report > * { max-width: 100%; }
 .room-report-body { align-self: stretch; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-report-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -19,6 +19,10 @@
 .room-report-points :is(.reading-markdown, .reading-plain) { --lh-body: var(--reading-line, 24px); line-height: calc(var(--lh-body) * var(--reading-text)); }
 .room-report-points .reading-markdown :not(pre) > code:not(:where(h1) *) { font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .room-report-points .reading-markdown > :is(h1, h2):not(:first-child) { margin: var(--space-8) 0 var(--space-2); }
+.room-report-points .reading-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: inherit; }
+.room-report-points .reading-markdown h1 { line-height: calc(var(--lh-body) * var(--reading-text)); }
+.room-report-points:first-child > .reading-markdown > h1:first-child { font-size: calc(var(--fs-verdict) * var(--reading-text)); line-height: calc(var(--lh-verdict) * var(--reading-text)); }
+.room-report-points .reading-markdown > h1:not(:first-child, hr + h1) { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--divider); }
 
 /* The tags close to the opening, the words 12px under it and 24px under the tags; a heading or a rule that opens the words
    adds what makes the space its own: 16px, and 32px above a section. */

@@ -6,11 +6,12 @@ import { cliMemoryFile } from '../../shared/memory-steps.ts';
 import { showPopup } from '../files/file-popup';
 import './file-cards.css';
 import { pathTooltip } from './reading-paths';
+import { fileKey, tellMissing } from './reply-files.ts';
 
 const PREVIEWED = /\.(?:md|markdown|mdx|html?|mp4|m4v|webm|ogv|ogg|mov|mkv|avi|png|jpe?g|gif|webp|bmp)$/i;
 // A note in a CLI's own memory folder is no deliverable: the feed says it in one line (MemoryLine.tsx), never as a card.
 export const previewable = (file: string) => PREVIEWED.test(file) && !cliMemoryFile(file);
-const SHOWN = 4;
+const SHOWN = 4, NONE: string[] = [];
 // Main has resolved the file against its local/remote cwd. Windows paths are
 // case insensitive; POSIX paths (including SSH) retain their case.
 const imagePathKey = (file: string, remote = false) => remote || /^\/(?!\/)/.test(file) ? file : file.replace(/\\/g, '/').toLowerCase();
@@ -18,7 +19,8 @@ const imagePathKey = (file: string, remote = false) => remote || /^\/(?!\/)/.tes
 // The documents, pages, videos and images a group of steps wrote (or a reply named), as small cards under it: a
 // Markdown file laid out, a picture of an HTML page, a video that plays where it is, the image itself. Nothing is read
 // until a card scrolls into view; a click shows the file in a popup over the conversation, never on the project's page.
-// quiet: a file that cannot be shown leaves no card (a reply may name a picture that is not there). compact: a picture as a small thumbnail and any
+// quiet: a file that cannot be shown leaves no card (a reply may name a picture that is not there), and the words beside the cards are told (tellMissing).
+// compact: a picture as a small thumbnail and any
 // other file as one line of its short name, each opening the same popup (a role's report in the room).
 export function FileCards({ projectId, files, renderMarkdown, onError, quiet = false, excludeImages = [], compact = false }: {
   projectId: string; files: string[]; renderMarkdown: (text: string) => ReactNode; onError: (message: string) => void; quiet?: boolean; excludeImages?: string[];
@@ -36,6 +38,17 @@ export function FileCards({ projectId, files, renderMarkdown, onError, quiet = f
       return paths[file] === key ? previous : { scope, paths: { ...paths, [file]: key } };
     });
   }, [scope]);
+  const box = useRef<HTMLDivElement>(null), [failed, setFailed] = useState({ scope, files: NONE });
+  const onFailed = useCallback((file: string) => setFailed(previous => {
+    if (current.current !== scope) return previous;
+    const files = previous.scope === scope ? previous.files : NONE;
+    return files.includes(file) ? previous : { scope, files: [...files, file] };
+  }), [scope]);
+  const missing = quiet && failed.scope === scope ? failed.files : NONE;
+  useEffect(() => {
+    const message = box.current?.parentElement;
+    return message && missing.length ? tellMissing(message, new Set(missing.map(fileKey))) : undefined;
+  }, [missing]);
   const paths = resolved.scope === scope ? resolved.paths : {}, used = new Set(excludeImages.map(file => imagePathKey(file)));
   const unique = files.filter(file => {
     const key = paths[file]; if (!key) return true;
@@ -43,15 +56,16 @@ export function FileCards({ projectId, files, renderMarkdown, onError, quiet = f
     used.add(key); return true;
   });
   const shown = all ? unique : unique.slice(0, SHOWN);
-  return <div className={compact ? 'file-cards is-compact' : 'file-cards'}>
+  return <div ref={box} className={compact ? 'file-cards is-compact' : 'file-cards'}>
     {shown.map(file => <FileCard key={file} projectId={projectId} file={file} renderMarkdown={renderMarkdown} onError={onError} quiet={quiet} onResolved={onResolved}
-      compact={compact} />)}
+      onFailed={onFailed} compact={compact} />)}
     {unique.length > SHOWN && !all && <button type="button" className="text-button file-cards-more" onClick={() => setAll(true)}>{t('还有 {count} 个文件', { count: unique.length - SHOWN })}</button>}
   </div>;
 }
 
-function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved, compact }: { projectId: string; file: string; renderMarkdown: (text: string) => ReactNode;
-  onError: (message: string) => void; quiet: boolean; onResolved: (file: string, card: Card) => void; compact: boolean }) {
+function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved, onFailed, compact }: { projectId: string; file: string; renderMarkdown: (text: string) => ReactNode;
+  onError: (message: string) => void; quiet: boolean; onResolved: (file: string, card: Card) => void;
+  onFailed: (file: string) => void; compact: boolean }) {
   const root = useRef<HTMLDivElement>(null), video = useRef<HTMLVideoElement>(null);
   // failed: why the card could not be made, shown again when it is clicked.
   const [card, setCard] = useState<Card | null>(null), [failed, setFailed] = useState<string | null>(null), [seen, setSeen] = useState(false);
@@ -78,6 +92,7 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved,
   }, [seen, projectId, file]);
   // The group tells pictures apart by the path main resolved them to, and starts that again when its files change: the card tells it what it holds.
   useEffect(() => { if (card) onResolved(file, card); }, [card, file, onResolved]);
+  useEffect(() => { if (failed) onFailed(file); }, [failed, file, onFailed]);
   const name = file.split(/[\\/]/).pop() || file;
   const kind = card?.kind ?? (/\.html?$/i.test(file) ? 'html' : /\.(?:md|markdown|mdx)$/i.test(file) ? 'markdown' : /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file) ? 'image' : 'video');
   const Icon = kind === 'html' ? FileHtml : kind === 'video' ? FilmStrip : kind === 'image' ? ImageIcon : FileText;

@@ -4,10 +4,10 @@ import type { ClaudePermissions } from './claude-permissions.ts';
 import type { RoleCall } from './role-steps';
 import type { MemoryNote } from './memory-steps';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
-import type { RoomHistoryApi, TeamChangeAnswer } from './room-types';
+import type { RoomCopy, RoomHistoryApi, TeamChangeAnswer } from './room-types';
 import type { TeamMemoryApi } from './team-memory-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
-import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
+import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, ShownTarget, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
 export type DeliveryGrade = { projectId: string; terminalId: string; outcome: 'passed' | 'sent-back'; submission: number; note?: string };
@@ -93,8 +93,13 @@ export type RolePermissionsNotice = { projectId: string; terminalId: string; mes
 // owner has to name again; why: main's reason for each one who refused them, where they are a message that came back; revision: how often the terminal's drafts had
 // changed; returned: the messages that wait among the unsent ones, the oldest first; at: when words of an earlier start were kept, as long as they are not in the box.
 type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; nobody?: true; why?: Readonly<Record<string, string>> };
-export type ReturnedDraft = KeptWords & { id: string };
-export type TypedDraft = KeptWords & { revision: number; returned?: ReturnedDraft[]; at?: number };
+// The box and a message that waits are kept whole. pictures: a file each beside the record, data where the other side does not have it yet; targets: whom it goes to (none: the lead);
+// gone: the names of those it was for whom the team has no more.
+export type KeptPicture = { name: string; data?: string };
+export type KeptTarget = { seat: string; name: string; lead?: true; copy?: RoomCopy };
+type KeptWhole = KeptWords & { pictures?: KeptPicture[]; targets?: KeptTarget[]; gone?: string[] };
+export type ReturnedDraft = KeptWhole & { id: string };
+export type TypedDraft = KeptWhole & { revision: number; returned?: ReturnedDraft[]; at?: number };
 export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.
@@ -502,18 +507,18 @@ type Bridge = {
     // Whether the pane's message box holds a draft (words, pictures or an unsent message) and whether the owner is in it. Main keeps the process of
     // such a session. The window tells it when it changes, and once for each card after a load.
     composer(terminalId: string, state: { draft: boolean; focused: boolean }): Promise<Result<void>>;
-    // Those kept for each terminal, with when and whether it goes on with a conversation, and when this app started; the ones a box holds now (null: none), on disk before anything asked for after it; and the terminals the owner closed.
+    // Those kept for each terminal, with when and whether it goes on with a conversation, and when this app started; the ones a box holds now (null: none), on disk before anything asked for after it, with the names of the pictures main has of the terminal then; and the terminals the owner closed.
     typedDrafts?(): Promise<Result<{ started: number; kept: Array<[string, TypedDraft & { at: number; talked: boolean }]> }>>;
-    keepTyped?(terminalId: string, typed: TypedDraft | null): void;
+    keepTyped?(terminalId: string, typed: TypedDraft | null): Promise<Result<string[]>>;
     onDraftsClosed?(listener: (terminalId: string) => void): () => void;
     start(terminalId: string, options: { agent: AgentProvider; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
     openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;
     history(terminalId: string, agent: AgentProvider): Promise<Result<NativeHistorySession[]>>;
     remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'ultrafast' | 'isDefault'>[]>>;
-    send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
+    send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[], shown?: ShownTarget): Promise<Result<unknown>>;
     // keepQueue: stop only the reply in hand and let the queued messages go on (a queued card's 立刻发); without it the queue is cleared too.
-    interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean }): Promise<Result<unknown>>;
+    interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean } | { takeBack: string }): Promise<Result<unknown>>;
     stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
     answer(terminalId: string, runtimeSessionId: string, requestId: string, answer: NativeAnswer): Promise<Result<unknown>>;
     snapshot(terminalId: string): Promise<Result<NativeSnapshot | null>>;

@@ -117,7 +117,7 @@
 
 /* Three inks, the same in both sections: a label is secondary, its value (a figure, a model) primary, what only qualifies it (a reset time, a setting) tertiary and 12px.
    A metric: label | meter | figure on one 32px line, its caption (a reset time, how much is left, the tokens in and out) under the meter; blocks 8px apart.
-   Meter and figure turn to the warning colour from 90%. */
+   The meter is green, from 50% yellow and from 80% red (usage-level.ts); there the figure is red too. */
 .activity-metrics { display: grid; gap: 8px; }
 .activity-metric { display: grid; grid-template-columns: 88px minmax(0, 1fr) 48px; grid-template-rows: 32px; column-gap: 8px; align-items: center; }
 .activity-metric > .activity-metric-label { grid-area: 1 / 1; overflow: hidden; font-size: 13px; line-height: 20px; color: var(--flow-muted); text-overflow: ellipsis; white-space: nowrap; }
@@ -132,11 +132,12 @@
 /* An unknown share: a dashed line (3:1 on the pane), so it reads neither as empty nor as full. */
 .activity-meter.is-expired { --edge: color-mix(in srgb, var(--border-hover) 95%, var(--text-1));
   background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px); }
-.activity-meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--flow-faint); }
+.activity-meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--success); }
+.activity-meter[data-level="mid"] i { background: var(--warning); }
+.activity-meter[data-level="high"] i { background: var(--danger); }
 /* The round's and the conversation's tokens: one line, the label in its column and the breakdown from the meters' x; a long breakdown ends in an ellipsis (its hover has the exact counts). */
 .activity-metric.activity-tokens > small { grid-area: 1 / 2 / auto / -1; line-height: 20px; }
-.activity-metric.is-warn > b { color: var(--warning); }
-.activity-metric.is-warn .activity-meter i { background: var(--warning); }
+.activity-metric.is-high > b { color: var(--danger-text); }
 /* The usage title is 12px above its first line, as the routing title is (its 8px gap + the 4px a 28px row leaves above its 20px line): the card's 4px gap + 8px. */
 .activity-pane .activity-api > .activity-card-title { margin-bottom: 8px; }
 /* Each agent's connection rows and meters share the same label column. */

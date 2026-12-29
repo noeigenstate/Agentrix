@@ -17,8 +17,9 @@ import './reading-quote.css';
 const SHOWN = 4, FLASH_MS = 1200;
 // A cell with no picture to show, and why: left out for size, gone from disk, or never kept by the record ('').
 const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [unavailablePicture, '图片文件已不存在或无法读取'], ['', '图片未保留']]);
-// The messages a quote has something to show of: words or pictures.
-export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.text.trim() || !!ask.images?.length);
+// The messages a quote has something to show of: words of their own (one that opens with a quote may hold nothing else) or pictures.
+const saysAny = (text: string) => text.startsWith('>') ? !!quoteExcerpt(ownWords(text)) : !!text.trim();
+export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.images?.length || saysAny(ask.text));
 
 // The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it. With motion reduced it is there at
 // once, still lit: the light is a background that does not move. One above what a long conversation draws is brought in first, page by page, as its

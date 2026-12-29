@@ -3,6 +3,7 @@
 .task-row { position: relative; display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .reading-step-body > .task-row { margin-left: calc(var(--reading-inset) - var(--step-lead)); }
 .reading-turn > .task-row { margin-left: var(--turn-pad); }
+.task-row > .reading-status { flex: 0 1 auto; min-width: 0; }
 /* A long step in hand is cut to the room left, so the time beside it never wraps to a line of its own as the list comes. */
 .task-row > .reading-status > span { flex: 1 1 0; min-width: 0; max-width: max-content; }
 
@@ -23,7 +24,7 @@
 }
 
 .task-list { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 0; box-sizing: border-box; width: min(100%, 480px); max-height: 280px; margin: 0; padding: 8px 12px;
-  overflow-y: auto; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); color: var(--text-1);
+  overflow-y: auto; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); box-shadow: var(--shadow-pop); color: var(--text-1);
   font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: calc(var(--lh-ui) * var(--reading-text)); }
 .task-list.is-below { top: calc(100% + 8px); bottom: auto; }
 .task-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

@@ -535,15 +535,17 @@ test('a draft timeout after a forced stop also restores the original lead', asyn
   assert.deepEqual([f.state().cause, f.router.snapshot('pane').state, f.launches.at(-1).suppliedId], ['draft_handoff_timeout', 'idle', f.launches[0].id]);
 });
 
-test('owner and system inputs cannot enter the busy source while the destination warms', async t => {
-  const f = await fixture(t, codex);
+test('while the destination warms no input enters the busy source: the owner’s waits for the destination, a system one is refused', async t => {
+  const f = await fixture(t, codex, {}, { ownerPermissions: () => 'ask' });
   f.source.state('running');
   const moving = f.route(agy);
   const input = { clientMessageId: 'another-owner-message', text: 'Keep this next request on the original CLI.' };
-  const receipt = await f.router.send('pane', f.original.nativeRuntimeSessionId, input, 'owner');
+  const sending = f.router.send('pane', f.original.nativeRuntimeSessionId, { ...input, shown: { agent: 'agy', permissions: 'ask' } }, 'owner');
   const wake = await f.router.send('pane', f.original.nativeRuntimeSessionId, { ...input, clientMessageId: 'system' }, 'system');
-  assert.deepEqual([receipt.reason, wake.reason, f.source.sent], ['switch_in_progress', 'switch_in_progress', []]);
   await moving;
+  assert.deepEqual([wake.reason, f.source.sent], ['switch_in_progress', []]);
+  await f.transfer();
+  assert.deepEqual([(await sending).status, f.source.sent, f.runtimes.at(-1).sent.map(sent => sent.text)], ['delivered', [], [input.text]]);
 });
 
 test('a ready replacement waits for the old native process to exit before accepting input', async t => {

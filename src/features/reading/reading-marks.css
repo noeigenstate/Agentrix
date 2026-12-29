@@ -47,12 +47,12 @@
 .reading-alert.is-caution { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
   stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 1.9h5l3.6 3.6v5l-3.6 3.6h-5l-3.6-3.6v-5zM8 5v3.4M8 10.9v.1'/%3E%3C/svg%3E"); }
 
-/* A drawn diagram is a card on the reply's surface: a 16px radius, the border colour's hairline and the panels' soft shadow, its source and copy
+/* A drawn diagram is a card on the reply's surface: a 16px radius, a hairline and the panels' soft shadow, its source and copy
    buttons small in its top right corner, shown while the pointer is over it or a key has moved into it. With its source shown it is a code block again.
    The drawing is at its own size and centred (its look is diagram-look.ts's, inside the picture's shadow root); one larger than the card scrolls
    inside it, the card never taller than most of the screen, and nothing drawn reaches past it or over the app (paint containment holds fixed and
    layered pieces too). The scroller's ground scrolls with it, so its words keep their sub-pixel edges at any scale (reading.css .reading-scroll). */
-.reading-code.is-diagram:not(.is-source) { position: relative; border: 1px solid var(--border); border-radius: var(--radius-panel);
+.reading-code.is-diagram:not(.is-source) { position: relative; border: 1px solid var(--hairline); border-radius: var(--radius-panel);
   background: var(--reading-surface, var(--bg-card)); box-shadow: var(--lift); }
 .reading-code.is-diagram:not(.is-source) > .reading-code-bar { position: absolute; top: 8px; right: 8px; z-index: 1; gap: 4px; padding: 0; background: none;
   opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
@@ -64,6 +64,12 @@
 .reading-code > .reading-code-bar > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .reading-code-doc.reading-diagram { --fade-out: 16px; container-type: scroll-state; overflow: auto; box-sizing: border-box; max-height: max(70vh, 760px); padding: 20px 16px; contain: layout paint;
   background: var(--reading-surface, var(--bg-card)) local; }
+/* A ```3d block: its layers fill the card, whose height they set before they are drawn (diagram-layers.ts):
+   what shows them best, less in a card too short for it, never less than their words can be read at. It scrolls nothing, so the wheel moves the
+   conversation, and a drag turns it. */
+.reading-code-doc.reading-diagram.is-layered { height: clamp(var(--layers-wide-least), 62cqh, var(--layers-wide)); padding: 0; overflow: clip; container-type: normal; cursor: grab; touch-action: pan-y; user-select: none; }
+.reading-diagram.is-layered:active { cursor: grabbing; }
+@container project-slot (max-width: 480px) { .reading-code-doc.reading-diagram.is-layered { height: clamp(var(--layers-narrow-least), 62cqh, var(--layers-narrow)); } }
 .reading-diagram:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The line over a diagram left as its source. */
 .reading-code > .reading-diagram-note { margin: 0; padding: 0 var(--space-4) var(--space-1); color: var(--text-2); font-size: calc(var(--fs-meta) * var(--reading-text)); }

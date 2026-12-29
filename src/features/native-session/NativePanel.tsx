@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, Check, Copy, WarningCircle, X } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
+import { usageLevel } from '../../shared/usage-level.ts';
 import { AgentMark } from '../reading/feed-parts';
 import { panelText, panelTitle, readTime, type Panel, type PanelGroup, type PanelState, type Quota } from './native-panel.ts';
 import { escapeFrom, showPanel } from './panel-keys.ts';
 import './native-panel.css';
 
-function Meter({ percent, label, className = '' }: { percent: number; label: string; className?: string }) {
-  return <span className={`native-panel-meter ${className}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} aria-label={label}><i style={{ width: `${percent}%` }} /></span>;
+function Meter({ percent, label }: { percent: number; label: string }) {
+  return <span className="native-panel-meter" data-level={usageLevel(percent)} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} aria-label={label}><i style={{ width: `${percent}%` }} /></span>;
 }
 
 function QuotaBar({ quota }: { quota: Quota }) {
@@ -52,7 +53,7 @@ function Body({ panel, onPick }: { panel: Panel; onPick?: (command: string) => v
     {alert && <div className="native-panel-alert" role="alert"><WarningCircle size={16} /><span><b>{alert.strong}</b>{alert.text}</span></div>}
     {hero && <>
       <div className="native-panel-hero"><div className="native-panel-big num" title={hero.value}>{hero.value}{hero.unit && <small>{hero.unit}</small>}</div>{hero.caption && <div className="native-panel-cap">{hero.caption}</div>}</div>
-      {hero.percent !== null && <div className={`native-panel-hero-bar${hero.percent >= 100 ? ' is-out' : ''}`}><Meter percent={hero.percent} label={hero.caption ?? hero.value} /></div>}
+      {hero.percent !== null && <div className="native-panel-hero-bar"><Meter percent={hero.percent} label={hero.caption ?? hero.value} /></div>}
     </>}
     {panel.groups.map((group, at) => <Group key={`${group.kind}:${group.title ?? at}`} group={group} onPick={onPick} />)}
   </>;

@@ -34,7 +34,7 @@ import { FileCards, previewable } from './FileCards';
 import { MemoryLines } from './MemoryLine';
 import { replyFiles } from './reply-files';
 import { copyTold } from './useStickToBottom.ts';
-import { blocks, conversationTurns } from './useVisibleTail';
+import { blocks, conversationTurns, keepTurns, type KeptTurns } from './useVisibleTail';
 import { advance, emptyArrival, insertEnter, itemEnter, turnEnter, type ArrivalState, type ArrivalTurn } from './live-arrival.ts';
 import { InsertEnter, InsertLatest } from './insert-enter.ts';
 import './reading.css';
@@ -198,7 +198,7 @@ export function AssistantReply({ entry, agent, who, projectId, result = false, p
   const parts = useMemo(() => splitAnswer(said, entry.omitted ? NO_ASKS : asks, growing), [said, entry.omitted, asks, growing]), several = parts.length > 1;
   const words = shown ? <>{parts.map(({ ask, text }, index) => <Fragment key={index}>
     {ask && <ReplyQuote asks={[ask]} projectId={projectId} />}
-    {(text || !ask) && <Markdown text={text} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing && index === parts.length - 1}
+    {(text || !ask) && <Markdown text={text} whole={growing ? '' : entry.text} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing && index === parts.length - 1}
       lead={several && lead ? null : tags} names={plain} quiet={progress} />}
   </Fragment>)}{several && tags && <div className="reading-proof is-whole">{tags}</div>}</> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
@@ -339,14 +339,16 @@ function turnModels(turns: Turns, known: string | null) {
 }
 
 // A notice (an entry Agentrix tells about the session) is no one's words: it is a turn of its own between the others, and the agent's turn it fell in
-// goes on after it as a turn of its own, named by its first block.
+// goes on after it as a turn of its own, named by its first block. kept: the ids turns had before a page came above them (keepTurns), by the new ones.
 type NoticeTurn = { kind: 'notice'; entry: ConversationEntry };
 type Turn = ReturnType<typeof conversationTurns>[number] | NoticeTurn;
 type AgentTurn = Extract<Turn, { kind: 'agent' }>;
 const noticeBlock = (block: Block): block is Extract<Block, { kind: 'message' }> => block.kind === 'message' && block.entry.notice === true;
-function apartNotices(turns: ReturnType<typeof conversationTurns>): Turn[] {
-  return turns.flatMap(turn => {
-    if (turn.kind !== 'agent' || !turn.blocks.some(noticeBlock)) return [turn];
+function apartNotices(turns: ReturnType<typeof conversationTurns>, kept: KeptTurns['ids']): Turn[] {
+  const named = (id: string) => kept.get(id) ?? id;
+  return turns.flatMap((turn): Turn[] => {
+    if (turn.kind !== 'agent') return [turn];
+    if (!turn.blocks.some(noticeBlock)) return [{ ...turn, id: named(turn.id) }];
     const parts: Turn[] = [];
     let part: AgentTurn | null = null;
     for (const block of turn.blocks) {
@@ -354,7 +356,7 @@ function apartNotices(turns: ReturnType<typeof conversationTurns>): Turn[] {
       else if (part) part.blocks.push(block);
       else {
         // Only the first part is the turn its message opened; one after a notice begins with its own block.
-        const own = { kind: 'agent' as const, id: parts.length ? blockKey(block) : turn.id, at: parts.length ? atOf(block) ?? turn.at : turn.at, blocks: [block] };
+        const own = { kind: 'agent' as const, id: named(parts.length ? blockKey(block) : turn.id), at: parts.length ? atOf(block) ?? turn.at : turn.at, blocks: [block] };
         part = parts.some(made => made.kind === 'agent') ? own : { ...turn, ...own };
         parts.push(part);
       }
@@ -615,7 +617,8 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
   const main = decorations !== null, grouped = useMemo(() => given ?? blocks(entries, main), [given, entries, main]);
-  const turns = useMemo(() => apartNotices(conversationTurns(grouped, decorations?.start ?? 0, main)), [grouped, decorations?.start, main]);
+  const keptTurns = useRef<KeptTurns | undefined>(undefined), kept = useMemo(() => (keptTurns.current = keepTurns(keptTurns.current, grouped)).ids, [grouped]);
+  const turns = useMemo(() => apartNotices(conversationTurns(grouped, decorations?.start ?? 0, main), kept), [grouped, decorations?.start, main, kept]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   // The turns take these under one identity, so a new error handler or a new picture copy redraws no finished turn; a link reads the copies when clicked.

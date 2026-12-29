@@ -847,7 +847,7 @@ test('!command output coalesces into 50ms item.delta(output) bursts and ends wit
   assert.deepEqual(upserts.map(event => event.payload.status), ['running', 'completed']);
   assert.equal(upserts.at(-1).payload.content.output, combined);
   assert.equal(shellEvents().filter(event => event.type === 'item.delta').length, 1);
-  assert.deepEqual(delays, [50, 50]);
+  assert.deepEqual(delays.filter(ms => ms !== 2000), [50, 50], 'besides the limits of the account reading');
 });
 
 test('remoteShell buffers fragmented exit stream chunks before parsing multi-digit and negative codes', async t => {

@@ -57,22 +57,22 @@ function overview(t, count) {
   return { page, cards, drawn, frame, writeAll, show, pass: ms => t.mock.timers.tick(ms), setBack: ms => t.mock.method(Date, 'now', () => clock() - ms) };
 }
 
-test('six small cards draw one in each frame, each card at most once in 0.1 s, and the one that waited longest goes first', t => {
+test('six small cards draw one in each frame, each card at most once in 0.2 s, and the one that waited longest goes first', t => {
   const h = overview(t, 6);
   assert.deepEqual(h.writeAll('a'), Array(6).fill('a'), 'the first words are drawn at once');
   h.pass(20); assert.deepEqual(h.writeAll('ab'), Array(6).fill('a'));
-  h.pass(79); assert.equal(h.page.frames.length, 0, 'no frame is asked for while no turn has come');
+  h.pass(179); assert.equal(h.page.frames.length, 0, 'no frame is asked for while no turn has come');
   h.pass(1);
   const order = [];
   for (let step = 0; step < 6; step++) { const drew = h.frame(); assert.equal(drew.length, 1); order.push(...drew); h.pass(4); }
   assert.deepEqual(order.toSorted(), [0, 1, 2, 3, 4, 5]);
   assert.deepEqual(h.writeAll('abc'), Array(6).fill('ab'));
-  h.pass(76); assert.deepEqual(h.frame(), [order[0]], 'then they are apart, in the same order'); assert.deepEqual(h.frame(), []);
+  h.pass(176); assert.deepEqual(h.frame(), [order[0]], 'then they are apart, in the same order'); assert.deepEqual(h.frame(), []);
 });
 
 test('where frames are few two cards go together, never more', t => {
   const h = overview(t, 6);
-  h.writeAll('a'); h.writeAll('ab'); h.pass(100); h.pass(60);
+  h.writeAll('a'); h.writeAll('ab'); h.pass(200); h.pass(60);
   assert.deepEqual([h.frame().length, h.frame().length, h.frame().length, h.frame().length], [2, 2, 2, 0]);
 });
 
@@ -81,7 +81,7 @@ test('the end of a reply is drawn in the render that brings it, and with no repl
   h.writeAll('a'); h.writeAll('ab');
   assert.equal(h.page.views.cards.size, 2);
   assert.equal(h.cards[0].write('abc.', false), 'abc.');
-  h.pass(100); assert.deepEqual(h.frame(), [1]);
+  h.pass(200); assert.deepEqual(h.frame(), [1]);
   assert.equal(h.cards[1].write('abc.', false), 'abc.');
   h.pass(1000);
   assert.deepEqual([h.page.views, h.page.openings, h.page.frames.length], [null, null, 0]);
@@ -91,7 +91,7 @@ test('a card out of view draws nothing until it shows, then all it has, once', t
   const h = overview(t, 2), [near, far] = h.cards;
   h.writeAll('a'); h.writeAll('ab');
   h.page.views.seen([{ target: far.card, isIntersecting: false }]);
-  h.pass(100); assert.deepEqual(h.frame(), [0]);
+  h.pass(200); assert.deepEqual(h.frame(), [0]);
   near.write('ab');
   for (const text of ['abc', 'abcd']) { far.write(text); h.pass(200); assert.deepEqual([h.frame(), h.page.frames.length], [[], 0]); }
   h.page.views.seen([{ target: far.card, isIntersecting: true }]);
@@ -111,15 +111,15 @@ test('an opened card has all its words at once, before a frame is drawn; the car
 test('a computer’s clock that is set back holds up no card, small or opened', t => {
   const h = overview(t, 2), [small, big] = h.cards;
   h.writeAll('a'); h.setBack(3_600_000); h.writeAll('ab');
-  h.pass(100); assert.deepEqual([h.frame(), h.frame()], [[0], [1]]);
+  h.pass(200); assert.deepEqual([h.frame(), h.frame()], [[0], [1]]);
   h.show([1], true); big.write('ab'); h.setBack(7_200_000); big.write('abc');
   h.pass(100); assert.equal(big.write('abc'), 'abc');
-  h.show([0, 1]); small.write('ab'); small.write('abc'); h.pass(100); assert.deepEqual(h.frame(), [0]);
+  h.show([0, 1]); small.write('ab'); small.write('abc'); h.pass(200); assert.deepEqual(h.frame(), [0]);
 });
 
 test('a card whose drawing throws has its error reported, and every other card still gets its turn', t => {
   const h = overview(t, 4);
-  h.writeAll('a'); h.writeAll('ab'); h.page.fails = 0; h.pass(160);
+  h.writeAll('a'); h.writeAll('ab'); h.page.fails = 0; h.pass(260);
   assert.deepEqual([h.frame(), h.frame(), h.page.errors], [[0, 1], [2, 3], ['card 0']]);
 });
 
@@ -127,7 +127,7 @@ test('two replies in one card: the first to end leaves the card watched for the 
   const h = overview(t, 1), [{ card, write, reply }] = h.cards, other = reply('other');
   for (const text of ['a', 'ab']) { write(text); other(text); }
   h.page.views.seen([{ target: card, isIntersecting: false }]);
-  write('ab.', false); h.pass(100); assert.deepEqual(h.frame(), []);
+  write('ab.', false); h.pass(200); assert.deepEqual(h.frame(), []);
   h.page.views.seen([{ target: card, isIntersecting: true }]);
   h.pass(0); assert.deepEqual(h.frame(), ['other']);
   other('ab'); other('abc'); assert.deepEqual(h.show([0], true), ['other'], 'and it is still told that it is opened');

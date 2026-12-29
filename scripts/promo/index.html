@@ -25,7 +25,7 @@ const canvas = document.getElementById('film'), g = canvas.getContext('2d');
 const FONT = '"Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 const C = {
   coral: [255, 140, 108], emerald: [58, 214, 160], iris: [150, 128, 255], blue: [104, 160, 255], ink: [244, 245, 248],
-  warm: [255, 228, 206], ice: [190, 207, 224], mark: [239, 118, 129], plate: [22, 27, 35],
+  warm: [255, 228, 206], mark: [225, 255, 107], plate: [48, 32, 237],
 };
 const rgba = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
@@ -195,14 +195,15 @@ function core(x, y, r, a, t) {
 
 // ---------- the roles ----------
 const ROLES = [
-  { name: 'Product', color: C.coral, slot: [-500, -200], seat: [1, 1] },
-  { name: 'Design', color: C.iris, slot: [500, -200], seat: [-1, -1] },
-  { name: 'Build', color: C.emerald, slot: [-500, 200], seat: [-1, 1] },
-  { name: 'QA', color: C.blue, slot: [500, 200], seat: [1, -1] },
+  { name: 'Product', color: C.coral, slot: [-500, -200], seat: [24, 13] },
+  { name: 'Design', color: C.iris, slot: [500, -200], seat: [-24, -13] },
+  { name: 'Build', color: C.emerald, slot: [-500, 200], seat: [-31, 20] },
+  { name: 'QA', color: C.blue, slot: [500, 200], seat: [31, -20] },
 ];
-// The mark matches assets/icon.png: four 77/256 squares on a dark plate, the bottom-right one coral.
+// The mark is the app icon's (scripts/icons.mjs): two half rings on a blue plate, 128 units across. Two roles settle inside each half (a seat, from the plate's middle).
 const ROW_Y = [-210, -130, -50, 30], AVATAR_X = -440, MARK = { y: -90, plate: 300 };
-const SQUARE = MARK.plate * 77 / 256, STEP = MARK.plate * 46.5 / 256;
+const UNIT = MARK.plate / 128, DOT = UNIT * 16;
+const HALF = new Path2D('M70 40L89.12932 20.87068A40 40 0 0 1 70 96V72A16 16 0 0 0 70 40Z');
 // Light passes from one role to the next around the lead: Product → Design → QA → Build → Product.
 const LOOP = [
   { from: 0, to: 1, a: [60, -38], b: [-60, -38], c1: [150, -150], c2: [-150, -150] },
@@ -213,17 +214,17 @@ const LOOP = [
 const PASSES = Array.from({ length: 7 }, (_, k) => ({ start: 9.4 + k * .62, arc: k % 4 }));
 const flash = (i, t) => PASSES.reduce((sum, p) => LOOP[p.arc].to === i && t >= p.start + .9 ? sum + Math.exp(-(t - p.start - .9) * 3.2) : sum, 0);
 
-// Where role i stands at time t, in world units: a capsule in act 2, a speaker in the room, then one square of the mark.
+// Where role i stands at time t, in world units: a capsule in act 2, a speaker in the room, then a part of the mark.
 function pose(i, t) {
   const role = ROLES[i], [px, py] = role.slot;
   const arrive = spring(seg(t, 8.0 + i * .22, 9.1 + i * .22)), gather = smooth(seg(t, 16.1 + i * .12, 17.3 + i * .12));
   const fold = settle(seg(t, 24.0 + i * .1, 25.4 + i * .1)), shape = spring(seg(t, 24.0 + i * .1, 25.4 + i * .1));
-  const bob = Math.sin(t * 1.3 + i * 1.7) * 5 * (1 - gather), size = lerp(44, SQUARE, shape);
+  const bob = Math.sin(t * 1.3 + i * 1.7) * 5 * (1 - gather), size = lerp(44, DOT, shape);
   return {
-    x: lerp(lerp(px, AVATAR_X, gather), STEP * role.seat[0], fold), y: lerp(lerp(py + bob, ROW_Y[i], gather), MARK.y + STEP * role.seat[1], fold),
+    x: lerp(lerp(px, AVATAR_X, gather), UNIT * role.seat[0], fold), y: lerp(lerp(py + bob, ROW_Y[i], gather), MARK.y + UNIT * role.seat[1], fold),
     w: lerp(lerp(270, 44, gather), size, shape) * arrive, h: lerp(lerp(76, 44, gather), size, shape) * arrive,
-    corner: lerp(.5, 9 / SQUARE, shape), solid: gather, quiet: shape, alpha: smooth(seg(t, 8.0 + i * .22, 8.4 + i * .22)),
-    color: mix(role.color, i === 0 ? C.mark : C.ice, smooth(seg(t, 24.2 + i * .1, 25.2 + i * .1))),
+    corner: .5, solid: gather, quiet: shape, alpha: smooth(seg(t, 8.0 + i * .22, 8.4 + i * .22)),
+    color: mix(role.color, C.mark, smooth(seg(t, 24.2 + i * .1, 25.2 + i * .1))),
     label: role.name, labelA: 1 - seg(gather, 0, .12), progress: smooth(seg(t, 8.8 + i * .3, 13.6 + i * .45)),
     breath: .5 + .5 * Math.sin(t * 2.2 + i * 1.3), flash: flash(i, t),
   };
@@ -407,6 +408,13 @@ function preview(x, y, w, h, t) {
 }
 
 // ---------- act 4: the mark ----------
+// The two halves close over the roles that settled in them.
+function halves(t) {
+  const shown = smooth(seg(t, 24.9, 25.7)); if (shown <= 0) return;
+  g.save(); g.globalAlpha = shown; g.translate(0, MARK.y); g.scale(UNIT, UNIT); g.fillStyle = rgba(C.mark);
+  for (const turn of [0, Math.PI]) { g.save(); g.rotate(turn); g.translate(-64, -64); g.fill(HALF); g.restore(); }
+  g.restore();
+}
 // One slow band of light crosses the finished mark.
 function sheen(t) {
   const p = smooth(seg(t, 26.0, 27.6)), half = MARK.plate / 2; if (p <= 0 || p >= 1) return;
@@ -441,6 +449,7 @@ function world(t) {
     if (moving > 0) for (let k = 5; k > 0; k--) drawRole(pose(i, t - k * .022), .16 * moving * (1 - k / 6));
     drawRole(pose(i, t));
   }
+  halves(t);
   sheen(t);
 }
 function post(t, frame) {

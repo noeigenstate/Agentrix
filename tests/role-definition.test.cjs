@@ -276,14 +276,14 @@ test('v1.7.1 shipped defaults for product, designer, reviewer, qa and security u
 });
 
 test('owner chat and worker replies lead with the outcome and limit detail and formatting', () => {
-  assert.match(OWNER_CHAT_RULE, /Owner chat only, except code\/commits\/files\/briefs\/fixed formats/);
-  const multiOwner = "2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.";
+  assert.match(OWNER_CHAT_RULE, /^Owner chat, not code\/commits\/briefs\/fixed formats:$/m);
+  const multiOwner = '2+ owner messages: answer each in order under a `>` line quoting it.';
   assert.equal(OWNER_CHAT_RULE.split(multiOwner).length, 2);
   const formats = [
     'Result or action first. No itemized recap.',
-    'Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.',
-    '```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.',
-    '≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+    'Coworker prose; no **label**: lists/slogans/extras.',
+    'Picture if clearer: table to compare, ```mermaid (no block/packet/venn) for flows/schemes/numbers, ```3d (flowchart, subgraph=layer) for layers. Callout: real risk only.',
+    '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
   ];
   for (const lang of ['zh', 'en']) {
     assert.equal(REPORT_RULE[lang].split(OWNER_CHAT_RULE).length, 2);

@@ -2,9 +2,11 @@ const { randomUUID } = require('node:crypto');
 
 const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'mode.updated', 'request.opened']);
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
+const UNFINISHED = /^(running|in-progress|pending)$/;
 const NOTICE_TYPES = new Set(['context.compacted', 'item.dropped', 'session.notice']);
 const TEXT_LIMIT = 262144, REASON_LIMIT = 2000;
 const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
+const positive = (value, fallback) => Number.isSafeInteger(value) && value > 0 ? value : fallback;
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
 const isHistoryEvent = event => event.type === 'item.upsert' || NOTICE_TYPES.has(event.type);
 const isUnsentUser = event => event.type === 'item.upsert' && event.payload?.kind === 'user-message' && event.payload.content?.unsent === true;
@@ -37,9 +39,11 @@ function pairSaving(left, right) {
   return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff ? 8 : 0;
 }
 
+// An update changes what an item says, never where it stands: it keeps the sequence, turn and time it first had. `updated` is its newest sequence.
 function snapshotEntry(event, previous) {
   if (event.type !== 'item.upsert' && event.type !== 'item.delta') return { event, bytes: jsonBytes(event) };
-  const prior = previous?.event.payload;
+  const updated = event.sequence, first = previous?.event, prior = first?.payload;
+  if (first) event = { ...event, sequence: first.sequence, turnId: first.turnId, occurredAtMs: event.occurredAtMs ?? first.occurredAtMs };
   let payload = event.payload, contentBytes;
   const content = { ...prior?.content, ...(event.type === 'item.upsert' && payload.content) };
   if (event.type === 'item.delta') {
@@ -74,10 +78,10 @@ function snapshotEntry(event, previous) {
   const snapshot = { ...event, type: 'item.upsert', payload: { ...payload, content: {} } };
   const bytes = jsonBytes(snapshot) - 2 + contentBytes;
   snapshot.payload.content = content;
-  return { event: snapshot, bytes, contentBytes };
+  return { event: snapshot, bytes, contentBytes, updated };
 }
 
-function collectTailSnapshot(ordered, tailVisible, tailRaw) {
+function collectTailSnapshot(ordered, tailVisible, tailRaw, updatedAt) {
   const latestTurnStarted = ordered.findLast(event => event.type === 'turn.started');
   const latestTurnCompleted = ordered.findLast(event => event.type === 'turn.completed');
   const kept = new Set(), pendingIds = new Set();
@@ -114,6 +118,10 @@ function collectTailSnapshot(ordered, tailVisible, tailRaw) {
     if (isVisibleHistoryEvent(history[i])) visible++;
   }
   for (let i = startIndex; i < history.length; i++) kept.add(history[i]);
+  // Older work that still moved within the tail comes along: its next piece must find the item it belongs to.
+  for (const event of history.slice(0, startIndex)) {
+    if (UNFINISHED.test(event.payload.status) && updatedAt(event) > history[startIndex].sequence) kept.add(event);
+  }
   const hasEarlier = history.slice(0, startIndex).some(event => !kept.has(event));
   const historyCursor = hasEarlier && startIndex < history.length ? `mem:${history[startIndex].sequence}` : null;
   return { events: ordered.filter(event => kept.has(event)).map(event => ({ ...event, replay: true })), hasEarlier, historyCursor };
@@ -123,15 +131,14 @@ function selectHistoryPage(stored, runtimeSessionId, { cursor, limit = 20 } = {}
   const match = typeof cursor === 'string' && /^mem:(\d+)$/.exec(cursor);
   const beforeSeq = match ? Number(match[1]) : NaN;
   if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0) throw new Error('无效的历史游标。');
-  const visibleLimit = limit === undefined ? 20 : limit;
-  if (!Number.isSafeInteger(visibleLimit) || visibleLimit < 1 || visibleLimit > 100) throw new Error('无效的原生会话请求。');
-  const rawLimit = visibleLimit * 4;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('无效的原生会话请求。');
+  const rawLimit = limit * 4;
   const earlier = stored
     .filter(event => isHistoryEvent(event) && !isUnsentUser(event) && event.sequence < beforeSeq)
     .sort((a, b) => a.sequence - b.sequence);
   let startIndex = earlier.length, visible = 0, raw = 0;
   for (let i = earlier.length - 1; i >= 0; i--) {
-    if (visible >= visibleLimit || raw >= rawLimit) break;
+    if (visible >= limit || raw >= rawLimit) break;
     startIndex = i; raw++;
     if (isVisibleHistoryEvent(earlier[i])) visible++;
   }
@@ -151,14 +158,13 @@ function createEventStream(spec, emit, now = Date.now) {
     bytes -= entries.get(key)?.bytes || 0;
     entries.delete(key);
   }
+  const envelope = () => ({ schemaVersion: 1, eventId: randomUUID(), connectionEpoch: epoch, provider, transport,
+    projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId, runId: spec.runId || null, receivedAtMs: now() });
   function publish(type, payload, { itemId = null, replay = false, occurredAtMs = null, silent = false } = {}) {
     const notice = type === 'session.notice' && `notice:${payload.code}:${payload.reason ?? payload.path ?? ''}`;
     if (notice && (entries.has(notice) || seenNotices?.has(notice))) return entries.get(notice)?.event ?? seenNotices.get(notice);
     payload = capPayload(type, payload);
-    const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, connectionEpoch: epoch,
-      provider, transport,
-      projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
-      providerSessionId, runId: spec.runId || null, turnId, itemId, receivedAtMs: now(), occurredAtMs, replay, type, payload };
+    const event = { ...envelope(), sequence: ++sequence, providerSessionId, turnId, itemId, occurredAtMs, replay, type, payload };
     if (type === 'session.state') state = payload.state;
     if (type === 'turn.started' && !replay) {
       for (const field of ['plan.updated', 'turn.diff']) remove(field);
@@ -184,21 +190,13 @@ function createEventStream(spec, emit, now = Date.now) {
     return event;
   }
   function historyEvent(type, payload, { itemId = null, turnId: eventTurnId = null, providerSessionId: eventProviderId = providerSessionId, occurredAtMs = null } = {}) {
-    return { schemaVersion: 1, eventId: randomUUID(), sequence: 0, connectionEpoch: epoch,
-      provider, transport,
-      projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
-      providerSessionId: eventProviderId, runId: spec.runId || null, turnId: eventTurnId, itemId,
-      receivedAtMs: now(), occurredAtMs, replay: true, type, payload: capPayload(type, payload) };
+    return { ...envelope(), sequence: 0, providerSessionId: eventProviderId, turnId: eventTurnId, itemId, occurredAtMs, replay: true, type, payload: capPayload(type, payload) };
   }
   function snapshot(options) {
     const ordered = storedEvents().sort((a, b) => a.sequence - b.sequence);
-    if (options == null) {
-      return { runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence, state,
-        events: ordered.map(event => ({ ...event, replay: true })) };
-    }
-    const tailVisible = Number.isSafeInteger(options.tailVisible) && options.tailVisible > 0 ? options.tailVisible : 20;
-    const tailRaw = Number.isSafeInteger(options.tailRaw) && options.tailRaw > 0 ? options.tailRaw : 80;
-    return { runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence, state, ...collectTailSnapshot(ordered, tailVisible, tailRaw) };
+    const facts = { runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence, state };
+    if (options == null) return { ...facts, events: ordered.map(event => ({ ...event, replay: true })) };
+    return { ...facts, ...collectTailSnapshot(ordered, positive(options.tailVisible, 20), positive(options.tailRaw, 80), event => entries.get(`item:${event.itemId}`)?.updated) };
   }
   return {
     runtimeSessionId: spec.runtimeSessionId, publish, historyEvent,

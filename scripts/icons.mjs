@@ -3,8 +3,22 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-const target = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../assets');
-fs.mkdirSync(target, { recursive: true });
+const assets = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../assets');
+
+// The mark on its tile: two equal half rings, the left one the right one turned half a circle. Each entry is one grid (units across the tile, the tile's corner)
+// and the right half: its flat side at x, its centre at y, its two radii. 128 is the drawing; the others lay it on whole pixels, 18 for the macOS menu bar.
+// src/shared/BrandMark.tsx draws from the same numbers (tests/brand-mark.test.cjs).
+export const MARKS = {
+  128: { grid: 128, corner: 29, x: 70, y: 56, outer: 40, inner: 16 },
+  24: { grid: 24, corner: 5.5, x: 13, y: 10.5, outer: 7.5, inner: 2.5 },
+  18: { grid: 18, corner: 4, x: 10, y: 8, outer: 6, inner: 2 },
+  16: { grid: 16, corner: 4, x: 9, y: 7, outer: 5, inner: 2 },
+};
+const TILE = [48, 32, 237], MARK = [225, 255, 107], CORAL = [239, 118, 129];
+// Something waits: a coral dot at the lower right, cut free of the tile by a gap. In parts of the tile, so that both are whole pixels on the 18-pixel grid.
+const DOT = { at: 14.5 / 18, radius: 3.5 / 18, gap: 1 / 18 };
+const SAMPLES = 8;
+
 function crc32(data) {
   let crc = 0xffffffff;
   for (const byte of data) { crc ^= byte; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1)); }
@@ -15,64 +29,63 @@ function chunk(name, data) {
   const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([kind, data])));
   return Buffer.concat([length, kind, data, crc]);
 }
-function makeIcon(alert, size = 256) {
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  const squares = [[43, 43], [136, 43], [43, 136], [136, 136]];
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const sampleX = (x + .5) * 256 / size, sampleY = (y + .5) * 256 / size;
-    let color = [22, 27, 35, 255];
-    for (let i = 0; i < squares.length; i++) {
-      const [sx, sy] = squares[i];
-      if (sampleX >= sx && sampleX < sx + 77 && sampleY >= sy && sampleY < sy + 77) color = i === 3 || (alert && i === 1) ? [239, 118, 129, 255] : [190, 207, 224, 255];
-    }
-    const offset = y * (size * 4 + 1) + 1 + x * 4;
-    color.forEach((c, index) => { raw[offset + index] = c; });
+function inHalf({ x, y, outer, inner }, u, v) {
+  const far = (u - x) ** 2 + (v - y) ** 2;
+  return u >= x && far >= inner ** 2 && far <= outer ** 2 && u + v >= x + y - inner;
+}
+// The colour at a point of the tile's grid, or nothing outside the tile and in the gap round the dot.
+function colorAt(shape, alert, u, v) {
+  const { grid, corner } = shape;
+  if (alert) {
+    const far = Math.hypot(u - DOT.at * grid, v - DOT.at * grid);
+    if (far <= DOT.radius * grid) return CORAL;
+    if (far <= (DOT.radius + DOT.gap) * grid) return null;
   }
+  if (u < 0 || v < 0 || u > grid || v > grid) return null;
+  if (Math.hypot(Math.max(corner - u, 0, u - grid + corner), Math.max(corner - v, 0, v - grid + corner)) > corner) return null;
+  return inHalf(shape, u, v) || inHalf(shape, grid - u, grid - v) ? MARK : TILE;
+}
+function encodePng(raw, size) {
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
-// macOS draws application icons as a rounded square inside a transparent margin (824 of 1024 pixels, corner
-// radius 185). The same four squares sit on it; edges are sampled 4 x 4 per pixel so they stay smooth.
-function makeMacIcon(size = 1024) {
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  const scale = size / 1024, inset = 100 * scale, body = 824 * scale, radius = 185 * scale;
-  const squares = [[43, 43], [136, 43], [43, 136], [136, 136]];
-  const inBody = (x, y) => {
-    const dx = Math.max(inset + radius - x, 0, x - (inset + body - radius)), dy = Math.max(inset + radius - y, 0, y - (inset + body - radius));
-    return x >= inset && x < inset + body && y >= inset && y < inset + body && dx * dx + dy * dy <= radius * radius;
-  };
-  const colorAt = (x, y) => {
-    const u = (x - inset) * 256 / body, v = (y - inset) * 256 / body;
-    for (let i = 0; i < squares.length; i++) {
-      const [sx, sy] = squares[i];
-      if (u >= sx && u < sx + 77 && v >= sy && v < sy + 77) return i === 3 ? [239, 118, 129] : [190, 207, 224];
-    }
-    return [22, 27, 35];
-  };
+// Edges are sampled 8 x 8 per pixel so they stay smooth.
+export function makeIcon(size, shape = MARKS[128], { alert = false, margin = 0 } = {}) {
+  const raw = Buffer.alloc((size * 4 + 1) * size), scale = shape.grid / (size - margin * 2);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    let r = 0, g = 0, b = 0, covered = 0;
-    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
-      const px = x + (sx + .5) / 4, py = y + (sy + .5) / 4;
-      if (!inBody(px, py)) continue;
-      const [cr, cg, cb] = colorAt(px, py); r += cr; g += cg; b += cb; covered++;
+    const sum = [0, 0, 0]; let covered = 0;
+    for (let sample = 0; sample < SAMPLES ** 2; sample++) {
+      const px = x + (sample % SAMPLES + .5) / SAMPLES, py = y + (Math.floor(sample / SAMPLES) + .5) / SAMPLES;
+      const color = colorAt(shape, alert, (px - margin) * scale, (py - margin) * scale);
+      if (!color) continue;
+      covered++; for (let i = 0; i < 3; i++) sum[i] += color[i];
     }
-    const offset = y * (size * 4 + 1) + 1 + x * 4;
-    if (covered) { raw[offset] = Math.round(r / covered); raw[offset + 1] = Math.round(g / covered); raw[offset + 2] = Math.round(b / covered); raw[offset + 3] = Math.round(covered * 255 / 16); }
+    if (covered) raw.set([...sum.map(value => Math.round(value / covered)), Math.round(covered * 255 / SAMPLES ** 2)], y * (size * 4 + 1) + 1 + x * 4);
   }
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  return encodePng(raw, size);
 }
-fs.writeFileSync(path.join(target, 'icon-mac.png'), makeMacIcon());
-const png = makeIcon(false);
-fs.writeFileSync(path.join(target, 'icon.png'), png);
-fs.writeFileSync(path.join(target, 'icon-alert.png'), makeIcon(true));
-const sizes = [16, 24, 32, 48, 64, 128, 256];
-const images = sizes.map(size => makeIcon(false, size));
-const ico = Buffer.alloc(6 + sizes.length * 16); ico.writeUInt16LE(1, 2); ico.writeUInt16LE(sizes.length, 4);
-let offset = ico.length;
-for (const [index, size] of sizes.entries()) {
-  const entry = 6 + index * 16; ico[entry] = ico[entry + 1] = size === 256 ? 0 : size;
-  ico.writeUInt16LE(1, entry + 4); ico.writeUInt16LE(32, entry + 6);
-  ico.writeUInt32LE(images[index].length, entry + 8); ico.writeUInt32LE(offset, entry + 12); offset += images[index].length;
+function makeIco(sizes) {
+  const images = sizes.map(size => makeIcon(size, MARKS[size] ?? MARKS[128]));
+  const ico = Buffer.alloc(6 + sizes.length * 16); ico.writeUInt16LE(1, 2); ico.writeUInt16LE(sizes.length, 4);
+  let offset = ico.length;
+  for (const [index, size] of sizes.entries()) {
+    const entry = 6 + index * 16; ico[entry] = ico[entry + 1] = size === 256 ? 0 : size;
+    ico.writeUInt16LE(1, entry + 4); ico.writeUInt16LE(32, entry + 6);
+    ico.writeUInt32LE(images[index].length, entry + 8); ico.writeUInt32LE(offset, entry + 12); offset += images[index].length;
+  }
+  return Buffer.concat([ico, ...images]);
 }
-fs.writeFileSync(path.join(target, 'icon.ico'), Buffer.concat([ico, ...images]));
+// macOS draws application icons as a rounded square inside a transparent margin (824 of 1024 pixels, corner radius 185).
+const macShape = { ...MARKS[128], corner: 185 * 128 / 824 };
+export const drawAssets = () => ({
+  'icon-mac.png': makeIcon(1024, macShape, { margin: 100 }),
+  // The tray scales these two down, so they are the 18-pixel grid drawn large.
+  'icon.png': makeIcon(256, MARKS[18]),
+  'icon-alert.png': makeIcon(256, MARKS[18], { alert: true }),
+  'icon.ico': makeIco([16, 24, 32, 48, 64, 128, 256]),
+});
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  fs.mkdirSync(assets, { recursive: true });
+  for (const [name, bytes] of Object.entries(drawAssets())) fs.writeFileSync(path.join(assets, name), bytes);
+}

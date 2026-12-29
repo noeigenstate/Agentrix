@@ -2,8 +2,8 @@
 // and its preload wiring belong to the main side; this file is the consumer-side shape of it, so the rest of the module never reaches
 // into window. Every call returns a Result; a build or a test without the bridge reads as "no native sessions" (null).
 import type { AgentCommand, ConnectionTest, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
-import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSettings, NativeSnapshot } from '../../shared/agent-events';
-export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState,
+import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSettings, NativeSnapshot, ShownTarget } from '../../shared/agent-events';
+export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, ShownTarget, SwitchState,
   ModeChange } from '../../shared/agent-events';
 
 export type NativeAgent = AgentProvider;
@@ -49,9 +49,11 @@ export interface NativeBridge {
   resume?: SessionApi['resume'];
   history?: SessionApi['history'];
   remoteModels?: SessionApi['remoteModels'];
-  send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
+  // shown: the CLI and access the box showed, for a message sent while the session moves to another CLI.
+  send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[], shown?: ShownTarget): Promise<Result<unknown>>;
   // keepQueue: stop only the reply in hand and let the queued messages go on; without it the queue is cleared too.
-  interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean }): Promise<Result<unknown>>;
+  // takeBack: stop nothing and give back the one message with this id that still waits for a switch; the answer is { takenBack }.
+  interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean } | { takeBack: string }): Promise<Result<unknown>>;
   // The commands the session runs without a terminal (contract addendum, native composer); an older main has none, and that reads as an empty list.
   commands?(terminalId: string, runtimeSessionId: string): Promise<Result<AgentCommand[]>>;
   // Native provider controls: an empty patch reads choices without starting a turn.

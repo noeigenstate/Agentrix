@@ -14,7 +14,9 @@ function createRpc(child, options) {
     jsonrpc: false,
     oversizedResponseCode: method => HISTORY_READS.has(method) ? 'history_frame_limit' : null,
     passthroughErrorCodes: ['codex_cli_required'],
-    errorDetails: ({ code, message }) => ({
+    errorDetails: ({ code, message, data }) => ({
+      // Codex steers neither a review nor a compaction, and says so by class (0.180: "cannot steer a review turn").
+      notSteerable: !!data?.codexErrorInfo?.activeTurnNotSteerable,
       // 0.166 reports parameter deserialization failures as Invalid Request. Keep only the static classification.
       missingThreadId: code === -32600 && message === 'Invalid request: missing field `threadId`',
       missingThread: code === -32600 && /^no rollout found for thread id [a-f\d-]{36}$/i.test(message),

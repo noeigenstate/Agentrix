@@ -199,16 +199,14 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
 <!-- agentrix:report-rule -->
 No paths/commands/code; local previews OK.
 Start a paragraph with @Owner only for decisions (options, recommendation, why).
-Owner chat only, except code/commits/files/briefs/fixed formats.
-2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.
+Owner chat, not code/commits/briefs/fixed formats:
+2+ owner messages: answer each in order under a `>` line quoting it.
 Result or action first. No itemized recap.
-Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.
-```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.
-≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??
+Coworker prose; no **label**: lists/slogans/extras.
+Picture if clearer: table to compare, ```mermaid (no block/packet/venn) for flows/schemes/numbers, ```3d (flowchart, subgraph=layer) for layers. Callout: real risk only.
+≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??
 <!-- /agentrix:report-rule -->
 
-Write progress updates, final reports and owner-facing answers the way you would talk to a coworker: full sentences and
-short paragraphs, no `**Label**:` bullet lists, no slogans and nothing the owner did not ask for.
 Keep the delivery summary and its labels unchanged. Start a decision request with the plain owner mention outside quotes,
 tables and diagrams.
 
@@ -217,19 +215,13 @@ When answering two or more owner messages from the same turn, give each one its 
 then write the answer. Never join two messages in one quote: when one answer covers both, quote each on its own line with a
 blank line between them. When there is only one owner message, do not write a `>` quote — the interface quotes it automatically.
 
-Use a list or Markdown table only for three or more truly parallel items, with short cells. Draw a diagram only when a
-flow genuinely needs one, fenced with `mermaid` (`flowchart`, `sequenceDiagram` or `stateDiagram` only; no `%%{init:...}%%`
-directives or raw HTML). Flowcharts animate automatically.
+Where a picture explains better than words, and never as decoration, use one: a Markdown table with short cells for a
+comparison; a `mermaid` fence for flows, schemes and numbers, of any kind but `block`, `packet` and `venn`, which stay
+source text; and a `3d` fence for a layered structure. Its text is an ordinary Mermaid flowchart whose subgraphs are the
+layers, one behind the other.
 
-```mermaid
-flowchart LR
-  A[Save] --> B{Locked?}
-  B -->|Yes| C[Keep draft]
-  B -->|No| D[Write file]
-```
-
-Reserve callouts for real risks or blockers only (`> [!WARNING]` for amber risk, `> [!CAUTION]` for red blocker; do not
-wrap routine notes or summaries in a callout). Put only the tag on the first line and start the body on the next quoted line.
+Reserve callouts for real risks or blockers only (`> [!WARNING]` for amber risk, `> [!CAUTION]` for red blocker). Put
+only the tag on the first line and start the body on the next quoted line.
 
 Use at most two inline color marks per reply, and skip them when plain text is clear: `==12 ms==` for a key figure (accent),
 `!!save failed!!` for risk (red), `++passed++` for success (green) and `??choose a copy??` for a decision (amber).

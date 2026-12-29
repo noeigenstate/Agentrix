@@ -31,7 +31,7 @@ function NoteLine({ entry, note }: { entry: ConversationEntry; note: MemoryNote 
       {open ? <CaretUp size={12} weight="bold" className="reading-tools-caret" /> : <CaretDown size={12} weight="bold" className="reading-tools-caret" />}
     </button>
     {open && <div className="reading-memory-note">
-      {kept.text && <Markdown text={kept.text} />}
+      {kept.text && <Markdown text={kept.text} cards={false} />}
       {kept.quote && <blockquote><small>{t('主人原话')}</small>{kept.quote}</blockquote>}
     </div>}
   </div>;

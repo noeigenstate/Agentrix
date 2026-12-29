@@ -64,7 +64,8 @@ test('the feed names system input as Agentrix and marks only planner text as ren
     './UserAvatar': { UserAvatar }, './useReadingPaths': { useReadingPaths: () => ({ ref: { current: null } }) },
     './Timeline': { TimelineStep }, './PendingPromptEntries': { UserMessage },
     './result-round': { latestResult: () => null }, './reply-links.ts': { generatedCopies: () => new Map() },
-    './useVisibleTail': { blocks: entries => entries, conversationTurns: entries => entries.map(entry => ({ kind: 'user', entry })) },
+    './useVisibleTail': { blocks: entries => entries, conversationTurns: entries => entries.map(entry => ({ kind: 'user', entry })),
+      keepTurns: (_last, grouped) => ({ grouped, retained: [], ids: new Map() }) },
   }, { useContext: () => null });
   t.after(() => view.dispose());
   const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }, { kind: 'system' }].map((sender, id) => ({ id, sender, text: String(id) }));

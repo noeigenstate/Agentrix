@@ -788,7 +788,7 @@ if (process.argv[2] === 'lead-role-peer') {
 
   for (const kind of ['local', 'ssh']) test(kind + ' team changes reach only the remaining lead once after a failed switch and a takeover', limits, async t => {
     const f = await fixture(t, { kind }), { host } = f;
-    const send = text => f.router.send('pane', f.active().nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner');
+    const send = (text, shown) => f.router.send('pane', f.active().nativeRuntimeSessionId, { clientMessageId: randomUUID(), text, ...(shown && { shown }) }, 'owner');
     const initial = host.routing.sessionSnapshot(f.project.id, f.source.spec.sessionId).guide;
     const remote = { connected: true, appliedRouting: { conductor: true }, async request(_op, body) { this.guide = body.guide; } };
     if (kind === 'ssh') {
@@ -818,15 +818,17 @@ if (process.argv[2] === 'lead-role-peer') {
     f.targetFailure = null;
     f.source.state('running');
     f.save(AGY, true, { backend: { enabled: true } });
-    assert.equal((await send('during')).status, 'rejected');
+    const { toAgent: agent, toPermissions: permissions } = f.router.switchState('pane');
+    const during = send('during', { agent, permissions });
     await f.settle();
+    assert.equal((await during).status, 'delivered');
     assert.equal(f.source.sent.at(-1).roomNote, undefined);
     const next = f.runtimes.at(-1), channel = f.active().remoteConnection;
     const context = kind === 'ssh' ? channel.readingNote : next.spec.context;
     assert.match(context, /backend = /);
     assert.match(kind === 'ssh' ? channel.guide.text : receivedGuide(context), /^\| orchestrator \|.*Antigravity.*\| gemini-3\.1-pro · high \| this session \|/m);
     await send('continue');
-    assert.deepEqual(next.sent.map(input => input.roomNote), [undefined]);
+    assert.deepEqual(next.sent.map(({ text, roomNote }) => [text, roomNote]), [['during', undefined], ['continue', undefined]]);
   });
 
   for (const note of ['mode', 'first worker']) test('local ' + note + ' notes use the model applied in the running conversation', limits, async t => {

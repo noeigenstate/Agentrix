@@ -42,7 +42,7 @@ test('the exact 4 MiB boundary follows escaped UTF-8 bytes through head-prefix d
     stream.publish('item.delta', { channel: 'output', text }, first);
     if (mode === 'cut-split') stream.publish('item.delta', { channel: 'output', text: '\ude00never-joined' }, first);
     const { events } = stream.snapshot();
-    assert.deepEqual(events.at(-1).payload.content, { text: '新', output: (output + text).slice(0, 262144) });
+    assert.deepEqual(events[0].payload.content, { text: '新', output: (output + text).slice(0, 262144) });
 
     // Fill the rest with a non-evictable request. The stored events still have their original replay flag.
     const request = stream.publish('request.opened', { requestId: 'hold', prompt: '' });
@@ -50,7 +50,7 @@ test('the exact 4 MiB boundary follows escaped UTF-8 bytes through head-prefix d
     const prompt = 'x'.repeat(4 * 1024 * 1024 - used);
     const ids = () => stream.snapshot().events.map(event => event.itemId);
     stream.publish('request.opened', { requestId: 'hold', prompt });
-    assert.deepEqual(ids(), ['second', 'first', null]);
+    assert.deepEqual(ids(), ['first', 'second', null]);
     stream.publish('request.opened', { requestId: 'hold', prompt: prompt + 'x' });
     assert.deepEqual(ids(), ['second', null], 'replacement keeps the first insertion position for eviction');
   }

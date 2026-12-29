@@ -142,8 +142,10 @@ test('a change that fails sends what it held on the old model, or gives it back 
   assert.deepEqual([(await kept.held).status, kept.sent()], ['consumed', [['A', 'm1']]]);
   const lost = await start(fail('refused'));
   lost.failStart = [fail('resume_failed', '上一段对话打不开。请新建对话。')];
+  const second = lost.send('m2');
   lost.routeGate.resolve();
-  assert.deepEqual([await lost.held, lost.sent()], [{ status: 'rejected', reason: '上一段对话打不开。请新建对话。' }, []]);
+  const refused = { status: 'rejected', reason: '上一段对话打不开。请新建对话。' };
+  assert.deepEqual([await lost.held, await second, lost.sent()], [refused, refused, []]);
   assert.equal(lost.receipts('m1').at(-1).reason, '上一段对话打不开。请新建对话。');
   await Promise.all([kept.change, lost.change]);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ArrowsClockwise, CaretRight, DownloadSimple, Info, ListBullets } from '@phosphor-icons/react';
 import type { AppUpdateState, Distribution } from '../../shared/types';
+import { BrandTile } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import { spread } from '../../shared/held-turns.ts';
@@ -131,7 +132,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
   return <div className="about-page">
     <section className="about-product" aria-label={t('产品与更新')}>
       <div className="about-product-head">
-        <span className="about-tile" aria-hidden="true"><span className="brand-mark"><i /><i /><i /><i /></span></span>
+        <BrandTile className="about-tile" />
         <span className="about-product-name"><b>Agentrix</b><small>{version ? t('版本 v{version}', { version }) : ''}</small></span>
         {updates && <span className="about-chip">{distributionName(updates.distribution)}</span>}
       </div>

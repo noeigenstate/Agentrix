@@ -65,11 +65,12 @@
 /* A project in focus draws no edge, whatever its state; display none cannot lose to the rings on specificity the way a box-shadow reset did. */
 .focus-mode .project-panel .panel-signal { display: none; }
 /* A finished round that has not been seen breathes a white glow, a soft vignette from the card's edge inward with no line. It stops when the card is viewed; a round-complete card draws nothing.
-   Only the glow's opacity moves, never the card or its terminal, and in 24 steps a second: each step redraws the whole card, and on a 240 Hz screen a smooth
-   one did so 240 times a second. data-motion="off" and "system" with reduced motion stop it in styles.css, leaving the glow still. */
+   Only the glow's opacity moves, never the card or its terminal, and in 7 even steps a second, each a ninth of the way: each step redraws the whole
+   card, and on a 240 Hz screen a smooth one did so 240 times a second. data-motion="off" and "system" with reduced motion stop it in styles.css, leaving the glow still. */
 .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal {
   box-shadow: inset 0 0 32px 2px rgb(from var(--text-1) r g b / .2); animation: signal-breathe 2.5s steps(10, jump-none) infinite; }
-@keyframes signal-breathe { 0%, 100% { opacity: .25; } 16%, 84% { opacity: .45; } 34%, 66% { opacity: .8; } 50% { opacity: 1; } }
+/* The steps are counted between two keyframes: a third would draw the cards more often. It rests twice as long at its least and at its full light. */
+@keyframes signal-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .project-switch-hud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
 .project-panel > .panel-nav-hud { position: absolute; left: 50%; top: 50%; z-index: 5; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px);
   padding: var(--space-3) var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-panel);

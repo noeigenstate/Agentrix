@@ -28,11 +28,14 @@
     "tests/bench-resources.test.cjs",
     "tests/bench-run.test.cjs",
     "tests/boundaries.test.cjs",
+    "tests/brand-mark.test.cjs",
     "tests/ci-preflight.test.cjs",
     "tests/ci-select-build.test.cjs",
     "tests/ci-workflow.test.cjs",
     "tests/cli-branch-guard.test.cjs",
     "tests/clipboard-writes.test.cjs",
+    "tests/conversation-refine.test.cjs",
+    "tests/conversation-window-faults.test.cjs",
     "tests/css-rules.test.cjs",
     "tests/delivery.test.cjs",
     "tests/design-audit.test.cjs",
@@ -100,6 +103,7 @@
     "tests/updates-provider.test.cjs",
     "tests/updates-release.test.cjs",
     "tests/updates.test.cjs",
+    "tests/usage-level.test.cjs",
     "tests/user-avatar.test.cjs",
     "tests/voice-corrector.test.cjs",
     "tests/voice-motion.test.cjs",
@@ -546,12 +550,12 @@
   },
   "dynamicLoads": {
     "src/features/reading/markdown-diagram.ts": {
-      "digest": "598d8e12017051fbbd3cf307152e81978dc4cc26f38f4a5b84dac5b7a07e3776",
+      "digest": "297bead58f1c65fd6f611d23ae004917650f5ccd435f97daa0764cfa53ba3790",
       "targets": [],
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "01a989b2e93fedddcc0b5a993108f97151158b14ca05c8baa9d28774ece3af56",
+      "digest": "dc0da3bc13060b4d572298960c69fcf6a6a3acf200f8c7cff6f8aab0941e7eac",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],
@@ -667,7 +671,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "f8c96753632f2ee81d4b5fcc88a4547baad070e62b9d0428afc0d428e050a09e",
+      "digest": "15f07cbede4eeb66429adaa3a5a539cf8a37831b1af63556a8338d033d7af4bf",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -712,7 +716,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "f0f11548f6135755625d974152ab3872e126bf1c7285a25898fbb5235b5c393d",
+      "digest": "88c6d15613152df1aa89728a14b1b12beba52519887396f100f2ef1c9ea84682",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -804,11 +808,12 @@
         "electron/features/codex-app-server/park-state.cjs",
         "electron/features/codex-app-server/history-pages.cjs",
         "electron/features/codex-app-server/live-turns.cjs",
+        "electron/features/codex-app-server/held-inputs.cjs",
         "electron/features/agents/refused-commands.cjs",
         "electron/features/agents/own-processes.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "c12e60d999d33a93b7b6849902c2cfec9605394406a41e8e59c538bdd43dca47"
+      "digest": "5fbe43d9d2771bcc5ad2d25c1e1a33b253cc8b739af493e0a550ca71b6f2163b"
     },
     "electron/features/agy-acp/index.cjs": {
       "digest": "9844288b418c4dae0be6abe2070d16b707cfe80d4644c209d3d05fc3800fd5d0",

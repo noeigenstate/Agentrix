@@ -210,9 +210,7 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .about-product, .about-rows { border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-input); }
 .about-product { display: flex; flex-direction: column; gap: 16px; padding: 20px; }
 .about-product-head { display: flex; align-items: center; gap: 16px; }
-.about-tile { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-control); background: var(--bg-card); }
-.about-tile .brand-mark { grid-template-columns: repeat(2, 10px); gap: 4px; }
-.about-tile .brand-mark i { width: 10px; height: 10px; border-radius: 2px; }
+.about-tile { flex: none; width: 48px; height: 48px; }
 .about-product-name { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .about-product-name b { font-size: 16px; font-weight: 600; }
 .about-product-name small { font-size: 13px; color: var(--text-2); }

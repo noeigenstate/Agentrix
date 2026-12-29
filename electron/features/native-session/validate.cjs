@@ -65,6 +65,7 @@ function validEvent(event) {
     && optionalAgent(value.fromAgent) && optionalAgent(value.toAgent) && validPreviousSession(value.previousSession)
     && (value.toModel == null || text(value.toModel, 200))
     && (value.toEffort == null || text(value.toEffort, 200))
+    && (value.toPermissions == null || ['full', 'risky', 'config', 'ask'].includes(value.toPermissions))
     && (value.toFast == null || typeof value.toFast === 'boolean' || value.toFast === 'ultrafast');
   if (event.type === 'mode.updated') return exact(value, ['changeId', 'requestId', 'phase', 'background', 'reason']) && count(value.changeId)
     && nullableId(value.requestId) && ['stable', 'awaiting-choice', 'waiting-background'].includes(value.phase)
@@ -72,6 +73,9 @@ function validEvent(event) {
     && [null, 'stop_unconfirmed'].includes(value.reason);
   return true;
 }
+// The CLI and access the window showed for a message sent during a move. An access nobody can promise ('config') is never shown as one.
+const validShown = value => exact(value, ['agent', 'permissions']) && typeof value.agent === 'string' && !!adapterOf(value.agent)?.nativePolicy
+  && ['full', 'risky', 'ask'].includes(value.permissions);
 function assert(value) { if (!value) throw new Error('无效的原生会话请求。'); }
 const IMAGE_LIMIT = 10 * 1024 * 1024, IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 function validImages(images) { return images === undefined || Array.isArray(images) && images.length <= 8 && images.every(value => typeof value === 'string' && value.length <= IMAGE_LIMIT && IMAGE.test(value)); }
@@ -134,4 +138,4 @@ function validHistoryPageRequest(request) {
   return exact(request, ['cursor', 'limit']) && id(request.cursor)
     && (request.limit === undefined || Number.isSafeInteger(request.limit) && request.limit >= 1 && request.limit <= 100);
 }
-module.exports = { exact, id, text, assert, assertMessage, validImages, validEvent, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest };
+module.exports = { exact, id, text, assert, assertMessage, validImages, validEvent, validShown, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest };

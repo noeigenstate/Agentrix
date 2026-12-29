@@ -139,6 +139,8 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   return reply ? { ...base, kind: 'text', anchor: reply.id, picture: null, failure: '' } : null;
 }
 
+// Whether pictures of what the round was asked are gone: it cannot be sent again as it was, so it has no retry and the owner is told to attach them again.
+export const lacksPictures = ({ kind, asks }: Pick<LatestResult, 'kind' | 'asks'>) => kind === 'failed' && asks.some(ask => ask.imagesOmitted);
 export type ResultAction = 'enlarge' | 'save' | 'open' | 'continue' | 'ask' | 'copy' | 'retry';
 // The buttons under a result, in order, and which of them can act now. A picture an SSH agent drew is saved after it is
 // read back over the connection; a retry sends the request again, so only while the agent sits at its input.
@@ -148,7 +150,7 @@ export function resultActions(result: LatestResult, { canSend }: { canSend: bool
     case 'picture': return [action('enlarge'), action('save'), action('continue')];
     case 'code': return [action('open', !result.written.length), action('continue')];
     case 'text': return [action('ask'), action('copy')];
-    case 'failed': return [action('retry', !canSend || !result.request && !result.asks.some(ask => ask.images?.length)), action('continue')];
+    case 'failed': return [...lacksPictures(result) ? [] : [action('retry', !canSend || !result.request && !result.asks.some(ask => ask.images?.length))], action('continue')];
   }
 }
 

@@ -60,8 +60,21 @@ export function leadReport(units: readonly ReportUnit[]): ShownUnit[] {
   return [...opening, ...shown.slice(1)];
 }
 
-// The report as its opening and the rest of its words, as written: the rest is one text, so its lists, gaps and blocks are Markdown's own.
+// Where the opening and the rest are one piece of Markdown: a formula that opens in the one and closes in the other, or a reference whose definition is in
+// the other. Code and whole formulas are no part of it.
+const WHOLE_SPANS = /(`+)[^`]+\1|\$\$.+?\$\$|\\\[.+?\\\]/g, FORMULA_OPENS = /(?<!\\)(?:\$\$|\\\[)/;
+const DEFINITIONS = /^[ \t>*+\-\d.)]*\[((?:\\.|[^[\]\\])+)\]:/gm, LABELS = /\[((?:\\.|[^[\]\\])+)\]/g;
+const labels = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map(([, label]) => label.trim().replace(/\s+/g, ' ').toLowerCase());
+const refers = (words: string, others: string) => { const defined = new Set(labels(others, DEFINITIONS)); return defined.size > 0 && labels(words, LABELS).some(label => defined.has(label)); };
+function crosses(lead: string, rest: string) {
+  const [opens] = lead.replace(WHOLE_SPANS, '').match(FORMULA_OPENS) ?? [];
+  return !!opens && rest.includes(opens === '$$' ? '$$' : '\\]') || refers(lead, rest) || refers(rest, lead);
+}
+
+// The report as its opening and the rest of its words, as written: the rest is one text, so its lists, gaps and blocks are Markdown's own. An opening that
+// is one piece of Markdown with the rest is no opening: all of it is one text.
 export function reportParts(text: string): { lead: string; rest: string } {
-  const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[^\S\n]*\n)+/, ''), [first] = leadReport(reportUnits(source)), lead = first?.lead ? first.text : '';
+  const source = text.replace(/\r\n?/g, '\n').replace(/^(?:[^\S\n]*\n)+/, ''), [first] = leadReport(reportUnits(source));
+  const opening = first?.lead ? first.text : '', lead = crosses(opening, source.slice(opening.length)) ? '' : opening;
   return { lead, rest: source.slice(lead.length).replace(/^[ \t]*(?=\S)|^(?:[ \t]*\n)+/, lead ? '' : '$&').trimEnd() };
 }

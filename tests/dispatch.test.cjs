@@ -1582,8 +1582,8 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   assert.match(text, /# Files you may change\n\n- `src\/\*\*`\n\nChange nothing else; other changes are rejected\./);
   assert.ok(text.includes(HANDING_BACK_SECTION));
   assert.match(text, /# Handing back\n\nCall finish_role with answer and deadEnds \(required, \[\] if none; repo-relative paths, e\.g\. src\/api\/\*\*/);
-  // Findings name files; a role need not look up a line for each change, only for a defect or blocker it points at (the tool says so, below).
-  assert.match(text, /^finish_role\.findings: only what affects progress, follow-up, interfaces, data or decisions; they join the shared context\.$/m);
+  // What belongs in findings is said once, by finish_role itself: files, and a line only for a defect or blocker (below).
+  assert.doesNotMatch(text, /finish_role\.findings/);
   assert.doesNotMatch(text, /file:line/);
   const finishRoleTool = createRoleResultTools({ folder: directory, runId: randomUUID() }).list()[0];
   assert.equal(finishRoleTool.name, 'finish_role');
@@ -1610,9 +1610,9 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
-  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when a card asked for a departure in the answer itself).
+  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the briefs dropped what is said twice).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['c2c70bca40c2efcb506fe186cca2e422f26f432fa5cfa611396ce600671c529d', '8d142e2047e73b1ba332a608f442aa193836f0dc5fb96a6ee2a9a650d98a04e3']);
+    ['c08c7d8a388aeb49e0a0b126b343bc080b625e5f0af155e7684bb84b31afbb62', 'a0b63c6c6f81fa9334c72616b007a012882b86a11d0f49a27a99d6be74ffa1ef']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1650,10 +1650,10 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, verifyRule);
       assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);
       assert.match(text, /^- Code and comments follow the project\.$/m);
-      // A small brief drops what guides a wider task; the account line goes with it.
+      // A small brief drops what guides a wider task.
       assert.equal(/^- Take the smaller option, note the other; add nothing unasked\. /m.test(text), !small);
       assert.equal(/^- Skip a named skill only if it is neither installed nor in the repository's skills\/ folder\.$/m.test(text), !small);
-      assert.equal(/^- Run commands with the orchestrator's account and network\. Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
+      assert.equal(/^- Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
       if (small) assert.match(text, /^- Run only the tests the task touches\.$/m);
       // How to hand back and which tools hold memory are said elsewhere, and only where they apply.
       assert.doesNotMatch(text, /finish_role;|check_result|short confirmation/);
@@ -1672,7 +1672,6 @@ test('standing rules inline bounded standards for normal briefs and keep referen
     assert.match(readOnly, /read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\./);
     assert.doesNotMatch(readOnly, /Files you may change/);
   }
-  assert.doesNotMatch(section({ lab: true }), /orchestrator's account/);
   assert.match(section({ lab: true }), /^- Run only the tests the task touches, never the whole suite\.$/m);
   const writableClaude = section({ agent: 'claude', permission: 'acceptEdits' });
   assert.match(writableClaude, /Scope: Change only what the task needs\./);

@@ -11,7 +11,7 @@ import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
 import { useNow } from '../../shared/useNow.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
-import { resultActions, type LatestResult, type ResultAction, type RoundCheck, type RoundFacts } from './result-round';
+import { lacksPictures, resultActions, type LatestResult, type ResultAction, type RoundCheck, type RoundFacts } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
 import { onReaderScroll } from './message-menu.ts';
@@ -177,11 +177,12 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
   const actions = resultActions(result, { canSend }), beside = new Set(actions.map(({ id }) => t(ACTIONS[id].label)));
   // Items that all stand beside it as buttons make no menu.
   const itemsOf = (copy: Copy) => { const items = menuItems(result, copy, onShowTerminal); return items.every(({ label }) => beside.has(label)) ? [] : items; };
-  return <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
+  const row = <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
     if (id === 'copy') return <CopyAnswer key={id} text={result.reply} onError={onError} />;
     const label = t(ACTIONS[id].label);
     return <button key={id} type="button" className="result-button" disabled={disabled} title={disabled ? why(id) || label : label} aria-label={label} onClick={run[id]}>{ACTIONS[id].icon}<span>{label}</span></button>;
   })}<ResultMenu itemsOf={itemsOf} onError={onError} /></div>;
+  return lacksPictures(result) ? <><p className="result-sub" role="note">{t('原图没有保留，不能直接重试。请重新附上原图后再发送。')}</p>{row}</> : row;
 }
 
 type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;

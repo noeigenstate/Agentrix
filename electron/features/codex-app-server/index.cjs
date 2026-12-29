@@ -30,6 +30,7 @@ const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs')
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
 const loadFailureWords = () => require(path.join(__dirname, 'failure-words.cjs'));
+const loadHeldInputs = () => require(path.join(__dirname, 'held-inputs.cjs'));
 // Only the app's main process starts a Codex without a launcher of its caller's: the helper that serves a role brings its own.
 const loadOwnProcesses = () => require(path.join(__dirname, '../agents/own-processes.cjs'));
 const spawnOwned = (...args) => loadOwnProcesses().spawnOwned(...args);
@@ -428,11 +429,17 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       }
       const turnEntries = new Set();
       const canReset = spec.owner === 'gui' && spec.kind !== 'ssh' && !spec.remote && !!resetAtLimit;
+      const heldInputs = spec.owner === 'dispatch' ? null : loadHeldInputs().createHeldInputs({ timers, startMs: spec.rpcTimeoutMs || 8000, session: {
+        active: () => active, command: () => manualCommand, abandon: () => { manualCommand = null; },
+        permissions: () => spec.permissions, readAccount: () => readAccount(), accountChanges: () => accountGeneration, settled: () => routing || changingOptions,
+        give: (input, context) => deliverMessage(input, context), fail: (input, error) => failedInput(input, error),
+        queue(task) { ++pendingSends; sending = sending.catch(() => {}).then(task).finally(() => { --pendingSends; }); },
+      } });
       const setState = (value, reason = null) => {
         // The transport can report the loss before the pending input settles.
         if (value === 'disconnected' && (closed || state === value)) return;
         state = value; stateReason = reason;
-        if (value === 'disconnected') { events.clearTimers(); stoppingTurn?.reject(new Error('disconnected')); }
+        if (value === 'disconnected') { heldInputs?.giveBack('disconnected'); events.clearTimers(); stoppingTurn?.reject(new Error('disconnected')); }
         if (['stopping', 'stopped', 'failed', 'disconnected'].includes(value)) events.publish('context.compacting', { active: false });
         events.publish('session.state', { state, reason });
       };
@@ -467,6 +474,9 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       // The turn a notice names: an inline review's notices name its child turn, and the turn the review began as its root. Codex
       // runs one turn at a time, so a completion that names another turn is a late one of a turn a newer one replaced: it ends nothing.
       const turnId = turn => manualCommand === 'review' && turn?.rootTurnId ? turn.rootTurnId : turn?.id;
+      // Codex 0.180 stops a turn by the id it announced, a review's child too, and refuses the one review/start answered with.
+      let announced = null;
+      const stopId = () => announced?.of === events.binding.turnId ? announced.id : events.binding.turnId;
       function started(turn) {
         const raw = turn;
         if (turnId(turn) !== turn?.id) turn = { ...turn, id: turnId(turn) };
@@ -618,7 +628,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
           || ['thread/tokenUsage/updated', 'turn/plan/updated', 'turn/diff/updated'].includes(method))) executionSeen = true;
         if (method === 'skills/changed') { ++skillsGeneration; skills = null; fallbackSkills = null; skillsRead = null; }
-        if (method === 'turn/started') started(params.turn);
+        if (method === 'turn/started') { announced = { of: turnId(params.turn), id: params.turn?.id }; started(params.turn); }
         else if (method === 'turn/completed') {
           const turn = params.turn, id = turnId(turn);
           if (typeof id !== 'string' || finished.has(id) || id !== events.binding.turnId) return;
@@ -638,6 +648,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           }
           events.finishTurn(outcome.status, turn.items); events.publish('turn.completed', outcome);
           manualCommand = null; setState(restingState());
+          heldInputs?.release();
           if (limited && outcome.terminalReason === 'usageLimitExceeded') {
             const entry = receipts.get(clientMessageId);
             const safe = !executionSeen && !currentUsage && Array.isArray(turn.items) && turn.items.length === 0 && entry?.input
@@ -1132,8 +1143,16 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           if (order.stops !== stops) throw stopped('stopped');
         }
       }
-      async function deliverMessage(input, { clientId, fingerprint, order, owned }) {
-        inputReceipt(clientId, 'queued');
+      function holdInput(input, context) {
+        const { clientId } = context, entry = receipts.get(clientId);
+        turnEntries.delete(entry);
+        delete entry.turnId; delete entry.input;
+        heldInputs.add(input, context);
+        return { clientMessageId: clientId, status: 'queued' };
+      }
+      async function deliverMessage(input, context) {
+        const { clientId, fingerprint, order, owned, released } = context;
+        if (!released) inputReceipt(clientId, 'queued');
         const userInput = [...(input.text.trim() ? [{ type: 'text', text: input.text, text_elements: [] }] : []),
           ...(input.images || []).map(value => value.startsWith('data:') ? { type: 'image', url: value } : { type: 'localImage', path: value })];
         if (input.roomNote) userInput.push({ type: 'text', text: input.roomNote, text_elements: [] });
@@ -1148,9 +1167,12 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
             const skill = skills?.get(command[1]);
             if (skill) userInput.push({ type: 'skill', name: command[1], path: skill.path });
           }
+          const moved = context.released && await heldInputs.otherAccount(context);
           while (routing) await routing;
           // A plain stop made since this send covers it: nothing is written, and the owner gets the input back unsent.
           if (order.stops !== stops) throw stopped('stopped');
+          if (heldInputs?.holds(context)) return holdInput(input, context);
+          heldInputs?.assertTerms(context, moved);
           const steering = active, settings = turnSettings();
           const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
           if (steering) entry.turnId = events.binding.turnId;
@@ -1164,6 +1186,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
             else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendNewTurn(base, order); }
           } catch (error) {
             if (!steering) throw error;
+            if (heldInputs && error.notSteerable && order.stops === stops) return holdInput(input, context);
             await fallbackFromSteer(error, entry, clientId, userInput, base, settings, order.stops);
             newTurn = true;
           }
@@ -1189,7 +1212,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId), order = arrival();
         if (prior) return prior.fingerprint === fingerprint ? prior.promise : Promise.reject(new Error('message_id_conflict'));
         if (receipts.size >= 2000) {
-          const oldest = [...receipts].find(([, entry]) => entry.settled && !entry.input && !turnEntries.has(entry));
+          const oldest = [...receipts].find(([, entry]) => entry.settled && !entry.input && entry.status !== 'queued' && !turnEntries.has(entry));
           if (!oldest) return Promise.reject(new Error('input_limit'));
           receipts.delete(oldest[0]);
         }
@@ -1446,7 +1469,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       }
       async function localCommand(id, text, name) {
         const argument = name ? text.slice(name.length + 1).trim() : text.slice(1).trim();
-        if (!resting()) throw new Error(translate('请等待当前任务结束后再运行命令。'));
+        if (!resting() || heldInputs?.size()) throw new Error(translate('请等待当前任务结束后再运行命令。'));
         if (name === 'compact' && argument) throw new Error(translate('这个命令不接受参数。'));
         if (!name && !argument) throw new Error(translate('请输入要运行的命令。'));
         const entry = receipts.get(id); turnEntries.add(entry);
@@ -1488,7 +1511,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         if (!events.binding.providerSessionId) return { ok: false, reason: 'no_session_id' };
         if (requests?.snapshot().length > 0) return { ok: false, reason: 'open_request' };
         if (active || startingTurn || stoppingTurn || manualCommand || events.compacting()) return { ok: false, reason: 'turn_active' };
-        if (pendingSends > 0) return { ok: false, reason: 'input_queued' };
+        if (pendingSends > 0 || heldInputs?.size()) return { ok: false, reason: 'input_queued' };
         if (routing || updatingRoute || pendingOptions > 0 || probing) return { ok: false, reason: 'options_changing' };
         if (pendingReads > 0) return { ok: false, reason: 'history_loading' };
         if (resetting || resetRetry) return { ok: false, reason: 'reset_pending' };
@@ -1554,7 +1577,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         return task;
       }
       // What an order finds when it arrives. One that a stop took back since, or that waited for a start that failed, starts no process.
-      const arrival = () => ({ stops, wakeFailure });
+      const arrival = () => ({ stops, wakeFailure, permissions: spec.permissions });
       async function awake(order) {
         if (parking) await parking.catch(() => {});
         if (!parked) return;
@@ -1599,7 +1622,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       const modeBeforeSend = async () => { if (!active && !events.activity().count) await applyMode(); };
       async function stopTurn({ halt = true } = {}) {
         if (closed || !rpc) return;
-        const turnId = active && events.binding.turnId;
+        const turnId = active && stopId();
         requests.cancelAll({ resume: true, halt });
         if (turnId) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId });
       }
@@ -1609,6 +1632,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         if (closed) return;
         if (options?.keepQueue !== true) {
           ++stops;
+          heldInputs?.giveBack('stopped');
           clearResetRetry();
           if (waking && parked) { wakeStopped = true; rpc?.close(); return; }
           if (!active && startingTurn) await startingTurn.promise;
@@ -1636,9 +1660,10 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         stoppingTurn?.reject(new Error('session_closed'));
         if (!failure) setState('stopping');
         requests?.cancelAll();
+        heldInputs?.giveBack('closed');
         releaseTurnInputs(turnEntries);
         if (active && rpc && !stoppingTurn) {
-          try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {}
+          try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: stopId() }, 250); } catch {}
         }
         rpc?.close();
         try { await endProcess(); } finally {

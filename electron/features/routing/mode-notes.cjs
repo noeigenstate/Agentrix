@@ -3,8 +3,7 @@ const { permissionWords, OWNER_CHAT_RULE } = require('../agents/role-definition.
 const plain = value => String(value || '').replace(/\\/g, '/').replace(/"/g, "'").replace(/[\x00-\x1f\x7f]+/g, ' ');
 const chat = ' ' + plain(OWNER_CHAT_RULE);
 
-const NATIVE_MODE = 'Agentrix runs this session in native mode: you are the plain CLI conversation you were born as and do what you always did, the tasks yourself. '
-  + 'Conductor mode is off, so the team roles are unavailable: do not dispatch them.' + chat;
+const NATIVE_MODE = 'Agentrix runs this session in native mode: do the tasks yourself; the team roles are off.' + chat;
 const SOLO_CONDUCTOR_CLAUSE = 'Only the orchestrator is on this team right now (no other roles are enabled): '
   + 'complete tasks directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them.';
 const soloConductorMode = () => 'Agentrix runs this session in conductor mode, but '
@@ -75,38 +74,32 @@ const RISKS = 'auth, permissions, security; irreversible deletion or data migrat
 
 // The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
 // A batch has a fixed start cost. Larger tasks can use several runs of a seat if their writes stay separate.
-const OWN_TASK = 'Do a task yourself without start_role if (1) one thing or up to 3 small parts (~120 lines each, ~400 total), '
+const OWN_TASK = 'Do a task yourself if (1) it is one thing or up to 3 small parts (~120 lines each, ~400 total), '
   + `(2) clear without design or repo-wide search, (3) no risk: ${RISKS}; `
-  + '(4) its tests suffice, no GUI or independent check, no role or model named or requested. '
-  + 'If (1) or (3) fails later, hand off progress to roles. '
-  + 'Split by size even within one section (service and CLI). One role per module or ~300 new lines. '
-  + 'A seat takes up to 4 parallel runs (automatic replicas); any seat that may write takes more parts. Give writers disjoint allow paths. ';
+  + '(4) its own tests suffice and no role, model or check is asked for. If (1) or (3) fails later, hand off to roles. '
+  + 'Split by size, also within one section: one role per module or ~300 new lines. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message, the turn's own or in
 // a turn Agentrix starts the latest one (a local native lead, whose router records the turns and wakes it as its roles
 // end); an SSH or terminal lead has no such record, so it writes the words into the brief.
-const passThrough = ownerWords => 'Pass a task through to a named or clearly better suited role. Use '
-  + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
-    : "one start_role with toOwner: true and the owner's words verbatim as its brief")
+const passThrough = ownerWords => 'Pass a task through to a named or clearly better suited role: one start_role with toOwner: true and '
+  + (ownerWords ? 'no brief' : "the owner's words verbatim as its brief")
   + ', then end the turn without a word; the role answers the owner. '
   // start_roles starts a turn's parts with one call and slices a long owner message per part (ownerSections); only this lead
   // has the turn record both read. A lead that retyped or paraphrased the spec into briefs lost signatures and shared rules.
-  + (ownerWords ? 'Start 2+ parts with one start_roles, heaviest first, one part with start_role; each starts at once. '
-    + "ownerMessage: true in any turn for each role that builds or checks part of the owner's spec (a turn Agentrix starts hands over "
-    + 'the latest owner message); never retype its signatures, field names, error types or rules into a brief or a file. '
-    + 'ownerSections (# to ### titles) only picks a whole task or chapter: omit it when shared rules may sit outside. '
+  + (ownerWords ? 'Start 2+ parts with one start_roles, heaviest first. '
+    + "ownerMessage: true for each role that builds or checks part of the owner's spec; "
+    + 'never retype its signatures, field names, error types or rules into a brief or a file. '
     // An SSH or terminal lead has no turn record, so shared would reach only the call that carries it: it is not named there.
-    + "Put what roles share (interfaces, rules) once in shared; the whole turn gets it. "
-    : 'Put every start_role in one reply, heaviest part first. ')
-  + "Give only the part, interfaces and exact allowed files. "
-  + (ownerWords ? "Use 2-3 lines, never copy the owner's words. " : 'Quote needed owner text verbatim. ')
-  + "Assign separate test files. Omit test commands. Forbid reading peers' files. ";
+    + 'A brief is 2-3 lines: '
+    : 'Put every start_role in one reply, heaviest part first. Quote needed owner text verbatim. A brief gives ')
+  + "only the part, its interfaces and exact allowed files, separate test files, no test commands, and forbids reading peers' files. ";
 
 // How a conductor writes to the owner, so a long reply scans: state and action entry first, each change once in plain
 // words, problems above successes, no already-reported passing checks.
-const REPORT_RULES = 'Progress covers only news and waits. Green tests before publication still mean releasing. '
-  + 'Final report leads with issues or owner actions, then state, scope, named link and each visible change once in plain words. '
-  + 'Skip reported passes unless risky or requested. Include no changed files, retold handbacks, launches or model settings; never repeat direct role answers.'
+const REPORT_RULES = 'Passing tests are not yet a release. '
+  + 'The final report leads with issues or owner actions, then state, named link and each visible change once in plain words; '
+  + 'no reported passes, no changed files, retold handbacks, launches or model settings; never repeat direct role answers.'
   + chat;
 
 const teamPrefix = table => !table ? '' : /^[a-z][a-z0-9-]* = /.test(table) ? `Your team (seat = name (permissions): duty): ${table} ` : `Your team: ${table} `;
@@ -117,35 +110,31 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + passThrough(ownerWords)
   // A batch takes as long as its slowest role, and start_role refuses depends_on on a running role rather than queueing it:
   // a part starts with the parts it uses, and one owner of a shared registry file keeps parallel roles from overwriting it.
-  + "Start parts with written interfaces and separate files together, dependencies included. Fake dependencies briefly in each part's tests. "
-  + 'Split batches only when a brief needs earlier results (depends_on rejects running roles). '
-  + `Give each shared registry, index or router one owner (you or a role). Others use export names in ${ownerWords ? 'shared' : 'their briefs'} and edit their files only. `
+  + "Start parts with written interfaces and separate files together, dependencies included and faked briefly in each part's tests; "
+  + 'split batches only when a brief needs earlier results. '
+  + `Give each shared registry, index or router one owner (you or a role); put its export names and what else roles share ${ownerWords ? 'once in shared' : 'in their briefs'}. `
   + 'Explore before dispatching only if the split needs it. '
   + 'In the shared group chat, after any other start, give each assigned role a line opening with @ and its name '
-  + '(e.g. @前端, @Frontend) with its task in one or two sentences, then end the turn at once. Elsewhere, no @ on names. '
+  + '(@前端, @Frontend) with its task in one or two sentences, then end the turn at once. Elsewhere, no @ on names. '
   + 'You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files. '
-  + 'End only processes you started, by their noted process id, never by program name (Agentrix refuses taskkill /IM, pkill, killall), '
+  + 'End only processes you started, by their noted process id, never by program name, '
   + "even a final check's server. "
-  + 'CLI sub-agents are off. start_role is the only way to get a helper. '
+  + 'CLI sub-agents are off; start_role alone gets a helper. '
   + 'Delegate long investigations and commands; never wait or poll to keep a turn open. '
   // A local lead is woken soon after any role ends, so it can give remaining tasks to the idle roles; once the whole batch
   // has ended and no role runs, Agentrix runs the project's tests once and quotes the result in the wake.
   // A lead that wrote a large part itself while its roles ran kept the turn open and left the seats that ended waiting.
-  + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts. With no idle seat, do one part '
-    + 'within (1) yourself, end the turn at once and give the rest to the seats a wake frees. '
-    + 'Agentrix wakes you soon after any role ends: '
-    + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
-    + 'wakeAlone: true makes a start wake you alone. '
+  + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts; with no idle seat, do one part within (1) first. '
+    + 'Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once and end the turn. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
-    + "At each handback, check its exports, error types, behaviour and Findings against the owner's message and return "
-    + 'a mismatch or stated departure; report only when every part of that message was built and handed back. '
+    + "At each handback, check its exports, error types, behaviour and findings against the owner's message and return "
+    + 'any mismatch; report only when every part of it was handed back. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
-    + 'For GitHub Actions CI, call watch_ci and end the turn. ')
-  + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing and no overlapping files, "
-  + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
-  + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
+    + 'Follow GitHub Actions with watch_ci. ')
+  + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing, "
+  + 'run at most one command (the whole tests, any end-to-end check in it), no lookups before it and no other check, then report. '
   + 'Send one independent check only for a risk in (3) or when the owner asks, per risky part once it is back, several side by side; '
-  + 'its brief: this change and those risks only, no full rerun. '
+  + 'its brief: this change and those risks only. '
   + "Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items. "
   // Rechecks of repairs took most of the time of small tasks and only found ever rarer cases; optional fixes brought new faults.
   + (remote ? '' : 'A test of the finding proves its repair: waive_check. ')
@@ -165,8 +154,7 @@ function conductorText(remote, roles, guidePath, ownerWords) {
   const details = !guidePath ? ''
     : remote ? (rendered?.namesGuide ? ' For details, read the same guide when you need them.' : ` For details, read ${guidePath} when you need them.`)
       // A local lead that read the whole guide before its first start spent 5 to 12 seconds on what these rules already say.
-      : ' These rules and the role tools\' own descriptions are enough to dispatch, so do not read a guide first;'
-        + ` for a detail they leave out (worktrees, billing), read ${guidePath} when you need them.`;
+      : ` Do not read a guide before dispatching; for details left out here (worktrees, billing), read ${guidePath} when you need them.`;
   return conductorMode(remote, rendered?.table ?? null, ownerWords === true && !remote) + details;
 }
 

@@ -39,12 +39,12 @@
   /* Failure as words (a reply's red marks and callouts): #de7878 is 4.4:1 on the hover grey, #e88a8a is 4.5:1 or more on every surface and its callout tint. */
   --danger-text: #e88a8a;
   --release-highlight-text: #baff45; --release-highlight-bg: transparent; --release-highlight-glow: 0 0 6px rgb(from var(--release-highlight-text) r g b / .35);
-  /* The agents' own colours, on their marks and status dots only: Claude Code's orange, Codex's green and Antigravity's blue; and the app icon's coral, on the logo's fourth square only. */
-  --agent-claude: #d97757; --agent-codex: #34d5a5; --agent-agy: #3186ff; --brand-coral: #ef7681;
+  /* The agents' own colours, on their marks and status dots only: Claude Code's orange, Codex's green and Antigravity's blue; and the app icon's tile and mark (BrandMark.tsx). */
+  --agent-claude: #d97757; --agent-codex: #34d5a5; --agent-agy: #3186ff; --brand-tile: #3020ed; --brand-mark: #e1ff6b;
   /* The short bar at the left of a selected list row. */
   --select-bar: #b5b5b5;
-  /* The one blue: a fill under white (the send button, 4.3:1 on the card) and its text tone (mentions, links, 展开). */
-  --accent-fill: #5686c4; --accent-text: #8fb4dc;
+  /* The one blue: a fill under white (the send button, white on it 4.5:1) and its text tone (mentions, links, 展开). */
+  --accent-fill: #4a78b5; --accent-text: #8fb4dc;
   /* A raised panel's shadow and edge (the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
   --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #242424;
   /* What floats: a menu's or a notice's shadow, a window's, and the dim behind a window. The shadow is drawn by the ring in styles.css. */

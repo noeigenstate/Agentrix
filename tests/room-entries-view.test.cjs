@@ -280,7 +280,7 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   assert.ok(!css.blocks.some(block => block.selectors.some(name => /room-checks|room-report-panel|room-report-check/.test(name))), 'no rule is left for counts or folds');
   assertRule(css, '.room-report-lead', { 'font-size': 'calc(var(--fs-verdict) * var(--reading-text, 1))', 'font-weight': 'var(--fw-strong)' });
   assert.equal(css.rule('.reading-step.is-report > .reading-step-body'), undefined, 'no box: the head and the words keep the lead’s own edges');
-  assertRule(css, '.room-report', { padding: '0 16px 0 var(--turn-pad)' }, 'the padding of the lead’s reply');
+  assertRule(css, '.room-report', { padding: '0 0 0 var(--turn-pad)' }, 'the padding of the lead’s reply');
   assert.match(card, /<div class="reading-turn"><div class="room-report">/, 'on the lead’s content edge');
   const who = readCss('src/features/room/room-live.css');
   assert.equal(who.rule('.room-who')['text-decoration'], undefined, 'the name reads as the lead’s');

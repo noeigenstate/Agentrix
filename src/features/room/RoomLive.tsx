@@ -25,7 +25,7 @@ import { useTeam } from '../../shared/useSeatNames.ts';
 import { failureText } from '../agents/AgentCalls';
 import { leftOpenStep } from '../agents/member-window.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, roomSent,
+import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, ownWords, quoteExcerpt, ReplyQuote, roomSent,
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from '../reading/feed-parts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
@@ -136,7 +136,7 @@ function StopNote({ stop, name, lead, onOpen }: { stop: Extract<LiveBlock, { kin
 function Question({ item, name, team, projectId, onError }: { item: RunItem; name: string; team: Team } & Omit<Props, 'terminalId'>) {
   const { block: { text: said, awaiting }, mentionsOwner } = item.question!, { names } = wordsOf(team), text = names?.(said, false) ?? said;
   return <div className={`room-question is-${awaiting}`} role="note">
-    <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} names={names} /></Message>
+    <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} names={names} cards={false} /></Message>
     {/* Only room history saved by older versions holds an owner question; new ones wait on the lead. */}
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={openMember(projectId, item)}>{t('去确认')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
@@ -323,7 +323,7 @@ const sendAgain = (item: SayItem, failed: readonly DeliveryNote[], resend: Resen
 // Who refused a message that is drawn elsewhere (useSaidElsewhere), with 重新发送: the message is only quoted, so it is not drawn a second time.
 function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; resend: Resend } & Omit<Props, 'onError'>) {
   const team = useTeam(projectId), enter = useInsertEnter(), refused = notesOf(team, refusedBy(item, resend));
-  const words = quoteExcerpt(item.text) || (item.imageCount === 1 ? t('1 张图片') : t('{count} 张图片', { count: item.imageCount }));
+  const words = quoteExcerpt(ownWords(item.text)) || (item.imageCount === 1 ? t('1 张图片') : t('{count} 张图片', { count: item.imageCount }));
   return <div className="room-live is-say" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
     <TimelineStep at={item.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className="reading-user room-said">
       <UserMessage text={withQuote(words, '')} to={refused.map(({ name }) => name)} />
@@ -437,6 +437,8 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
   report.current = onError;
   const tell = useMemo(() => (message: string) => report.current(message), []);
+  // The messages the members' answers quote, by the id this window gave them.
+  const quoted = useMemo(() => new Map(items.flatMap(item => item.kind === 'say' && item.replyTo ? [[roomKey(item.replyTo.entryId), item.replyTo.entryId] as const] : [])), [items]);
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
   return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
@@ -446,10 +448,10 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
       language={language} /> })),
-  sent, above, actions, alone),
+  sent, above, actions, alone, quoted),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
-  [items, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);
+  [items, quoted, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);
 }
 
 export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void, resend?: Resend, paused = false): readonly FeedInsert[] {

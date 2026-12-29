@@ -41,7 +41,9 @@
 .native-panel-big small { margin-left: 4px; color: var(--text-2); font-size: 15px; font-weight: 400; letter-spacing: 0; }
 .native-panel-cap { padding-bottom: 3px; color: var(--text-2); font-size: 12px; }
 .native-panel-meter { display: flex; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
-.native-panel-meter > i { display: block; height: 100%; background: var(--usage); }
+.native-panel-meter > i { display: block; height: 100%; background: var(--success); }
+.native-panel-meter[data-level="mid"] > i { background: var(--warning); }
+.native-panel-meter[data-level="high"] > i { background: var(--danger); }
 .native-panel-meter > i + i { margin-left: 2px; }
 .native-panel-meter.is-stack { height: 10px; }
 .native-panel-meter > .is-seg-1 { background: var(--seg-1); }
@@ -72,8 +74,6 @@
 .native-panel-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .native-panel-when { margin-top: 6px; color: var(--text-3); font-size: 12px; }
 .native-panel-quota.is-out :is(.native-panel-state, b) { color: var(--danger); }
-.native-panel-quota.is-out .native-panel-meter > i { background: var(--danger); }
-.native-panel-hero-bar.is-out .native-panel-meter > i { background: var(--danger); }
 
 .native-panel-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
 .native-panel-legend li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }

@@ -18,7 +18,8 @@ test('```mermaid static marks the block still; three.js is pinned and loaded onl
   assert.match(pkg.devDependencies.three, /^\d+\.\d+\.\d+$/);
   const sources = fs.readdirSync(path.join(root, 'src'), { recursive: true }).filter(name => /\.tsx?$/.test(name))
     .map(name => [path.basename(name), fs.readFileSync(path.join(root, 'src', name), 'utf8')]);
-  assert.deepEqual(sources.filter(([, text]) => /from 'three'/.test(text)).map(([name]) => name), ['diagram-stage-gl.ts']);
+  assert.deepEqual(sources.filter(([, text]) => /from 'three'/.test(text)).map(([name]) => name).sort(), ['diagram-layers-gl.ts', 'diagram-stage-gl.ts']);
+  assert.deepEqual(sources.filter(([, text]) => /^import (?!type)[^;]*'\.\/diagram-(?:layers|stage)-gl\.ts'/m.test(text)).map(([name]) => name), ['diagram-stage-gl.ts']);
   assert.deepEqual(sources.filter(([, text]) => text.includes("import('./diagram-stage-gl.ts')")).map(([name]) => name), ['diagram-stage.ts']);
 });
 
@@ -348,6 +349,33 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
     await page.waitForFunction(() => window.harness.inside('.drawing > svg .node').length === 3);
     await still(page);
     assert.equal(await page.evaluate(() => window.harness.state().layouts), 1);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await t.test('a ```3d block shows its groups as layers on the same context, keeps its height and canvas as the reply grows, and is freed with it', async () => {
+    const { page, errors } = await open();
+    const block = '```3d\nflowchart TB\nsubgraph U[界面层]\n  A[网页] & B[手机]\nend\nsubgraph S[服务层]\n  C{鉴权} -->|通过| D[(订单库)]\nend\nA --> C\nB <--> C\n```';
+    await page.evaluate(text => window.harness.show(text), `${block}\n\n${flow('平')}`);
+    await page.waitForFunction(() => window.harness.state().layered === 1 && window.harness.state().held?.textures === 1);
+    const look = () => page.evaluate(() => {
+      const picture = document.querySelector('.reading-diagram'), canvas = picture.shadowRoot.querySelector('.reading-diagram-layers');
+      window.__canvas ??= canvas;
+      return { height: picture.getBoundingClientRect().height, same: window.__canvas === canvas, name: picture.getAttribute('aria-label'), contexts: window.__contexts.length };
+    });
+    const before = await look();
+    assert.deepEqual([before.contexts, before.name], [1, '界面层: 网页, 手机. 服务层: 鉴权, 订单库. 鉴权 → 订单库 (通过). 网页 → 鉴权. 手机 ↔ 鉴权']);
+    await page.evaluate(text => window.harness.show(text), `${block}\n\n${flow('平')}\n\n后文`);
+    assert.deepEqual(await look(), before);
+    // The wheel over it moves the page.
+    await page.mouse.move(300, 100); await page.mouse.wheel(0, 200);
+    await page.waitForFunction(() => window.scrollY > 0);
+    await page.evaluate(() => { document.documentElement.dataset.motion = 'off'; });
+    await page.waitForFunction(() => !document.querySelector('.is-layered') && window.harness.inside('.drawing > svg')[0].getBoundingClientRect().height > 0);
+    await page.evaluate(() => { delete document.documentElement.dataset.motion; });
+    await page.waitForFunction(() => window.harness.state().layered === 1);
+    await page.evaluate(() => window.harness.show('图没有了'));
+    await page.waitForFunction(() => window.harness.state().layered === 0 && window.harness.state().held.textures === 0);
     assert.deepEqual(errors, []);
     await page.close();
   });

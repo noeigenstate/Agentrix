@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import createDOMPurify, { type Config } from 'dompurify';
-import { readingMarked } from './markdown-escape';
+import { linkPictures, readingMarked } from './markdown-escape';
 import { allowReadingMath, mathDisplayClass, mathSourceAttribute, readingMathAttributes } from './markdown-math-sanitize.ts';
 import { DOCUMENTS, QUICK, parsedDocument, parsedMarkdown, useLongMarkdown } from './useLongMarkdown';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -11,8 +11,9 @@ import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { motionReduced } from '../../shared/motion.ts';
 import { SHOWN } from './diagram-guard.ts';
 import { drawDiagrams, hasDiagrams, keepFont, leaveDiagrams } from './markdown-diagram.ts';
-import { codeTitle, foldCode, readOpened, toggleCode, unfoldCode, type CodeWords } from './code-frame.ts';
+import { codeTitle, foldCode, holdView, readOpened, toggleCode, unfoldCode, type CodeWords } from './code-frame.ts';
 import { codeLanguage, replyPainter } from './code-paint.ts';
+import { missingIn, NO_PICTURES, onMissing, pastCards } from './reply-files.ts';
 import { leadText, placeLead } from './reply-lead.ts';
 import { brighten } from './quiet-ink.ts';
 import { coveredCard, joinTurns, leaveTurns, opened, PACE, smallCard, takeTurn } from './card-turns.ts';
@@ -27,7 +28,7 @@ type PathNames = 'full' | 'short';
 const purifier = createDOMPurify(window);
 let mathPurifier: typeof purifier | undefined;
 // What the agent wrote, laid out as Markdown. Only plain structure survives: no raw HTML, no images (an
-// answer has no business loading anything), and links open outside through the window's link handler.
+// answer has no business loading anything; one without a card is a link by then, linkPictures), and links open outside through the window's link handler.
 export function sanitizeReadingHtml(parsed: string) {
   const options: Config = {
     ALLOWED_TAGS: ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr', 'br', 'em', 'strong', 's', 'del', 'input', 'kbd', 'mark'],
@@ -284,21 +285,25 @@ function longPart({ pieces, tail }: Blocks, softBreaks: boolean) {
   const block = pieces.find(({ text, laid }) => !laid && text.length > QUICK && parsedMarkdown(text, softBreaks) === undefined);
   return block?.text ?? (tail.length > QUICK ? tail : '');
 }
+// The HTML of a reply's words, and of a document in them, with a link for each picture past the cards.
+const linkedBy = (past: ReadonlySet<string>) => (html: string) => past.size ? linkPictures(html, past) : html;
 // long: what the worker has of that part (useLongMarkdown). Undefined while it is still awaited, null when it cannot be laid out.
-function layBlocks({ pieces, tail, open }: Blocks, long: string | null | false, softBreaks: boolean, paths: PathNames, names?: PlainNames): Layout | null | undefined {
+function layBlocks({ pieces, tail, open }: Blocks, long: string | null | false, softBreaks: boolean, paths: PathNames, past: ReadonlySet<string>, names?: PlainNames)
+  : Layout | null | undefined {
+  const linked = linkedBy(past), documents = (isLong: boolean) => (source: string) => linked((isLong ? readDocument : parseDocument)(source));
   const parse = (text: string) => readingMarked.parse(text, { breaks: !softBreaks }) as string, waits = long === false ? null : undefined;
   let before: Laid | undefined;
   for (const piece of pieces) {
     if (!piece.laid) {
       const isLong = piece.text.length > QUICK, parsed = isLong ? parsedMarkdown(piece.text, softBreaks) : parse(piece.text);
       if (parsed === undefined) return waits;
-      piece.laid = finish(parsed, paths, isLong ? readDocument : parseDocument, before, names);
+      piece.laid = finish(linked(parsed), paths, documents(isLong), before, names);
     }
     before = piece.laid;
   }
   const isLong = tail.length > QUICK;
   if (isLong && typeof long !== 'string') return waits;
-  const last = finish(isLong ? long as string : parse(tail), paths, isLong ? readDocument : parseDocument, before, names, open).html;
+  const last = finish(linked(isLong ? long as string : parse(tail)), paths, documents(isLong), before, names, open).html;
   return { pieces, tail: last, html: pieces.map(({ laid }) => laid!.html).join('') + last };
 }
 
@@ -312,7 +317,8 @@ const nodesOf = (html: string): Shown[] => {
 // What a layout took off the page and what it put there.
 type Change = Record<'gone' | 'fresh', ChildNode[]>;
 const isFrame = (node: ChildNode) => node.nodeType === 1 && (node as Element).classList.contains('reading-code');
-const sourceOf = (frame: Element) => frame.querySelector('pre')!;
+// The block's own source, under its document's preview: a code block in that document has a <pre> too, and stands before it.
+const sourceOf = (frame: Element) => frame.querySelector(':scope > pre')!;
 // Makes a node on the page read as the one laid out now by changing only what differs, and gives the node that stands there. An element put in anew costs
 // more than its words: the page checks its :has() rules for each one, and so the style of every message drawn; and the reader's selection in it is lost.
 function grow(node: ChildNode, next: ChildNode, change: Change): ChildNode {
@@ -449,7 +455,7 @@ export function keepScroll({ gone, fresh }: Change, scrolls: Scrolls) {
 // The text to lay out: while growing, the newest words wait until PACE has passed since the last layout, and the latest text then goes in one layout;
 // once the answer stops growing, all of it at once, so its last words are never left out. That takes no render of its own: the pace only
 // remembers the text, so an answer that grows again goes on from what was shown. box: the element the reply is in. In one of the overview's small cards
-// it takes turns with the other cards (card-turns.ts). In an opened project words that come once the pace has passed are drawn with the commit that
+// it takes turns with the other cards, at a slower pace (card-turns.ts). In an opened project words that come once the pace has passed are drawn with the commit that
 // brings them, and so are the first ones after it was opened, however soon: they are what was held back for a card (behind), and one opened from behind
 // another shows all it has at once.
 export function usePaced(text: string, growing: boolean, box?: RefObject<HTMLElement | null>) {
@@ -481,18 +487,21 @@ export function usePaced(text: string, growing: boolean, box?: RefObject<HTMLEle
 // laid out zero wide, a tall blank their paint containment clipped to nothing. paths: 'short' shows each path in the words by its file's name, the
 // full path on hover and kept for the modifier click (a role's report in the room); the words themselves are unchanged. lead: the answer is led by its
 // conclusion where it has one, with this row of tags under it, null for none (reply-lead.ts); one without a conclusion, or that calls the owner, has the
-// row under its words. quiet: the words are drawn in the quieter ink of those said on the way (quiet-ink.ts). names: the team's, for the marks of members its paragraphs and items open with (its text has been through them already). to: whom
+// row under its words. quiet: the words are drawn in the quieter ink of those said on the way (quiet-ink.ts).
+// whole: where the text is a part of a message, all of it, which its file cards are counted by; '' while that is still written, as it has no cards yet.
+// cards: false in a view that draws no file cards, where every picture is a link by its words.
+// names: the team's, for the marks of members its paragraphs and items open with (its text has been through them already). to: whom
 // a written message goes to, its "@" mark opening the first line; above a paragraph that calls the owner it has a line of its own.
-export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead, names, to, quiet = false }: {
-  text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode; names?: PlainNames; to?: string; quiet?: boolean;
+export function Markdown({ text: latest, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead, names, to, quiet = false, whole: said, cards = true }: {
+  text: string; whole?: string; cards?: boolean; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode; names?: PlainNames; to?: string; quiet?: boolean;
 }) {
-  const box = useRef<HTMLDivElement>(null), text = usePaced(whole, growing, box);
+  const box = useRef<HTMLDivElement>(null), text = usePaced(latest, growing, box);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
-  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing} lead={lead} names={names} to={to}
-    quiet={quiet} box={box} />;
+  if (!parts?.some(part => part.token)) return <MarkdownText text={text} said={said} cards={cards} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing}
+    lead={lead} names={names} to={to} quiet={quiet} box={box} />;
   const written = parts.filter(part => part.token || part.text.trim()), last = written.length - 1;
   return <div className="reading-owner-parts" ref={box}>{to && written[0].token && <p className="reading-plain"><ToMark name={to} /></p>}{written.map((part, index) => {
-    const words = <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} growing={growing && index === last} writing={growing} names={names}
+    const words = <MarkdownText key={index} text={part.text} said={said ?? text} cards={cards} softBreaks={softBreaks} paths={paths} growing={growing && index === last} writing={growing} names={names}
       to={index || part.token ? undefined : to} quiet={quiet} />;
     return part.token ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span>{words}</div> : words;
   })}{lead && !growing && <div className="reading-proof">{lead}</div>}</div>;
@@ -504,6 +513,8 @@ const ToMark = ({ name }: { name: string }) => <span className="reading-room-to"
 // copy buttons still saying they copied. Laid out again, a reply's blocks are new; the choices go back on them, and on a diagram's button as it is
 // drawn (markdown-diagram.ts). Read whenever the feed changes a block, which also keeps each source button's aria-pressed in step.
 type CodeChoices = { source: Set<number>; opened: Set<number>; copied: Map<number, Element> };
+// How a diagram in layers is turned, on its picture.
+const turnHint = () => t('拖动可转动，双击复位；也可用方向键转动、Home 键复位');
 function readChoices(reply: Element, { source, opened, copied }: CodeChoices) {
   source.clear(); copied.clear();
   reply.querySelectorAll('.reading-code').forEach((frame, index) => {
@@ -521,6 +532,7 @@ export function restoreChoices(reply: Element, { source, copied }: CodeChoices) 
     if (shown) frame.classList.add('is-source');
     // A drawn diagram's button stays on the page with it: it is named here in the language of now.
     if (toggle) { say(toggle, t(shown ? '预览' : '源码')); toggle.setAttribute('aria-label', t('源码')); toggle.setAttribute('aria-pressed', String(shown)); }
+    frame.querySelector('.reading-diagram.is-layered')?.setAttribute('title', turnHint());
     // The button itself goes back: its own timer still turns it back to 复制, and its animation does not play again. Its name is the new one's.
     if (kept && copy && kept !== copy) {
       const name = copy.getAttribute('aria-label');
@@ -540,35 +552,94 @@ function rowElement() {
 const withRow = (words: ReactElement, lead: ReactNode, row: HTMLElement | null, under: boolean) => row ? <>{words}{createPortal(lead, row)}</>
   : under ? <>{words}<div className="reading-proof">{lead}</div></> : words;
 
+// What a reply's end puts into its words (its opening set apart, links for the pictures past the cards) cuts the text they stand in, and with it what the
+// reader has selected there. So where changes comes under a selection in the reply it waits, true, until that is gone: not during a press, which may begin
+// the next one. The selection is asked for once, as the reply ends, and then only as it moves.
+const selectedIn = (reply: Element | null) => {
+  const selection = reply && getSelection();
+  return !!selection && !selection.isCollapsed && selection.containsNode(reply, true);
+};
+// Runs once what the reader has selected in the reply is let go, with the words in view held; what it gives stops the wait.
+function onceLeft(reply: RefObject<HTMLElement | null>, run: () => void) {
+  let pressed = false;
+  const moved = () => {
+    if (pressed || selectedIn(reply.current)) return;
+    stop();
+    holdWords(reply.current);
+    run();
+  };
+  const press = () => { pressed = true; }, lift = () => { pressed = false; moved(); };
+  const heard = [['selectionchange', moved], ['pointerdown', press], ['pointerup', lift], ['pointercancel', lift]] as const;
+  const stop = () => { for (const [type, hear] of heard) document.removeEventListener(type, hear, true); };
+  for (const [type, hear] of heard) document.addEventListener(type, hear, true);
+  return stop;
+}
+const holdWords = (reply: HTMLElement | null) => holdView(reply?.closest<HTMLElement>('.reading-scroll') ?? null);
+function useHeldEnd(changes: boolean, reply: RefObject<HTMLElement | null>) {
+  const end = useRef<'none' | 'held' | 'made'>('none'), [, look] = useState(0);
+  if (!changes) end.current = 'none';
+  else if (end.current === 'none') end.current = selectedIn(reply.current) ? 'held' : 'made';
+  const held = end.current === 'held';
+  useEffect(() => held ? onceLeft(reply, () => { end.current = 'made'; look(count => count + 1); }) : undefined, [held]);
+  return held;
+}
+// The pictures whose cards could not be made, as the cards beside a written reply tell (reply-files.ts); under a selection they wait as its end does.
+function useMissing(asks: boolean, reply: RefObject<HTMLElement | null>, take: (keys: ReadonlySet<string>) => void) {
+  useEffect(() => {
+    if (!asks) return;
+    let stop: (() => void) | undefined, taken = NO_PICTURES;
+    const make = () => { stop = undefined; take(taken = missingIn(reply.current!)); };
+    const hear = () => {
+      stop?.(); stop = undefined;
+      if (missingIn(reply.current!) === taken) return;
+      if (selectedIn(reply.current)) { stop = onceLeft(reply, make); return; }
+      holdWords(reply.current); make();
+    };
+    take(taken); hear();
+    const leave = onMissing(hear);
+    return () => { leave(); stop?.(); };
+  }, [asks]);
+}
+
 // growing: once the reply has been seen growing, it is laid out block by block at any length, and its new words are put beside the blocks already
 // on the page (placeBlocks). Any other reply is laid out whole: here, or in the worker when it is long. writing: words are still to come, here or in
-// another part of the message, so its code stays unfolded.
-function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead, names, to, quiet, box }: {
-  text: string; softBreaks: boolean; paths: PathNames; growing: boolean; writing: boolean; lead?: ReactNode; names?: PlainNames; to?: string; quiet: boolean;
+// another part of the message, so its code stays unfolded. said: the whole message, where text is a part of it (Markdown's whole).
+function MarkdownText({ text: words, said = words, cards, softBreaks, paths, growing, writing, lead, names, to, quiet, box }: {
+  text: string; said?: string; cards: boolean; softBreaks: boolean; paths: PathNames; growing: boolean; writing: boolean; lead?: ReactNode; names?: PlainNames; to?: string; quiet: boolean;
   box?: RefObject<HTMLDivElement | null>;
 }) {
-  const ends = lead !== undefined && !growing, led = useMemo(() => ends ? leadText(words) : null, [words, ends]), text = led ?? words;
+  const own = useRef<HTMLDivElement>(null), reply = box ?? own, over = lead !== undefined && !growing;
+  const cut = useMemo(() => over ? leadText(words) : null, [words, over]);
+  const pictured = useMemo(() => !writing && words.includes('!['), [words, writing]), past = useMemo(() => pictured ? pastCards(said, cards) : NO_PICTURES, [said, pictured, cards]);
+  // Held, the reply keeps the look it had: no opening set apart, no row of tags, no links for pictures.
+  const held = useHeldEnd(cut !== null && cut !== words || past.size > 0, reply), ends = over && !held, led = held ? null : cut, text = led ?? words;
+  const [missing, setMissing] = useState(NO_PICTURES);
+  const pictures = useMemo(() => {
+    const linked = held ? NO_PICTURES : past;
+    return pictured && missing.size ? new Set([...linked, ...missing]) : linked;
+  }, [held, past, pictured, missing]);
   const grew = useRef(false), ending = useRef(false);
   if (growing && typeof parsedMarkdown === 'function') grew.current = true;
   if (writing) ending.current = true;
   const language = currentLanguage(), mode = `${softBreaks} ${paths} ${language} ${names?.key ?? ''}`, inBlocks = text.length <= QUICK || grew.current;
   const [split] = useState(growingBlocks);
-  const blocks = useMemo(() => inBlocks ? split(text, mode, growing) : null, [text, mode, inBlocks, growing]);
+  const blocks = useMemo(() => inBlocks ? split(text, `${mode} ${[...pictures].join('\n')}`, growing) : null, [text, mode, inBlocks, growing, pictures]);
   const asked = blocks ? longPart(blocks, softBreaks) : text, long = useLongMarkdown(asked, asked.length <= QUICK, softBreaks);
   // undefined while a long version is still being parsed, null when the reply cannot be laid out. A long block the worker has done is read from
   // its cache, and long is null again for the part asked for next: that part being another one is what tells that there is more to lay out.
   const laid = useMemo(() => safely((): Layout | null | undefined => {
-    if (blocks) return layBlocks(blocks, long, softBreaks, paths, names);
+    if (blocks) return layBlocks(blocks, long, softBreaks, paths, pictures, names);
     if (typeof long !== 'string') return long === false ? null : undefined;
-    const { html } = finish(long, paths, readDocument, undefined, names);
+    const linked = linkedBy(pictures), { html } = finish(linked(long), paths, source => linked(readDocument(source)), undefined, names);
     return { pieces: [], tail: html, html };
-  }), [blocks, asked, long, mode]);
+  }), [blocks, asked, long, mode, pictures]);
   // Meanwhile what was shown stays, the quick version before it included: only a reply never laid out shows plain until then.
   const last = useRef({ laid: null as Layout | null, mode }), shown = laid !== undefined ? laid : last.current.mode === mode ? last.current.laid : null;
   const html = shown && (to ? openedBy(shown.html, to) : shown.html), plain = html == null;
+  useMissing(pictured && !plain, reply, setMissing);
   // Diagrams go in before the paint, so a reply growing under a drawn one never shows its source in between; the reader's choices on its
   // code blocks go back before them, and its scrolled boxes after them; its code is painted last, on the words that stand.
-  const own = useRef<HTMLDivElement>(null), reply = box ?? own, choices = useRef<CodeChoices>({ source: new Set(), opened: new Set(), copied: new Map() }), diagrams = hasDiagrams(html);
+  const choices = useRef<CodeChoices>({ source: new Set(), opened: new Set(), copied: new Map() }), diagrams = hasDiagrams(html);
   const placed = useRef<Placed>({ box: null, nodes: [], count: 0, settled: 0 }), scrolls = useRef<Scrolls>(new WeakMap());
   // React writes the HTML it is given again whenever this object is another one, so one reply keeps one, and a growing one on the page the one it had.
   const given = useRef({ __html: '' });
@@ -584,7 +655,7 @@ function MarkdownText({ text: words, softBreaks, paths, growing, writing, lead, 
   }, [quiet]);
   if (diagrams) keepFont();
   const draw = () => drawDiagrams(reply.current!, { source: t('源码'), preview: t('预览'), heavy: t('这张图太大或太复杂，按源码显示'),
-    kind: t('这种图不在这里绘制，按源码显示'), more: t('一条回复最多画 {count} 张图，这张按源码显示', { count: SHOWN }) });
+    kind: t('这种图不在这里绘制，按源码显示'), turn: turnHint(), more: t('一条回复最多画 {count} 张图，这张按源码显示', { count: SHOWN }) });
   useLayoutEffect(() => {
     last.current = { laid: shown, mode };
     if (!shown) return;

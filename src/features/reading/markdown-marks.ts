@@ -1,6 +1,6 @@
 import { Renderer, Tokenizer, type Lexer, type MarkedExtension, type Token, type Tokens } from 'marked';
 
-// The reply's own marks: words in one of four tones, and a closed ```mermaid fence marked to be drawn. Used by the
+// The reply's own marks: words in one of four tones, and a closed ```mermaid or ```3d fence marked to be drawn. Used by the
 // quick parser and the Markdown worker alike, so a long reply reads as a short one does.
 
 // ==key== a conclusion or number, !!risk!! a problem or failure, ++done++ done or passed, ??open?? waiting on you.
@@ -108,7 +108,8 @@ export function piecesIn(line: string, lexer: Lexer) {
 
 type MarkToken = Tokens.Generic & { tone: string; tokens: Token[] };
 // A fence written ```mermaid static is drawn still, without the moving layer (diagram-stage.ts).
-export const DIAGRAM_SOURCE = 'reading-diagram-source', DIAGRAM_STILL = 'reading-diagram-still';
+// One written ```3d is a flowchart whose groups are drawn as layers in depth (diagram-layers.ts).
+export const DIAGRAM_SOURCE = 'reading-diagram-source', DIAGRAM_STILL = 'reading-diagram-still', DIAGRAM_LAYERED = 'reading-diagram-layered';
 
 // Only a fence whose closing line has arrived is a diagram: an answer still streaming shows its source as code.
 function closedFence(raw: string) {
@@ -157,9 +158,9 @@ export const markdownMarks: MarkedExtension = {
         `<blockquote class="reading-alert is-${kind}">\n<p class="reading-alert-title"></p>\n${end === '</p>\n' ? '' : '<p>'}`);
     },
     code(token) {
-      const diagram = /^mermaid(\s+static)?$/i.exec(token.lang ?? '');
+      const diagram = /^(?:mermaid(\s+static)?|(3d))$/i.exec(token.lang ?? '');
       if (!diagram || !closedFence(token.raw)) return false;
-      return Renderer.prototype.code.call(this, token).replace('<pre>', `<pre class="${DIAGRAM_SOURCE}${diagram[1] ? ` ${DIAGRAM_STILL}` : ''}">`);
+      return Renderer.prototype.code.call(this, token).replace('<pre>', `<pre class="${DIAGRAM_SOURCE}${diagram[1] ? ` ${DIAGRAM_STILL}` : diagram[2] ? ` ${DIAGRAM_LAYERED}` : ''}">`);
     },
   },
 };

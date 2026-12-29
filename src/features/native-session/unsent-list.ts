@@ -7,9 +7,13 @@ import type { MentionTarget } from '../reading/feed-parts';
 import type { Draft } from './draft-handoff.ts';
 
 type Translate = (text: string, values?: Record<string, string | number>) => string;
-// What a draft says of itself in the list and in the box alike, until main or the owner settles it: that nobody can tell whom it was for, and how many of its
-// pictures are gone.
-export const whomLost = ({ nobody }: Draft, t: Translate) => nobody && t('无法确认原来的收件人，请重新选择');
+// What a draft says of itself in the list and in the box alike, until main or the owner settles it: who it was for is not in the team any more, that nobody can
+// tell whom it was for, and how many of its pictures are gone.
+export function whomLost({ nobody, gone }: Draft, t: Translate) {
+  if (!gone) return nobody && t('无法确认原来的收件人，请重新选择');
+  const names = gone.join(t('、'));
+  return nobody ? t('{names} 已不在团队里，请重新选择收件人', { names }) : t('{names} 已不在团队里，不会收到这条消息', { names });
+}
 export const picturesLost = ({ missing }: Draft, t: Translate) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
 
 // lead: the lead as the conversation calls it; wayOf: a member's way (draft-handoff.ts); reasonOf: main's kept reason in words, null where the view says it already;
@@ -33,13 +37,33 @@ export function whyUnsent(draft: Draft, { t, lead, wayOf, reasonOf, missed }: Un
   return [said, whomLost(draft, t), picturesLost(draft, t)].filter(Boolean).join(' · ');
 }
 
+// Where each list was left (its scroll), and whether the reader has scrolled it away from there since; taken back shorter, a list is left where it ends.
+const lists = new WeakMap<Element, { left: number; scrolled: boolean }>();
+const opened = (list: HTMLElement | null) => { if (list && !lists.has(list)) lists.set(list, { left: list.scrollTop, scrolled: false }); };
+function moved({ currentTarget: list }: { currentTarget: HTMLElement }) {
+  const known = lists.get(list);
+  if (!known) return;
+  known.left = Math.min(known.left, list.scrollHeight - list.clientHeight);
+  known.scrolled = Math.abs(list.scrollTop - known.left) > 1;
+}
+// An entry that joins a list already shown is brought into view there, by the list's own scroll alone: nothing around it moves, nor the focus. The entries a list
+// opens with come before the list itself is known.
+const EDGE = 4;
+function joined(entry: HTMLElement | null) {
+  const list = entry?.parentElement, known = list && lists.get(list);
+  if (!known || known.scrolled) return;
+  const top = entry!.offsetTop - list.offsetTop - EDGE, bottom = top + entry!.offsetHeight + 2 * EDGE;
+  list.scrollTop = Math.min(top, Math.max(list.scrollTop, bottom - list.clientHeight));
+  known.left = list.scrollTop;
+}
+
 // words: its own, in one line; about, waiting: what else there is to say of it; unread, why: what went wrong; take: 取回, none while it cannot be.
 export type UnsentRow = { id: string; words: string | null; about: string; waiting?: string | false; unread?: string; why: string; take?: () => void };
 export function unsentList(rows: readonly UnsentRow[], t: Translate, Mark: ComponentType<{ size: number; weight: 'fill' }>) {
   const wrong = (words: string, alert = false) => jsxs('div', { className: 'native-limit', children: [
     jsx(Mark, { size: 16, weight: 'fill', 'aria-hidden': 'true' } as { size: number; weight: 'fill' }),
     jsx('p', { className: 'reading-notice-why', ...(alert && { role: 'alert' }), children: words })] });
-  const entry = (row: UnsentRow) => jsxs('li', { children: [
+  const entry = (row: UnsentRow) => jsxs('li', { ref: joined, children: [
     row.words && jsx('span', { className: 'reading-notice-text', title: row.words, children: row.words }),
     row.about && jsx('span', { children: row.about }),
     row.waiting && jsx('span', { children: row.waiting }),
@@ -47,5 +71,5 @@ export function unsentList(rows: readonly UnsentRow[], t: Translate, Mark: Compo
     row.why && wrong(row.why),
     jsx('div', { className: 'reading-notice-actions', children: jsx('button', { type: 'button', className: 'button small', disabled: !row.take, onClick: row.take,
       children: t('取回') }) })] }, row.id);
-  return rows.length > 0 && jsxs('div', { className: 'reading-outbox', role: 'status', children: [jsx('span', { children: t('未发送的消息') }), jsx('ul', { children: rows.map(entry) })] });
+  return rows.length > 0 && jsxs('div', { className: 'reading-outbox', role: 'status', children: [jsx('span', { children: t('未发送的消息') }), jsx('ul', { ref: opened, onScroll: moved, children: rows.map(entry) })] });
 }

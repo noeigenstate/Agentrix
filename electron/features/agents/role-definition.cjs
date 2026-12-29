@@ -5,17 +5,17 @@ const bundled = module.agentrixRuntimeLayout === 'bundled';
 const ownerMentionCjs = path.join(__dirname, 'owner-mention.cjs');
 const { OWNER_MENTIONS } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(__dirname, 'owner-mention.mjs'));
 
-// The reading view also gets the opening even without a routing note. Keep it safe in a TOML string.
+// Every launch note carries these once. Keep them safe in a TOML string.
 const REPLY_OPENING = 'Result or action first. No itemized recap.';
 const OWNER_FORMATS = [
   REPLY_OPENING,
-  'Coworker prose, short paras; no **label**: lists, slogans, unasked extras. List/table: 3+ items.',
-  '```mermaid: flowchart/sequenceDiagram/stateDiagram, no init/HTML. Callout: real risk only.',
-  '≤2/reply, 1-line, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+  'Coworker prose; no **label**: lists/slogans/extras.',
+  'Picture if clearer: table to compare, ```mermaid (no block/packet/venn) for flows/schemes/numbers, ```3d (flowchart, subgraph=layer) for layers. Callout: real risk only.',
+  '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
 ].join('\n');
 const OWNER_CHAT_RULE = [
-  'Owner chat only, except code/commits/files/briefs/fixed formats.',
-  "2+ owner messages: one part each, in order, opened by a `>` line with that message's own words.",
+  'Owner chat, not code/commits/briefs/fixed formats:',
+  '2+ owner messages: answer each in order under a `>` line quoting it.',
   OWNER_FORMATS,
 ].join('\n');
 

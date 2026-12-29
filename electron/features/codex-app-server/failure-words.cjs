@@ -5,6 +5,11 @@ const { USAGE_SPENT } = require('./account.cjs');
 const { SIGN_IN, startupMessage } = require('./compatibility.cjs');
 const { errorCode } = require('./events.cjs');
 
+// Why a message that waited for a review or a compaction comes back: the router's own sentences for one it held (router.cjs).
+const HELD = {
+  held_permissions: '权限在切换期间放宽了，这条消息没有发出。请确认后再发一次。',
+  held_account: '账号或计费方式在切换期间变了，这条消息没有发出。请确认后再发一次。',
+};
 // By the error class of Codex. The page translates the sentences.
 const NETWORK = '请检查网络和代理后重新发送。';
 const FAILURES = {
@@ -80,6 +85,7 @@ function createFailureWords({ spec, clean, now, resetsAt, translate }) {
   // Why a message was not taken: it was never written, or Codex refused it.
   function refusal(error) {
     if (['stopped', 'interrupted'].includes(error.code)) return '你停止了 Codex，这条消息没有发出。需要时请重新发送。';
+    if (Object.hasOwn(HELD, error.code)) return HELD[error.code];
     if (error.stage) return translate(startupMessage(error, spec));
     if (error.message === 'rpc_rejected') {
       return explain({ message: error.serverMessage }, false, 'Codex 没有接受这条消息') ?? 'Codex 没有接受这条消息，也没有说明原因。请重新发送。';

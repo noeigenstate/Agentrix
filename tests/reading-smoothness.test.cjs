@@ -86,7 +86,7 @@ test('a result’s ··· menu does not float on over a conversation the reader 
   const parts = Object.fromEntries(['./role-steps.ts', './file-popup', './PathText', './result-round', './pending-prompts.ts', './owner-mention.ts', './useNow.ts', './elapsed-clock.ts']
     .map(name => [name, {}]));
   const card = hookHarness('src/features/reading/ResultCard.tsx', { ...parts, '@phosphor-icons/react': icons, './i18n': { t: fill }, 'react-dom': portal, './Timeline': { stepTime: none },
-    './markdown-escape': {}, './result-round': { resultActions: () => [] } });
+    './markdown-escape': {}, './result-round': { resultActions: () => [], lacksPictures: () => false } });
   stubGlobals(t, {}, () => card.dispose());
   const bar = card.load('src/features/reading/ResultCard.tsx').ResultActions({ result: { kind: 'text', reply: 'r', written: [] }, projectId: 'p', canSend: true });
   const more = elements(bar).find(element => element.type?.name === 'ResultMenu');

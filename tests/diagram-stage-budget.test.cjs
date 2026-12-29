@@ -22,7 +22,7 @@ function stagePage(t) {
   });
   const stage = rendererLoader({
     './motion.ts': { observeMotion() {} },
-    './diagram-stage-gl.ts': { createPainter() { loaded.resolve(); return { built: () => 1, forget() {}, paint() { page.painted++; page.now += page.cost; } }; } },
+    './diagram-stage-gl.ts': { createPainter() { loaded.resolve(); return { built: () => 1, held() {}, rest() {}, forget() {}, paint() { page.painted++; page.now += page.cost; } }; } },
   })('src/features/reading/diagram-stage.ts');
   return Object.assign(page, {
     moving: () => stage.diagramStageState().moving,

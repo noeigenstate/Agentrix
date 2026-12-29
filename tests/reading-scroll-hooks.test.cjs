@@ -327,3 +327,94 @@ test('a failed page releases only its own anchor after switching away and back',
   h.grow(600); pending[1](true); await latest; h.render(blocks(entries(140)), 'session', false, remote);
   assert.equal(h.y(), before, 'the old IPC failure cannot release the newer anchor');
 });
+
+// A conversation laid out: each message as high as its height says (0: folded words), in a small card or, opened, in a view of the opened height.
+function cardHarness(t, { card = 300, opened = 900, height = () => 60 } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const resized = new Set(), globals = { getSelection: () => h.selection, ResizeObserver: class {
+    constructor(callback) { this.callback = callback; } observe() { resized.add(this.callback); } disconnect() { resized.delete(this.callback); } } };
+  const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, globals);
+  const harness = hookHarness('src/features/reading/useVisibleTail.ts', { 'react-dom': { flushSync: run => { run(); h.render(); } } });
+  t.after(() => { harness.dispose(); for (const [key, was] of saved) if (was) Object.defineProperty(globalThis, key, was); else delete globalThis[key]; });
+  let top = 0, list = [], tail;
+  const place = id => { let y = 0; for (const { entry } of tail.visible) { if (entry.id === id) return y; y += height(entry.id); } };
+  const row = ({ entry: { id } }) => ({ isConnected: true, dataset: { readingEntry: id }, getClientRects: () => height(id) ? [1] : [],
+    getBoundingClientRect: () => height(id) ? { top: place(id) - node.scrollTop, bottom: place(id) + height(id) - node.scrollTop } : { top: 0, bottom: 0 } });
+  const node = { children: [], addEventListener() {}, removeEventListener() {}, getBoundingClientRect: () => ({ top: 0 }),
+    get clientHeight() { return h.open ? opened : card; },
+    get scrollHeight() { return Math.max(this.clientHeight, tail ? tail.visible.reduce((sum, { entry }) => sum + height(entry.id), 0) : 0); },
+    get scrollTop() { return top = Math.min(top, this.scrollHeight - this.clientHeight); }, set scrollTop(value) { top = value; },
+    scrollTo({ top: to }) { top = to; }, querySelectorAll: () => tail.visible.map(row),
+    closest: selector => selector === '.reading-scroll' ? node : selector.includes(':not(.focus-mode)') && !h.open ? {} : null };
+  const h = {
+    node, open: false, stuck: true, selection: null,
+    render(count = list.length) {
+      if (count !== list.length) list = blocks(entries(count));
+      // Twice: the effects of a commit read the page here as the one before it drew it, and the second as it is.
+      for (let pass = 0; pass < 2; pass++) tail = harness.render('useVisibleTail', list, 'session', { current: node }, h.stuck, () => { h.stuck = false; }).result;
+      if (h.stuck) top = node.scrollHeight;
+      return tail;
+    },
+    rest() { t.mock.timers.tick(400); return h.render(); },
+    resize() { for (const callback of resized) callback(); return tail; },
+    inView: () => tail.visible.map(row).filter(item => item.getBoundingClientRect().bottom > 0).map(item => [item.dataset.readingEntry, item.getBoundingClientRect().top]),
+    async allBack() { while (tail.earlier) { await tail.showEarlier(); h.render(); } return tail.visible.map(({ entry }) => entry.id); },
+  };
+  return h;
+}
+const shownOf = tail => tail.visible.length, all = count => entries(count).map(({ id }) => id);
+
+test('a small card at its end lets go of what is past 40 once it rests: nothing in view moves and every message is a page away', async t => {
+  const h = cardHarness(t);
+  h.render(16); assert.equal(shownOf(h.render(40)), 40);
+  assert.equal(shownOf(h.rest()), 40, '40 stay');
+  assert.equal(shownOf(h.render(41)), 41, 'a new message takes nothing out in its own commit');
+  const before = h.inView(), rested = h.rest();
+  assert.deepEqual([shownOf(rested), h.inView()], [16, before]);
+  assert.deepEqual(await h.allBack(), all(41));
+});
+
+test('a small card keeps all that its view needs: the folded words of a long round count as messages and take no room', t => {
+  // Rounds of 30 folded messages and an answer; the view begins in the second answer.
+  const h = cardHarness(t, { height: id => Number(id) % 31 === 30 ? 200 : 0 });
+  h.render(16); h.render(93);
+  const before = h.inView(), rested = h.rest();
+  assert.deepEqual([shownOf(rested), h.inView()], [32, before], 'from the answer the view begins in on');
+});
+
+test('words selected in a small card hold its window; once they are not, the next commit lets it go', t => {
+  const h = cardHarness(t); h.render(16); h.render(50);
+  h.selection = { isCollapsed: false, containsNode: (node, partly) => node === h.node && partly };
+  assert.equal(shownOf(h.rest()), 50);
+  h.selection = { isCollapsed: true };
+  assert.equal(shownOf(h.rest()), 16);
+});
+
+test('a reader scrolled back in a small card keeps every message and place while pages load above; back at the end the window goes', async t => {
+  const h = cardHarness(t); h.render(100); h.stuck = false;
+  for (let page = 0; page < 3; page++) {
+    h.node.scrollTop = 90; const [id, y] = h.inView()[0];
+    await h.render().showEarlier(); h.render();
+    assert.deepEqual(h.inView()[0], [id, y], 'a page lands above the words in view');
+  }
+  const before = h.inView();
+  assert.deepEqual([shownOf(h.rest()), h.inView()], [52, before], 'nothing leaves while scrolled back');
+  h.stuck = true; h.render(); assert.equal(shownOf(h.rest()), 16);
+});
+
+test('an opened conversation keeps 120 as before, and lets go of what is past 40 after its project is closed', t => {
+  const h = cardHarness(t); h.open = true;
+  h.render(16); h.render(120); assert.equal(shownOf(h.rest()), 120);
+  h.open = false; h.render(); assert.equal(shownOf(h.rest()), 16);
+  h.open = true; h.render(224); assert.equal(shownOf(h.rest()), 224 - 104);
+  assert.equal(shownOf(h.render(225)), 16);
+});
+
+test('opened, a card that let messages go fills the larger view again before it is painted, at its end; one that fills it changes nothing', t => {
+  const h = cardHarness(t, { height: () => 40 }); h.render(16); h.render(60); assert.equal(shownOf(h.rest()), 16);
+  h.open = true; h.render();
+  assert.equal(shownOf(h.resize()), 28, 'a page more fills it');
+  assert.equal(h.inView().at(-1)[1], 900 - 40, 'the last words stand at the end of the view');
+  assert.equal(shownOf(h.resize()), 28);
+});

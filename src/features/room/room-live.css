@@ -21,6 +21,9 @@
 .room-run-line { align-self: flex-start; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: calc(100% + 8px); min-height: var(--h-control); margin-left: -8px;
   padding: 0 8px; border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text, 1)); color: var(--text-2);
   text-align: left; cursor: pointer; transition: background-color var(--hover-ms) ease, color var(--hover-ms) ease; }
+/* The line's dot and a question's rule stand on the edge the role's words start at. */
+.reading-step-body > .room-run-line { margin-left: calc(max(0px, var(--reading-inset) - var(--step-lead)) - 8px); max-width: calc(100% - max(0px, var(--reading-inset) - var(--step-lead)) + 8px); }
+.reading-step-body > .room-question { margin-left: max(0px, var(--reading-inset) - var(--step-lead)); }
 .room-run-line:hover { background: var(--bg-hover); color: var(--text-1); transition-duration: 0s; }
 .room-run-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--running); }
 .room-run-dot.is-waiting { background: var(--warning); }
@@ -33,7 +36,9 @@
 
 /* The role's name on its own message opens the member window on that run: it reads as the lead's name does, and tells it is a button once pointed at or
    reached by a key. */
-.room-who { padding: 0; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; text-underline-offset: 4px; }
+.room-who { padding: 0; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; text-underline-offset: 4px;
+  /* Its click area (reading.css) reaches past its box, which still cuts a long name. */
+  overflow: clip; overflow-clip-margin: 8px; }
 .room-who:is(:hover, :focus-visible) { text-decoration: underline dotted currentColor; }
 :is(.room-run-line, .room-who):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { readCss } = require('./helpers/css-rules.cjs');
-const { ALIASES, DIAGRAM_SHEET, HUES, boxAt, flowRoles, isDiamond, outlinePoints, slimArrow } = require('../src/features/reading/diagram-look.ts');
+const { ALIASES, DIAGRAM_SHEET, HUES, boxAt, flowRoles, isDiamond, outlinePoints, outlineReach, slimArrow } = require('../src/features/reading/diagram-look.ts');
 
 const root = path.resolve(__dirname, '..');
 const link = (from, to, both = false) => ({ from, to, both });
@@ -36,6 +36,10 @@ test('a line\'s boxes are read from where it is drawn, not from any name; an end
   assert.equal(boxAt([124, 100], [...boxes, box('near', 130, 80, 160, 140)]), null);
   // An arc counts by where it ends.
   assert.deepEqual(outlinePoints('M-44,-15A44,6.29 0 0,1 44,-15L44,15Z'), [[-44, -15], [44, -15], [44, 15]]);
+  // A database's caps bulge past those ends, where a line to it stops; a rounded corner does not.
+  const reach = path => { const ys = outlineReach(path).map(([, y]) => y); return [Math.min(...ys), Math.max(...ys)]; };
+  assert.deepEqual(reach('M-44,-15A44,6 0 0,1 44,-15L44,15A44,6 0 0,1 -44,15Z'), [-21, 21]);
+  assert.deepEqual(reach('M-39,-15A5,5 0 0,1 -44,-10L44,15Z'), [-15, 15]);
 });
 
 test('a diamond is told from Mermaid\'s other outlines; an arrowhead is slimmed and keeps its tip', () => {

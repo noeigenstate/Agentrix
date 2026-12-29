@@ -18,14 +18,15 @@ const rooms = require('../src/features/reading/room-mentions.ts'), store = requi
 const FULL = '请先登录 Codex。运行 codex login 后再发一次。', LIST = '总指挥 未送达：';
 
 // A card's session. main: its event stream; answer: what a send is told; members: main's word on each member; reload: the page reads main's snapshot anew.
-function card(t, terminalId, { members = [], agent = 'claude', transport = 'claude-sdk', answer = async () => ({ ok: true, value: { status: 'queued' } }) } = {}) {
+// team: how main lists the members; lead: the lead's role by name, which it has in team mode only.
+function card(t, terminalId, { members = [], team = async () => null, lead = none, agent = 'claude', transport = 'claude-sdk', answer = async () => ({ ok: true, value: { status: 'queued' } }) } = {}) {
   const parts = { turnOpen, latestResult, blocks: entries => entries, commandList: none, composerAria: () => ({}), isCommandDraft: () => false, leadMarked: (names, text) => text,
     memberLabel: target => target.name, withQuote: (quote, text) => text, splitQuote, opensRound, pastedPicture: data => data.items[0], UserImages() {}, ResultActions: function ResultActions() {}, PendingPromptEntries: function PendingPromptEntries() {},
     missedWords: missed => missed.map(({ name, status, reason }) => `${name} ${status === 'unknown' ? '送达状态未知' : '未送达'}${reason ? `：${reason}` : ''}`).join('；'), sendToRoom: rooms.sendToRoom,
     useCommandPalette: () => ({ open: false, keys: () => false, dismiss() {} }), useComposerHistory: () => ({ keys: () => false, forget() {}, recalled: () => false }),
-    useMentions: () => ({ keys: () => false, trackCaret() {}, focused() {}, proving: none, readTeam: async () => null }),
+    useMentions: () => ({ keys: () => false, trackCaret() {}, focused() {}, proving: none, readTeam: team }),
     useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {}, following: () => true }), useVisibleTail: () => ({ earlier: 0, hasEarlier: false }) };
-  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) }, sends = [];
+  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [], lead: lead() }) }, sends = [];
   const nativeSession = { send: async (...args) => { sends.push(args); return answer(args[2]); }, interrupt: async () => ({ ok: false, error: 'brand_new_code' }) };
   stubGlobals(t, { document: { activeElement: null, getElementById: none, documentElement: { dataset: {}, lang: '' }, addEventListener() {}, removeEventListener() {} },
     window: Object.assign(new EventTarget(), { agentrix: { nativeSession, room: { send: async (_project, _terminal, { messageId }) => ({ ok: true, value: { messageId, deliveries: members } }) } } }) }, () => harness.dispose());
@@ -333,4 +334,44 @@ test('the name of who did not get it has its place in the sentence', () => {
   const english = { ...words, t: (text, values) => words.t({ '{name} 未送达：{reason}': 'Not delivered to {name}: {reason}', '{name} 送达状态未知': 'Delivery to {name} unknown' }[text] ?? text, values) };
   const { missedWords } = rendererLoader({ ...icons, './i18n': english, './Markdown': {}, './UserAvatar': {}, './ImageLightbox': {} }, REAL)('src/features/reading/PendingPromptEntries.tsx');
   assert.equal(missedWords([{ name: 'Claude Code', status: 'failed', reason: 'busy' }, { name: 'Tester', status: 'unknown' }]), 'Not delivered to Claude Code: busy；Delivery to Tester unknown');
+});
+
+test('with team mode off a kept message stays for its member, and the team is read again once the mode is on', async t => {
+  let mode = false, reads = 0;
+  const view = card(t, 'mode-1', { team: async () => { reads++; return mode ? [some('lead', '总指挥'), some('tester', '测试')] : []; }, lead: () => mode ? '总指挥' : null });
+  store.setAside('mode-1', [{ ...store.blankDraft(), text: 'for them', targets: [some('dev', '开发')], unchecked: true, kept: true }]);
+  view.nodes(); await settle();
+  assert.ok(view.unsent()[0].includes('发给 开发')); assert.deepEqual([reads, view.why()], [1, []]);
+  mode = true; view.nodes(); await settle();
+  assert.deepEqual([reads, view.why()], [2, ['开发 已不在团队里，请重新选择收件人']]);
+});
+
+test('a round whose pictures were not kept is not tried again without them: no 重试, the reason stands there, and nothing is sent', async t => {
+  for (const text of ['what is in this picture?', '']) {
+    const view = card(t, `omitted-${!!text}`), { ResultActions } = resultCard();
+    view.begin('u1'); view.main.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text, clientMessageId: 'u1', images: [], imagesOmitted: true, missingImages: 1 } }, { itemId: 'u1' });
+    view.receipt('u1', 'consumed'); view.say('let me check'); view.end('interrupted'); view.reload();
+    const offered = view.retry(), drawn = elements(ResultActions({ ...offered, projectId: 'p1' }));
+    assert.deepEqual(drawn.filter(node => node.type === 'button').map(node => node.props['aria-label']), ['继续修改']);
+    assert.equal(drawn.find(node => node.props.role === 'note').props.children, '原图没有保留，不能直接重试。请重新附上原图后再发送。');
+    offered.onRetry(); await settle(); assert.deepEqual(view.sends, []);
+  }
+  const view = card(t, 'omitted-none'), { ResultActions } = resultCard();
+  view.begin('u1'); view.ask('u1'); view.receipt('u1', 'consumed'); view.say('half'); view.end('interrupted');
+  const drawn = elements(ResultActions({ ...view.retry(), projectId: 'p1' }));
+  assert.deepEqual([drawn.some(node => node.props['aria-label'] === '重试'), drawn.some(node => node.props.role === 'note')], [true, false]);
+});
+const resultCard = () => rendererLoader({ ...icons, './i18n': words, '../files/file-popup': {}, './Timeline': {}, './PathText': {} }, REAL)('src/features/reading/ResultCard.tsx');
+
+test('a member’s quote of a message the lead got as well leads to the lead’s bubble; any other quote keeps its own id', async t => {
+  const view = card(t, 'quote-1', { members: [told({ seat: 'dev' }, 'delivered')], answer: async () => ({ ok: true, value: { status: 'consumed' } }) });
+  await sendTo(view, 'quote-1', { ...some('lead', '总指挥'), lead: true }, some('dev', '开发'));
+  const [{ messageId, lead }] = rooms.roomSent('quote-1'), clicked = id => {
+    const ask = { dataset: { ask: id } };
+    view.nodes().find(node => node.props.className === 'reading-scroll').props.onClickCapture({ target: { closest: () => ask } });
+    return ask.dataset.ask;
+  };
+  assert.equal(clicked(messageId), messageId, 'no bubble yet');
+  view.ask(lead, 'turn-1:input'); view.nodes();
+  assert.deepEqual([messageId, `seg-1:room:${messageId}`, 'turn-1:input', 'another'].map(clicked), ['turn-1:input', 'turn-1:input', 'turn-1:input', 'another']);
 });

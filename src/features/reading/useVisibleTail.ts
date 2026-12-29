@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import type { ConversationEntry } from '../../shared/types';
-import { timelineIdentity } from './reading-timeline-identity.ts';
+import { keptTurnIds, retainTimelineIdentity, timelineIdentity, type KeptIds } from './reading-timeline-identity.ts';
 import { opensRound } from './result-round.ts';
-import { onScrollbar, scrollKey } from './useStickToBottom.ts';
+import { onScrollbar, scrollKey, scrollToLatest } from './useStickToBottom.ts';
+import { smallCard } from './card-turns.ts';
 import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
 
 type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind: 'tools'; id: string; entries: ConversationEntry[] };
@@ -16,6 +18,10 @@ export const VISIBLE_TAIL_PAGE = 40;
 // block stays while messages arrive, followed or not, so nothing above the view is taken out under the reader; once the owner is at the end with
 // more than COMPACT_VISIBLE drawn, it goes back to the opening window, once.
 export const INITIAL_VISIBLE = 16, PAGE_VISIBLE = 12, COMPACT_VISIBLE = 120;
+// A small card, also one whose project was closed again, holds no more than this once its reader is at the end (useCardWindow).
+export const CARD_VISIBLE = 40;
+// How long (ms) a card waits before it lets messages go: past the motion that closes a project.
+const CARD_REST = 400;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
 // Node.ELEMENT_NODE and Node.DOCUMENT_POSITION_DISCONNECTED, PRECEDING, FOLLOWING and CONTAINED_BY, read without a DOM.
 const ELEMENT = 1, DISCONNECTED = 1, PRECEDING = 2, FOLLOWING = 4, CONTAINED_BY = 16;
@@ -38,6 +44,22 @@ export function blocks(entries: readonly ConversationEntry[], main = false): Con
     : { kind: 'message', entry: group[0] });
 }
 
+// The ids the turns of a conversation keep while pages are put before it. Only such a page reads the entries (each of Agentrix's own lines ends a turn, as
+// the feed draws them): a change after it finds the same first entry and costs nothing.
+export type KeptTurns = { grouped: readonly ConversationBlock[]; retained: readonly ConversationEntry[]; ids: KeptIds };
+const NO_IDS: KeptIds = new Map();
+const firstEntry = (block: ConversationBlock | undefined) => block?.kind === 'tools' ? block.entries[0] : block?.entry;
+const isNotice = (block: ConversationBlock) => block.kind === 'message' && block.entry.notice === true;
+const entriesOf = (grouped: readonly ConversationBlock[]) => grouped.flatMap((block): ConversationEntry[] => block.kind === 'tools' ? block.entries
+  : [isNotice(block) ? { ...block.entry, role: 'user' } : block.entry]);
+export function keepTurns(last: KeptTurns | undefined, grouped: readonly ConversationBlock[]): KeptTurns {
+  if (last && firstEntry(last.grouped[0])?.id === firstEntry(grouped[0])?.id) return { ...last, grouped };
+  const before = entriesOf(last?.grouped ?? []), known = new Set(before.map(entry => entry.id)), entries = entriesOf(grouped);
+  if (entries.findIndex(entry => known.has(entry.id)) <= 0) return { grouped, retained: [], ids: NO_IDS };
+  const retained = retainTimelineIdentity(retainTimelineIdentity(last!.retained, before), entries);
+  return { grouped, retained, ids: keptTurnIds(retained) };
+}
+
 // Page by content blocks, then nest the visible ones in turns. Read the prefix only for parent identity/time:
 // revealing earlier content in the same turn must not remount its tools or change the agent's timestamp.
 // main: the main conversation, whose hidden messages end the agent's turn and are drawn as nothing.
@@ -55,6 +77,9 @@ export function conversationTurns(grouped: readonly ConversationBlock[], start =
         const identity = timelineIdentity(entry)?.turn;
         agent = { kind: 'agent', id: identity?.id ?? blockId(block), at: identity?.at ?? entry.at, ...(opened != null ? { openedAt: opened } : {}),
           ...(told ? { told } : {}), blocks: [] };
+      } else if (!agent.blocks.length && isNotice(grouped[index - 1]) && !isNotice(block)) {
+        // The feed names the words after one of Agentrix's own lines by their first block, also when the line is above the window.
+        agent = { ...agent, id: blockId(block) };
       }
       if (index >= start) {
         if (!agent.blocks.length) result.push(agent);
@@ -170,9 +195,56 @@ function holdPlace(node: HTMLElement) {
   };
 }
 
+// The messages a card at its end must keep so that nothing in view moves: from the last one that begins at or above the view's top on. The folded words of an
+// ended round take no room and are none. null when no message begins there, or the card is not laid out.
+function neededInView(node: HTMLElement, visible: readonly ConversationBlock[]) {
+  const top = node.getBoundingClientRect().top, places = new Map(visible.map((block, index) => [blockId(block), index]));
+  const first = [...node.querySelectorAll<HTMLElement>('[data-reading-entry]')].reverse().find(entry => places.has(entry.dataset.readingEntry!)
+    && entry.getClientRects().length > 0 && entry.getBoundingClientRect().top <= top);
+  return first ? visible.slice(places.get(first.dataset.readingEntry!)).filter(shownBlock).length : null;
+}
+
+function selectedIn(node: HTMLElement) {
+  const selection = getSelection();
+  return !!selection && !selection.isCollapsed && selection.containsNode(node, true);
+}
+
+// The window of a small card. drawn: what the last commit drew. cut: the card has let messages go. draw: draws the newest `count` messages.
+type Drawn = { visible: readonly ConversationBlock[]; shown: number; earlier: number; stuck: boolean };
+function useCardWindow(container: RefObject<HTMLElement | null>, drawn: RefObject<Drawn>, cut: boolean, conversation: string, draw: (count: number) => void) {
+  const rest = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Looked at after each commit, since the one that closes a project changes nothing else here, but measured once the card rests. What cannot go yet
+  // (words selected, or more in view than would stay) is looked at again with the next commit.
+  useLayoutEffect(() => {
+    if (rest.current !== undefined || !drawn.current.stuck || drawn.current.shown <= CARD_VISIBLE || !smallCard(container.current)) return;
+    rest.current = setTimeout(() => {
+      rest.current = undefined;
+      const node = smallCard(container.current), { visible, shown, stuck } = drawn.current;
+      if (!node || !stuck || shown <= CARD_VISIBLE || node.scrollHeight - node.clientHeight - node.scrollTop > 1 || selectedIn(node)) return;
+      const needed = neededInView(node, visible), count = Math.max(INITIAL_VISIBLE, needed ?? shown);
+      if (shown - count >= PAGE_VISIBLE) draw(count);
+    }, CARD_REST);
+  });
+  useLayoutEffect(() => () => { clearTimeout(rest.current); rest.current = undefined; }, [conversation]);
+  // A card that let messages go can be left with too few for its view: its project is opened, or a round's words fold. The ones before them come back
+  // before that is painted, a page at a time and up to what an opened conversation holds. The sizes are read as they are reported, laid out already.
+  useLayoutEffect(() => {
+    const node = container.current;
+    if (!cut || !node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const { shown, stuck } = drawn.current, unfilled = () => drawn.current.earlier > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight;
+      if (!stuck || !unfilled()) return;
+      for (let count = shown + PAGE_VISIBLE; count <= COMPACT_VISIBLE && unfilled(); count += PAGE_VISIBLE) flushSync(() => draw(count));
+      scrollToLatest(node);
+    });
+    for (const target of [node, ...node.children]) observer.observe(target);
+    return () => observer.disconnect();
+  }, [cut, conversation]);
+}
+
 export function useVisibleTail(grouped: readonly ConversationBlock[], conversation: string, container: RefObject<HTMLElement | null>, stuck: boolean, holdPosition: () => void,
   remote?: { hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
-  const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE });
+  const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE, cut: false });
   const previous = useRef<{ conversation: string; first: string | undefined }>({ conversation, first: undefined });
   // commit: the window a commit drew, by its count, so the page's own commit is told from those before it.
   const prepend = useRef<{ commit: (count: number) => void; cancel: () => void } | null>(null);
@@ -180,8 +252,11 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
   const first = previous.current.conversation === conversation ? previous.current.first : undefined;
   const tail = visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first, shownBlock);
   const shown = tail.visible.filter(shownBlock).length;
-  // The messages the last commit drew, read by a page that lands after later renders.
-  const drawnShown = useRef(shown);
+  // What the last commit drew, read by a page that lands after later renders and by the card's window.
+  const drawn = useRef<Drawn>({ visible: tail.visible, shown, earlier: tail.earlier, stuck });
+  // The window goes to the newest `count` messages, whatever its first one was.
+  const draw = (count: number, cut: boolean) => { previous.current = { conversation, first: undefined }; setPage({ conversation, count, cut }); };
+  const cut = page.conversation === conversation && page.cut;
   useLayoutEffect(() => {
     prepend.current?.cancel();
     return () => prepend.current?.cancel();
@@ -190,14 +265,14 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     if (stuck) prepend.current?.cancel();
     else prepend.current?.commit(count);
     previous.current = { conversation, first: tail.visible[0] ? blockId(tail.visible[0]) : undefined };
-    drawnShown.current = shown;
+    drawn.current = { visible: tail.visible, shown, earlier: tail.earlier, stuck };
   });
   // Back at the end with a long window drawn (pages above or messages that arrived), it shrinks to the opening one; what leaves is a page away above.
+  // A small card has a rule of its own.
   useLayoutEffect(() => {
-    if (!stuck || shown <= COMPACT_VISIBLE) return;
-    previous.current = { conversation, first: undefined };
-    setPage({ conversation, count: INITIAL_VISIBLE });
+    if (stuck && shown > COMPACT_VISIBLE && !smallCard(container.current)) draw(INITIAL_VISIBLE, false);
   }, [stuck, shown, conversation]);
+  useCardWindow(container, drawn, cut, conversation, count => draw(count, true));
   const showEarlier = () => {
     const node = container.current;
     if (!node || remote?.loading || !tail.earlier && !remote?.hasEarlier) return Promise.resolve();
@@ -208,7 +283,7 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     holdPosition();
     // A page more of what is held here first; only once all of it is drawn does the remote source give older entries, which then join the window.
     // The window grows from the one drawn last (messages may have arrived while the remote page was on its way).
-    const more = () => { wanted = drawnShown.current + PAGE_VISIBLE; setPage({ conversation, count: wanted }); hold.landed(); };
+    const more = () => { wanted = drawn.current.shown + PAGE_VISIBLE; setPage({ conversation, count: wanted, cut }); hold.landed(); };
     // Release the streaming anchor only as the page is asked for: a render meanwhile (loading) keeps the window the reader sees.
     if (tail.earlier || !remote) { previous.current = { conversation, first: undefined }; more(); return Promise.resolve(); }
     // The page joins the window whatever the reader did meanwhile; if they moved the view (a gesture ends the hold while the page is on its way), it

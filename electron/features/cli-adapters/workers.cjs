@@ -318,7 +318,7 @@ function workerRules(rules) {
       'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working.',
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
-      `${short || options.lab ? '' : 'Run commands with the orchestrator\'s account and network. '}Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
+      `Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
       'Verify claims yourself. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.',
       // Roles built from a lead's paraphrase, or guessed another part's exports, failed the owner's own acceptance tests.
       // The lines stay this terse because the whole section has a byte budget (tests/dispatch.test.cjs, "the reference section stays short").

@@ -2,6 +2,8 @@ import {
   BufferAttribute, BufferGeometry, Camera, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, Points, RawShaderMaterial,
   Scene, WebGLRenderer, type IUniform,
 } from 'three';
+import { buildLayers, layersMaterial, tellMaterial, type LayersFrame, type LayersScene, type Look } from './diagram-layers-gl.ts';
+import type { Layered, Placed } from './diagram-layers.ts';
 import { ENTER, MARGIN, type Layout, type Route } from './diagram-stage.ts';
 
 // diagram-stage.ts's layer, drawn with three.js on the window's one WebGL context and copied onto a diagram's own canvas.
@@ -106,24 +108,33 @@ export function createPainter(canvas: HTMLCanvasElement, context: WebGL2Renderin
   const camera = new Camera(), scenes = new Map<string, Built>(), common = { uView: { value: [1, 1] }, uLift: { value: [0, 0] } };
   const shadows = material(SHADOW_VERTEX, SHADOW_FRAGMENT, { ...common, uShade: { value: [0, 0] }, uTime: { value: 0 }, uShadow: { value: [0, 0, 0, .55] } });
   const lights = material(DOT_VERTEX, DOT_FRAGMENT, { ...common, uSize: { value: DOT } });
-  let width = 0, height = 0, built = 0;
+  let width = 0, height = 0, built = 0, layers: RawShaderMaterial | undefined;
+  // A scene is drawn in the canvas's lower left corner, the corner WebGL counts from, and copied from there.
+  const copy = (scene: Scene, target: CanvasRenderingContext2D) => {
+    const { width: w, height: h } = target.canvas;
+    if (w > width || h > height) renderer.setSize(width = Math.max(w, width), height = Math.max(h, height), false);
+    renderer.setViewport(0, 0, w, h); renderer.setScissor(0, 0, w, h);
+    renderer.render(scene, camera);
+    target.clearRect(0, 0, w, h);
+    target.drawImage(canvas, 0, height - h, w, h, 0, 0, w, h);
+  };
   return {
     built: () => built,
+    // What stands on the graphics card for the diagrams.
+    held: () => renderer.info.memory,
+    // With no diagram left on the page the canvas they share gives its memory back.
+    rest() { renderer.setSize(1, 1, false); width = height = 1; },
+    buildLayers: (placed: Placed, layered: Layered, look: Look, density: number) => buildLayers(layers ??= layersMaterial(), placed, layered, look, density),
+    paintLayers(scene: LayersScene, target: CanvasRenderingContext2D, frame: LayersFrame) { tellMaterial(layers!, scene, frame); copy(scene.scene, target); },
     forget(key: string) { scenes.get(key)?.dispose(); scenes.delete(key); },
     paint(key: string, layout: Layout, target: CanvasRenderingContext2D, frame: Frame) {
       let scene = scenes.get(key);
       if (!scene) { scenes.set(key, scene = build(layout, shadows, lights)); built++; }
-      const { width: w, height: h } = target.canvas;
-      if (w > width || h > height) renderer.setSize(width = Math.max(w, width), height = Math.max(h, height), false);
       const { uShade, uTime } = shadows.uniforms;
       common.uView.value = [layout.width + 2 * MARGIN, layout.height + 2 * MARGIN]; common.uLift.value = frame.lift;
       uShade.value = frame.shade; uTime.value = frame.time; lights.uniforms.uSize.value = DOT * frame.ratio;
       flowAt(scene, frame);
-      // The layer is drawn in the canvas's lower left corner, the corner WebGL counts from, and copied from there.
-      renderer.setViewport(0, 0, w, h); renderer.setScissor(0, 0, w, h);
-      renderer.render(scene.scene, camera);
-      target.clearRect(0, 0, w, h);
-      target.drawImage(canvas, 0, height - h, w, h, 0, 0, w, h);
+      copy(scene.scene, target);
     },
   };
 }

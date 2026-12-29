@@ -47,17 +47,15 @@ const definition = (name, description, properties, required = [], readOnly = fal
 const { createRoomRoleHandler, createRoomRoleTools } = roomToolCatalog(definition, validInput);
 
 const MEMORY_READS = [
-  definition('memory_search', 'Search the project records: tasks, runs, changes, checks, bugs, the timeline, owner rules and the team memory entries '
-    + 'you may read (kind entry; a draft is UNVERIFIED 待核实). Use offset to continue.',
+  definition('memory_search', 'Search the project records; kind entry is team memory (a draft is UNVERIFIED 待核实). Use offset to continue.',
     { query: str, kinds: { ...strings, items: kinds }, seat: str, file: str, status: str, since_ms: integer(0), limit: integer(1, 30), offset: integer(0) }, ['query'], true),
   definition('memory_get', 'Read one memory record. Continue with next_byte_offset when present.',
     { entity_type: kinds, entity_id: str, byte_offset: integer(0) }, ['entity_type', 'entity_id'], true),
   definition('task_board', 'Read project tasks and upstream status. Imported tasks are hidden by default.',
     { status: strings, parent_task_id: str, seat: str, include_done_limit: integer(0, 50), include_archived: flag }, [], true),
-  definition('file_history', 'Read recorded changes, checks and bugs for a project path or task. Pass next_offset as offset when has_more is true.',
+  definition('file_history', 'Read recorded changes, checks and bugs for a path or task. Pass next_offset as offset when has_more is true.',
     { path: str, task_id: str, include_bugs: flag, include_checks: flag, limit: integer(1, 50), offset: integer(0) }, [], true),
-  definition('check_result', 'Look up an exact command at the current code state, including failures. Skip a rerun only when check.reusable is true. '
-    + 'When check.reusable is false, the code state was inferred. Rerun the check to confirm.',
+  definition('check_result', 'Look up the last result of an exact command at the current code state. Skip a rerun only when check.reusable is true.',
     { command: str }, ['command'], true),
 ];
 // One tool writes team memory and it only proposes: the input has no state, layer, author or verification, and the entry is stored
@@ -74,19 +72,15 @@ const proposalFields = lead => ({
   tried: words(600), failed_because: words(600), constraint: words(600), ...(lead && { task_id: words(200) }),
 });
 const proposeMemory = lead => definition('propose_memory',
-  'Propose team memory: a decision, contract, constraint, pitfall or dead_end. It is stored as an UNVERIFIED 待核实 draft under your name; only Agentrix '
-  + 'verifies it: when its task is verified by a check or CI and the draft holds proof, on a review by another model family, or on the owner’s confirmation. '
-  + 'Proof is a check anchor naming a check Agentrix observed (its id or the exact command you ran) that passed on the code you hand back (for a dead_end it '
-  + 'may have failed), or a commit anchor of a commit recorded for the task. A check only reported in finish_role, a file and a run prove nothing. '
-  + 'Agentrix observes Claude and Codex roles only: any other role needs a commit of the task, a review or the owner. Give only the fields of the kind: '
-  + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check; pitfall symptom, cause, avoid; '
-  + 'dead_end tried, failed_because, constraint. paths: the repository paths or globs it applies to (required for a constraint, pitfall and dead_end). '
-  + 'anchors: a commit, check, file path or run id, never another memory entry. Reuse key to propose a new version; only the owner replaces a version the '
-  + 'owner locked. A constraint’s check is the command Agentrix must see pass before a task on its paths is verified: a Claude or Codex role runs it on the '
-  + 'handed-back code, or the owner accepts the task.',
+  'Propose team memory: a decision, contract, constraint, pitfall or dead_end, stored as an UNVERIFIED 待核实 draft. Give only the fields of the kind: '
+  + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check (the command that must pass before a task '
+  + 'on its paths is verified); pitfall symptom, cause, avoid; dead_end tried, failed_because, constraint. paths (required for constraint, pitfall and dead_end): '
+  + 'the repository paths or globs it applies to. It is verified only with proof in anchors, a review by another model family or the owner’s confirmation. Proof is a check '
+  + 'Agentrix observed passing on the code you hand back (its id or exact command; a dead_end’s may fail) or a commit of the task; '
+  + 'what only finish_role reports, a file or a run proves nothing. Reuse key for a new version.',
   proposalFields(lead), ['kind', 'title']);
 const ROLE_MEMORY = [...MEMORY_READS, proposeMemory(false),
-  definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
+  definition('my_task', 'Read the task and upstream status.', {}, [], true),
   definition('update_my_task', 'Record progress on this role’s own running task.',
     { status: oneOf('running', 'waiting', 'blocked'), note: { ...str, maxLength: 500 }, blocked_by: str }, ['status', 'note']),
 ];
@@ -103,7 +97,7 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
     { sha: str, task_ids: strings, run_ids: strings, note: str }, ['sha']),
   definition('report_bug', 'Record a defect. Linking its introduction needs evidence Agentrix can trace.', {
     title: str, description: str, severity: oneOf('critical', 'high', 'medium', 'low'), files: strings, found_in_run_id: str, found_in_check_id: str,
-    found_by_model: { ...str, description: 'The reporting model, when observed in this conversation.' },
+    found_by_model: str,
     ...attributionFields, introduced_by_change_id: str, introduced_by_task_id: str,
   }, ['title', 'description']),
   definition('update_bug', 'Update a defect and add the checks that protect its fix.', {
@@ -117,19 +111,17 @@ const WAIVE = definition('waive_check', 'Record why these high-risk handbacks ne
 const editFile = path.join(runtime, 'features/team/edit-team.cjs');
 const EDIT = fs.existsSync(editFile) && require(editFile).editTeamTool(definition, validInput);
 const CI_WATCH_TOOLS = [
-  definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
+  definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD), then end your turn: Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
   definition('cancel_ci_watch', 'Stop CI watches by watch_id or commit_sha, or all of this conversation.', { watch_id: str, commit_sha: str }),
 ];
 const SUGGEST_SCOPE_TOOL = definition(
   'suggest_scope',
-  'Suggest allow globs, direct tests, matched modules and active-run conflicts before calling start_role. Suggestions only; pass confirmed globs in start_role allow.',
+  'Suggest allow globs, direct tests, modules and running conflicts for a task; pass the ones you confirm in start_role allow.',
   {
-    title: { ...str, description: 'One-line task title' },
-    brief: text('Optional task brief'),
-    seat: text('Optional target seat, for example backend, developer/frontend or reviewer'),
-    files: { ...strings, description: 'Optional candidate file paths or globs' },
-    cwd: text('Optional repository folder; defaults to the session project folder'),
+    title: str, brief: { type: 'string' }, seat: { type: 'string' },
+    files: { ...strings, description: 'Candidate paths or globs' },
+    cwd: { type: 'string' },
   },
   ['title'],
   true,
@@ -137,61 +129,62 @@ const SUGGEST_SCOPE_TOOL = definition(
 // Claude Code lists these with their schemas from the first turn instead of behind ToolSearch (the Agent SDK's per-tool alwaysLoad).
 // The lead's server is always loaded (claude-sdk/query.cjs), so every other tool says it stays behind ToolSearch.
 const ALWAYS_LOAD = { _meta: { 'anthropic/alwaysLoad': true } };
-const OWNER_MESSAGE = 'Attach the owner\'s words verbatim with images. In an automatic turn use the latest owner message in this conversation. '
-  + 'Use brief only for this role\'s part. SSH and terminal leads must supply the task in brief.';
+const OWNER_MESSAGE = 'Attach the owner\'s words verbatim with images; in an automatic turn, the latest owner message. '
+  + 'Use brief only for this role\'s part. SSH and terminal leads put the task in brief.';
 const option = description => ({ ...flag, description });
+const OWNER_SECTIONS = 'With ownerMessage, words of the #, ## or ### headings to hand over, with their subsections, ancestor headings and introductions. '
+  + 'Omit it when shared rules may sit outside.';
 const START_FIELDS = {
-  seat: text('Seat id from the team table, for example developer, developer/frontend or reviewer'),
-  title: text('One line: what the role does'),
-  brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules. '
+  seat: text('Seat id from the team table'),
+  title: text('One line'),
+  brief: text('The task only, short: the goal, what was wrong, what must keep working, done-when. '
     + 'Required unless toOwner or ownerMessage; never copy the owner\'s message into it'),
-  ownerMessage: option(OWNER_MESSAGE + ' Defaults to true for toOwner without brief.'),
-  ownerSections: { ...strings, description: 'With ownerMessage, match words in #, ## or ### headings outside code fences. Keep the opening, ancestor headings and introductions, '
-    + 'and each matching section with its subsections. A selection links to the full message. No match gives the full message.' },
-  shared: text('Text every role started this turn reads before its brief (contracts, common rules): the turn\'s first call with it sets it, '
-    + 'later calls reuse it, a non-empty one replaces it, an empty string leaves it out of that call; without a turn (SSH, terminal lead) it is that call\'s only.'),
+  ownerMessage: option(OWNER_MESSAGE),
+  ownerSections: { ...strings, description: OWNER_SECTIONS },
+  shared: text('Text every role started this turn reads before its brief (contracts, common rules): later calls reuse it, a new one replaces it, '
+    + 'an empty string leaves it out. Over SSH or in a terminal it reaches this call only.'),
   readOnly: option('Leave project files untouched. Claude roles can run commands and tests.'),
-  small: option('Use a short brief for a precise read-only lookup or an edit to one or two named files.'),
-  toOwner: option('The role answers the owner directly; once per turn. Without brief its task is the owner\'s message (a turn Agentrix starts needs a brief).'),
-  wakeAlone: option('Wake you for this role\'s end on its own, outside its turn\'s batch (its result feeds the next role).'),
-  allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
-  autoAllowTests: option('Automatically allow direct tests of the allowed source files (defaults to true).'),
-  cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
-  worktree: text('New work/<suffix> worktree for a writable role. Without from or cwd, uses the last role’s valid same-repository HEAD, then the project HEAD.'),
-  from: text('Base branch or commit in this repository. HEAD uses a supplied same-repository cwd or the project checkout. Requires worktree.'),
-  task_id: text('Existing task UUID. A fresh task is created when omitted.'),
-  parent_task_id: text('Parent task UUID for a fresh task.'),
+  small: option('A short brief, for a precise lookup or an edit to one or two named files.'),
+  toOwner: option('The role answers the owner directly; once per turn. Without brief its task is the owner\'s message.'),
+  wakeAlone: option('Wake you for this role\'s end alone (its result feeds the next role).'),
+  allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files it may change; required unless readOnly' },
+  autoAllowTests: option('Also allow direct tests of the allowed files (default true).'),
+  cwd: text('Folder to work in'),
+  worktree: text('Suffix of a new work/<suffix> worktree for a writable role'),
+  from: text('The worktree\'s base branch or commit. Default: HEAD of cwd, else of the last role, else of the project.'),
+  task_id: text('Existing task UUID'),
+  parent_task_id: text('Parent of a new task'),
   depends_on: strings,
 };
-const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = START_FIELDS;
-const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: option(OWNER_MESSAGE),
+// start_role, always loaded beside start_roles, describes the fields both take; here only their types are told again.
+const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = Object.fromEntries(Object.entries(START_FIELDS)
+  .map(([name, { description, ...schema }]) => [name, name === 'ownerSections' ? { ...schema, description } : schema]));
+const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: { type: 'string' }, ownerMessage: option(OWNER_MESSAGE),
   roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: ROLE_FIELDS } } } };
-const BY_ID = { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } };
+const BY_ID = { type: 'object', required: ['id'], properties: { id: text('Run id') } };
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
-    description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
-      + 'In a local turn it returns once the run is recorded; routing, task id or a failed start then show in role_result. '
-      + 'When the computer is short of memory or CPU a role waits for system resources (activity in roles_status and role_result) and starts by itself; never start it again. '
+    description: 'Start a role. A failed start shows in role_result. A role waiting for system resources starts by itself; never start it again. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
       + 'Reuse a busy seat for up to 4 parallel runs. Replicas are automatic. Give writers non-overlapping allow paths. '
       + 'Locally, Agentrix wakes you as soon as any role ends (briefly coalescing simultaneous ends) so you can assign work to idle roles immediately.',
     inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
   { name: 'start_roles', ...ALWAYS_LOAD, inputSchema: START_ROLES,
-    description: 'Start 1-20 roles as start_role, up to 4 per seat with non-overlapping writes. shared and ownerMessage apply to all. Returns started and failed.' },
+    description: 'Start 1-20 roles, each with start_role\'s fields, up to 4 per seat with non-overlapping writes. shared and ownerMessage apply to all.' },
   SUGGEST_SCOPE_TOOL,
   { name: 'roles_status',
-    description: 'Show full running roles and the 10 newest endings first observed in the last 10 minutes, with counts for older and omitted recent endings. Use role_result for details.',
+    description: 'Show running roles and the newest endings of the last 10 minutes.',
     annotations: { readOnlyHint: true },
     inputSchema: { type: 'object', properties: {} } },
   { name: 'wait_roles',
-    description: 'Wait for an ending, lost receipt, active owner wait, or timeout. Returns full details for roles that changed and one-line summaries for the rest.',
+    description: 'Wait for a role to end or wait for the owner.',
     annotations: { readOnlyHint: true },
     inputSchema: { type: 'object', properties: {
-      ids: { type: 'array', items: { type: 'string' }, description: 'Run ids; defaults to all running roles in this conversation' },
-      seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: defaults to 0 and waits at most 15 seconds. SSH: defaults to 240.' },
+      ids: { type: 'array', items: { type: 'string' }, description: 'Defaults to all running roles' },
+      seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: 0 by default, 15 at most. SSH: 240 by default.' },
     } } },
-  { name: 'role_result', ...ALWAYS_LOAD, inputSchema: BY_ID, description: 'Read a role’s full status, refusal details and final answer when available.',
+  { name: 'role_result', ...ALWAYS_LOAD, inputSchema: BY_ID, description: 'Read a role’s status, refusals and final answer.',
     annotations: { readOnlyHint: true } },
   { name: 'stop_role', description: 'Stop a running role.', inputSchema: BY_ID },
   ...LEAD_MEMORY,

@@ -127,7 +127,9 @@ test('menus, dropdowns and hints share one ground, edge, corner, room and type',
 test('motion moves only opacity, transform and scale, and an unread card redraws in steps, not on every frame', () => {
   for (const [name, css] of Object.entries({ workspace, start })) for (const { context, properties } of css.blocks.filter(({ context }) => context.some(at => at.startsWith('@keyframes'))))
     assert.deepEqual(Object.keys(properties).filter(key => !['opacity', 'transform', 'scale'].includes(key)), [], `${name} ${context}`);
-  assert.match(workspace.rule(`${CARD}.has-unread:not([data-focus-flight], .drag-source) .panel-signal`).animation, /^signal-breathe 2\.5s steps\(/);
+  assert.match(workspace.rule(`${CARD}.has-unread:not([data-focus-flight], .drag-source) .panel-signal`).animation, /^signal-breathe 2\.5s steps\(10, jump-none\) infinite$/);
+  const breath = workspace.blocks.filter(({ context }) => context.includes('@keyframes signal-breathe'));
+  assert.deepEqual(breath.map(({ properties }) => properties.opacity), ['.25', '1'], 'the steps are counted between two keyframes, so a third one draws the cards that much more often');
   assertRule(start, '.lead-start-mark', { animation: 'lead-start-mark-in var(--motion-enter) var(--ease-out) var(--motion-enter) backwards' });
 });
 

@@ -4,7 +4,7 @@
 // Streamed and replayed events are folded a frame at a time, one frame for all terminals, so a burst of them renders once however many answer. An event that
 // changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
 // brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame. A session shown in one of the
-// overview's small cards, or in a card behind an opened project, is told of more words of a reply it already shows only once a CARD_PACE; all else it is told
+// overview's small cards is told of more words of a reply it already shows only once a CARD_PACE, one behind an opened project once a PACE; all else it is told
 // as any other (news). A to-do list that changes is told to its own line alone (useNativeTasks). An opened conversation is drawn again for more words of its last
 // reply only as often as they are drawn (useNativeEntry's `drawn`): in between it would be drawn whole and nothing in it would change.
 import { useSyncExternalStore } from 'react';
@@ -30,8 +30,9 @@ const RESYNC_DELAY = 250, SNAPSHOT_RETRIES = 3;
 const BATCH_DELAY = 16, FRAME_LIMIT = 50;
 // The milliseconds of main-thread work a frame budgets for updating session views (240 Hz target).
 const FRAME_WORK = 4.2;
-// How often at most (ms) a small card is told of more words: the pace its reply is drawn at (PACE of src/features/reading/card-turns.ts; a test holds them equal).
-export const CARD_PACE = 100;
+// How often at most (ms) an opened conversation, or a card behind it, and a small card are told of more words: the paces their replies are drawn at
+// (PACE and CARD_PACE of src/features/reading/card-turns.ts; a test holds them equal).
+export const PACE = 100, CARD_PACE = 200;
 // How long (ms) after the turn's last sign of work a view may go without hearing that its to-do list moved: well before the working line would call the turn
 // silent (QUIET_SECONDS of src/features/reading/ResultCard.tsx).
 const LIST_WAIT = 60_000;
@@ -109,7 +110,7 @@ function tellView(terminalId: string) {
 // A reply that grew is told once its pace is over: at once after a pause, and right then, not with the frame after.
 function tellGrown(terminalId: string) {
   if (viewTimers.has(terminalId) || !terminalReaders.has(viewKey(terminalId))) return;
-  const left = (drawnAt.get(terminalId) ?? -Infinity) + CARD_PACE - performance.now();
+  const left = (drawnAt.get(terminalId) ?? -Infinity) + PACE - performance.now();
   if (left > 0) viewTimers.set(terminalId, setTimeout(tellView, Math.ceil(left), terminalId)); else tellView(terminalId);
 }
 function stopView(terminalId: string) { clearTimeout(viewTimers.get(terminalId)); viewTimers.delete(terminalId); }
@@ -225,10 +226,11 @@ function flushAll() {
   try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
 }
 
-// Whether a terminal's view stands in one of the overview's small cards, or in a card behind an opened project.
-function inCard(terminalId: string) {
+// The pace of a terminal's view in one of the overview's small cards, or in a card behind an opened project; 0 for any other.
+function cardPace(terminalId: string) {
   const view = views.get(terminalId);
-  return !!view?.closest('.app-shell:not(.focus-mode) .project-slot') || view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none';
+  if (view?.closest('.app-shell:not(.focus-mode) .project-slot')) return CARD_PACE;
+  return view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none' ? PACE : 0;
 }
 
 // How long (ms) an untold terminal still waits: only one with nothing but a changed to-do list to tell, and a small card, or one behind an opened project,
@@ -236,9 +238,10 @@ function inCard(terminalId: string) {
 function waitOf(terminalId: string) {
   const due = listOnly.get(terminalId);
   if (due !== undefined) return due - Date.now() > LIST_WAIT ? 0 : Math.max(0, due - Date.now());
-  if (news.has(terminalId) || !inCard(terminalId)) return 0;
-  const left = (toldAt.get(terminalId) ?? 0) + CARD_PACE - Date.now();
-  return left > CARD_PACE ? 0 : Math.max(0, left);
+  const pace = cardPace(terminalId);
+  if (news.has(terminalId) || !pace) return 0;
+  const left = (toldAt.get(terminalId) ?? 0) + pace - Date.now();
+  return left > pace ? 0 : Math.max(0, left);
 }
 
 // Announces together all sessions whose views fit into this frame's budget, judged by each one's last drawing, in one
@@ -257,7 +260,7 @@ async function tellInTurn() {
   }
   if (picked.length) {
     const generation = storeGeneration, start = performance.now();
-    announce(picked, new Set(picked.filter(id => !shows.has(id) && !inCard(id))));
+    announce(picked, new Set(picked.filter(id => !shows.has(id) && !cardPace(id))));
     await null;
     if (generation !== storeGeneration) return;
     const share = Math.max(0, performance.now() - start) / picked.length;

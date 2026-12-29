@@ -1759,8 +1759,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     ...(deps.stderrTail && { redact: deps.stderrTail }),
   }) : null);
   return { directory, diagnosticLog, processBudget: deps.processBudget, claude: deps.claudeRuntime, codex, ...providers,
-    // The permissions of a session whose own settings name none: Claude Code reads them as it runs.
-    ownerPermissions: () => deps.store.settings?.claudePermissions,
+    // The permissions a conversation of this CLI gets from Settings. One whose policy names none (Claude Code) reads them as it runs.
+    ownerPermissions: agent => {
+      const { permissions } = deps.adapterOf(agent).nativePolicy, { settings = {} } = deps.store;
+      return permissions ? permissions(settings).permissions : settings.claudePermissions;
+    },
     resolveSpec(id, agent, resume, validateOnly, launch) {
       const spec = deps.nativeSpec(id, agent, resume, validateOnly, launch);
       // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.

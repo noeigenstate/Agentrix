@@ -79,6 +79,18 @@ export function slimArrow(outline: string) {
   return `M${at(tx, ty)}L${at(mx - hx, my - hy)}L${at(mx + (tx - mx) * NOTCH, my + (ty - my) * NOTCH)}L${at(mx + hx, my + hy)}Z`;
 }
 
+// A painted colour as 0-1 rgb; the fallback when it is none.
+export const rgb = (color: string, fallback: number[]) => /^rgb/.test(color) ? color.match(/[\d.]+/g)!.slice(0, 3).map(channel => Number(channel) / 255) : fallback;
+
+// The points an outline reaches: its own, and how far a cylinder's caps bulge, half ellipses from side to side that an arc's ends alone leave out.
+export const outlineReach = (path: string) => {
+  const points = outlinePoints(path), caps = [...path.matchAll(/(-?[\d.]+)[ ,]+(-?[\d.]+)\s*A\s*([\d.]+)[ ,]+([\d.]+)[ ,]+[\d.]+[ ,]+[01][ ,]+[01][ ,]+(-?[\d.]+)[ ,]+(-?[\d.]+)/g)];
+  return [...points, ...caps.flatMap(([, ...values]) => {
+    const [x, y, rx, ry, toX, toY] = values.map(Number);
+    return y === toY && Math.abs(Math.abs(toX - x) - 2 * rx) < 1 ? [[(x + toX) / 2, y - ry], [(x + toX) / 2, y + ry]] : [];
+  })];
+};
+
 const SHAPES = 'rect, circle, ellipse, polygon, path', TYPE = 14;
 const number = (element: Element, name: string) => Number(element.getAttribute(name) ?? 0);
 const placed = (element: Element) => /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(element.getAttribute('transform') ?? '')?.slice(1).map(Number) ?? [0, 0];
@@ -87,7 +99,7 @@ const outline = (shape: Element | null) => shape?.getAttribute('d') ?? shape?.ge
 function shapePoints(shape: Element) {
   const x = number(shape, 'x'), y = number(shape, 'y'), cx = number(shape, 'cx'), cy = number(shape, 'cy');
   if (shape.localName === 'rect') return [[x, y], [x + number(shape, 'width'), y + number(shape, 'height')]];
-  if (shape.localName === 'path' || shape.localName === 'polygon') return outlinePoints(outline(shape));
+  if (shape.localName === 'path' || shape.localName === 'polygon') return outlineReach(outline(shape));
   const rx = number(shape, 'r') || number(shape, 'rx'), ry = number(shape, 'r') || number(shape, 'ry');
   return [[cx - rx, cy - ry], [cx + rx, cy + ry]];
 }
@@ -103,16 +115,23 @@ function boxOf(piece: SVGGElement, frame: boolean): Box[] {
   return [{ id: piece.dataset.id!, left: left + Math.min(...xs), top: top + Math.min(...ys), right: left + Math.max(...xs), bottom: top + Math.max(...ys), frame }];
 }
 
+// What a finished flowchart shows: its boxes and groups with their edges, and each line with the two of them it is drawn between, null
+// where that is not clear. A line drawn without a path (an invisible one) is none.
+export function drawnFlow(svg: SVGSVGElement) {
+  const nodes = [...svg.querySelectorAll<SVGGElement>(':scope > .nodes > .node[data-id]')], groups = [...svg.querySelectorAll<SVGGElement>(':scope > .clusters > g[data-id]')];
+  const boxes = [...nodes.flatMap(node => boxOf(node, false)), ...groups.flatMap(group => boxOf(group, true))];
+  const lines = [...svg.querySelectorAll<SVGGElement>(':scope > .edgePaths > g')].flatMap(edge => {
+    const points = outlinePoints(outline(edge.querySelector(':scope > path:not(.marker)')));
+    return points.length ? [{ edge, from: boxAt(points[0], boxes), to: boxAt(points.at(-1)!, boxes) }] : [];
+  });
+  return { nodes, groups, boxes, lines };
+}
+
 // A flowchart's boxes get their roles. One line whose two ends are not clear leaves the whole flow unknown: then every box
 // is a step, but for the diamonds, which show their place themselves.
 function giveRoles(svg: SVGSVGElement) {
-  const nodes = [...svg.querySelectorAll<SVGGElement>(':scope > .nodes > .node[data-id]')];
-  const boxes = [...nodes.flatMap(node => boxOf(node, false)), ...[...svg.querySelectorAll<SVGGElement>(':scope > .clusters > g[data-id]')].flatMap(group => boxOf(group, true))];
-  const links = [...svg.querySelectorAll(':scope > .edgePaths > g')].flatMap(edge => {
-    const points = outlinePoints(outline(edge.querySelector(':scope > path:not(.marker)')));
-    if (!points.length) return [];
-    return { from: boxAt(points[0], boxes), to: boxAt(points.at(-1)!, boxes), both: edge.querySelectorAll(':scope > .marker').length !== 1 };
-  });
+  const { nodes, boxes, lines } = drawnFlow(svg);
+  const links = lines.map(({ edge, from, to }) => ({ from, to, both: edge.querySelectorAll(':scope > .marker').length !== 1 }));
   const known = links.every((link): link is Link => link.from !== null && link.to !== null);
   const decisions = new Set(nodes.filter(node => isDiamond(outline(node.querySelector(':scope > :is(path, polygon)')))).map(node => node.dataset.id!));
   const roles = flowRoles([...new Set([...nodes.map(node => node.dataset.id!), ...boxes.map(box => box.id)])], known ? links : [], decisions);
@@ -140,7 +159,8 @@ function undress(svg: SVGSVGElement, kind: string) {
     else if (series) {
       // A line of no period is a mind map's, under the box just drawn, and of its hue.
       if (period || piece.localName !== 'line') { if (!hues.has(key)) hues.set(key, hues.size % HUES.length); last = hues.get(key)!; }
-      body = `${kind === 'sankey' ? 'hs' : 'hf'}${last}`; edge = `hs${last}`;
+      // A chart's bars are filled as a pie's slices are; the slices' hues are counted from 1.
+      body = kind === 'xychart' ? `pi${last + 1}` : `${kind === 'sankey' ? 'hs' : 'hf'}${last}`; edge = `hs${last}`;
     }
     if (chosen(fill)) piece.setAttribute('fill', `var(--_${body})`);
     // A treemap's frame has its edge as an alias, of another hue than its blocks.
@@ -226,6 +246,8 @@ export const DIAGRAM_SHEET = `.drawing { display: grid; width: max-content; min-
   --wash: color-mix(in srgb, var(--text-1) 4%, var(--ground)); ${ALIASES} }
 .drawing > * { grid-area: 1 / 1; margin: 0 auto; } svg { display: block; max-width: none; }
 .drawing > .reading-diagram-stage { justify-self: center; pointer-events: none; }
+:host(.is-layered) .drawing { position: absolute; inset: 0; min-width: 0; width: auto; } :host(.is-layered) .drawing > svg { display: none; }
+.drawing > .reading-diagram-layers { position: absolute; inset: 0; width: 100%; height: 100%; }
 :is(${NODE}, ${LINE}, ${GROUP}, ${PLATE}) * { opacity: 1; fill-opacity: 1; stroke-opacity: 1; }
 ${NODE} { --role: var(--diagram-blue); } ${NODE}[data-role="start"] { --role: var(--diagram-green); }
 ${NODE}[data-role="end"] { --role: var(--diagram-purple); }

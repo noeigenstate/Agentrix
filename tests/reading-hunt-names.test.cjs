@@ -52,7 +52,7 @@ test('a reply is drawn, copied and quoted as one text, with the team’s names w
 const button = (text, attributes = {}) => ({ textContent: text, getAttribute: name => attributes[name] ?? null, setAttribute: (name, value) => { attributes[name] = value; } });
 function block(copy, { toggle = null, note = null, html = '' } = {}) {
   const same = { isEqualNode: () => true }, classes = new Set(['reading-code']), gone = [];
-  const parts = { pre: same, span: same, '[data-copy-code]': copy, '[data-code-source]': toggle, ':scope > .reading-diagram-note': note };
+  const parts = { ':scope > pre': same, span: same, '[data-copy-code]': copy, '[data-code-source]': toggle, ':scope > .reading-diagram-note': note };
   return { nodeType: 1, nodeName: 'DIV', outerHTML: html, gone, classList: { contains: name => classes.has(name), add: name => classes.add(name) }, childNodes: [{}, {}],
     isEqualNode: () => false, querySelector: name => parts[name], removeAttribute: name => gone.push(name) };
 }

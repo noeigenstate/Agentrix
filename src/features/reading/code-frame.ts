@@ -75,15 +75,17 @@ function longBlocks(reply: Element) {
   });
 }
 
-// As a reply ends, in one reading of the page: a block in view or with selected words in it stays open (opened). What changes above the view then (a
-// block folded, the conclusion set apart) moves nothing for a reader who has scrolled up: the browser holds the words in view while the page is laid out.
-// The conversation does without that otherwise (overflow-anchor, reading.css), as it follows its own end.
+/** What changes above the view as a reply ends (a block folded, the conclusion set apart) moves nothing for a reader who has scrolled up: the browser holds
+ * the words in view while the page is laid out. The conversation does without that otherwise (overflow-anchor, reading.css), as it follows its own end. */
+export function holdView(scroller: HTMLElement | null) {
+  if (!scroller) return;
+  scroller.style.overflowAnchor = 'auto';
+  requestAnimationFrame(() => requestAnimationFrame(() => { scroller.style.overflowAnchor = ''; }));
+}
+// As a reply ends, in one reading of the page: a block in view or with selected words in it stays open (opened).
 function lookAround(reply: Element, blocks: Long[], opened: Set<number>) {
   const scroller = reply.closest<HTMLElement>('.reading-scroll');
-  if (scroller) {
-    scroller.style.overflowAnchor = 'auto';
-    requestAnimationFrame(() => requestAnimationFrame(() => { scroller.style.overflowAnchor = ''; }));
-  }
+  holdView(scroller);
   if (!blocks.length) return;
   const view = scroller?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight }, selection = getSelection();
   for (const { frame, index } of blocks) {

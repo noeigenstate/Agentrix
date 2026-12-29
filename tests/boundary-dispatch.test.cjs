@@ -49,7 +49,7 @@ function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
   assert.ok(!text.includes(ROLE_ANSWER_RULE.en), `${label}: no English answer rule`);
   assert.doesNotMatch(text, /ExitPlanMode/, `${label}: the tool layer denies ExitPlanMode`);
   if (toOwner) {
-    has(/# Your answer goes to the owner\n\nAnswer the owner, not the lead\.\nCall finish_role /, 'owner answer');
+    has(/# Your answer goes to the owner\n\nCall finish_role /, 'owner answer');
     assert.doesNotMatch(text, /finish_role\.findings/, `${label}: no notes for the lead`);
   }
 }

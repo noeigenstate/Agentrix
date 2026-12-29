@@ -133,7 +133,7 @@ test('a fold copies only what its events change, and never the model before', ()
   const { model } = applyEvents(start, [event('t', 3, 'item.delta', { channel: 'text', text: ' there' }, 'i1')]);
   for (const key of ['order', 'requests', 'receipts', 'refused']) assert.equal(model[key], start[key], key);
   assert.notEqual(model.items, start.items);
-  assert.equal(model.items.i1.deltas.text, ' there'); assert.equal(start.items.i1.deltas.text, '');
+  assert.equal(model.items.i1.deltas.text, 'hi there'); assert.equal(start.items.i1.deltas.text, '');
   const next = applyEvents(model, [event('t', 4, 'input.receipt', { clientMessageId: 'c2', status: 'sent' }), event('t', 5, 'item.upsert', { kind: 'agent-message' }, 'i2')]).model;
   assert.deepEqual([Object.keys(model.receipts), model.order], [['c1'], ['i1']]);
   assert.deepEqual([Object.keys(next.receipts), next.order], [['c1', 'c2'], ['i1', 'i2']]);

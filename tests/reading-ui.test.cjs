@@ -736,7 +736,7 @@ test('the reading view keeps two vertical lines: the avatars and the reply text 
   const narrow = css.rule('.reading-view', '@container (max-width: 480px)');
   assert.partialDeepStrictEqual(narrow, { '--reading-inset': '0px', '--turn-pad': '0px' }, 'in a card narrower than 480px the content edge is the avatars edge');
   assertRule(flow, '.reading-step-body > .reading-turn', { 'margin-left': 'calc(var(--reading-inset) - var(--step-lead) - var(--turn-pad))' });
-  assertRule(flow, '.reading-assistant', { padding: '0 16px 0 var(--turn-pad)' });
+  assertRule(flow, '.reading-assistant', { padding: '0 0 0 var(--turn-pad)' });
   assertRule(flow, '.reading-turn-tools', { position: 'relative', 'min-width': '0', 'padding-left': 'var(--turn-pad)' }, 'the pill starts on the content edge');
   assert.deepEqual(flow.blocks.filter(({ selectors }) => selectors.some(selector => /\.reading-turn-tools.*::before|\.reading-turn-mark|\.reading-tool-icon/.test(selector))), [],
     'a tool group has no icon or rail, and its opened rows no kind icon: the pill and the state marks alone');

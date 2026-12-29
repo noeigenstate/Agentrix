@@ -36,7 +36,7 @@ export function markSeen(seen: boolean) { shown = seen; tell(); }
 // 240 Hz, for hours. The spinner and the hammer are icons, which Chromium moves on the page's main thread, so each was styled anew as well and steps in
 // their timing change nothing in that; Codex's working dot (reading.css) was only drawn.
 export const PACED: readonly string[] = ['spinner-turn', 'activity-routing-strike', 'reading-mark-pulse'];
-/** How often the marks move (ms): 25 times a second, about as often as an unread card's breath (workspace.css). */
+/** How often the marks move (ms): 25 times a second. */
 export const PACE_MS = 40;
 
 /** Holds each of these marks as it starts and moves them all by one timer, which runs only while one is there and the window is seen; sets each breath in step.

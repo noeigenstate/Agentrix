@@ -6,6 +6,20 @@ type EntryIdentity = { turn: Identity; tools?: Identity };
 const identities = new WeakMap<ConversationEntry, EntryIdentity>();
 export const timelineIdentity = (entry: ConversationEntry) => identities.get(entry) ?? entry.timeline;
 
+// The ids turns keep, by the entry each begins with now: a page put before a turn gives it another first entry, and under another id it would be mounted
+// anew, which takes the reader's selection in it along.
+export type KeptIds = ReadonlyMap<string, string>;
+export function keptTurnIds(retained: readonly ConversationEntry[]): KeptIds {
+  const ids = new Map<string, string>();
+  let last: Identity | undefined;
+  for (const entry of retained) {
+    const turn = timelineIdentity(entry)?.turn;
+    if (turn && turn !== last && turn.id !== entry.id) ids.set(entry.id, turn.id);
+    last = turn ?? last;
+  }
+  return ids;
+}
+
 // Reconcile before trimming the buffer. Overlapping IDs preserve both append and full-snapshot identities;
 // a prepended part of the same turn inherits its already visible parent instead of remounting it.
 export function retainTimelineIdentity(previous: readonly ConversationEntry[], incoming: readonly ConversationEntry[]): ConversationEntry[] {

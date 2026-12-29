@@ -46,6 +46,6 @@ export function RoomTalkMessage({ message, projectId }: { message: TalkMessage; 
       <b title={message.speakerTask ? sideName(speaker, message.speakerTask, false) : undefined}>{sideName(speaker, message.speakerTask, true)}</b>
       {at && <time dateTime={at.toISOString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</time>}
     </div>
-    <div className="room-talk-message-body"><Markdown text={names?.(words, false) ?? words} ownerAsk={message.mentionsOwner} names={names} to={toName} /></div>
+    <div className="room-talk-message-body"><Markdown text={names?.(words, false) ?? words} ownerAsk={message.mentionsOwner} names={names} to={toName} cards={false} /></div>
   </div>;
 }

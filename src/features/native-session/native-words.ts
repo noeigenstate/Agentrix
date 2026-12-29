@@ -11,8 +11,8 @@ import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs'
 import { effortWord, fastWord } from '../../shared/fast-mode.ts';
 import type { ClaudeFound, Result } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
-import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, SwitchState } from './native-bridge.ts';
-import { textOf, type LimitNotice, type NativeItem, type Payload, type TurnEnd } from './native-model.ts';
+import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, ShownTarget, SwitchState } from './native-bridge.ts';
+import { givenWords, type LimitNotice, type NativeItem, type Payload, type TurnEnd } from './native-model.ts';
 import type { Told } from './draft-handoff.ts';
 
 const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
@@ -28,8 +28,8 @@ export const fieldOf = (fields: Payload, ...names: string[]) => names.map(name =
 
 // ── Items ──
 // The streamed pieces until a snapshot gives its own words, which the model then empties them for (native-model.ts upsert).
-export const messageText = (item: NativeItem) => item.deltas.text || textOf(item.content.text) || textOf(item.content.content);
-export const planText = (item: NativeItem) => item.deltas.plan || textOf(item.content.text);
+export const messageText = (item: NativeItem) => item.deltas.text || givenWords.text(item.content);
+export const planText = (item: NativeItem) => item.deltas.plan || givenWords.plan(item.content);
 // The pictures an item carries (the owner's, or one the agent drew), as data the view can show; undefined when it carries none.
 export function picturesOf(item: NativeItem) {
   const found = Array.isArray(item.content.images) ? item.content.images.filter((image): image is string => typeof image === 'string' && image !== '') : [];
@@ -43,10 +43,10 @@ export function generatedOf(item: NativeItem) {
 }
 
 export function commandOf(item: NativeItem) {
-  const { command, phrase, cwd, exitCode, durationMs, output } = item.content;
+  const { command, phrase, cwd, exitCode, durationMs } = item.content;
   return {
     command: Array.isArray(command) ? command.join(' ') : (str(command) ?? ''), phrase: str(phrase), cwd: str(cwd),
-    exitCode: typeof exitCode === 'number' ? exitCode : null, durationMs: typeof durationMs === 'number' ? durationMs : null, output: item.deltas.output || (str(output) ?? ''),
+    exitCode: typeof exitCode === 'number' ? exitCode : null, durationMs: typeof durationMs === 'number' ? durationMs : null, output: item.deltas.output || givenWords.output(item.content),
   };
 }
 
@@ -167,6 +167,7 @@ export const errorWords = (error: string) => reasonWords(error) ?? (SEVERAL.test
 // The codes that say only of a message why it was not taken, with what to do next. name: the tool it was for.
 const SEND_WORDS: Record<string, string> = {
   input_rejected: '{name} 没有收下这条消息，请再发一次。', worker_ended: '{name} 在收到这条消息前就结束了，请再发一次。',
+  taken_back: '你取回了这条消息，它没有发出。',
   interrupted: '本轮已停止，这条消息没有发出。需要的话，请再发一次。', sdk_failed: 'Claude Code 的连接已断开，这条消息没有送达。请重新连接后再发一次。',
   wake_failed: '{name} 没能重新启动。请再发一次；仍不行时，请在终端确认它能正常启动。',
   approval_policy_mismatch: 'Codex 没有采用要求的审批设置，这条消息没有发出。请重新开始对话后再发一次。',
@@ -235,6 +236,18 @@ export function switchLine(state: SwitchState | null | undefined) {
     case 'preparing': case 'switching': return reason ?? t('正在切换到 {model}', { model: target });
     default: return null;
   }
+}
+
+// What a message sent during a move to another CLI is for, and the line at the box that says so. to is null, and nothing can be sent, where main does not know
+// the new CLI's access or leaves it to that CLI's own configuration; null altogether for any other change and on the way back to the old session.
+const ACCESS_WORDS: Record<ShownTarget['permissions'], string> = { full: '全部放开', risky: '风险操作时询问', ask: '先询问' };
+export function moveTarget(state: SwitchState | null | undefined): { to: ShownTarget | null; line: string } | null {
+  if (!isCrossCliSwitch(state) || state.phase === 'stable' || state.phase === 'rolling-back') return null;
+  const { toAgent, toPermissions: permissions } = state, agent = agentWord(toAgent);
+  if (permissions && permissions !== 'config') {
+    return { to: { agent: toAgent, permissions }, line: t('切换完成后发给 {agent}，权限：{access}', { agent, access: t(ACCESS_WORDS[permissions]) }) };
+  }
+  return state.reason ? null : { to: null, line: t('还不能确认 {agent} 的权限，切换完成后才能发送。', { agent }) };
 }
 
 function crossCliFailure(state: SwitchState, agent: string, reason: string | null) {

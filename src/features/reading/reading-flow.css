@@ -14,7 +14,7 @@
      and the composer's: the agent's words, its name, tool groups, status lines, pictures, the result rows. --turn-pad (reading.css, beside --reading-inset) is what
      the turn's children add to the turn's own left to reach it (the 44px reply inset less the node, 0 in a card narrower than 480px, where the content edge is the avatars'). */
 }
-.focus-mode :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-card); --flow-inset: var(--bg-input); --step-space: 20px; }
+.focus-mode :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-card); --step-space: 20px; }
 
 /* A step: its node on the line, then what it is, under a head line with the speaker and the time. The line runs from each node's foot to the next one's head
    (the steps stand --step-space apart), never through the glass. */
@@ -96,8 +96,8 @@
 .reading-user > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--flow-ink); text-autospace: normal; }
 
 /* The agent's answer: plain text on the page, no card; the spacing, the weight and the node on the rail set it apart. It keeps the 16px the card's text began at, so the column
-   holds its left edge. Pictures and cards it names sit under it. */
-.reading-assistant { padding: 0 16px 0 var(--turn-pad); color: var(--flow-ink); }
+   holds its left edge, and ends where your messages and the message box do. Pictures and cards it names sit under it. */
+.reading-assistant { padding: 0 0 0 var(--turn-pad); color: var(--flow-ink); }
 /* What the agent said on the way to a round's answer is told apart at a glance: in the secondary ink, its answer in the primary. */
 .reading-assistant.is-progress { color: var(--flow-muted); }
 .reading-assistant.is-progress .reading-markdown :is(strong, a, mark.reading-mark) { color: inherit; }
@@ -107,10 +107,10 @@
 .reading-assistant .reading-markdown > :first-child { margin-top: 0; }
 .reading-assistant > :not(:first-child) { margin-top: 12px; }
 /* What a turn's steps wrote (documents, pages, videos), on the answer's edge: part of the answer in the main conversation, which shows no step. */
-.reading-produced { padding: 0 16px 0 var(--turn-pad); }
+.reading-produced { padding: 0 0 0 var(--turn-pad); }
 .reading-produced > .file-cards { margin: 0; }
 
-/* A group of steps: a card pill; opened, a card holding the pill and the steps. A step that failed is an error well in it; its red cross is the only colour. */
+/* A group of steps: a card pill; opened, a card holding the pill and the steps. A step that failed stands in line with the others; its red cross is the only colour. */
 .reading-tools { align-self: flex-start; max-width: 100%; display: flex; flex-direction: column; border-radius: var(--radius-panel); }
 .reading-tools.is-open { align-self: stretch; background: var(--soft); }
 .reading-tools-head { display: inline-flex; align-self: flex-start; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-width: 0; max-width: 100%; min-height: var(--pill-h);
@@ -131,12 +131,13 @@
 .reading-step-state.is-failed { color: var(--flow-fail); }
 /* A step whose end its source could not confirm: a grey question, never the check. */
 .reading-step-state.is-unknown { color: var(--text-3); }
-/* The steps as a tree under the pill. */
+/* The steps as a tree under the pill: a branch meets the middle of each step's first line, and the trunk ends at the last one's. */
 .reading-tools-tree { position: relative; display: flex; flex-direction: column; gap: 2px; margin: 0 0 0 22px; padding: 2px 14px 10px 18px; list-style: none; }
-.reading-tools-tree::before { content: ''; position: absolute; left: 0; top: 0; bottom: 22px; border-left: 1px solid var(--flow-line); }
-.reading-tools-tree li { position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0;
+.reading-tools-tree li { --line-middle: calc(3px + .8em); position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0;
   font-size: calc(var(--fs-meta) * var(--reading-text)); }
-.reading-tools-tree li::before { content: ''; position: absolute; left: -18px; top: 50%; width: 12px; border-top: 1px solid var(--flow-line); }
+.reading-tools-tree li::before { content: ''; position: absolute; left: -18px; top: var(--line-middle); width: 12px; border-top: 1px solid var(--flow-line); }
+.reading-tools-tree li::after { content: ''; position: absolute; left: -18px; top: -2px; bottom: 0; border-left: 1px solid var(--flow-line); }
+.reading-tools-tree li:last-child::after { bottom: auto; height: calc(var(--line-middle) + 2px); }
 .reading-tools-tree li > b { font-weight: var(--fw-regular); color: var(--flow-muted); white-space: nowrap; }
 /* A role step's sentence carries its task's title, which can be long: one line to the card's edge with an ellipsis, its tooltip says it whole. */
 .reading-tools-tree li.is-role > b { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -149,7 +150,6 @@
   color: var(--flow-ink); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A sub-agent's role ("general-purpose") is one word: one line with an ellipsis, never broken letter by letter; its title says it whole. */
 .reading-tools-tree li.reading-tool-agent > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reading-tools-tree li.is-failed { padding: 6px 10px; border-radius: var(--radius-panel); background: var(--bg-app); }
 .reading-tools-tree li.is-failed > code { font-weight: var(--fw-strong); }
 /* The memory the steps kept or took back: one tool pill per note, its whole text and the owner's words under it once opened. */
 .reading-memory { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }

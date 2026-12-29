@@ -41,7 +41,7 @@ async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), ha
 }
 const send = ({ drafts }) => { const { box } = drafts.draftsOf('t1'); drafts.emptyBox('t1'); return drafts.sendOut('t1', 'rs1', box); };
 
-test('after a restart of the app the box has its words and quote back, and nothing else: no picture, no unsent message, no member', async t => {
+test('after a restart of the app the box has its words, quote, pictures and members back, and no message set aside', async t => {
   const file = folder(t), { drafts } = await startApp(t, file);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   drafts.setAside('t1', [{ ...drafts.blankDraft(), text: 'unsent' }]);
@@ -51,13 +51,13 @@ test('after a restart of the app the box has its words and quote back, and nothi
   t.mock.timers.tick(400);
   for (let start = 0; start < 2; start++) {
     const next = await startApp(t, file), { text, quote: back, images, targets, missing, nobody } = next.box();
-    assert.deepEqual([text, back, images, targets, missing, nobody], ['half a sentence', quote, [], [], 1, undefined]);
+    assert.deepEqual([text, back, images, targets, missing, nobody], ['half a sentence', quote, [picture], [], undefined, undefined]);
     assert.equal(next.drafts.draftsOf('t1').unsent.length, 0);
   }
   assert.doesNotMatch(onDisk(file), /unsent|data:image/);
   (await startApp(t, file)).drafts.writeBox('t1', { targets: [{ seat: 'backend', name: '后端' }] });
   const { targets, nobody } = (await startApp(t, file)).box();
-  assert.deepEqual([targets, nobody], [[], true], 'words for a member never go to the lead by themselves');
+  assert.deepEqual([targets.map(({ seat, name }) => [seat, name]), nobody], [[['backend', '后端']], undefined], 'words for a member never go to the lead by themselves');
 });
 
 test('words sent, deleted or of a terminal that is gone are not there after a restart, nor a message that came back from a send', async t => {

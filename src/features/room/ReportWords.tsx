@@ -15,7 +15,8 @@ export function ReportWords({ text, to, names, ownerAsk, checks, onChecks, decis
 }) {
   const { lead, rest } = useMemo(() => reportParts(text), [text]);
   const apart = !!to && !lead && (!!decision || !rest), tags = checks && <CheckTags {...checks} onOpen={onChecks} />;
-  const words = (part: string, opens: boolean) => <Markdown text={part} ownerAsk={ownerAsk} paths="short" names={names} to={opens && to ? to : undefined} />;
+  const words = (part: string, opens: boolean) => <Markdown text={part} whole={text} ownerAsk={ownerAsk} paths="short" names={names}
+    to={opens && to ? to : undefined} />;
   return <>
     {apart && <p className="room-report-to"><RoomTo names={[to]} /></p>}
     {lead && <div className="room-report-lead">{words(lead, true)}</div>}

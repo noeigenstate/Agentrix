@@ -264,8 +264,9 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
   assert.ok(css.declarations.some(({ property, value }) => property === 'animation' && value === 'native-panel-rise var(--motion-dialog) var(--ease-out)'));
   assertRule(css, '.native-panel-scrim', { background: 'var(--scrim)' }, 'the scrim every dialog has');
-  assertRule(css, '.native-panel-quota.is-out .native-panel-meter > i', { background: 'var(--danger)' });
-  assertRule(css, '.native-panel-meter > i', { background: 'var(--usage)' });
+  assertRule(css, '.native-panel-meter > i', { background: 'var(--success)' });
+  assertRule(css, '.native-panel-meter[data-level="mid"] > i', { background: 'var(--warning)' });
+  assertRule(css, '.native-panel-meter[data-level="high"] > i', { background: 'var(--danger)' });
 });
 
 // A window with the listeners, selection and size observers the panel needs; `close()` hands the globals back. A key goes to every key listener of the window in

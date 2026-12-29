@@ -9,12 +9,15 @@ export type AnswerPart = { ask: RoundAsk | null; text: string };
 export type AsksByReply = ReadonlyMap<string, readonly RoundAsk[]>;
 
 const QUOTES = /^ {0,3}>/m, RUNS = /(?:^ {0,3}>[^\n]*(?:\n|$))+/gm, BLANK_HEAD = /^(?:[ \t]*\n)+/;
-// Words as a quote and its message are compared: without spaces, marks or a "我：" before them.
-const gist = (words: string) => words.replace(/^\s*[我你]\s*[:：]/, '').replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+// Words as a quote and its message are compared, without a "我：" before them: as written but for spaces and a closing full stop, and else without any
+// mark, which reads "x < 1" and "x > 1" alike.
+const spoken = (words: string) => words.replace(/^\s*[我你]\s*[:：]/, '');
+const exact = (words: string) => spoken(words).replace(/\s+/g, '').replace(/[。.]$/, '');
+const gist = (words: string) => spoken(words).replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
 // Those of a message of marks alone ("？"), which has no other words.
 const marksOf = (words: string) => gist(words) ? '' : words.replace(/\s+/g, '');
 // A quote's words, in pieces where it leaves some out with "…".
-const piecesOf = (quote: string) => quote.split(/…|\.{3,}/).map(gist).filter(Boolean);
+const piecesOf = (quote: string, form = gist) => quote.split(/…|\.{3,}/).map(form).filter(Boolean);
 // Whether a message has the pieces in their order: agents leave out its opening words ("对了，顺便问一句") and what they cut at a "…".
 function holds(said: string, pieces: readonly string[]) {
   let at = 0;
@@ -22,6 +25,17 @@ function holds(said: string, pieces: readonly string[]) {
 }
 // How much of a message's middle is a quote of it, and not a word or two that happen to stand in it: this many characters, or half of it.
 const ENOUGH = 6;
+
+// A message's own words in the forms a quote is compared with, made once: a growing answer is read again with each streamed piece.
+type Said = { exact: string; gist: string; marks: string };
+const forms = new WeakMap<RoundAsk, Said>();
+function saidOf(ask: RoundAsk) {
+  const known = forms.get(ask);
+  if (known) return known;
+  const words = ownWords(ask.text), said = { exact: exact(words), gist: gist(words), marks: marksOf(words) };
+  forms.set(ask, said);
+  return said;
+}
 
 // The answer's own quotes, in order: runs of "> " lines of its top level, never those in code or a list.
 type Quote = { from: number; to: number; words: string };
@@ -37,15 +51,26 @@ function quotesIn(source: string) {
   return found;
 }
 
-// The message a quote carries, one not quoted yet: all of its words before their beginning, and that before words from within. A message quoted again (another
-// of its questions) heads no second part, which would show the whole message twice and never the question: that quote stays in the words.
-function quotedAsk(words: string, asks: readonly RoundAsk[], said: readonly string[], used: ReadonlySet<RoundAsk>) {
-  const pieces = piecesOf(words), quote = pieces.join('');
-  const left = asks.filter(ask => !used.has(ask)), marks = marksOf(words);
-  if (!quote) return marks ? left.find(ask => marksOf(ownWords(ask.text)) === marks) : undefined;
-  const enough = (message: string) => quote.length >= ENOUGH || quote.length * 2 >= message.length;
-  return [(message: string) => message === quote, (message: string) => message.startsWith(quote), (message: string) => enough(message) && holds(message, pieces)]
-    .flatMap(fits => left.filter(ask => fits(said[asks.indexOf(ask)])))[0];
+// The messages that have a quote's pieces: all of their words before their beginning, and that before words from within.
+function having(pieces: readonly string[], asks: readonly RoundAsk[], form: 'exact' | 'gist') {
+  const quote = pieces.join(''), enough = (message: string) => quote.length >= ENOUGH || quote.length * 2 >= message.length;
+  for (const fits of [(message: string) => message === quote, (message: string) => message.startsWith(quote), (message: string) => enough(message) && holds(message, pieces)]) {
+    const found = asks.filter(ask => fits(saidOf(ask)[form]));
+    if (found.length) return found;
+  }
+  return [];
+}
+
+// The message a quote carries, one not quoted yet: the one with its very words, its marks included, else the only one with them but for the marks. A quote
+// several messages may be meant by stays in the words, and so does a message quoted again (another of its questions): it heads no second part, which would
+// show the whole message twice and never the question, and neither does another that only looks like it.
+function quotedAsk(words: string, asks: readonly RoundAsk[], used: ReadonlySet<RoundAsk>) {
+  const pieces = piecesOf(words), marks = marksOf(words), unused = (ask: RoundAsk) => !used.has(ask);
+  if (!pieces.length) return marks ? asks.find(ask => unused(ask) && saidOf(ask).marks === marks) : undefined;
+  const same = having(piecesOf(words, exact), asks, 'exact');
+  if (same.length) return same.find(unused);
+  const like = having(pieces, asks, 'gist');
+  return new Set(like.map(ask => saidOf(ask).exact)).size === 1 ? like.find(unused) : undefined;
 }
 
 // The answer in parts, each with the message its quote carries (null: the words before the first such quote, or an answer with none, whole). Any other
@@ -53,8 +78,8 @@ function quotedAsk(words: string, asks: readonly RoundAsk[], said: readonly stri
 export function splitAnswer(text: string, asks: readonly RoundAsk[], growing = false): AnswerPart[] {
   if (!asks.length || !QUOTES.test(text)) return [{ ask: null, text }];
   let source = text.replace(/\r\n?/g, '\n'), from = 0, ask: RoundAsk | null = null;
-  const said = asks.map(({ text: words }) => gist(ownWords(words))), quotes = quotesIn(source), last = quotes.at(-1);
-  const held = growing && last?.to === source.length && said.some(words => holds(words, piecesOf(last.words.trim().replace(/^[我你]$/, ''))));
+  const quotes = quotesIn(source), last = quotes.at(-1);
+  const held = growing && last?.to === source.length && asks.some(one => holds(saidOf(one).gist, piecesOf(last.words.trim().replace(/^[我你]$/, ''))));
   if (held) source = source.slice(0, quotes.pop()!.from);
   const parts: AnswerPart[] = [], used = new Set<RoundAsk>();
   const add = (to: number) => {
@@ -62,7 +87,7 @@ export function splitAnswer(text: string, asks: readonly RoundAsk[], growing = f
     if (ask || words.trim()) parts.push({ ask, text: to < source.length ? words.trimEnd() : words });
   };
   for (const quote of quotes) {
-    const found = quotedAsk(quote.words, asks, said, used);
+    const found = quotedAsk(quote.words, asks, used);
     if (!found) continue;
     add(quote.from);
     used.add(found); ask = found; from = quote.to;

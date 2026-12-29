@@ -27,7 +27,7 @@ function Decision({ item, names }: { item: RunItem; names?: PlainNames }) {
   return <div className="room-report-decide reading-status is-waiting" role="note">
     <span className="room-report-decide-head"><span className="room-report-decide-label">{label}</span>
       {more && <span className="room-report-decide-more">{more}</span>}</span>
-    {text && <div className="room-report-decide-text"><Markdown text={text} paths="short" names={names} /></div>}
+    {text && <div className="room-report-decide-text"><Markdown text={text} paths="short" names={names} cards={false} /></div>}
   </div>;
 }
 

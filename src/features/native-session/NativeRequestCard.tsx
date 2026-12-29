@@ -68,7 +68,7 @@ function Plan({ plan, source }: { plan: string; source: boolean }) {
     return () => watch.disconnect();
   }, [source]);
   return source ? <pre className="reading-choice-context native-preview">{plan.replace(HIDDEN, written)}</pre>
-    : <div ref={box} className="native-plan"><Suspense fallback={plan}><Markdown text={wholePlan(plan)} /></Suspense></div>;
+    : <div ref={box} className="native-plan"><Suspense fallback={plan}><Markdown text={wholePlan(plan)} cards={false} /></Suspense></div>;
 }
 
 // What Agentrix itself states about the request, an item each, and under it what the agent wrote, in a box of its own: they scroll together above the buttons.

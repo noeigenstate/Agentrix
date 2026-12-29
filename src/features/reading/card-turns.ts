@@ -1,12 +1,14 @@
 import { flushSync } from 'react-dom';
 
-// The replies being written in the overview's small cards take turns: each is drawn again at most once a PACE, and one frame draws one of them, the one that
+// The replies being written in the overview's small cards take turns: each is drawn again at most once a CARD_PACE, and one frame draws one of them, the one that
 // has waited longest. A second goes with it only once it is LATE, where frames are few (a remote screen's 32 a second). One timer and one frame serve all of
 // them, and neither is set while no reply waits. A window that is hidden draws no frame, so they wait there until it shows. All times are performance.now()'s:
 // the computer's clock can be set back, and a reply would wait until it had caught up.
 /** While an answer is still being written, its words are laid out again at most this often (ms), as a terminal's screen is read. */
 export const PACE = 100;
-const LATE = PACE * 1.5;
+/** The same in one of the overview's small cards: with several projects at work their drawing is most of what the window costs. */
+export const CARD_PACE = 200;
+const LATE = CARD_PACE + 50;
 // How far past the overview's edge (px) a card is drawn already, so it scrolls in with its newest words.
 const REACH = 200;
 
@@ -38,7 +40,7 @@ function rest() {
 }
 function arrange() {
   if (frame) return;
-  const next = Math.min(...[...waiting].filter(draws).map(({ since }) => since)) + PACE;
+  const next = Math.min(...[...waiting].filter(draws).map(({ since }) => since)) + CARD_PACE;
   if (next === Infinity) { rest(); return; }
   if (timer !== undefined && rings <= next) return;
   clearTimeout(timer); timer = undefined; rings = next;
@@ -47,7 +49,7 @@ function arrange() {
 }
 function takeTurns() {
   frame = 0;
-  const now = performance.now(), due = [...waiting].filter(turn => turn.since + PACE <= now && draws(turn)).sort((a, b) => a.since - b.since);
+  const now = performance.now(), due = [...waiting].filter(turn => turn.since + CARD_PACE <= now && draws(turn)).sort((a, b) => a.since - b.since);
   drawAll(due.slice(0, due[1] && due[1].since + LATE <= now ? 2 : 1));
 }
 // A card that is opened, or that a search no longer hides, has all its words before its first frame: told right after the commit that shows it. Those that

@@ -438,6 +438,8 @@ async function waitWithin(task, milliseconds, timers = globalThis) {
     })]);
   } finally { timers.clearTimeout(timer); }
 }
+// How long a message may wait to learn which account is signed in.
+const ACCOUNT_READ_MS = 2000;
 async function waitValue(task, milliseconds, timers = globalThis) {
   let timer;
   try {
@@ -467,6 +469,27 @@ function createClaudeSession(spec, emit, dependencies) {
   const outdated = run => keyChanged(run) || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
   // The account and billing a message sent now goes out on, as the owner sees it. The host tells which account is signed in.
   const accountNow = () => ({ billing: `${dependencies.credentialVersion?.()}:${dependencies.takesKey?.()}`, signIn: spec.accountScope?.() ?? null });
+  // The account Claude Code is signed in with now, as the opaque name the quota readings carry (agent-usage.cjs readClaudeAccountCache):
+  // Claude Code's own record of its last sign-in, read again each time. The SDK's accountInfo() keeps the account its process started
+  // with. Null when the saved key pays, on a server, or when it cannot be told in time (a home folder that hangs): then nothing is compared.
+  let accountId = null;
+  async function accountScope() {
+    let read = null;
+    if (spec.kind !== 'ssh' && !dependencies.takesKey?.()) try { read = await waitValue(dependencies.readAccount?.(spec.env), ACCOUNT_READ_MS, timers); } catch { }
+    return accountId = read?.connection?.scopeId ?? null;
+  }
+  // What a message is sent under. No send waits for the read, and only one that waited for something (`waited`) is compared later.
+  function accountAtSend() {
+    const account = { ...accountNow(), own: null, waited: false };
+    if (spec.owner !== 'dispatch') account.read = accountScope().then(own => { account.own = own; });
+    return account;
+  }
+  const waitsFor = (account, task) => { account.waited = true; return task; };
+  async function accountAtRelease(items) {
+    if (spec.owner === 'dispatch' || !items?.length) return null;
+    await Promise.all(items.map(({ account }) => account.read));
+    return accountScope();
+  }
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, version = null, release = false, starting = false, started = false, closed = false, stopping = false;
@@ -479,7 +502,7 @@ function createClaudeSession(spec, emit, dependencies) {
   let retryTold = null;
   const toldUltracode = new Set();
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
-  let parked = false, parking = null, waking = null, wakeOrder = null, wakeFailure = null;
+  let hadQuery = false, parked = false, parking = null, waking = null, wakeOrder = null, wakeFailure = null;
   // The owner's stops so far, and the sends not answered yet: a stop takes back what was waiting when it came.
   let stops = 0, sending = 0, shellWaiting = false;
   // The messages sent so far and not settled yet, which the next one waits for, and why the last start for a message failed.
@@ -1011,13 +1034,17 @@ function createClaudeSession(spec, emit, dependencies) {
   function rejectDeferred(items, reason) {
     for (const item of items) if (sent.get(item.clientMessageId) === 'queued') receipt(item.clientMessageId, 'rejected', reason);
   }
-  // What waited in the session goes out only on the account and billing the owner saw when sending, and comes back otherwise. Nobody saw
-  // one for a notice or a role's message.
-  function sameAccountOnly(items) {
-    const { billing, signIn } = accountNow();
+  // What waited goes out only on the account and billing the owner saw when sending, and comes back otherwise. Nobody saw one for a
+  // notice or a role's message. `own`: the account read for this release (accountAtRelease). `rebilled`: see handleQueryFailure.
+  const accountCounts = internal => !internal && spec.owner !== 'dispatch';
+  function sameAccount(account, own, rebilled = null) {
+    const { billing, signIn } = accountNow(), same = (was, is) => !was || !is || was === is;
+    const billed = account.billing === billing || rebilled?.from === account.billing && rebilled.to === billing;
+    return billed && same(account.signIn, signIn) && same(account.own, own);
+  }
+  function sameAccountOnly(items, own = null) {
     return items.filter(item => {
-      const { internal, account } = item;
-      if (internal || spec.owner === 'dispatch' || account.billing === billing && (!account.signIn || !signIn || account.signIn === signIn)) return true;
+      if (!accountCounts(item.internal) || sameAccount(item.account, own)) return true;
       rejectDeferred([item], UNSENT.account);
       return false;
     });
@@ -1058,9 +1085,10 @@ function createClaudeSession(spec, emit, dependencies) {
       if (providerBlocked(true)) throw providerFailure;
       if (closed || stopping || !canContinue()) throw new Error('rejected');
       if (!active) await openCli(false);
+      const own = await accountAtRelease(items);
       if (stops !== stopsBefore) throw Object.assign(new Error('本轮已中断。'), { code: 'interrupted' });
-      if (closed || stopping || !active || !canContinue()) throw new Error('rejected');
-      const run = active, going = sameAccountOnly(items);
+      if (closed || stopping || !active || active.closing || !canContinue()) throw new Error('rejected');
+      const run = active, going = sameAccountOnly(items, own);
       if (!going.length && !run.busy) setState(requests.size() ? 'waiting' : 'idle');
       for (const item of going) {
         if (!pendingInput(item.clientMessageId)) continue;
@@ -1083,9 +1111,10 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   function unavailable(message, run) {
     if (message.parent_tool_use_id || message.isSidechain) return;
-    const observed = rateLimits(message, limits, spec.scopeId || spec.runtimeSessionId, now(), billingOf(run));
+    const account = run.key ? null : accountId, sameAccount = !account || !limits?.accountScopeId || limits.accountScopeId === account;
+    const observed = rateLimits(message, sameAccount ? limits : null, spec.scopeId || spec.runtimeSessionId, now(), billingOf(run));
     if (observed) {
-      limits = observed; publish('limits.updated', limits);
+      limits = account ? { ...observed, accountScopeId: account } : observed; publish('limits.updated', limits);
       if (observed.notice && message.type !== 'rate_limit_event') run.limitCandidate = observed.notice;
     }
     if (message.type === 'assistant' && typeof message.error === 'string') run.refusedReply = message;
@@ -1257,6 +1286,9 @@ function createClaudeSession(spec, emit, dependencies) {
           await waitWithin(run.recalling, STOP_RESULT_TIMEOUT_MS);
           if (closed || run.closing) break;
         }
+        // Read before the turn is settled, which then goes through in one step.
+        const signedIn = run.afterDrop?.length ? await accountAtRelease(run.afterDrop) : null;
+        if (closed || run.closing) break;
         unavailable(message, run);
         const refusal = spec.owner === 'dispatch' ? run.billingRejected && message.total_cost_usd === 0
           : run.quotaRejected && run.synthetic && !run.executed && message.total_cost_usd === resultCost;
@@ -1310,7 +1342,7 @@ function createClaudeSession(spec, emit, dependencies) {
         // A count from before the stop's answer still holds what that dropped.
         const { dropQueue } = run, queuedTurns = !run.recallAnswered && message.queued_turn_count > 0;
         clearTurn(run);
-        const afterDrop = sameAccountOnly(run.afterDrop?.splice(0) || []);
+        const afterDrop = sameAccountOnly(run.afterDrop?.splice(0) || [], signedIn);
         const blocked = limited || !canContinue();
         // What came after the key changed waits for this query's end: it is no input of it.
         const waiting = keyChanged(run) ? afterDrop : [], waitingIds = new Set(waiting.map(item => item.clientMessageId));
@@ -1490,7 +1522,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping || run.closing) throw new Error('会话已停止。');
     if (!cli.exited()) throw Object.assign(new Error('process_stop_timeout'), { code: 'process_stop_timeout' });
   }
-  async function createQuery(prepareOnly = false, isWake = false) {
+  async function createQuery(prepareOnly = false, isWake = false, rebilled = null) {
     if (closed || stopping) throw new Error('会话已停止。');
     // A saved key bills the API. Without one, or while the saved one is refused or cannot pay, the query runs on Claude
     // Code's own sign-in (a Pro or Max plan).
@@ -1500,7 +1532,7 @@ function createClaudeSession(spec, emit, dependencies) {
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), activeSubagents: new Set(),
       stderr: stderrCollector(), turn: turnState(), process: createProcessTracker(spec), woken: isWake,
       recallsQueue: false, recalling: null, recallAnswered: false, underWay: false, returned: new Set(), startedInputs: new Set(), strayEnd: false,
-      replyOwners: new Map(), deniedCalls: new Set(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null };
+      replyOwners: new Map(), deniedCalls: new Set(), stream: null, ultracode: ultracodeOn(spec), ultracodeChange: null, ultracodeTurn: null, rebilled };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     opening = run;
@@ -1553,7 +1585,7 @@ function createClaudeSession(spec, emit, dependencies) {
       return handleQueryFailure(error, run, prepareOnly, isWake, key);
     } finally { if (opening === run) opening = null; }
     parked = false; wakeFailure = null;
-    active = run; run.task = pump(run);
+    active = run; hadQuery = true; run.task = pump(run);
     ultracodeTaken(run);
     void run.task.catch(() => { try { if (!closed) setState('failed', 'accounting_unavailable'); } catch { } });
     tellRoute(run);
@@ -1571,8 +1603,11 @@ function createClaudeSession(spec, emit, dependencies) {
     const held = failure.code === 'process_stop_timeout', again = isWake || held;
     if (!held) failed(failure.code, failure, run);
     // The saved key's own refusal (its account cannot pay) closed its route: the start goes on with the sign-in.
-    // No turn was refused: the message that asked for this start is delivered by it.
-    if (!held && key && dependencies.takesKey?.() === false) { keyRefused = false; return createQuery(prepareOnly, isWake); }
+    // No turn was refused: the message that asked for this start is delivered by it, over the billing this start itself changed.
+    if (!held && key && dependencies.takesKey?.() === false) {
+      keyRefused = false;
+      return createQuery(prepareOnly, isWake, { from: `${run.keyVersion}:true`, to: accountNow().billing });
+    }
     // A session whose wake failed is as parked as before: the reason is told, and the next message tries again.
     publishStartFailure(failure, again);
     if (!again) setState('failed', failure.code);
@@ -1650,22 +1685,25 @@ function createClaudeSession(spec, emit, dependencies) {
   const ended = () => closed || ['failed', 'stopped', 'disconnected'].includes(state);
   async function deliverMessage(message, shellContent, stopsBefore) {
     const { clientMessageId, text, images, internal, content, account } = message, interrupted = { status: 'rejected', reason: 'interrupted' };
-    if (active?.closing) await active.task;
-    while (routing || deferring) await (routing || deferring);
+    if (active?.closing) await waitsFor(account, active.task);
+    while (routing || deferring) await waitsFor(account, routing || deferring);
     const blocked = providerBlocked(internal === true);
     if (blocked) return blocked;
-    if (active && renewable(active)) await renewCredentials(active);
+    if (active && renewable(active)) await waitsFor(account, renewCredentials(active));
     if (stops !== stopsBefore) return interrupted;
     if (ended()) throw new Error('会话已停止。');
     if (!active) {
-      try { await openCli(false); }
+      const first = !hadQuery, { billing } = accountNow();
+      try { await waitsFor(account, openCli(false)); }
       catch (error) { if (error?.code === 'interrupted') return interrupted; throw error; }
+      // The message that opens the session's first query goes out on the key the owner saves or clears during that start.
+      if (first && account.billing === billing) account.billing = accountNow().billing;
     }
     if (closed || stopping) throw new Error('会话已停止。');
     if (!active || !canContinue()) return { status: 'rejected', reason: whyUnsent() };
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
     if (renewable(active)) {
-      await renewCredentials(active);
+      await waitsFor(account, renewCredentials(active));
       return deliverMessage(message, shellContent, stopsBefore);
     }
     const run = active, mode = spec.owner !== 'dispatch' && !root ? ownerMode(permissionsOf(), root) : null;
@@ -1674,16 +1712,25 @@ function createClaudeSession(spec, emit, dependencies) {
       if (run.mode !== mode && (!run.busy || mode === 'default')) {
         run.permissionChange ??= followPermissions(run, mode).finally(() => { run.permissionChange = null; });
       }
-      if (run.permissionChange) await run.permissionChange;
+      if (run.permissionChange) await waitsFor(account, run.permissionChange);
     }
-    while (routing || deferring) await (routing || deferring);
+    while (routing || deferring) await waitsFor(account, routing || deferring);
     // The mode is read again after every wait, so the message goes out under the one that holds now.
     while (run.ultracodeTurn || !ultracodeSettled(run)) {
-      const turn = run.ultracodeTurn = ultracodeTurn(run, run.ultracodeTurn), again = await turn;
+      const turn = run.ultracodeTurn = ultracodeTurn(run, run.ultracodeTurn), again = await waitsFor(account, turn);
       if (run.ultracodeTurn === turn) run.ultracodeTurn = null;
       if (run.closing) { await run.task; return deliverMessage(message, shellContent, stopsBefore); }
       if (!again && !routing) break;
-      while (routing || deferring) await (routing || deferring);
+      while (routing || deferring) await waitsFor(account, routing || deferring);
+    }
+    // The last wait before Claude Code takes the message. What changed during it is waited for in its turn, and the account read again.
+    if (account.waited && accountCounts(internal)) {
+      const settings = () => `${permissionsOf()}:${ultracodeOn(spec)}`, before = settings(), own = await accountAtRelease([message]);
+      if (stops !== stopsBefore) return interrupted;
+      if (routing || deferring || active !== run || run.closing || settings() !== before) return deliverMessage(message, shellContent, stopsBefore);
+      if (!sameAccount(account, own, run.rebilled)) {
+        return rejectUnsent(clientMessageId, text, images, internal, shellContent, UNSENT.account, UNSENT.account);
+      }
     }
     if (stops !== stopsBefore) return interrupted;
     if (closed || stopping || active !== run || run.closing) throw new Error('会话已停止。');
@@ -1738,9 +1785,9 @@ function createClaudeSession(spec, emit, dependencies) {
     return refusedCommand('claude', text, [...knownCommands, ...files, ...await listCommands(files)]);
   }
   async function sendMessage({ clientMessageId, text, images = [], roomNote, internal }, shellContent, stopsBefore, ahead) {
-    const account = accountNow();
+    const account = accountAtSend();
     let refused = !shellContent && spec.owner !== 'dispatch' ? refusedCommand('claude', text, knownCommands) : null;
-    if (refused?.code === 'command-refused') refused = await lookedUp(text);
+    if (refused?.code === 'command-refused') refused = await waitsFor(account, lookedUp(text));
     if (refused) throw refused;
     const command = questionOf(text, shellContent);
     if (command) return panel(command, images, clientMessageId);
@@ -1748,7 +1795,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (typeof text !== 'string' || !text.trim() && !images.length) throw new Error('无效的消息。');
     if (stopping || !started || ended()) throw new Error('会话已停止。');
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
-    while (routing || deferring) await (routing || deferring);
+    while (routing || deferring) await waitsFor(account, routing || deferring);
     const blocked = providerBlocked(internal === true);
     if (blocked) return blocked;
     if (!canContinue()) return { status: 'rejected', reason: whyUnsent() };
@@ -1762,7 +1809,7 @@ function createClaudeSession(spec, emit, dependencies) {
     const message = { clientMessageId, text, images, internal, content, account };
     if (!parked && !waking && !wakeOrder) return ahead ? deliverBehind(ahead, message, shellContent, stopsBefore) : deliverMessage(message, shellContent, stopsBefore);
     const slot = Promise.withResolvers(), lost = lostWake(stopsBefore);
-    wakeOrder = slot.promise;
+    wakeOrder = waitsFor(account, slot.promise);
     try {
       if (ahead) await ahead;
       return await deliverAwake(message, shellContent, stopsBefore, lost);
@@ -1774,7 +1821,7 @@ function createClaudeSession(spec, emit, dependencies) {
   // A message behind others goes back with them after a stop or a start that failed: one start is tried for all that wait for it.
   async function deliverBehind(ahead, message, shellContent, stopsBefore) {
     const failedBefore = startFailure;
-    await ahead;
+    await waitsFor(message.account, ahead);
     if (stops !== stopsBefore) return { status: 'rejected', reason: 'interrupted' };
     if (startFailure !== failedBefore) throw startFailure;
     return deliverMessage(message, shellContent, stopsBefore);
@@ -2198,7 +2245,7 @@ function createClaudeSession(spec, emit, dependencies) {
         ]);
         if (delivery.status === 'rejected') {
           if (delivery.reason === 'interrupted') notSent = '本轮已中断。';
-          throw new Error(notSent);
+          throw new Error(delivery.reason === UNSENT.account ? UNSENT.account : notSent);
         }
       }
       return { exitCode: result.exitCode };
@@ -2228,7 +2275,7 @@ function createClaudeSession(spec, emit, dependencies) {
     // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs launchRemote).
     bindHost: () => remote?.bindHost?.(),
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
-    runOptions, applyRouting, applyMode, models, planUsage, shell,
+    runOptions, applyRouting, applyMode, models, planUsage, accountScope, shell,
     async commands(fallback = []) {
       const listed = await listCommands(fallback);
       knownCommands = [...fallback, ...listed];

@@ -11,6 +11,10 @@ export type ModeChange = {
   changeId: number; requestId: string | null; phase: 'stable' | 'awaiting-choice' | 'waiting-background';
   background: { count: number | null; known: boolean }; reason: 'stop_unconfirmed' | null;
 };
+// What the agent may do without asking, as Settings names it; 'config' leaves it to the CLI's own configuration, so nobody can say.
+export type AgentAccess = 'full' | 'risky' | 'config' | 'ask';
+// The CLI and access the owner was shown for a message sent during a move: main gives it to that CLI with that access, else gives it back.
+export type ShownTarget = { agent: AgentProvider; permissions: Exclude<AgentAccess, 'config'> };
 export type SwitchState = {
   changeId: number; revision?: number; current: SwitchPath; target: SwitchPath;
   phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'preparing' | 'switching' | 'rolling-back';
@@ -23,6 +27,8 @@ export type SwitchState = {
   toModel?: string | null;
   toEffort?: string | null;
   toFast?: FastMode | null;
+  // The access the new CLI's conversation gets, as main reads it when a move to another CLI begins; null where it does not know.
+  toPermissions?: AgentAccess | null;
   previousSession?: { agent: AgentProvider; providerSessionId: string | null } | null;
 };
 export type NativePendingInput = { clientMessageId: string; text: string; images?: string[] };

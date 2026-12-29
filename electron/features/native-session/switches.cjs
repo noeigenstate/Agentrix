@@ -57,7 +57,7 @@ async function withinDeadline(run, timeoutMs, code, signal) {
 
 // The source remains bound until the prepared destination commits.
 function createSwitches({
-  list, choose, observe, prepare, publish, prepareHandoff, reserveLeadHandoff, checkTarget, retire = async () => {},
+  list, choose, observe, prepare, publish, shows = () => null, prepareHandoff, reserveLeadHandoff, checkTarget, retire = async () => {},
   savePendingLeadSwitch = () => {}, stopSource, restoreSource, disconnectSource,
   retryMs = 1000, maxRetries = 4, handoffTimeoutMs = 15000, prepareHandoffTimeoutMs = 2000, checkTargetTimeoutMs = 15000,
 }) {
@@ -81,9 +81,19 @@ function createSwitches({
     try { entry.attempt?.abort(changeError()); }
     finally { dropWarm(entry); }
   }
+  // A move to another CLI goes on while its new lead is known to be gone already, or a save made during its commit is still to be looked at.
+  const isMoving = entry => !!entry.state.fromAgent && !entry.routing && !entry.cancelled
+    && (entry.state.phase !== 'stable' || entry.committing && entry.pendingFailure || !!entry.task && !!entry.reconcileAfterCommit);
+  function endMove(entry) {
+    if (!entry.over || !closed && isMoving(entry)) return;
+    entry.over.resolve();
+    entry.over = null;
+  }
   function remove(entry) {
     if (entries.get(entry.session.spec.terminalId) === entry) entries.delete(entry.session.spec.terminalId);
-    entry.cancelled = true; abort(entry);
+    entry.cancelled = true;
+    endMove(entry);
+    abort(entry);
   }
   function update(entry, patch) {
     if (entry.cancelled) return;
@@ -97,6 +107,7 @@ function createSwitches({
       catch (error) { saveError = error; }
     }
     const published = publish(entry.session, structuredClone(entry.state));
+    endMove(entry);
     if (saveError) {
       published?.catch?.(() => {});
       throw saveError;
@@ -168,6 +179,7 @@ function createSwitches({
         entry.reconcileAfterCommit = null;
         reconcile(retry);
       }
+      endMove(entry);
       if (entry.again) { entry.again = false; kick(entry); }
     });
   }
@@ -387,6 +399,7 @@ function createSwitches({
       else await fail(entry, error);
     } finally {
       entry.committing = false;
+      endMove(entry);
     }
   }
   async function retryRecovery(entry, error) {
@@ -420,9 +433,11 @@ function createSwitches({
     entry.choice = 'now'; entry.handoff = null; entry.projectHandoff = null; entry.history = null; entry.retries = 0;
     entry.attempt = new AbortController();
     entry.target = { ...location(entry.recovery), model: entry.recovery.spec.model };
+    entry.shown = shows(source);
     update(entry, { changeId: ++changeId, target: entry.target.path, phase: 'preparing', requestId: null,
       reason: restoringSession, cause: undefined, outcome: undefined,
-      ...(crossed && destination(source, failed)),
+      // Nothing is promised of the way back.
+      ...(crossed && { ...destination(source, failed), toPermissions: null }),
       previousSession: crossed ? { agent: source.agent, providerSessionId: source.providerSessionId ?? null } : undefined });
     kick(entry);
   }
@@ -442,11 +457,12 @@ function createSwitches({
     Object.assign(entry, { session, target, legacy, unavailable, choice: null, handoff: null, projectHandoff: null, stopping: null,
       history: null, rollback: null, warmRestarts: 0, attempt: new AbortController() });
     const crossProvider = session.spec.agent !== target.agent;
+    entry.shown = crossProvider ? shows({ ...session.spec, agent: target.agent }) : null;
     const staying = sameLocation(location(session), target) && (!unavailable || !session.record);
     const patch = { changeId: ++changeId, current: session.path, target: target.path,
       phase: staying ? 'stable' : 'waiting-turn',
       background: { known: false, count: null }, requestId: null, reason: unavailable,
-      ...(crossProvider && { ...destination(session.spec, target),
+      ...(crossProvider && { ...destination(session.spec, target), toPermissions: entry.shown?.permissions ?? null,
         previousSession: { agent: session.spec.agent, providerSessionId: session.spec.providerSessionId ?? null } }) };
     if (crossProvider || entry.state?.fromAgent) {
       savePendingLeadSwitch(session.spec.terminalId, crossProvider ? { fromAgent: session.spec.agent, toAgent: target.agent } : null);
@@ -552,6 +568,13 @@ function createSwitches({
       const entry = entries.get(id);
       return entry?.routing && entry.state.phase !== 'stable' ? entry.task ?? Promise.resolve() : null;
     },
+    // A move to another CLI: settles once it is over, whichever conversation stands then. null when there is none.
+    moving(id) {
+      const entry = entries.get(id);
+      return entry && isMoving(entry) ? (entry.over ||= Promise.withResolvers()).promise : null;
+    },
+    // The account, billing and permissions of the CLI this pane moves to, as they were when the owner's switch began.
+    shown: id => entries.get(id)?.shown ?? null,
     rebindFailure(previous, session) {
       const entry = entries.get(session.spec.terminalId);
       if (entry?.session.record !== previous || entry.state.outcome !== 'failed') return false;
@@ -641,7 +664,7 @@ function createSwitches({
     },
     async close() {
       closed = true;
-      for (const entry of entries.values()) abort(entry);
+      for (const entry of entries.values()) { endMove(entry); abort(entry); }
       await Promise.allSettled([...cleaning, ...pendingCleanups.values(), ...[...entries.values()].map(entry => entry.task)]);
       entries.clear(); pendingCleanups.clear();
     },

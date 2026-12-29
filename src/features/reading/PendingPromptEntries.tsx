@@ -45,7 +45,7 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
     return () => { sized.disconnect(); changed.disconnect(); };
   }, [text, open]);
   return <>
-    {rendered ? <div ref={node} className={`reading-user-rendered${open ? '' : ' is-folded'}`}>{before}<Markdown text={text} /></div>
+    {rendered ? <div ref={node} className={`reading-user-rendered${open ? '' : ' is-folded'}`}>{before}<Markdown text={text} cards={false} /></div>
       : <p ref={node} className={open ? undefined : 'is-folded'}>{before}{text}</p>}
     {(long || open) && <button type="button" className="text-button reading-user-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('收起') : t('展开全文')}</button>}
   </>;
@@ -72,7 +72,7 @@ export function UserMessage({ text, images, imagesOmitted = false, rendered = fa
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
   return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
-    <Markdown text={markedWords(quote, lead, members)} /></blockquote>}
+    <Markdown text={markedWords(quote, lead, members)} cards={false} /></blockquote>}
     {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
     {imagesOmitted && <OmittedPictures some={shown.images.length > 0} />}</>;
 }
@@ -194,14 +194,15 @@ export function DeliveryNotes({ deliveries, onWithdraw = deliveries.withLead?.on
 
 // Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each (DeliveryNotes), after
 // "sending" while main has said nothing of it. actions: what the owner can do about each receipt, given the message. Whoever refuses one waits among the unsent
-// drafts (it was sent from this window), so it is sent again from there only, never from the bubble.
+// drafts (it was sent from this window), so it is sent again from there only, never from the bubble. entryIds: the room's ids of the messages, by the
+// window's, where a member's answer quotes them: the bubble stands under it, so a click on that quote finds it (ReplyQuote).
 export type SentActions = { withdraw: (message: RoomSent, delivery: DeliveryNote) => void };
-export function RoomSentEntries({ messages, actions }: { messages: readonly RoomSent[]; actions?: SentActions }) {
+export function RoomSentEntries({ messages, actions, entryIds }: { messages: readonly RoomSent[]; actions?: SentActions; entryIds?: ReadonlyMap<string, string> }) {
   return messages.map(message => {
     const sending = message.state === 'sending' && !message.deliveries.length, lost = !sending && message.deliveries.every(delivery => delivery.status === 'failed');
     const can = actions ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery) } : {};
     return <TimelineStep key={message.messageId} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
-      <div className={`reading-user reading-pending reading-room-sent${sending ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
+      <div data-reading-entry={entryIds?.get(message.messageId) ?? message.messageId} className={`reading-user reading-pending reading-room-sent${sending ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
         <UserMessage text={message.text} images={message.images} to={message.to.map((name, index) => noteName({ name, seat: message.seats?.[index] }))} />
         {sending && <small role="status">{t('发送中')}</small>}
         <DeliveryNotes deliveries={message.deliveries} {...can} />
@@ -215,7 +216,7 @@ export function RoomSentEntries({ messages, actions }: { messages: readonly Room
 // switch line draws (`above`, by message id) is the history's to draw, and one the lead got as well is the lead's bubble (RoomSent.lead), unless the lead
 // refused it (`alone`): no bubble of the lead's is there then.
 export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
-  actions?: SentActions, alone?: ReadonlySet<string>): readonly FeedInsert[] {
+  actions?: SentActions, alone?: ReadonlySet<string>, entryIds?: ReadonlyMap<string, string>): readonly FeedInsert[] {
   return [...inserts, ...messages.filter(message => (!message.lead || alone?.has(message.messageId)) && !above.has(message.messageId))
-    .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
+    .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} entryIds={entryIds} /> }))];
 }

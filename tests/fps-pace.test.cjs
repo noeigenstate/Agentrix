@@ -36,17 +36,18 @@ async function overview(t, ids = ['t1'], cards = ids) {
   return w;
 }
 
-test('the pace is the one the reply is drawn at', async t => {
+test('the paces are the ones the replies are drawn at, a small card’s half as often as an opened one’s', async t => {
   const w = await overview(t);
-  assert.equal(w.store.CARD_PACE, require('../src/features/reading/card-turns.ts').PACE);
+  const { PACE, CARD_PACE } = require('../src/features/reading/card-turns.ts');
+  assert.deepEqual([w.store.PACE, w.store.CARD_PACE, PACE, CARD_PACE], [100, 200, 100, 200]);
 });
 
-test('a small card hears of more words once in 0.1 s, with all that came, and no frame is asked for while it waits', async t => {
+test('a small card hears of more words once in 0.2 s, with all that came, and no frame is asked for while it waits', async t => {
   const w = await overview(t);
   assert.equal(w.told.t1, 1, 'the first words are told with their frame');
-  for (const piece of ['b', 'c', 'd']) { w.pass(30); w.say('t1', piece); await w.draw(); }
+  for (const piece of ['b', 'c', 'd']) { w.pass(60); w.say('t1', piece); await w.draw(); }
   assert.deepEqual([w.told.t1, w.text('t1'), w.frames.size], [1, 'abcd', 0], 'the store has them, the view is not told yet');
-  w.pass(9); assert.equal(w.frames.size, 0);
+  w.pass(19); assert.equal(w.frames.size, 0);
   w.pass(1); await w.draw();
   assert.equal(w.told.t1, 2);
   w.pass(1000); assert.deepEqual([w.told.t1, w.frames.size], [2, 0], 'and with nothing more to say nothing runs');
@@ -56,7 +57,7 @@ test('usage, a diff and a thinking summary wait with the words', async t => {
   const w = await overview(t);
   w.send('t1', 'usage.updated', {}); w.send('t1', 'turn.diff', {}); w.send('t1', 'plan.updated', {}); w.say('t1', 'hm', 'reasoning-summary'); await w.draw();
   assert.equal(w.told.t1, 1);
-  w.pass(100); await w.draw(); assert.equal(w.told.t1, 2);
+  w.pass(200); await w.draw(); assert.equal(w.told.t1, 2);
 });
 
 test('a question, an approval and an error are told at once, with the words that waited', async t => {
@@ -93,7 +94,7 @@ test('news of one card leaves the words of another waiting', async t => {
   w.say('t1', 'b'); w.say('t2', 'b'); await w.draw();
   w.send('t1', 'turn.completed', { status: 'completed' }); await w.draw();
   assert.deepEqual([w.told.t1, w.told.t2], [2, 1]);
-  w.pass(100); await w.draw(); assert.deepEqual([w.told.t1, w.told.t2], [2, 2]);
+  w.pass(200); await w.draw(); assert.deepEqual([w.told.t1, w.told.t2], [2, 2]);
 });
 
 test('the click that opens a card tells it all before the handler that opens it, words still waiting for the frame too; no other card is told', async t => {
@@ -126,7 +127,7 @@ test('a hidden window is told as before: after 16 ms, whatever waited for its pa
   w.page.hidden = true; w.say('t1', 'b'); w.pass(16);
   assert.deepEqual([w.told.t1, w.text('t1'), w.frames.size], [2, 'ab', 0]);
   w.page.hidden = false; w.say('t1', 'c'); await w.draw(); assert.equal(w.told.t1, 2);
-  w.page.hidden = true; w.pass(100); w.pass(16);
+  w.page.hidden = true; w.pass(200); w.pass(16);
   assert.deepEqual([w.told.t1, w.frames.size], [3, 0], 'words that waited as it was hidden');
 });
 

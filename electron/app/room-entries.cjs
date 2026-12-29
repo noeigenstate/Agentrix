@@ -4,7 +4,12 @@ const { pendingDelivery } = require('./room-pending.cjs');
 // The ends a role reports on; a stopped run is a change of task (run-stop), with nothing handed back.
 const HANDED_BACK = new Set(['done', 'failed']);
 const HANDBACK_SUMMARY_LIMIT = 16000;
-const excerpt = (text, limit) => String(text ?? '').trim().slice(0, limit);
+// The "> " lines a message opens with are what it quotes (src/features/reading/message-quote.ts), not the owner's own words unless it says nothing else.
+const QUOTE = /^(?:>(?: [^\n]*)?\r?(?:\n|$))+/;
+function ownExcerpt(value, limit) {
+  const text = String(value ?? '').trim();
+  return (text.replace(QUOTE, '').trim() || text).slice(0, limit);
+}
 
 function safeBoundaryCut(value, limit) {
   let open = null, lastNewline = -1, lastSpace = -1, rawNewline = -1, rawSpace = -1;
@@ -129,7 +134,7 @@ function createRoomEntries({ save, load, publish, currentConversation = conversa
     const replyAt = Number.isSafeInteger(previous.at) && (!Number.isSafeInteger(at) || at <= previous.at) ? previous.at + 1 : at;
     const entry = { ...entryFor(origin, replyKey, replyAt, from, { kind: 'text', text }),
       ...(mention && { mentionsOwner: true }),
-      replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
+      replyTo: { entryId: previous.id, excerpt: ownExcerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
     if (!await put(origin, entry, event)) throw new Error('角色答复暂时无法保存。');
     said(origin, { id: entry.id, at, from, to, text });
     if (mention) ownerMention(origin, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });

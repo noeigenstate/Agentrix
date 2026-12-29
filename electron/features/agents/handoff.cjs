@@ -264,9 +264,9 @@ function hasSkills(folder) {
 // (dispatchHelper REMOTE_DISPATCH) cannot see the server's folder and keeps it.
 function startupNote(readingNote, file, skills, launch = null, dispatchHelper = null, takeover = null) {
   // The homework card shows these three parts first (src/features/home/delivery.ts); it reads the labels in either language, and which one to write in is the agent's choice.
-  let note = readingNote + ' When you finish a task, end your reply with a delivery summary to grade: a line 【交付】 or Delivery, '
-    + 'then for a fix three lines 问题：/Problem: (the problem solved) 原因：/Cause: (its specific cause) 结果：/Result: (outcome and how verified), '
-    + 'or for an optimization 优化：/Optimization: (what was optimized) 解决：/Solves: (the problem it solves) 对比：/Before and after: (with numbers when measured). '
+  let note = readingNote + ' When you finish a task, end your reply with a delivery summary: a line 【交付】 or Delivery, '
+    + 'then three lines, for a fix 问题：/Problem: 原因：/Cause: 结果：/Result: (and how verified), '
+    + 'for an optimization 优化：/Optimization: 解决：/Solves: 对比：/Before and after: (measured numbers). '
     + 'One or two plain sentences each, with these labels exactly, either set.';
   const remote = dispatchHelper === REMOTE_DISPATCH;
   if (remote) note += ' {AGENTRIX_DISPATCH_NOTE}';
@@ -277,11 +277,11 @@ function startupNote(readingNote, file, skills, launch = null, dispatchHelper = 
     + 'do not dispatch a running role again and do not redo finished work. Use memory_search, memory_get, task_board or file_history for details.';
   else if (file) note += handoffSentence(file);
   if (takeover || file) note += RULES_FIRST;
-  if (skills && (remote || hasSkills(skills))) note += ` This project keeps its skills in ${skills.replace(/\\/g, '/')} (a folder per skill holding a SKILL.md that starts with name and description front matter). `
-    + 'When you take on a task, look there and follow the skills whose description fits. Create or change a skill only when the owner asks, when this work makes one outdated or wrong, '
-    + 'or when it yields a tested multi-step procedure later tasks will repeat; keep it short and specific. '
-    + 'Never write one for an ordinary task, a bug fix, a test summary or common knowledge. Skills are committed to the repository and shared, so never write personal or private data into them: '
-    + 'no names of people, email addresses, phone numbers, user names, home folder paths, host names or IP addresses, passwords, tokens or keys; write placeholders such as <home>, <user>, <host> or <secret> instead.';
+  if (skills && (remote || hasSkills(skills))) note += ` Project skills: ${skills.replace(/\\/g, '/')}, a folder each with a SKILL.md (name and description front matter). `
+    + 'For each task, look there and follow the skills whose description fits. Create or change a skill only when the owner asks, when this work makes one outdated or wrong, '
+    + 'or when it yields a tested multi-step procedure later tasks will repeat. '
+    + 'Never write one for an ordinary task, a bug fix, a test summary or common knowledge. They are committed and shared: never write personal or private data into them '
+    + '(people, emails, phone numbers, user names, home paths, hosts, IP addresses, passwords, tokens, keys), but placeholders such as <home> or <user>.';
 
   return plain(launch?.note ? note + ' ' + launch.note : note);
 }

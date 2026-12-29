@@ -566,14 +566,13 @@ function readSshHandoff(filename) {
 }
 
 // `lead` adds the rules of a lead's task.
-const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
+const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\n' : '# Handing back\n\n')
   + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected repo path for a temp script' : '')
   + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
   + '\nState in one sentence of the answer any departure from the task\'s words or choice between two readings.'
-  + (lead ? '\nAnswer in one or two sentences; details go in the fields.\nHand back once your part\'s tests pass; no exhaustive scripts or format-only edits after that.'
-    + '\nA part another role has not written: do not wait or write it; fake it briefly in your tests and list what could not run as unverified.'
-    + '\nKeep one-off checks short; put a long check in a test file you may change.\nNo progress messages.'
-    + '\nfinish_role.findings: only what affects progress, follow-up, interfaces, data or decisions; they join the shared context.' : '');
+  + (lead ? '\nHand back once your part\'s tests pass; no exhaustive scripts or format-only edits after that.'
+    + '\nFake a part another role has not written briefly in your tests; list what could not run as unverified.'
+    + '\nPut a long check in a test file you may change.\nNo progress messages.' : '');
 const HANDING_BACK_SECTION = handingBack(true);
 
 const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
@@ -610,8 +609,8 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   try { if (options.shared) shared = fs.readFileSync(options.shared, 'utf8').trim(); } catch {}
   const lang = options.language ?? reportLanguage(brief, options.roleCard);
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
-    ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
-      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : [])];
+    ...(id && !isSshDispatch(env) ? ['Register a command likely to exceed 5 minutes with long_wait before you run it in the background.\n'
+      + 'finish_role.risks: [{kind, where, why}] of your own changes even if tested, else [].'] : [])];
   const rulesAt = fixed.push(roleDef.reportRules(lang, options.roleCard, shared)) - 1;
   if (shared !== undefined) fixed.push(shared);
   const cardIndex = options.roleCard ? fixed.push(options.roleCard) - 1 : -1;

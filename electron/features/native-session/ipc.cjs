@@ -1,4 +1,4 @@
-const { exact, id, assert, assertMessage, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
+const { exact, id, assert, assertMessage, validShown, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
 const { CODEX_PERMISSIONS } = require('../../codex-permissions.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
@@ -40,15 +40,17 @@ function registerIpc({ handle, listen, router, settings, claude, remoteModels })
     assert(id(terminalId) && (models?.remoteCatalog || models?.sshRoutingCatalog));
     return remoteModels(terminalId, agent);
   });
-  handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images) => {
+  handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images, shown) => {
     binding(terminalId, runtimeSessionId);
-    assert(id(clientMessageId)); assertMessage(value, images);
-    return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images }, 'owner');
+    assert(id(clientMessageId) && (shown === undefined || validShown(shown))); assertMessage(value, images);
+    return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images, ...(shown && { shown }) }, 'owner');
   });
-  // options: none for a plain stop that empties the queue, or { keepQueue } to stop only the current turn.
+  // options: none for a plain stop that empties the queue, { keepQueue } to stop only the current turn, or { takeBack } to stop nothing and
+  // give one message back that waits for a change.
   handle('native:interrupt', (terminalId, runtimeSessionId, options) => {
     binding(terminalId, runtimeSessionId);
-    assert(options === undefined || exact(options, ['keepQueue']) && (options.keepQueue === undefined || typeof options.keepQueue === 'boolean'));
+    assert(options === undefined || exact(options, ['keepQueue']) && (options.keepQueue === undefined || typeof options.keepQueue === 'boolean')
+      || exact(options, ['takeBack']) && id(options.takeBack));
     return router.interrupt(terminalId, runtimeSessionId, options);
   });
   handle('native:stop', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.stop(terminalId, runtimeSessionId); });
