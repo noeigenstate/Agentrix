@@ -17,6 +17,10 @@ button.button:disabled { opacity: 1; border-color: var(--hairline); color: var(-
 :is(.text-button, .dropdown button):disabled > svg { opacity: .45; }
 button, input, select { -webkit-tap-highlight-color: transparent; }
 :is(button, select, input, textarea, [role="menuitem"], [role="treeitem"]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* So do links, summaries, tabs and what the keyboard scrolls, without weight, so a view's own ring wins. The last two fill their box, which would cut a ring outside it;
+   the conversation has a ring of its own (reading.css). */
+:where(a, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:where([role="tab"], [tabindex="0"]:not(.reading-scroll)):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 input { color: var(--text-1); }
 ::selection { background: var(--bg-selected); }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -110,6 +114,8 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 :where([role="option"]:active:not(:disabled, [aria-disabled="true"], .button, .icon-button, .seats-btn)) { opacity: .72; }
 /* A button sinks a little: by scale, so nothing moves around it and one placed by its transform (centred over a pane) stays under the pointer. The window's buttons fill the bar's edge and stay still. */
 :is(.button, .icon-button, .seats-btn:not([role="tab"])):active:not(:disabled, .window-actions .icon-button) { scale: .97; transition-duration: 0s; }
+/* One that is off but still takes the focus answers no press, in any view. */
+[aria-disabled="true"]:active { scale: none !important; }
 .window-actions .icon-button:active { background: var(--bg-selected); }
 /* A whole row (a menu's item, a category, a tab) only fills when pressed, and the chosen one stays as it is. :root lifts it over each row's own hover. */
 :root .dropdown button:active:not(:disabled, [aria-disabled="true"], [aria-current], [aria-selected="true"], [aria-checked="true"]),
@@ -141,10 +147,11 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* A soft tag: a state word in its colour on a 14% tint of that colour (--tag-mix), 22 high and round. The tone is --tone (a grey by default);
    a tone too weak as text on its own tint names a --tone-text (failure takes --danger-text). */
 .soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
-  font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); white-space: nowrap; color: var(--tone-text, var(--tone));
+  font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--tone-text, var(--tone));
   background: color-mix(in srgb, var(--tone) var(--tag-mix), transparent); }
 kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; font: var(--fw-regular) var(--fs-meta) var(--font-ui); color: var(--text-3); white-space: nowrap; }
-.eyebrow { font-size: var(--fs-meta); font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
+/* The tutorial's step count (GuideTour.tsx). */
+.eyebrow { font-size: var(--fs-meta); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 1.5px; color: var(--text-2); }
 
 /* What floats draws its shadow as a ring of its own over its edge. Drawn by the box it is one picture with the colour, which Chromium then does not take for a
    solid ground, and the words over it lose their sub-pixel edges. Fixed, so a box that scrolls does not cut it. While the box opens (a transform) it holds the
@@ -181,7 +188,7 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 .terminal-context-menu { position: fixed; z-index: 120; min-width: 218px; }
 .terminal-context-menu button { justify-content: space-between; }
 .terminal-context-menu button > span { font-size: var(--fs-meta); color: var(--text-3); }
-.explorer-context-menu { position: fixed; z-index: 130; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; }
+.explorer-context-menu { position: fixed; z-index: 130; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; }
 .explorer-context-menu button > span { margin-left: auto; font-size: var(--fs-meta); color: var(--text-3); }
 .dropdown button:hover:not(:disabled) > span:last-child:not(:first-child) { color: var(--text-2); }
 
@@ -213,7 +220,10 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 /* The reason the first read of the workspace failed stays until a workspace arrives: whole, wrapped and centred under its title. */
 .startup-message p { max-width: min(560px, calc(100vw - 48px)); text-align: center; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .startup-message.is-failed > svg { color: var(--danger); }
-.loading-spinner { animation: spinner-turn .85s linear infinite; flex-shrink: 0; color: var(--text-2); }
+/* Without motion an arc that stands still says nothing: its path becomes an hourglass (the end of this file). d takes no fill rule:
+   the two openings are drawn the other way round. */
+.loading-spinner { --still: path("M44,32H212L140,128L212,224H44L116,128ZM76,48L128,117L180,48ZM128,139L76,208H180Z");
+  animation: spinner-turn .85s linear infinite; flex-shrink: 0; color: var(--text-2); }
 .button.primary .loading-spinner { color: inherit; }
 @keyframes spinner-turn { to { transform: rotate(360deg); } }
 .user-avatar { display: block; border-radius: 50%; object-fit: cover; }
@@ -222,6 +232,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 /* Motion follows the app setting (src/shared/motion.ts): "off" always stops it, "system" follows Windows. Pseudo-elements are no part of :is(); a dialog's backdrop is one. */
 :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] *::backdrop {
   animation: none !important; transition: none !important; will-change: auto !important; }
+:root[data-motion="off"] .loading-spinner path { d: var(--still); }
 @media (prefers-reduced-motion: reduce) {
+  :root[data-motion="system"] .loading-spinner path { d: var(--still); }
   :root[data-motion="system"] *, :root[data-motion="system"] *::before, :root[data-motion="system"] *::after, :root[data-motion="system"] *::backdrop {
     animation: none !important; transition: none !important; will-change: auto !important; } }

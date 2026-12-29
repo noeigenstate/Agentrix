@@ -25,7 +25,7 @@
 
 .task-list { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 0; box-sizing: border-box; width: min(100%, 480px); max-height: 280px; margin: 0; padding: 8px 12px;
   overflow-y: auto; list-style: none; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-menu); box-shadow: var(--shadow-pop); color: var(--text-1);
-  font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: calc(var(--lh-ui) * var(--reading-text)); }
+  overscroll-behavior: contain; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: calc(var(--lh-ui) * var(--reading-text)); }
 .task-list.is-below { top: calc(100% + 8px); bottom: auto; }
 .task-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .task-list > li { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }

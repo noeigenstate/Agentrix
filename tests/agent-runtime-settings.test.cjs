@@ -82,14 +82,14 @@ test('a failed key status explains why and can be retried without claiming that 
   assert.equal(view.status(), '已保存'); assert.equal(view.alert(), undefined);
   assert.ok(!view.select('Claude 计费方式').props.disabled && !view.button('测试连接').props.disabled);
   bridge.keyStatus = async () => { throw new Error('offline'); };
-  view.button('清除').props.onClick(); await settle();
+  view.button('清除').props.onClick(); view.button('确认清除').props.onClick(); await settle();
   assert.equal(view.alert(), 'offline'); assert.equal(view.button('测试连接').props.disabled, true);
   bridge.keyStatus = async () => ({ ok: true, value: { saved: false } });
   view.button('重试').props.onClick(); await settle();
   assert.equal(view.status(), '未保存'); assert.equal(view.button('重试'), undefined);
 });
 
-test('a key is sent once, its field empties at once, it never shows again, and clearing it is one click', async () => {
+test('a key is sent once, its field empties at once, it never shows again, and clearing it asks in place', async () => {
   const bridge = fake(), view = page(bridge);
   try {
     view.render(); await settle();
@@ -104,7 +104,7 @@ test('a key is sent once, its field empties at once, it never shows again, and c
     assert.equal(view.secret().props.placeholder, '输入新的密钥以替换');
     view.secret().props.onKeyDown({ key: 'Enter' }); assert.equal(bridge.calls.length, 1, 'Enter on an empty field sends nothing');
     assert.match(view.button('保存').props.className, /\bbutton secondary\b/); assert.equal(view.button('清除').props.className, 'text-button', 'clearing is the quieter action beside saving');
-    view.button('清除').props.onClick(); await settle();
+    view.button('清除').props.onClick(); view.button('确认清除').props.onClick(); await settle();
     assert.deepEqual(bridge.calls.at(-1), ['clear']); assert.equal(view.status(), '未保存');
   } finally { view.done(); }
 });
@@ -244,7 +244,7 @@ test('a test that cannot finish says why, and a result goes stale when the key c
     assert.equal(view.alert(), '测试没有完成：bridge closed'); assert.ok(!view.html().includes('检测于'));
     view.button('测试连接').props.onClick(); await settle();
     assert.ok(view.html().includes('检测于 09:00')); assert.equal(view.alert(), undefined);
-    view.button('清除').props.onClick(); await settle();
+    view.button('清除').props.onClick(); view.button('确认清除').props.onClick(); await settle();
     assert.ok(!view.html().includes('检测于'), 'a cleared key leaves no result'); assert.equal(view.button('测试连接').props.disabled, true);
   } finally { view.done(); }
   const sync = page(fake({ testConnection: () => { throw new Error('no bridge call'); } }));
@@ -331,7 +331,7 @@ test('every accepted change of the key (saved, cleared) makes the usage card rea
     view.render(); await settle();
     view.secret().props.onChange({ target: { value: SECRET } }); view.button('保存').props.onClick(); await settle();
     assert.equal(view.usage.length, 1, 'a saved key');
-    view.button('清除').props.onClick(); await settle();
+    view.button('清除').props.onClick(); view.button('确认清除').props.onClick(); await settle();
     assert.equal(view.usage.length, 2, 'a cleared key');
   } finally { view.done(); }
   const refused = { ok: false, error: 'refused' };
@@ -341,7 +341,7 @@ test('every accepted change of the key (saved, cleared) makes the usage card rea
   try {
     again.render(); await settle();
     again.secret().props.onChange({ target: { value: SECRET } }); again.button('保存').props.onClick(); await settle();
-    again.button('清除').props.onClick(); await settle();
+    again.button('清除').props.onClick(); again.button('确认清除').props.onClick(); await settle();
     assert.deepEqual(again.usage, [], 'nothing was accepted, so nothing to read again');
   } finally { again.done(); }
 });

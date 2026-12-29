@@ -134,7 +134,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   const runtime = useRuntimeSettings(projectId), saved = runtime?.keyStatus.saved ?? null;
   // What acts on the key waits for main's latest word; what only shows it does not.
   const confirmed = runtime?.keyStatus.reading ? null : saved;
-  const [key, setKey] = useState('');
+  const [key, setKey] = useState(''), [asking, setAsking] = useState(false);
   const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null), focused = useRef(false);
   // Once, when the page opened for it first knows whether a key is saved: saving or clearing a key later never moves the owner's focus.
   useEffect(() => {
@@ -142,6 +142,13 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     focused.current = true;
     (confirmed ? testButton : keyField).current?.focus();
   }, [focusOnOpen, confirmed]);
+  // 清除 asks in its own place. The question opens on 取消; Escape and 取消 put the focus back on 清除, and wherever else the focus goes, it stays.
+  const clearButton = useRef<HTMLButtonElement>(null), cancelButton = useRef<HTMLButtonElement>(null), goBack = useRef(false);
+  useEffect(() => {
+    if (asking) cancelButton.current?.focus(); else if (goBack.current) clearButton.current?.focus();
+    goBack.current = false;
+  }, [asking]);
+  const cancelClear = () => { goBack.current = true; setAsking(false); };
   if (!runtime) return <p className="settings-note"><Info size={15} /><span>{t('这个版本没有原生会话。')}</span></p>;
   const { settings, keyStatus, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling } = runtime;
   const statusText = keyStatus.error !== undefined ? t('读取失败') : saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存');
@@ -172,7 +179,12 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
         <input ref={keyField} type="password" autoComplete="off" spellCheck={false} aria-label={t('Anthropic API 密钥')} placeholder={saved ? t('输入新的密钥以替换') : 'sk-ant-…'} value={key} disabled={busy || testing}
           onChange={event => setKey(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) saveKey(); }} />
         <button type="button" className="button secondary small" disabled={busy || testing || !key.trim()} onClick={saveKey}>{t('保存')}</button>
-        {saved && <button type="button" className="text-button" disabled={!confirmed || busy || testing} onClick={runtime.clear}>{t('清除')}</button>}
+        {saved && !asking && <button ref={clearButton} type="button" className="text-button" disabled={!confirmed || busy || testing} onClick={() => setAsking(true)}>{t('清除')}</button>}
+        {saved && asking && <span className="runtime-key-ask" role="group" aria-label={t('Anthropic API 密钥')}
+          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAsking(false); }}
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelClear(); } }}>
+          <button type="button" className="text-button danger-text" disabled={!confirmed || busy || testing} onClick={() => { setAsking(false); runtime.clear(); }}>{t('确认清除')}</button>
+          <button ref={cancelButton} type="button" className="text-button" onClick={cancelClear}>{t('取消')}</button></span>}
       </span></div>
     {keyStatus.error !== undefined && <p className="form-error runtime-error"><span role="alert">{keyStatus.error}</span>{' '}
       <button type="button" className="text-button" disabled={busy || testing} onClick={() => void runtime.refreshKey()}>{t('重试')}</button></p>}

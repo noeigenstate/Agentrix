@@ -7,6 +7,8 @@ const semver = createRequire(require.resolve('electron-updater/package.json'))('
 const BETA_AGREEMENT_VERSION = '2026-11-03';
 const DEFAULT_INITIAL_DELAY_MS = 20_000;
 const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+// While updates install themselves.
+const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const MISSING_INSTALLER = '更新安装包缺失或无法读取，请点击“检查更新”重新下载。';
 const REFUSED_INSTALLER = '更新安装程序被拒绝启动，请检查权限或安全软件后重试。';
 const START_FAILED_GENERIC = '无法启动更新安装程序，请重试更新。';
@@ -49,14 +51,17 @@ function distributionOf({ isPackaged, platform, installed }) {
 }
 
 class UpdateManager {
-  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, onChange = () => {}, startOutside = null,
+  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, autoUpdate = false, onChange = () => {}, startOutside = null,
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS, intervalMs = DEFAULT_CHECK_INTERVAL_MS }) {
     assertUpdateChannel(channel);
     this.updater = updater;
     this.onChange = onChange;
     this.startOutside = startOutside;
     this.initialDelayMs = initialDelayMs;
-    this.intervalMs = intervalMs;
+    this.calmIntervalMs = intervalMs;
+    this.intervalMs = autoUpdate ? AUTO_CHECK_INTERVAL_MS : intervalMs;
+    // The version whose automatic install did not work (features/updates/auto-install.cjs).
+    this.autoFailedVersion = null;
     this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0, error: null };
     this.request = null;
     this.pending = Promise.resolve();
@@ -114,7 +119,19 @@ class UpdateManager {
       (!semver.prerelease(version) || this.state.channel === 'beta' && this.state.agreed);
   }
 
-  getState() { return { ...this.state }; }
+  autoFailed() { return this.autoFailedVersion !== null && this.state.version === this.autoFailedVersion; }
+  getState() { return { ...this.state, ...(this.autoFailed() && { autoFailed: true }) }; }
+  setAutoFailed(version) {
+    if (this.autoFailedVersion === version) return;
+    this.autoFailedVersion = version;
+    if (this.autoFailed()) this.update({});
+  }
+  setAutoUpdate(on) {
+    const intervalMs = on ? AUTO_CHECK_INTERVAL_MS : this.calmIntervalMs;
+    if (intervalMs === this.intervalMs) return;
+    this.intervalMs = intervalMs;
+    if (this.interval) this.schedule(intervalMs, 'interval');
+  }
   update(patch) {
     if (this.disposed) return;
     this.state = { ...this.state, ...patch };
@@ -128,7 +145,7 @@ class UpdateManager {
     this.clearTimers();
     this[key] = setTimeout(() => {
       this[key] = undefined;
-      void this.check().finally(() => { if (!this.request && !this.initialTimer && !this.interval) this.schedule(this.intervalMs, 'interval'); });
+      void (this.state.status === 'ready' && this.autoFailed() ? this.checkPastFailed() : this.check()).finally(() => { if (!this.request && !this.initialTimer && !this.interval) this.schedule(this.intervalMs, 'interval'); });
     }, delay);
     this[key].unref?.();
   }
@@ -158,6 +175,21 @@ class UpdateManager {
     });
     this.request = request;
     return request;
+  }
+
+  // A version left to the owner stays ready, and does not keep a newer one from being found and tried.
+  checkPastFailed() {
+    const { revision } = this, { version } = this.state;
+    const look = this.pending.then(() => this.updater.checkForUpdates()).then(result => {
+      const found = result?.isUpdateAvailable ? result.updateInfo?.version : null;
+      return revision === this.revision && !this.disposed && !this.installing && this.state.status === 'ready' && this.allows(found) && semver.gt(found, version);
+    }).catch(() => false);
+    this.pending = look;
+    return look.then(newer => {
+      if (!newer) return;
+      this.update({ status: 'idle', version: null, percent: 0 });
+      return this.check();
+    });
   }
 
   async runCheck(operation) {

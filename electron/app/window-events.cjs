@@ -111,7 +111,14 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
   window.once('closed', closed);
 }
 
-function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
+// How the window stands, for a start that brings it back the same way.
+function windowPlace(window) {
+  if (!window || window.isDestroyed()) return null;
+  return { place: !window.isVisible() ? 'hidden' : window.isMinimized() ? 'minimized' : 'behind', maximized: window.isMaximized(), fullScreen: window.isFullScreen() };
+}
+
+// openAs: how the window stood (windowPlace) before a restart nobody asked for. It comes back that way and never takes the focus.
+function registerWindowLifecycle({ window, openAs = null, putBehind, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
   showRendererFailure, onRendererReset, onPreventUnload, platform = process.platform }) {
   // Throttled, a page that nobody sees draws nothing. On macOS and Linux that is only one hidden or minimized: native fullscreen can temporarily mark a
   // visible window as occluded, and its live terminals and zoom must keep painting. On Windows Chromium also finds a window that others cover completely, so
@@ -133,7 +140,20 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
   if (windows) for (const [event, paused] of [['focus', false], ['blur', true]]) window.on(event, () => throttle(paused));
   // A page loaded again while nobody sees the window starts without what the old one was told.
   window.webContents.on('dom-ready', () => { if (!seen) send('window:seen', false); });
-  window.once('ready-to-show', () => window.show());
+  function reopen({ place, maximized, fullScreen }) {
+    // The owner was faster.
+    if (window.isVisible()) return;
+    // Either would take the focus, so it waits for the owner's own look at the window.
+    if (maximized || fullScreen) window.once('focus', () => { if (fullScreen) window.setFullScreen(true); else window.maximize(); });
+    if (place === 'hidden' && hasTray()) return see(false);
+    window.showInactive();
+    if (place !== 'behind') return window.minimize();
+    if (!windows) return;
+    throttle(true);
+    // Elsewhere looking at the other windows would ask for the right to record the screen.
+    putBehind?.(window);
+  }
+  window.once('ready-to-show', () => { if (openAs) reopen(openAs); else window.show(); });
   window.on('focus', () => { clearAttention(); window.flashFrame(false); });
   // Renderer reloads must preserve the fullscreen and unread-count titles owned by main.
   window.on('page-title-updated', event => event.preventDefault());
@@ -160,4 +180,4 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
   });
 }
 
-module.exports = { registerWindowContents, registerWindowLifecycle, setShortcutRecording };
+module.exports = { registerWindowContents, registerWindowLifecycle, windowPlace, setShortcutRecording };

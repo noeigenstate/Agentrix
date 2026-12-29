@@ -62,15 +62,17 @@ function Body({ panel, onPick }: { panel: Panel; onPick?: (command: string) => v
 // The window an information command opens over the conversation, centred above the message box. A press on the backdrop, the close button and Esc all
 // close it. Esc is its own only when pressed in its session view (the window, the message box or the conversation): there it is caught on `window`
 // before the message box sees it (which would stop a running agent); an Esc aimed at another project, a terminal or anything else passes untouched.
-// With nothing focused (a press on the window's text leaves the page itself as the key's target) Esc closes the newest window nothing lies over, and
+// With nothing focused (the page itself is the key's target) Esc closes the newest window nothing lies over, and
 // only that one (`panel-keys.ts`). `onClose` is told whether the close came from inside the view (its own Esc, the button, the backdrop): only then does
 // the cursor go back to the message box. A window closed from the page, or with its hidden project, moves the focus nowhere, so the next Esc is not a
 // message box's (where it would stop a running agent).
-// A hidden project keeps its views mounted, so the window goes with its view instead of waiting behind it. Tab stays among its buttons and Ctrl+C
-// copies the whole panel unless some text is selected. Nothing in it is part of the conversation.
+// A hidden project keeps its views mounted, so the window goes with its view instead of waiting behind it. Tab stays among its
+// buttons and its text, which the arrow keys then scroll; Ctrl+C (⌘C on macOS) copies the whole panel unless some text is selected. Nothing in it is part of the conversation.
 export function NativePanel({ state, onClose, onRefresh, onPick }: { state: PanelState; onClose: (refocus: boolean) => void; onRefresh: () => void; onPick?: (command: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null), close = useRef(onClose), copyAll = useRef(() => {});
   const [copied, setCopied] = useState(false), ready = state.state === 'ready' ? state.panel : null, title = ready?.title ?? panelTitle(state.agent, state.command);
+  // platform.ts marks the page with the system it runs on.
+  const copyKey = document.documentElement.dataset.platform === 'darwin' ? '⌘' : 'Ctrl';
   close.current = onClose;
   copyAll.current = () => { if (ready) void navigator.clipboard?.writeText(panelText(ready)).then(() => setCopied(true), () => {}); };
   useEffect(() => {
@@ -89,9 +91,9 @@ export function NativePanel({ state, onClose, onRefresh, onPick }: { state: Pane
       }
       if (!dialog.current?.contains(target)) return;
       if (event.key === 'Tab') {
-        const buttons = [...dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled)')], at = buttons.indexOf(document.activeElement as HTMLElement);
+        const stops = [...dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]')], at = stops.indexOf(document.activeElement as HTMLElement);
         event.preventDefault();
-        buttons[event.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length]?.focus();
+        stops[event.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length]?.focus();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) { event.preventDefault(); copyAll.current(); }
     };
     window.addEventListener('keydown', keys, true);
@@ -115,14 +117,14 @@ export function NativePanel({ state, onClose, onRefresh, onPick }: { state: Pane
         <button type="button" className="icon-button" title={copied ? t('已复制') : t('复制全部')} aria-label={t('复制全部')} disabled={!ready} onClick={() => copyAll.current()}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
         <button type="button" className="icon-button" title={t('关闭（Esc）')} aria-label={t('关闭')} onClick={() => onClose(true)}><X size={16} /></button>
       </header>
-      <div className="native-panel-body">
+      <div className="native-panel-body" role="region" aria-label={title} tabIndex={0}>
         {state.state === 'loading' && <Skeleton />}
         {state.state === 'failed' && <div className="native-panel-alert" role="alert"><WarningCircle size={16} /><span><b>{t('读取失败')}</b>（{state.error}）</span></div>}
         {ready && <Body panel={ready} onPick={onPick} />}
       </div>
       <footer className="native-panel-foot">
         <span>{ready ? readTime(ready.readAt) : state.state === 'loading' ? t('正在读取…') : ''}</span><span className="native-panel-spacer" />
-        <span><kbd>Esc</kbd> {t('关闭')}</span>{ready && <span><kbd>Ctrl</kbd> <kbd>C</kbd> {t('复制')}</span>}
+        <span><kbd>Esc</kbd> {t('关闭')}</span>{ready && <span><kbd>{copyKey}</kbd> <kbd>C</kbd> {t('复制')}</span>}
       </footer>
     </dialog>
   </div>;

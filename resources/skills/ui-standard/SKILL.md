@@ -173,6 +173,18 @@ property.
 - Stop nonessential loops and hops under reduced motion, and use one duration and easing set for the remaining
   transitions.
 
+### Behaviour and access
+
+- Scrolling inside a dialog, menu or side pane never moves what lies behind it (`overscroll-behavior: contain` on the web).
+  Under a sticky header, a focused row is scrolled clear of the header.
+- Show the keyboard focus on everything that takes it, links, tabs and scroll regions included, and keep it visible in the
+  system's high-contrast mode: a ring drawn as a shadow also needs a transparent outline.
+- Whatever can be dragged can also be done from a menu or the keyboard.
+- Ask before, or offer to undo, whatever deletes stored data or credentials.
+- Usable, disabled and plain text look different from each other; a disabled control shows no pressed state.
+- Changing numbers use equal-width digits. Leave out decorative labels above headings and glowing text.
+- After a change, read the removed lines too: no accessible name, focus style or reduced-motion rule went with them.
+
 ### Crispness
 
 - Prefer whole logical-pixel sizes and avoid fractional transforms on text or icons at rest. For axis-aligned strokes,

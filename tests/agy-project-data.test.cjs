@@ -150,7 +150,7 @@ function removal(f, data) {
   return w;
 }
 
-test('with nothing at work a project goes without a question, by its menu and by its shortcut, and its folder with it', async t => {
+test('with nothing at work a project goes without a question, by its menu and by its shortcut; one with Antigravity conversations is asked about', async t => {
   for (const by of ['menu', 'shortcut']) for (const folder of [true, false]) {
     const f = place(t), w = removal(f, f.open());
     f.write(f.folder('other'));
@@ -166,34 +166,37 @@ test('with nothing at work a project goes without a question, by its menu and by
       assert.equal(await removed, true);
     }
     await waitFor(() => f.list().length === 1, 'the folder gone');
-    assert.deepEqual([w.asked, f.list(), f.projects.map(item => item.id)], [[], [f.name('other')], ['other']], `${by}, folder: ${folder}`);
+    const asked = folder ? [`项目文件会保留，以后可以重新添加。\n${NOTE}`] : [];
+    assert.deepEqual([w.asked, f.list(), f.projects.map(item => item.id)], [asked, [f.name('other')], ['other']], `${by}, folder: ${folder}`);
   }
 });
 
-test('the question for live terminals and roles says the conversations go, and cancelling or a failed removal leaves everything', async t => {
+test('the question says the conversations go, for live terminals and roles too, and cancelling or a failed removal leaves everything', async t => {
   const f = place(t), w = removal(f, f.open()), file = f.write(f.folder('gone'));
   const stays = () => assert.deepEqual([fs.existsSync(file), f.list(), f.projects.length], [true, [f.name('gone')], 2]);
-  const running = '所选终端内运行中的命令会被结束。项目文件会保留。', roles = '{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。';
+  const both = '项目文件会保留，以后可以重新添加。\n还在运行的会停下：{names}；它的 Antigravity 对话也会被永久删除，无法恢复。', goes = /对话也会被永久删除/;
   w.answer = 0; w.sessions.set('gone', { projectId: 'gone', status: 'shell' });
   assert.equal(await w.remove('gone'), false); stays();
   w.sessions.clear(); w.roles = 1;
   assert.equal(await w.remove('gone'), false); stays();
-  assert.deepEqual(w.asked.splice(0), [`${running}\n${NOTE}`, `项目文件会保留，以后可以重新添加。\n${roles}\n${NOTE}`]);
+  assert.deepEqual(w.asked.splice(0), [both, both]);
   w.answer = 1; w.fail = true;
   await assert.rejects(w.remove('gone'), /not saved/); stays();
   w.roles = 0;
   await assert.rejects(w.remove('gone'), /not saved/); stays();
+  w.answer = 0;
+  assert.equal(await w.remove('gone'), false, 'the conversations alone are asked about too'); stays();
   // The folder is looked at as the question opens, and again right before the panes go.
   fs.rmSync(f.folder('gone'), { recursive: true });
   w.answer = 0; w.roles = 1; w.asked.length = 0;
   assert.equal(await w.remove('gone'), false);
   w.looking = () => f.write(f.folder('gone'));
   assert.equal(await w.remove('gone'), false); stays();
-  assert.deepEqual(w.asked.splice(0).map(detail => detail.includes(NOTE)), [false, true]);
+  assert.deepEqual(w.asked.splice(0).map(detail => goes.test(detail)), [false, true]);
   fs.rmSync(f.folder('gone'), { recursive: true });
   w.looking = () => {}; w.whileAsking = () => f.write(f.folder('gone')); w.answer = 1; w.fail = false;
   assert.equal(await w.remove('gone'), true);
-  assert.deepEqual(w.asked.map(detail => detail.includes(NOTE)), [false], 'made while the question stood open, it goes too');
+  assert.deepEqual(w.asked.map(detail => goes.test(detail)), [false], 'made while the question stood open, it goes too');
   await waitFor(() => !f.list().length, 'the folder gone');
 });
 

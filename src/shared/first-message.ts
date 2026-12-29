@@ -1,24 +1,25 @@
-// The owner's words in a pane whose agent has not started, the one copy of them: in the message box (a draft), or sent and held for the conversation
-// view that takes the pane over (the reading view, or a session without a terminal), which takes them once and sends them its own way. They are the
-// pane's, not the box's: a box drawn anew (a small card expanded or collapsed) shows them where they are, and words sent, given back or taken are
-// nowhere else. Nothing here ever sends, and a terminal that closes takes its words along.
+// The owner's words in a pane whose agent has not started. In the message box they are the terminal's draft, the one its conversation goes on with
+// (native-session/draft-handoff.ts keeps it, over a reload and a restart too). Sent, they are held here for the conversation view that takes the pane
+// over (the reading view, or a session without a terminal), which takes them once and sends them its own way. They are the pane's, not the box's: a
+// box drawn anew (a small card expanded or collapsed) shows them where they are, and words sent, given back or taken are nowhere else. Nothing here
+// ever sends, and a terminal that closes takes its words along.
 import { onWorkspaceGone } from './workspace-gone.ts';
 
 // waits: sent before it is known whether the CLI can start; the box starts it once that is known. Without it the words go with a start.
 export type Held = { readonly text: string; readonly at: number; readonly waits: boolean };
-const held = new Map<string, Held>(), drafts = new Map<string, string>(), listeners = new Set<() => void>();
+const held = new Map<string, Held>(), listeners = new Set<() => void>();
 const tell = () => listeners.forEach(listener => listener());
 const joined = (before: string, after: string) => before && after ? `${before}\n\n${after}` : before || after;
 
-onWorkspaceGone(({ terminalIds }) => { for (const id of terminalIds) { held.delete(id); drafts.delete(id); } tell(); });
+onWorkspaceGone(({ terminalIds }) => { for (const id of terminalIds) held.delete(id); tell(); });
 export const watchFirstMessage = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-export const draftOf = (terminalId: string) => drafts.get(terminalId) ?? '';
-export function keepDraft(terminalId: string, text: string) {
-  if (text === draftOf(terminalId)) return;
-  if (text) drafts.set(terminalId, text); else drafts.delete(terminalId);
-  tell();
-}
+// The words of a terminal's draft that its box shows without a conversation. Whoever keeps the drafts says how they are read and written (keepWordsWith).
+type BoxWords = { read(terminalId: string): string; write(terminalId: string, text: string): void };
+let drafts: BoxWords;
+export const keepWordsWith = (keeper: BoxWords) => { drafts = keeper; };
+export const draftOf = (terminalId: string) => drafts.read(terminalId);
+export function keepDraft(terminalId: string, text: string) { if (text !== draftOf(terminalId)) drafts.write(terminalId, text); }
 
 export const heldFirstMessage = (terminalId: string): Held | null => held.get(terminalId) ?? null;
 export function holdFirstMessage(terminalId: string, text: string, waits = false) { held.set(terminalId, { text, at: Date.now(), waits }); tell(); }

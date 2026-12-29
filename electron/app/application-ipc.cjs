@@ -1,7 +1,9 @@
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
-const { createTypedDrafts } = require('./typed-drafts.cjs');
+const { createTypedDrafts, createHeldMessages, savedDrafts } = require('./typed-drafts.cjs');
+const { createCarryOn } = require('./carry-on.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
+const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, registerRoutingIpc, routing, dialog, store,
@@ -15,7 +17,16 @@ function registerApplicationIpc(host) {
     observe: (project, terminalId, info) => decisions?.observe(project, terminalId, info),
     clear: (terminalId, { withLead = true } = {}) => decisions?.clear(terminalId, { rolesOnly: !withLead }),
   });
-  const { handle, listen } = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report });
+  const adapter = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report }), { listen } = adapter;
+  // What the window asked for and still waits for: a message on its way, a file being copied, a question of the system.
+  let requests = 0;
+  const handle = (channel, fn) => adapter.handle(channel, (...args) => {
+    const answer = fn(...args);
+    if (typeof answer?.then !== 'function') return answer;
+    const done = () => { requests--; };
+    requests++; answer.then(done, done);
+    return answer;
+  });
   host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });
   if (host.rooms) handle('room:history', host.rooms.history);
   if (host.roomHost) {
@@ -41,7 +52,8 @@ function registerApplicationIpc(host) {
     startTerminal, setStartupError: (id, message) => startupErrors.set(id, message), broadcast });
   host.updatesIpc = registerUpdatesIpc({ handle, updateManager, updateSettings: patch => { updateStoreSettings(patch); broadcast(); },
     openExternal: openOutside, getWindow: () => host.window, dialog, t,
-    allowEditorClose, liveTerminalCount, endingNotes, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; } });
+    allowEditorClose, liveTerminalCount, endingNotes, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; },
+    holdTurns: host.holdTurns });
   registerAppWorkspace(host, handle);
   host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, openOutside,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
@@ -59,6 +71,7 @@ function registerApplicationIpc(host) {
   registerAppTerminal(host, { handle, listen });
   registerClipboardIpc({ handle, clipboardWrites, clipboard });
   registerWindowIpc({ handle, listen, getWindow: () => host.window, requestQuit });
+  return { blocker: () => requests ? 'request' : restartBlocker(host), laterBlocker: () => laterRestartBlocker(host) };
 }
 
 // Electron allows one handler per channel. Keep the sender check in place while the native service recovers.
@@ -173,6 +186,84 @@ function runningWork(host) {
   }).filter(item => item.roles || item.answering);
 }
 
+// Whether an owner's shell runs something, or holds a line begun. One whose prompt was never seen counts.
+const shellBusy = s => s.status !== 'exited' && !(s.ready && !s.inputDirty && !s.pastes?.size && !s.gate?.pendingTyping);
+
+// Whether a pane's conversation is at work or waits for the owner, or would not open again with the app. One nobody wrote in has nothing to open again.
+function conversationHolds({ store, nativeSessions }, s) {
+  const unused = !!nativeSessions?.isUnused(s.terminalId);
+  if (!store.settings.restoreSessions && !unused) return true;
+  if (s.status === 'exited') return false;
+  const restore = store.findTerminal(s.terminalId)?.record.restore;
+  return s.cliActive && paneWorking(s, s.calls?.openDispatch?.(), Date.now()) || paneWaiting(s) || !unused && restore !== null && !restore?.terminal;
+}
+
+// While an update is about to close the app no turn begins: conversations keep what they are sent, and members count as away, so mail for them waits in its
+// outbox on the disk. hold() answers what ends it.
+function createTurnHold(host) {
+  let held = false;
+  const away = roles => roles?.map(role => ({ ...role, presence: { state: 'offline' } }));
+  return {
+    seen: info => held && info ? { ...info, roles: away(info.roles), currentRoles: away(info.currentRoles) } : info,
+    hold() {
+      const resume = host.nativeSessions?.pauseTurns();
+      held = true;
+      return () => {
+        held = false;
+        resume?.();
+        for (const project of host.store.projects) for (const id of projectTerminalIds(project)) void host.roomHost.refreshRoom(project.id, id).catch(host.report);
+      };
+    },
+  };
+}
+
+// What a restart nobody was asked about would cut off or lose, as far as main knows at once; null for nothing.
+function restartBlocker(host) {
+  const { store, sessions, nativeSessions, roomHost, ciWatch } = host, decisions = ownerDecisionsOf(sessions);
+  // A workspace that cannot be saved would not come back as it is.
+  if (host.quitting || store.readOnly) return 'workspace';
+  if (host.dialog.anyOpen()) return 'dialog';
+  if (host.getEditorFile()) return 'editor';
+  if (ciWatch.list().length) return 'ci';
+  if (store.projects.some(project => decisions.hasForProject(project))) return 'question';
+  if (store.projects.flatMap(projectTerminalIds).some(id => nativeSessions?.atWork(id) || rolesAt(host, id) || roomHost.hasWaitingMail(id))) return 'work';
+  for (const s of sessions.values()) if (s.nativeStructured ? conversationHolds(host, s) : shellBusy(s)) return s.nativeStructured ? 'conversation' : 'terminal';
+  return null;
+}
+
+// The file editor's text is known by its unsaved mark, and a terminal's hidden field holds none of the owner's words.
+const PAGE_LOOK = `(() => ({
+  open: !!document.querySelector('dialog[open], .tour-layer')
+    || [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some(node => node.getClientRects().length > 0),
+  dictating: !!document.querySelector('.voice-overlay'),
+  words: [...document.querySelectorAll('textarea:not(.xterm-helper-textarea, .file-text-editor)')].map(box => box.value).filter(Boolean),
+}))()`;
+const PAGE_LOOK_MS = 5000;
+
+async function lookAtPage(window) {
+  let timer;
+  const late = new Promise((_resolve, reject) => { timer = setTimeout(reject, PAGE_LOOK_MS, new Error('The page did not answer.')); });
+  try { return await Promise.race([window.webContents.executeJavaScript(PAGE_LOOK), late]); } finally { clearTimeout(timer); }
+}
+
+// Whether the next start of the app has every unsent word: those main was given, and those the page shows, are all in the file, with their pictures.
+function draftsKept({ typedDrafts, draftsFile, nativeSessions, report }, words) {
+  const { kept } = typedDrafts.all(), saved = savedDrafts(draftsFile, report);
+  const drafts = [...saved.values()].flatMap(({ returned = [], ...box }) => [box, ...returned]), texts = new Set(drafts.map(({ text }) => text));
+  return kept.every(([id, { text, returned }]) => saved.get(id)?.text === text && saved.get(id).returned?.length === returned?.length)
+    && !drafts.some(({ missing }) => missing) && (nativeSessions?.draftPanes() ?? []).every(id => saved.has(id)) && words.every(text => texts.has(text));
+}
+
+// The same for what takes a moment to find out: the programs and roles that would end, and what the page has open.
+async function laterRestartBlocker(host) {
+  if ((await host.endingNotes()).length) return 'programs';
+  if (await host.openRoles(host.store.projects.flatMap(projectTerminalIds))) return 'roles';
+  const { open, dictating, words } = await lookAtPage(host.window);
+  if (open) return 'dialog';
+  if (dictating) return 'dictation';
+  return draftsKept(host, words) ? null : 'draft';
+}
+
 // A restart interrupts the roles at work under the panes it restarts: the owner confirms once, told how many. With none it
 // just restarts; 重新连接 SSH, which ends an answer in flight with the connection, then asks what one pane's restart asks.
 async function confirmProjectRestart(host, id, panes) {
@@ -204,4 +295,5 @@ function registerAppTerminal(host, { handle, listen }) {
 }
 
 module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
-  registerAppTerminal, registerAppWorkspace, removeProject, runningWork, createTypedDrafts };
+  registerAppTerminal, registerAppWorkspace, removeProject, runningWork, restartBlocker, laterRestartBlocker, createTurnHold, createTypedDrafts, createHeldMessages,
+  createCarryOn };

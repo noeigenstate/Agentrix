@@ -79,7 +79,7 @@ function TeamHead({ state, count, selectable }: DialogPart & { count: number; se
 }
 
 export function TeamRoster({ state }: DialogPart) {
-  const { info } = state.source, { enabled, working, baseline, config, setConfig } = state.draft, { drag, order, onPointerDown, onClickCapture } = state.reorder;
+  const { info } = state.source, { enabled, working, baseline, config, modeTurnedOn, switchMode } = state.draft, { drag, order, onPointerDown, onClickCapture } = state.reorder;
   const lead = enabled.find(role => role.id === info.lead), team = enabled.filter(role => role.id !== info.lead);
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline), conductor = !!config.conductor, empty = team.length === 0, english = englishName('owner');
@@ -99,7 +99,9 @@ export function TeamRoster({ state }: DialogPart) {
       </div>
       <CaretRight size={16} aria-hidden="true" />
       {lead && <RoleTile state={state} role={lead} changed={changed.includes(lead.id)} />}
-      <button type="button" className="seats-switch" data-conductor aria-pressed={conductor} onClick={() => setConfig({ ...config, conductor: !conductor })}>
+      {modeTurnedOn && <small className="seats-menu-note" id="seats-mode-turned-on" role="status">{t('加了成员，已自动打开')}</small>}
+      <button type="button" className="seats-switch" data-conductor aria-pressed={conductor} aria-describedby={modeTurnedOn ? 'seats-mode-turned-on' : undefined}
+        onClick={switchMode}>
         {t('指挥家模式')}<i aria-hidden="true" /></button>
     </div>
     <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">

@@ -122,7 +122,7 @@ test('a session with no view in a small card, as in a member window, is told wit
   assert.equal(w.told.t1, 3);
 });
 
-test('a hidden window is told as before: after 16 ms, whatever waited for its pace', async t => {
+test('a page without frames that is still seen is told after 16 ms, whatever waited for its pace', async t => {
   const w = await overview(t);
   w.page.hidden = true; w.say('t1', 'b'); w.pass(16);
   assert.deepEqual([w.told.t1, w.text('t1'), w.frames.size], [2, 'ab', 0]);

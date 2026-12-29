@@ -99,7 +99,7 @@ const defaults = {
   language: 'en', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
   explorerCollapsed: false, hideTreeNoise: false, fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
   restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off',
-  updateChannel: 'stable', betaAgreement: null,
+  updateChannel: 'stable', betaAgreement: null, autoUpdate: false,
   codexPermissions: 'full', agyPermissions: 'full', claudePermissions: DEFAULT_CLAUDE_PERMISSIONS, claudeBackgroundTasks: false,
 };
 
@@ -175,7 +175,7 @@ function cleanSettings(input = {}) {
     guideVersion: typeof input.guideVersion === 'string' && /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(input.guideVersion) ? input.guideVersion : '',
     rolePermissionsNoticeSeen: input.rolePermissionsNoticeSeen === true,
     // Spoken completion phrase; empty uses the built-in phrases. {项目} or {project} is the project name.
-    ...Object.fromEntries(['closeToTray', 'explorerCollapsed', 'hideTreeNoise', 'restoreSessions', 'autoSave', 'activityPane'].map(key => [key, typeof input[key] === 'boolean' ? input[key] : defaults[key]])),
+    ...Object.fromEntries(['closeToTray', 'explorerCollapsed', 'hideTreeNoise', 'restoreSessions', 'autoSave', 'activityPane', 'autoUpdate'].map(key => [key, typeof input[key] === 'boolean' ? input[key] : defaults[key]])),
   };
 }
 
@@ -225,7 +225,11 @@ class WorkspaceStore {
     this.report = report;
     const refuseWrite = warning => { this.readOnly = true; this.warnings.push(warning); };
     const value = readWorkspace(filename, refuseWrite);
-    if (!value) return;
+    if (!value) {
+      // No workspace yet: a new installation. The notice tells those who update what changed for them, so here it counts as seen.
+      if (!this.readOnly) this.settings.rolePermissionsNoticeSeen = true;
+      return;
+    }
     try { this.load(value); }
     catch { refuseWrite(`工作区配置格式不受支持，本次启动不会写入：${filename}`); }
   }

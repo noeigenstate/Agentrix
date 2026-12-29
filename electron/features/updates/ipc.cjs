@@ -14,11 +14,15 @@ function interruptionText(work, notes, t) {
 }
 
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [],
-  endingNotes = () => [], setQuitting }) {
-  let installingUpdate = false, markedQuitting = false, installEpoch = 0;
+  endingNotes = () => [], setQuitting, holdTurns = () => () => {} }) {
+  let installingUpdate = false, markedQuitting = false, installEpoch = 0, releaseTurns = null;
+  // From the last look on no turn begins, until the app has closed or the install is given up: a launched installer cannot be called back.
+  function hold() { releaseTurns ??= holdTurns(); return true; }
   function clearInstall() {
     installingUpdate = false;
     if (markedQuitting) { markedQuitting = false; setQuitting?.(false); }
+    const release = releaseTurns;
+    releaseTurns = null; release?.();
   }
   function resetInstall() {
     updateManager.cancelInstall?.();
@@ -72,16 +76,18 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     });
     return result.response === 1;
   }
-  async function installUpdate() {
+  // The one way to install. `agree` says whether it may go ahead: the owner's button asks, the automatic install looks (auto-install.cjs) and holds the turns in the same step.
+  async function install(agree) {
     if (installingUpdate) return false;
     updateManager.assertCanInstall();
     installingUpdate = true;
     const epoch = ++installEpoch;
     try {
-      if (!await allowEditorClose() || epoch !== installEpoch || !await confirmRestart() || epoch !== installEpoch) {
+      if (!await agree(() => epoch === installEpoch, hold) || epoch !== installEpoch) {
         if (epoch === installEpoch) clearInstall();
         return false;
       }
+      hold();
       const outcome = await updateManager.install(() => { markedQuitting = true; setQuitting?.(true); });
       if (outcome?.error) throw outcome.error;
       if (outcome?.ok === false) { if (epoch === installEpoch) clearInstall(); return false; }
@@ -91,11 +97,12 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
       throw error;
     }
   }
+  const installUpdate = () => install(async current => await allowEditorClose() && current() && await confirmRestart());
   handle('updates:install', installUpdate);
   function onStateChange(state) {
     if (installingUpdate && state?.status !== 'ready') resetInstall();
   }
-  return { installUpdate, onStateChange, cancelInstall: resetInstall };
+  return { installUpdate, installUnasked: install, onStateChange, cancelInstall: resetInstall };
 }
 
 module.exports = { registerUpdatesIpc };

@@ -183,8 +183,10 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
   // The window gives new functions each time it is drawn; the page calls the newest ones and is not drawn again for them.
   const actions = useRef({ onCheckUpdate, onInstallUpdate, onDownloadPage });
   actions.current = { onCheckUpdate, onInstallUpdate, onDownloadPage };
-  const about = useMemo(() => <AboutSettings updates={updates} onCheck={() => actions.current.onCheckUpdate()} onInstall={() => actions.current.onInstallUpdate()}
-    onDownloadPage={() => actions.current.onDownloadPage()} />, [updates, language]);
+  const { autoUpdate } = shown;
+  const about = useMemo(() => <AboutSettings updates={updates} autoUpdate={autoUpdate} onAutoUpdate={autoUpdate => update({ autoUpdate })}
+    onCheck={() => actions.current.onCheckUpdate()} onInstall={() => actions.current.onInstallUpdate()}
+    onDownloadPage={() => actions.current.onDownloadPage()} />, [updates, autoUpdate, update, language]);
   const { claudePermissions, codexPermissions, agyPermissions, claudeBackgroundTasks } = shown;
   const runtime = useMemo(() => current.id === 'runtime' && <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
     codexPermissions={codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}

@@ -19,6 +19,16 @@ function createMainWindow({ BrowserWindow, t, windowBackgroundColor, root, proce
   });
 }
 
+// Windows shows a window above the others even without the focus: this one goes right above the lowest of them.
+async function putBehind(desktopCapturer, window) {
+  try {
+    const shown = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+    if (window.isDestroyed() || window.isFocused()) return;
+    const lowest = shown.findLast(({ id }) => id !== window.getMediaSourceId());
+    if (lowest) window.moveAbove(lowest.id);
+  } catch (error) { console.error('Window not put behind the others:', error); }
+}
+
 function openMainWindow(host, shellIcon) {
   const { store, applyNativeTheme, registerMacTitlebar, t, send, broadcast, process = globalThis.process,
     appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow, ipcMain, devUrl,
@@ -37,7 +47,7 @@ function openMainWindow(host, shellIcon) {
     getUiZoom: () => host.windowZoom?.percent ?? 100, backgroundColor: windowBackgroundColor });
   registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t,
     getActiveTerminal: () => host.activeTerminal, getActiveFileTree: () => host.activeFileTree, getShortcuts: () => store.settings.shortcuts });
-  registerWindowLifecycle({ window, getSettings: () => store.settings, isQuitting: () => host.quitting, hasTray: () => !!host.tray,
+  registerWindowLifecycle({ window, openAs: host.openAs, putBehind: shown => putBehind(host.desktopCapturer, shown), getSettings: () => store.settings, isQuitting: () => host.quitting, hasTray: () => !!host.tray,
     requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer,
     onPreventUnload: () => { host.quitting = false; host.updatesIpc?.cancelInstall?.(); }, clearAttention: () => clearTimeout(host.attentionTimer) });
 }

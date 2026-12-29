@@ -4,11 +4,14 @@
 // Streamed and replayed events are folded a frame at a time, one frame for all terminals, so a burst of them renders once however many answer. An event that
 // changes the session's state folds at once, with what its terminal had waiting before it; the views are told with the same frame, since the end of a turn
 // brings several, but at once of one that changes what the owner can do (URGENT_EVENTS) and in a window that draws no frame. A session shown in one of the
-// overview's small cards is told of more words of a reply it already shows only once a CARD_PACE, one behind an opened project once a PACE; all else it is told
+// overview's small cards is told of more words of a reply it already shows only once a CARD_PACE; all else it is told
 // as any other (news). A to-do list that changes is told to its own line alone (useNativeTasks). An opened conversation is drawn again for more words of its last
 // reply only as often as they are drawn (useNativeEntry's `drawn`): in between it would be drawn whole and nothing in it would change.
+// Where nobody sees a session (a window hidden or minimized, a card another project covers or a search hides) more words are folded but told to no view until
+// it is seen again, then all at once (held, tellSeen); all else is told there as anywhere.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
+import { isSeen } from '../../shared/seen.ts';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { nativeBridge } from './native-bridge.ts';
 import { type NativeHistory, type NativeModel, type NativeTasks, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
@@ -30,7 +33,7 @@ const RESYNC_DELAY = 250, SNAPSHOT_RETRIES = 3;
 const BATCH_DELAY = 16, FRAME_LIMIT = 50;
 // The milliseconds of main-thread work a frame budgets for updating session views (240 Hz target).
 const FRAME_WORK = 4.2;
-// How often at most (ms) an opened conversation, or a card behind it, and a small card are told of more words: the paces their replies are drawn at
+// How often at most (ms) an opened conversation and a small card are told of more words: the paces their replies are drawn at
 // (PACE and CARD_PACE of src/features/reading/card-turns.ts; a test holds them equal).
 export const PACE = 100, CARD_PACE = 200;
 // How long (ms) after the turn's last sign of work a view may go without hearing that its to-do list moved: well before the working line would call the turn
@@ -47,7 +50,7 @@ const QUIET_EVENTS = new Set(['usage.updated', 'turn.diff', 'plan.updated']);
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
 
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null;
-let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
+let stopForgetting: (() => void) | null = null, stopWatching: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
 const waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
 // Terminals asked to be read again while a snapshot was on its way (it may be older than what the ask is for), and how often each one's failed in a row.
 const pendingRefresh = new Set<string>(), snapshotFailures = new Map<string, number>();
@@ -111,7 +114,12 @@ function tellView(terminalId: string) {
 function tellGrown(terminalId: string) {
   if (viewTimers.has(terminalId) || !terminalReaders.has(viewKey(terminalId))) return;
   const left = (drawnAt.get(terminalId) ?? -Infinity) + PACE - performance.now();
-  if (left > 0) viewTimers.set(terminalId, setTimeout(tellView, Math.ceil(left), terminalId)); else tellView(terminalId);
+  if (left > 0) viewTimers.set(terminalId, setTimeout(tellPaced, Math.ceil(left), terminalId)); else tellView(terminalId);
+}
+// Hidden or covered since, the words wait with those that came after.
+function tellPaced(terminalId: string) {
+  if (!unseen(terminalId)) { tellView(terminalId); return; }
+  stopView(terminalId); untold.add(terminalId);
 }
 function stopView(terminalId: string) { clearTimeout(viewTimers.get(terminalId)); viewTimers.delete(terminalId); }
 // Each terminal's own readers, and the readers of every entry once however many terminals changed. grown: those whose conversation waits for its pace.
@@ -152,7 +160,7 @@ function withTaken(model: TakenModel, events: readonly AgentEvent[]): TakenModel
 
 // The one frame every terminal's events and views wait for.
 let frameTimer: ReturnType<typeof setTimeout> | undefined, paceTimer: ReturnType<typeof setTimeout> | undefined, frame = 0;
-const draws = () => typeof requestAnimationFrame === 'function' && !document.hidden;
+const draws = () => typeof requestAnimationFrame === 'function' && !document.hidden && isSeen();
 function awaitFrame() {
   if (frameTimer !== undefined) return;
   if (draws()) frame = requestAnimationFrame(flushAll);
@@ -215,7 +223,7 @@ function onEvent(event: AgentEvent) {
   if (batch) batch.push(event);
   else batches.set(terminalId, [event]);
   if (CONTROL_EVENTS.has(event.type)) fold(terminalId);
-  if (untold.has(terminalId) && (URGENT_EVENTS.has(event.type) || !draws())) announce([terminalId]);
+  if (untold.has(terminalId) && (URGENT_EVENTS.has(event.type) || !draws() && !held(terminalId))) announce([terminalId]);
   if (batches.size || untold.size) awaitFrame();
 }
 
@@ -223,19 +231,38 @@ function onEvent(event: AgentEvent) {
 function flushAll() {
   stopFrame();
   // One terminal whose events cannot be folded holds back no other: those folded are told, the rest wait for the next frame.
-  try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold]); if (batches.size) awaitFrame(); }
+  try { for (const id of [...batches.keys()]) fold(id); } finally { if (draws()) void tellInTurn(); else announce([...untold].filter(id => !held(id))); if (batches.size) awaitFrame(); }
 }
 
-// The pace of a terminal's view in one of the overview's small cards, or in a card behind an opened project; 0 for any other.
+// Tells of a slot that shows again (App.tsx takes one off the page by its style). Without it nothing is taken as covered: its words would wait for no one.
+let openings: MutationObserver | undefined;
+const slotOf = (view: Element | undefined) => view?.closest<HTMLElement>('.project-slot');
+const covered = (terminalId: string) => !!openings && slotOf(views.get(terminalId))?.style?.display === 'none';
+const unseen = (terminalId: string) => !isSeen() || covered(terminalId);
+// Whether an untold terminal waits to be seen: it has nothing but more words to tell.
+const held = (terminalId: string) => !news.has(terminalId) && unseen(terminalId);
+// Tells once, right away and so before their first frame, all that waited of these terminals now seen.
+function tellSeen(terminalIds: readonly string[]) {
+  try { terminalIds.forEach(fold); } finally { announce(terminalIds.filter(id => untold.has(id) && !unseen(id))); }
+}
+const windowSeen = () => { if (isSeen()) tellSeen([...new Set([...untold, ...batches.keys()])]); };
+function slotsShown(changes: MutationRecord[]) {
+  const back = new Set(changes.flatMap(({ oldValue, target }) => oldValue?.includes('display: none') ? [target] : []));
+  if (back.size) tellSeen([...views].flatMap(([id, view]) => back.has(slotOf(view)!) ? [id] : []));
+}
+
+// The pace of a terminal's view in one of the overview's small cards, or in a card behind an opened project where that is not held; 0 for any other.
 function cardPace(terminalId: string) {
   const view = views.get(terminalId);
   if (view?.closest('.app-shell:not(.focus-mode) .project-slot')) return CARD_PACE;
-  return view?.closest<HTMLElement>('.project-slot')?.style?.display === 'none' ? PACE : 0;
+  return slotOf(view)?.style?.display === 'none' ? PACE : 0;
 }
 
-// How long (ms) an untold terminal still waits: only one with nothing but a changed to-do list to tell, and a small card, or one behind an opened project,
-// with nothing but more words, do. A card that is opened reads the store in the commit that opens it, so it waits with none. A clock set back lets it go at once.
+// How long (ms) an untold terminal still waits: one held, until it is seen (Infinity); of the others only one with nothing but a changed to-do list to tell,
+// and a small card, or one behind an opened project, with nothing but more words, do. A card that is opened reads the store in the commit that opens it, so it
+// waits with none. A clock set back lets it go at once.
 function waitOf(terminalId: string) {
+  if (held(terminalId)) return Infinity;
   const due = listOnly.get(terminalId);
   if (due !== undefined) return due - Date.now() > LIST_WAIT ? 0 : Math.max(0, due - Date.now());
   const pace = cardPace(terminalId);
@@ -246,7 +273,7 @@ function waitOf(terminalId: string) {
 
 // Announces together all sessions whose views fit into this frame's budget, judged by each one's last drawing, in one
 // commit without yielding between them. Whoever does not fit stays first for the next frame; the first waiting session
-// always goes so nobody is left out, and a session not measured yet counts as fitting. No frame is asked for while all that is untold waits for its pace.
+// always goes so nobody is left out, and a session not measured yet counts as fitting. No frame is asked for while all that is untold waits for its pace or to be seen.
 async function tellInTurn() {
   if (!untold.size) return;
   const picked: string[] = [];
@@ -269,6 +296,7 @@ async function tellInTurn() {
   if (!untold.size) return;
   const wait = Math.min(...[...untold].map(waitOf));
   clearTimeout(paceTimer);
+  if (wait === Infinity) return;
   if (wait) paceTimer = setTimeout(awaitFrame, wait); else awaitFrame();
 }
 
@@ -308,12 +336,14 @@ function tellAll(terminalId: string) {
 // Where a terminal's view stands, until the returned function is called. A click on its card may open it: the view is told all first, so the reply has every
 // word by the opening's commit and none comes into the first frames of the motion.
 export function placeSession(terminalId: string, view: Element) {
-  const card = view.closest('.project-slot'), pressed = () => tellAll(terminalId);
+  const card = slotOf(view), pressed = () => tellAll(terminalId);
   views.set(terminalId, view);
   card?.addEventListener('click', pressed, { capture: true });
+  if (card && typeof MutationObserver === 'function') (openings ??= new MutationObserver(slotsShown)).observe(card, { attributeFilter: ['style'], attributeOldValue: true });
   return () => {
     card?.removeEventListener('click', pressed, { capture: true });
     if (views.get(terminalId) === view) views.delete(terminalId);
+    if (!views.size) { openings?.disconnect(); openings = undefined; }
   };
 }
 
@@ -321,6 +351,10 @@ function listen() {
   if (!stopListening) stopListening = nativeBridge()?.onEvent(onEvent) ?? null;
   if (!stopUsageListening) stopUsageListening = nativeBridge()?.onUsageChanged?.(bumpProject) ?? null;
   stopForgetting ??= onWorkspaceGone(forget);
+  const page = globalThis.document;
+  if (stopWatching || !page?.addEventListener) return;
+  page.addEventListener('visibilitychange', windowSeen);
+  stopWatching = () => page.removeEventListener('visibilitychange', windowSeen);
 }
 
 function join(group: Set<Listener>, listener: Listener) {
@@ -482,6 +516,7 @@ function forget({ terminalIds, projectIds }: Gone) {
 // Tests: forget everything and stop listening.
 export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null; stopForgetting?.(); stopForgetting = null;
+  stopWatching?.(); stopWatching = null; openings?.disconnect(); openings = undefined;
   for (const timer of resyncing.values()) clearTimeout(timer);
   stopFrame();
   for (const id of [...viewTimers.keys()]) stopView(id);

@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { stat } = require('node:fs/promises');
@@ -206,6 +207,9 @@ function parseGitdirFile(dotGit) {
   } catch { return null; }
 }
 
+// The record folder of a project that had one before `git init`.
+const projectRecords = (common, root) => path.resolve(path.basename(common) === '.git' ? path.dirname(common) : root, '.agentrix');
+
 // Captures cheap stat identities along cwd -> gitRoot -> commonDir so cache hits validate Git layout without spawning git.
 function captureGitWatch(cwd, location, created) {
   if (!location?.gitRoot || !location.teamDir) return null;
@@ -234,7 +238,7 @@ function captureGitWatch(cwd, location, created) {
   if (!dotGitIsFile && !commondirStamp && !sameDir(dotGitId, commonId)) return null;
   const dirId = created ? dirIdentity(lstatInfo(location.dir)) : null;
   if (created && !dirId) return null;
-  const primary = path.resolve(path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot, '.agentrix');
+  const primary = projectRecords(commonDir, gitRoot);
   return { rawCwd, dirs, nestedGit, dotGit, dotGitIsFile, dotGitId, dotGitStamp, gitDir, gitDirId, headFile, commondirFile, commondirStamp, commonDir, commonId, objectsDir, primary, dirId };
 }
 
@@ -251,11 +255,99 @@ function isGitWatchValid(watch, location, storage, create) {
   if (!sameStamp(fileStamp(lstatInfo(watch.commondirFile)), watch.commondirStamp)) return false;
   if (watch.gitDir !== watch.commonDir && !sameDir(dirIdentity(statInfo(watch.commonDir)), watch.commonId)) return false;
   if (create && (!watch.dirId || !sameDir(dirIdentity(lstatInfo(location.dir)), watch.dirId))) return false;
+  if (watch.standalone) return isStandaloneValid(watch.standalone, create);
   if (!statInfo(location.dbPath)?.isFile()) {
     const standalone = lstatInfo(watch.primary);
     if (standalone && (statInfo(path.join(watch.primary, 'memory.db')) || storage.hasPending(watch.primary))) return false;
   }
   return true;
+}
+
+// The files a Git config text includes, also those whose condition does not hold now. Throws where only Git can tell.
+function includedConfigs(text, file) {
+  const unclear = () => { throw new Error('Unclear Git config'); };
+  if (/\\(?:\r?\n|$)|\uFFFD/.test(text)) unclear();
+  const found = [];
+  let including = false;
+  for (let rest of text.split(/\r?\n/)) {
+    while (/^\s*\[/.test(rest)) {
+      const [header, section, condition] = /^\s*\[([\w.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\]/.exec(rest) ?? unclear();
+      including = /^include(?:if)?(?:\.|$)/i.test(section);
+      // Other conditions follow the checked out branch or settings outside the repository.
+      if (/^includeif/i.test(section) && !/^gitdir(?:\/i)?:/.test(condition)) unclear();
+      rest = rest.slice(header.length);
+    }
+    const setting = including && /^\s*path(?![\w-])(.*)$/i.exec(rest);
+    if (!setting) continue;
+    const [, quoted] = /^\s*=\s*((?:[^"\\#;]|\\[\\"]|"(?:[^"\\]|\\[\\"])*")*)(?:[#;].*)?$/.exec(setting[1]) ?? unclear();
+    const target = quoted.trim().replace(/\\([\\"])|"/g, '$1');
+    if (!target || /^(?:~[^/]|%\(|:\()/.test(target)) unclear();
+    const { HOME, HOMEDRIVE, HOMEPATH } = process.env;
+    if (target.startsWith('~/')) found.push(...(HOME ? [HOME] : [`${HOMEDRIVE ?? ''}${HOMEPATH ?? ''}`, os.homedir()]).map(home => home + target.slice(1)));
+    else found.push(path.isAbsolute(target) ? target : path.dirname(file) + path.sep + target);
+  }
+  return found;
+}
+
+// The content of Git's config files and of every file they include, a missing one too; null when only Git can tell.
+function gitConfigState(files) {
+  const texts = new Map(), waiting = [...files];
+  try {
+    for (const file of waiting) {
+      if (texts.has(file)) continue;
+      const info = statInfo(file);
+      if (texts.size >= 32 || info && (!info.isFile() || info.size > 1024 ** 2)) return null;
+      const text = info && fs.readFileSync(file, 'utf8');
+      texts.set(file, text);
+      if (text) waiting.push(...includedConfigs(text, file));
+    }
+    return JSON.stringify([...texts]);
+  } catch { return null; }
+}
+
+// The repository around a folder as its files show it; null where Git may see another one.
+function gitFolders(cwd) {
+  if (process.env.GIT_CEILING_DIRECTORIES) return null;
+  try {
+    for (let root = fs.realpathSync.native(cwd), parent; ; root = parent) {
+      const dotGit = path.join(root, '.git');
+      if (statInfo(dotGit)) {
+        const gitDir = parseGitdirFile(dotGit) ?? dotGit, shared = path.join(gitDir, 'commondir');
+        const common = fs.realpathSync.native(statInfo(shared) ? path.resolve(gitDir, fs.readFileSync(shared, 'utf8').replace(/[\r\n]+$/, '')) : gitDir);
+        return statInfo(path.join(gitDir, 'HEAD'))?.size && statInfo(path.join(common, 'refs'))?.isDirectory() ? { root, gitDir, common } : null;
+      }
+      if (statInfo(path.join(root, 'HEAD')) && statInfo(path.join(root, 'objects'))) return null;
+      parent = path.dirname(root);
+      if (parent === root) return null;
+    }
+  } catch { return null; }
+}
+
+// What makes a project keep the database it had before `git init`: both database paths, the Git folders and the settings.
+// null for every other layout, and when only Git can tell.
+function standaloneState(cwd) {
+  const folders = gitFolders(cwd);
+  if (!folders) return null;
+  const { root, gitDir, common } = folders;
+  const dir = projectRecords(common, root), database = statInfo(path.join(dir, 'memory.db'));
+  if (!database?.isFile() || !database.ino || statInfo(path.join(common, 'agentrix', 'memory.db'))) return null;
+  const config = gitConfigState([path.join(common, 'config'), path.join(gitDir, 'config.worktree')]);
+  return config && { common, root, dir, database, config };
+}
+const sameStandalone = (a, b) => Boolean(a && b && a.common === b.common && a.root === b.root && a.config === b.config && sameDir(a.database, b.database));
+const excludeStamp = common => fileStamp(lstatInfo(path.join(common, 'info', 'exclude')));
+
+// Git's answer is remembered only when it names the folder the files name and nothing changed while Git was reading.
+function captureStandaloneWatch(cwd, location, created, before) {
+  if (!before || !location.teamDir || !sameStandalone(before, standaloneState(cwd))) return null;
+  const named = [[location.gitRoot, before.root], [location.dir, before.dir], [location.teamDir, path.join(before.common, 'agentrix')]];
+  const watch = named.every(([answer, expected]) => path.relative(answer, expected) === '') && captureGitWatch(cwd, location, created);
+  return watch ? { ...watch, standalone: { cwd, state: before, exclude: excludeStamp(before.common) } } : null;
+}
+
+function isStandaloneValid({ cwd, state, exclude }, create) {
+  // Opening for a write puts back the rules that keep the records out of Git.
+  return sameStandalone(state, standaloneState(cwd)) && (!create || sameStamp(excludeStamp(state.common), exclude));
 }
 
 // Shared by the main thread and memory worker so control facts and worker reads/writes agree on repo identity.
@@ -274,9 +366,11 @@ function createLocationCache(maxSize = 256) {
       }
       if (!valid) entries.delete(key);
     }
+    const standalone = scope.remote ? null : standaloneState(scope.cwd);
     const location = resolveMemoryLocation(storage, userData, scope, create);
-    if (location && (scope.remote || location.dir === location.teamDir)) {
-      const watch = scope.remote ? null : captureGitWatch(scope.cwd, location, create);
+    if (location) {
+      const watch = scope.remote ? null : location.dir === location.teamDir ? captureGitWatch(scope.cwd, location, create)
+        : captureStandaloneWatch(scope.cwd, location, create, standalone);
       if (scope.remote || watch) {
         const same = cached && cached.location.dbPath === location.dbPath;
         const projectIds = same ? cached.projectIds : new Set();

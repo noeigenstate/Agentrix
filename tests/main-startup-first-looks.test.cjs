@@ -13,7 +13,7 @@ test('only the instance holding the profile lock seeds development settings and 
   for (const primary of [false, true]) {
     const calls = [], paths = { appData };
     const app = Object.assign(new EventEmitter(), {
-      isPackaged: false, getPath: key => paths[key], setPath: (key, value) => { paths[key] = value; }, setName() {},
+      isPackaged: false, getPath: key => paths[key], setPath: (key, value) => { paths[key] = value; }, setName() {}, getVersion: () => '1.0.0',
       requestSingleInstanceLock() { calls.push(paths.userData); return primary; },
       quit: () => calls.push('quit'), whenReady: () => new Promise(() => {}),
     });

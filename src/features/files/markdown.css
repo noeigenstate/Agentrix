@@ -3,7 +3,8 @@
    The page, its code blocks and its tables scroll: each paints its colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale. */
 .markdown-body { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 4vw, 64px) 64px; color: var(--text-1); background: var(--bg-app);
   font: 400 14px/1.85 var(--font-ui); overflow-wrap: anywhere; }
-.markdown-body:focus { outline: none; }
+.markdown-body:focus:not(:focus-visible) { outline: none; }
+.markdown-body:focus-visible { outline-offset: -2px; }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body :is(h1, h2, h3, h4) { color: var(--text-1); line-height: 1.4; letter-spacing: -.02em; scroll-margin-top: 20px; }
 .markdown-body h1 { font-size: 28px; margin: 0 0 24px; padding-bottom: 12px; border-bottom: 1px solid var(--divider); }

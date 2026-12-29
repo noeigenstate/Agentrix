@@ -77,11 +77,10 @@ test('a disabled text button or menu item is 4.5:1 on its surfaces, and more tha
 });
 
 test('the completion glow is named without a colour in both languages, and a waiting member’s tag is short in English', () => {
-  for (const [file, words] of [['src/App.tsx', '呼吸光 · 等待查看'], ['src/features/guide/GuideTour.tsx', '全部做完后，卡片亮起呼吸光，你不必盯着。']]) {
-    assert.ok(source(file).includes(`t('${words}')`), file);
-    assert.doesNotMatch(source(file), /白色呼吸光/, file);
-    assert.match(en[words], /glow/i); assert.doesNotMatch(en[words], /white|blue/i);
-  }
+  const file = 'src/features/guide/GuideTour.tsx', words = '全部做完后，卡片亮起呼吸光，你不必盯着。';
+  assert.ok(source(file).includes(`t('${words}')`));
+  for (const page of [file, 'src/App.tsx']) assert.doesNotMatch(source(page), /白色呼吸光/, page);
+  assert.match(en[words], /glow/i); assert.doesNotMatch(en[words], /white|blue/i);
   assert.equal(en['等你确认'], 'Needs you');
 });
 

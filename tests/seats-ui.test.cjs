@@ -269,7 +269,7 @@ test('the dialog saves the chosen scope and the edited map; the keyboard 更换 
   const h = dialogHarness(t, seatsInfo({ project: null }));
   let tree = h.render();
   assert.ok(byAttr(tree, 'data-save').props.disabled, '保存 waits for a change');
-  assert.equal(textOf(byAttr(tree, 'data-save')), 'Save routing');
+  assert.equal(textOf(byAttr(tree, 'data-save')), 'Save');
   assert.doesNotMatch(byAttr(tree, 'data-save').props.className, /is-primary/);
   // 更换 on the architect seat shows every model beside the list; picking one assigns it.
   byAttr(tree, 'data-pick', 'architect').props.onClick(pickButton('architect'));
@@ -440,7 +440,9 @@ test('a usage read answered after a newer one never replaces the newer numbers (
   const usage = () => find(h.render(), node => 'installations' in node.props && 'usage' in node.props).props.usage;
   h.render();
   t.mock.timers.tick(0);
-  listeners.visibilitychange();
+  // Out of view and back: the card reads again while its first read is still open.
+  for (const state of ['hidden', 'visible']) { document.visibilityState = state; listeners.visibilitychange(); }
+  assert.equal(answers.length, 2);
   answers[1]({ ok: true, value: { agents: {}, read: 'newer' } }); await settle();
   answers[0]({ ok: true, value: { agents: {}, read: 'older' } }); await settle();
   assert.equal(usage().read, 'newer');
@@ -544,11 +546,12 @@ test('beside the details in a narrow window the lead has a line of its own under
   }
 });
 
-test('the details say the English name beside a Chinese one, the access, then the duty whole; the English UI says no second name', t => {
-  const details = (language, id) => openMenu(dialogHarness(t, seatsInfo(), { language }), id), duty = box => textOf(byAttr(box, 'className', 'seats-side-duty'));
+test('the details say the English name beside a Chinese one, the access (the lead’s only in conductor mode), then the duty whole; the English UI says no second name', t => {
+  const details = (language, id, conductor = true) => openMenu(dialogHarness(t, seatsInfo({ config: { roles: {}, conductor } }), { language }), id), duty = box => textOf(byAttr(box, 'className', 'seats-side-duty'));
   const lead = details('zh', 'orchestrator');
   assert.equal(textOf(byAttr(lead, 'className', 'seats-role-english')), 'Orchestrator');
   assert.equal(duty(lead), '只看不改任务调度、依赖管理、状态追踪、冲突协调');
+  assert.equal(duty(details('zh', 'orchestrator', false)), '任务调度、依赖管理、状态追踪、冲突协调', 'alone, the lead does the work itself');
   assert.match(duty(details('zh', 'developer')), /^可改指定范围/);
   assert.match(duty(details('en', 'developer')), /^Change given files/);
   assert.equal(byAttr(details('en', 'developer'), 'className', 'seats-role-english'), undefined);
@@ -2270,7 +2273,7 @@ test('the first project file is an explicit save with a null base and frozen cho
   const h = dialogHarness(t, info);
   const checkCreate = tree => {
     const button = byAttr(tree, 'data-save');
-    assert.equal(textOf(button), 'Create project configuration');
+    assert.equal(textOf(button), 'Save');
     assert.match(textOf(byAttr(tree, 'id', button.props['aria-describedby'])), /Creates \.agentrix\/routing\.json/);
   };
   checkCreate(h.render());
@@ -2288,7 +2291,7 @@ test('a dirty first project draft still creates a file and SSH explains its loca
   const h = dialogHarness(t, seatsInfo({ routing: source({ layer: 'template', state: 'absent', digest: null }) }));
   byAttr(openMenu(h, 'designer'), 'data-assign', 'haiku').props.onClick();
   const dirty = h.render(), save = byAttr(dirty, 'data-save');
-  assert.equal(textOf(save), 'Create project configuration');
+  assert.equal(textOf(save), 'Save');
   assert.match(textOf(byAttr(dirty, 'id', save.props['aria-describedby'])), /Creates \.agentrix\/routing\.json/);
   const remote = dialogHarness(t, seatsInfo({ routing: source({ layer: 'local', state: 'absent', remote: true, digest: null }) }));
   assert.match(textOf(byAttr(remote.render(), 'data-scope', 'project')), /SSH \(local settings\)/);

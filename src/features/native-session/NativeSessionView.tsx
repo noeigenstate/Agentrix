@@ -30,8 +30,9 @@ import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../share
 import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
-import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, heldSends, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
-  leadMessageOf, leaveConversation, loseTouch, nameTargets, needsTeam, placeTyped, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeHeld, takeOut, takeUnsent, typedOf, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, goOnTyping, hearLead, heldSends, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
+  leadMessageOf, leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, placeTyped, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeHeld,
+  takeOut, takeUnsent, typedOf, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
@@ -327,21 +328,6 @@ function restoreSend(terminalId: string, before: Draft) {
   if (from.send.resendOf) standFor(terminalId, from.send.resendOf, from.ways.filter(way => way !== LEAD));
 }
 
-// Where the owner was typing in the box of a view that goes. Another session's view that takes its place in the same commit goes on from there, so a key
-// typed as a switch ends lands where the last one did.
-let typingAt: { terminalId: string; start: number; end: number } | null = null;
-function useTypingPlace(terminalId: string, input: RefObject<HTMLTextAreaElement | null>) {
-  useLayoutEffect(() => {
-    if (typingAt?.terminalId === terminalId) { input.current?.focus(); input.current?.setSelectionRange(typingAt.start, typingAt.end); }
-    return () => {
-      const box = input.current;
-      if (!box || document.activeElement !== box) return;
-      const left = typingAt = { terminalId, start: box.selectionStart, end: box.selectionEnd };
-      queueMicrotask(() => { if (typingAt === left) typingAt = null; });
-    };
-  }, []);
-}
-
 // Says when a dictation into this terminal's box begins, on its own, so the voice's news never draws the session view; one elsewhere draws nothing here.
 function DictationStart({ terminalId, onStart }: { terminalId: string; onStart: () => void }) {
   const recording = useVoice(voice => voice.recording === terminalId);
@@ -503,7 +489,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   }, [sessionId, tail.hasEarlier, tail.earlier, pages.loading, pageFailed, stuck]);
   const asked = model.requests.length + (asksChoice(change) ? 1 : 0) + (asksMode(model.modeChange) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
-  useTypingPlace(terminalId, input);
+  // Typing goes on where it was in the box this one takes the place of: another session's, or the one of the pane before any (LeadStart).
+  useLayoutEffect(() => { goOnTyping(terminalId, input.current); return () => leaveTyping(terminalId, input.current); }, []);
   // A box shut for a moment on a card already open takes the focus back at once: nothing else is laid out then.
   const opened = useRef(false);
   useEffect(() => {

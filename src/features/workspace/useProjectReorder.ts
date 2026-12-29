@@ -281,6 +281,8 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
   };
   // A click of the pointer comes after a press, which forgets the last drag. One from the keyboard (detail 0) has none before it and is never a drag's.
   const onClickCapture = (event: MouseEvent<HTMLDivElement>) => {
+    // A card's menu can move it as well, with no press before it when the menu is used by keyboard.
+    if (event.currentTarget) keepMoved(event.currentTarget);
     if (suppressClick.current && event.detail) { suppressClick.current = false; event.preventDefault(); event.stopPropagation(); }
   };
   return { drag, order, onPointerDown, onClickCapture };

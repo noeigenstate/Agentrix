@@ -1279,7 +1279,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const starts = createRoomStartWaits(checkTarget);
   const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
   const unbegun = createUnbegunRuns(history.pendingDirectory, report);
-  const launch = createTrackedLaunch({ integrationDir, report, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+  const launch = createTrackedLaunch({ integrationDir, report, translate, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
     async admit(room, run) {
       const admitted = await messages.admit(room, run);
       if (admitted && room.project.kind !== 'ssh') await unbegun.add(run.id);

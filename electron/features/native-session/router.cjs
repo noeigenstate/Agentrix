@@ -426,7 +426,7 @@ function createRouter({
   membersWorking = () => 0, stopMembers = async () => {}, ownerPermissions = () => undefined,
   isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
   onForgetProject = null, onClose = null, processAlive = runningProcess,
-  diagnosticLog = null, processBudget = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
+  heldMessages = null, diagnosticLog = null, processBudget = null, switchOptions = {}, reconnectOptions = {}, parkOptions = {}, ...providers
 }) {
   const reconnectDelays = Array.isArray(reconnectOptions.delays) && reconnectOptions.delays.length ? reconnectOptions.delays : DEFAULT_SSH_RECONNECT_DELAYS;
   const reconnectStableMs = Number.isFinite(reconnectOptions.stableMs) ? reconnectOptions.stableMs : DEFAULT_SSH_RECONNECT_STABLE_MS;
@@ -471,10 +471,27 @@ function createRouter({
   // The record a pane's /new starts and has not taken yet: closing the pane or the router closes it too.
   const conversations = new Map(), routes = new Map();
   const revision = id => routes.get(id)?.version ?? 0;
-  // The owner's messages on their way in each pane (underWay), and those that wait for a change of its session to end (items, in the order
+  // The owner's messages on their way in each pane (underWay: from send() to its answer), and those that wait for a change of its session to end (items, in the order
   // they were sent, and current, the one being given out). `reads`: what ends the wait for each account reading before a release.
-  const panes = new Map();
+  // commands: the `!` commands no session has yet.
+  const panes = new Map(), commands = new Set();
   let sendOrder = 0, accountEpoch = 0;
+  // While the app is about to close for an update (pauseTurns): settled once it stays after all, or closes. kept: the owner's messages and commands
+  // no session has, on the disk too: those on their way as it begins, and all sent since.
+  let pause = null;
+  function keepOver({ id, command = false, message: { clientMessageId, text, images } }) {
+    if (!pause) return;
+    heldMessages?.keep({ terminalId: id, command, message: { clientMessageId, text, images } });
+    pause.kept.add(clientMessageId);
+  }
+  // Off the disk again: its session is about to have it, or the owner has it back. The app's end leaves it there, for the next start.
+  function letGo({ message: { clientMessageId } }) {
+    if (!closed && pause?.kept.has(clientMessageId) && heldMessages?.drop([clientMessageId]) !== false) pause.kept.delete(clientMessageId);
+  }
+  // What the owner sent and no session has, in the order it was sent.
+  const undeliveredItems = () => [...commands, ...[...panes.values()].flatMap(({ underWay, items, current }) =>
+    [...new Set([...items, ...[...underWay, current].filter(item => item && !item.handed)])])].sort((a, b) => a.order - b.order);
+  async function untilUnpaused() { while (pause && !closed) await pause.promise; }
   const holding = id => !!(panes.get(id)?.items.length || panes.get(id)?.current);
   function pendingRoute(id) {
     const version = busy.get(id) ?? reconnecting.get(id)?.version;
@@ -1740,7 +1757,7 @@ function createRouter({
     return background || state !== 'idle' ? '请等待当前任务结束后再开始新对话。' : null;
   }
   // A message still on its way would vanish with the conversation it was sent to.
-  const undelivered = (id, record) => (panes.get(id)?.underWay || holding(id) || record.queuedCount > 0 ? UNDELIVERED : null);
+  const undelivered = (id, record) => (panes.get(id)?.underWay.size || holding(id) || record.queuedCount > 0 ? UNDELIVERED : null);
   // /new ends the members at work in the conversation it leaves, so only on the owner's word. Without it nothing is done and the refusal
   // carries their count. `working`: that count, on its way. `renew` takes the pane at once (busy), so no notice and no second /new comes between.
   async function leaveMembers({ spec: { terminalId: id } }, working, stop, renew) {
@@ -2604,6 +2621,8 @@ function createRouter({
     const blocked = () => {
       if (moved()) return hold(item);
       if (closed || record.disposed || record.stopping || sessions.get(id) !== record) return rejectOrUnsent('session_closed');
+      // One sent before it was held meanwhile, and goes first.
+      if (submission && !item.answer && holding(id)) return hold(item);
       if (!item.taken && record.inputs.has(message.clientMessageId)) return answered(record, message.clientMessageId);
       if (!settledPhase(id) || record.retiring || !submission && before !== revision(id)) {
         if (observation) throw new Error(SWITCHING);
@@ -2632,16 +2651,16 @@ function createRouter({
     return blocked();
   }
   function paneOf(id) {
-    if (!panes.has(id)) panes.set(id, { underWay: 0, items: [], current: null, flushing: false, failure: null, reads: new Map() });
+    if (!panes.has(id)) panes.set(id, { underWay: new Set(), items: [], current: null, flushing: false, failure: null, reads: new Map() });
     return panes.get(id);
   }
   function dropPane(id, pane) {
-    if (!pane.underWay && !pane.flushing && !pane.items.length && panes.get(id) === pane) panes.delete(id);
+    if (!pane.underWay.size && !pane.flushing && !pane.items.length && panes.get(id) === pane) panes.delete(id);
   }
-  // The change of model, effort or mode of this pane's own conversation that is on its way: a promise that settles with it, or null.
+  // The change of model, effort or mode of this pane's own conversation that is on its way, or the pause of all: a promise that settles with it, or null.
   function changing(id) {
     const record = sessions.get(id);
-    return switches.inPlace(id) ?? record?.modeWait ?? record?.modeFlight ?? null;
+    return switches.inPlace(id) ?? record?.modeWait ?? record?.modeFlight ?? pause?.promise ?? null;
   }
   const accountScope = spec => accountLimits.get(spec.projectId)?.[spec.agent]?.accountScopeId ?? null;
   function accountOf(spec) {
@@ -2691,6 +2710,10 @@ function createRouter({
     if (SLASH_COMMAND.test(message.text)) return OTHER_COMMAND;
     return message.images?.length && record.runtime.imagePrompts === false ? NO_PICTURES : null;
   }
+  // One its session gave back while the app is about to close goes on the disk before those sent after it, which are there already.
+  function keepGivenBack(items) {
+    try { items.forEach(keepOver); } catch (error) { recordDiagnostic('message_not_kept', sessions.get(items[0].id), { error }); }
+  }
   // Keeps the owner's message until the change on its way is over. Its answer (item.answer) comes then.
   function hold(item) {
     const pane = paneOf(item.id);
@@ -2702,6 +2725,7 @@ function createRouter({
     if (!pane.items.includes(item)) {
       const at = pane.items.findIndex(({ order }) => order > item.order);
       pane.items.splice(at < 0 ? pane.items.length : at, 0, item);
+      if (pause && !closed && !pause.kept.has(item.message.clientMessageId)) keepGivenBack(pane.items.slice(at < 0 ? -1 : at));
     }
     if (!pane.flushing) { pane.flushing = true; void flushHolds(item.id, pane); }
     return HOLD;
@@ -2742,7 +2766,7 @@ function createRouter({
     parker.sync();
   }
   async function release(item, failure) {
-    const { id, message } = item, record = sessions.get(id);
+    const { id, message } = item, record = sessions.get(id), pane = paneOf(id);
     const here = () => roomSegmentIdOf(record) === roomSegmentIdOf(item.record) || item.rides && record.tookOver?.has(item.record.spec.runtimeSessionId);
     const lost = () => record.retiring || isolated(record) || record.releasing || ended.has(record.lastState) || ended.has(runtimeStatus(record).state);
     try {
@@ -2763,6 +2787,8 @@ function createRouter({
       if (item.answered && sessions.get(id) === record && !closed) tellLost(item, record, error);
       noteError(item, error);
       item.answer.reject(error);
+    } finally {
+      if (!pane.items.includes(item)) letGo(item);
     }
   }
   // A message whose send() returned long ago has only its events left to say what became of it.
@@ -2793,6 +2819,7 @@ function createRouter({
     for (const item of items) {
       const result = closed || !record ? { status: 'rejected', reason } : unsent(record, item.message, reason);
       noteResult(item, result);
+      letGo(item);
       item.answer.resolve(result);
     }
   }
@@ -2835,6 +2862,7 @@ function createRouter({
     const { id, message, automatic } = item, { clientMessageId } = message;
     // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and reads
     // the record again.
+    if (automatic && pause) return { status: 'rejected', reason: 'switch_in_progress' };
     if (automatic && startingPane(id)) return { status: 'rejected', reason: 'starting' };
     if (automatic && reconnectingPane(id)) return { status: 'rejected', reason: 'reconnecting' };
     // The owner's held messages go first; flushHolds has the notices looked at again after them.
@@ -2950,6 +2978,7 @@ function createRouter({
     const attempt = item.attempt = {};
     // The session gave it back while this call was still open: what the call says then is of a sending that is over.
     const over = () => item.taken || item.attempt !== attempt;
+    letGo(item);
     item.handed = true;
     if (ownerMessage) record.ownerSends = (record.ownerSends || 0) + 1;
     try {
@@ -2979,9 +3008,10 @@ function createRouter({
   async function send(id, runtimeSessionId, { shown, ...message }, source = 'unknown') {
     const item = { id, runtimeSessionId, message, shown, source, automatic: source === 'system', before: revision(id), order: ++sendOrder };
     if (item.automatic) return deliver(item);
+    keepOver(item);
     const pane = paneOf(id), lead = sessions.get(id) ?? starting.get(id);
     if (source === 'owner' && lead?.spec?.owner !== 'dispatch') messages?.begin(id, message.clientMessageId, lead);
-    pane.underWay++;
+    pane.underWay.add(item);
     try {
       const delivered = await deliver(item), result = delivered === HOLD ? await item.answer.promise : delivered;
       noteResult(item, result);
@@ -2991,8 +3021,49 @@ function createRouter({
       throw error;
     } finally {
       item.answered = true;
-      pane.underWay--;
+      letGo(item);
+      pane.underWay.delete(item);
       dropPane(id, pane);
+    }
+  }
+  // The owner's `!` command, once nothing holds it: its session runs it as it is, without a turn.
+  async function runCommand(item, runtimeSessionId) {
+    const { id, message: { clientMessageId, text: command } } = item;
+    if (pause) await untilUnpaused();
+    const record = current(id, runtimeSessionId), { trackShellInput } = record.nativePolicy;
+    if (isolated(record) && await recoverPane(id, record).then(() => true, () => false)) {
+      return runCommand(item, sessions.get(id)?.spec.runtimeSessionId);
+    }
+    const requireReady = () => { requireStable(record); if (trackShellInput) requireStarted(record); };
+    requireReady();
+    if (!record.runtime.shell) throw new Error('此会话不支持运行命令。');
+    const arrived = arrival(record), ordered = serializeWakeOrder(record);
+    record.activeSends = (record.activeSends || 0) + 1;
+    try {
+      if (ordered) {
+        await ordered.wait;
+        // Claude runs a command without its CLI: only a wake already under way is waited for.
+        if (trackShellInput || record.waking) await wakeFor(record, arrived);
+        else await record.parking?.catch(() => {});
+        if (pause) await untilUnpaused();
+        assertWanted(record, arrived);
+        current(id, runtimeSessionId);
+        requireReady();
+      }
+      if (trackShellInput) { record.ownerInput = true; record.ownerStopped = false; record.switchStop = false; }
+      touchRecord(record);
+      commands.delete(item);
+      const running = record.runtime.shell(clientMessageId, command);
+      // The runtime has the command now, and says itself what it takes while that runs.
+      ordered?.release();
+      const result = await running;
+      current(id, runtimeSessionId);
+      if (trackShellInput) acceptLeadInput(record, false, false);
+      return result;
+    } finally {
+      record.activeSends--;
+      ordered?.release();
+      touchRecord(record);
     }
   }
   // An answer about the quota with the account's windows usage() was last given, and when they were read. Nothing is read for it.
@@ -3021,6 +3092,53 @@ function createRouter({
     isParked: id => isParked(sessions.get(id)),
     pendingStarts: () => [...starting.values()].map(run => run.spec).filter(spec => spec?.owner === 'gui'),
     routingPending: id => !!pendingRoute(id),
+    // Whether the app's end now would cut something off in this pane: a start or a change on its way, a turn, a question, background work, or a
+    // message its session does not have yet.
+    atWork(id) {
+      const record = sessions.get(id), pane = panes.get(id);
+      if (startingPane(id) || reconnectingPane(id) || closing.has(id) || conversations.has(id) || pane?.underWay.size || pane?.flushing || holding(id)) return true;
+      if (!settledPhase(id) || pendingRoute(id) || hasPendingMode(id) || record?.stopping) return true;
+      if (!record) return false;
+      const { state, requests } = runtimeStatus(record), work = record.runtime.activity?.();
+      if (ended.has(state)) return false;
+      return state !== 'idle' || !!record.turnActive || !!requests?.length || record.openRequests?.size > 0 || work?.known === false || work?.count > 0
+        || record.ownerSends > 0 || record.queuedCount > 0 || record.activeSends > 0 || !!modeChanges.state(record) || !!record.modeFlight || !!record.routing;
+    },
+    // Nobody wrote in this conversation and its CLI has no number for it: there is nothing to open again.
+    isUnused(id) {
+      const record = sessions.get(id);
+      return !!record && !providerId(record) && !record.inputs.size && !record.stream.snapshot().events.some(({ type }) => type === 'item.upsert');
+    },
+    // From now on no turn begins, until the answer is called or the app closes: messages wait here and on the disk, and notices in their own outbox. Where the
+    // disk takes none of those on their way, all goes on as before, and it throws.
+    pauseTurns() {
+      const mine = pause ??= { ...Promise.withResolvers(), kept: new Set() };
+      const resume = () => {
+        if (pause !== mine) return;
+        pause = null;
+        if (mine.kept.size) heldMessages?.drop([...mine.kept]);
+        mine.resolve();
+        for (const record of sessions.values()) flushHeld(record);
+      };
+      try { undeliveredItems().filter(({ message }) => !mine.kept.has(message.clientMessageId)).forEach(keepOver); } catch (error) { resume(); throw error; }
+      return resume;
+    },
+    // Whether the last start of the app left a message or a command of the owner's for this pane, also once it is out: the owner's own words go before any notice to go on.
+    keptFor: id => !!heldMessages?.keptFor(id),
+    // For a message the last start of the app kept: whether its pane has its conversation open, and the message to it. threadId: the one it was written to.
+    takesKept: id => !pause && canFlushRecord(id, sessions.get(id)) && settledPhase(id),
+    async sendKept({ terminalId: id, threadId, command, message }) {
+      const record = sessions.get(id), { runtimeSessionId } = record.spec;
+      if (threadId && providerId(record) !== threadId) return unsent(record, message, MOVED_ON);
+      try {
+        return command ? await this.shell(id, runtimeSessionId, message.clientMessageId, message.text) : await send(id, runtimeSessionId, message, 'owner');
+      } catch (error) {
+        if (closed || sessions.get(id) !== record || record.inputs.has(message.clientMessageId)) throw error;
+        return unsent(record, message, ownReason(error, record, 'input_rejected'), error.code);
+      }
+    },
+    // The panes whose message box holds something, as the page told.
+    draftPanes: () => [...draftPanes],
     history(id, { agent, list = false } = {}) { return lookupHistory(id, agent, list); },
     async openPrevious(id, changeId) {
       const unavailable = () => new Error('这次切换的原对话已无法打开。');
@@ -3036,6 +3154,7 @@ function createRouter({
       return past.opening;
     },
     async continueInterrupted(id, runtimeSessionId, beforeSend, allowContinue) {
+      await pause?.promise;
       const record = current(id, runtimeSessionId), revision = record.turnRevision;
       const eligible = () => settledPhase(id) && !record.retiring && !record.releasing && !record.continued && !record.ownerInput && !record.ownerStopped
         && (record.spec.kind !== 'ssh' || allowContinue?.() === true);
@@ -3075,40 +3194,11 @@ function createRouter({
       parker.sync();
       return stopped;
     },
-    shell: async function shell(id, runtimeSessionId, clientMessageId, command) {
-      const record = current(id, runtimeSessionId), { trackShellInput } = record.nativePolicy;
-      if (isolated(record) && await recoverPane(id, record).then(() => true, () => false)) {
-        return shell(id, sessions.get(id)?.spec.runtimeSessionId, clientMessageId, command);
-      }
-      const requireReady = () => { requireStable(record); if (trackShellInput) requireStarted(record); };
-      requireReady();
-      if (!record.runtime.shell) throw new Error('此会话不支持运行命令。');
-      const arrived = arrival(record), ordered = serializeWakeOrder(record);
-      record.activeSends = (record.activeSends || 0) + 1;
-      try {
-        if (ordered) {
-          await ordered.wait;
-          // Claude runs a command without its CLI: only a wake already under way is waited for.
-          if (trackShellInput || record.waking) await wakeFor(record, arrived);
-          else await record.parking?.catch(() => {});
-          assertWanted(record, arrived);
-          current(id, runtimeSessionId);
-          requireReady();
-        }
-        if (trackShellInput) { record.ownerInput = true; record.ownerStopped = false; record.switchStop = false; }
-        touchRecord(record);
-        const running = record.runtime.shell(clientMessageId, command);
-        // The runtime has the command now, and says itself what it takes while that runs.
-        ordered?.release();
-        const result = await running;
-        current(id, runtimeSessionId);
-        if (trackShellInput) acceptLeadInput(record, false, false);
-        return result;
-      } finally {
-        record.activeSends--;
-        ordered?.release();
-        touchRecord(record);
-      }
+    async shell(id, runtimeSessionId, clientMessageId, command) {
+      const item = { id, command: true, message: { clientMessageId, text: command }, order: ++sendOrder };
+      if (pause) { current(id, runtimeSessionId); keepOver(item); }
+      commands.add(item);
+      try { return await runCommand(item, runtimeSessionId); } finally { commands.delete(item); letGo(item); }
     },
     // `reroute`: a seat saved while this started, taken by another start. `left`: the members of this conversation are settled (leaveMembers).
     newConversation: async function newConversation(id, runtimeSessionId, { stopMembers: stop = false, reroute = null, left = false } = {}) {
@@ -3478,7 +3568,7 @@ function createRouter({
       onForgetProject?.(projectId);
     },
     async close() {
-      closed = true; unsubscribeAvailability?.();
+      closed = true; pause?.resolve(); unsubscribeAvailability?.();
       for (const id of panes.keys()) returnHeld(id, 'session_closed');
       parker.clear(); draftPanes.clear(); focusedId = null;
       deltaScheduler.clear();

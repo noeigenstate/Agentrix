@@ -127,9 +127,9 @@ test('a list scrolled down stays where it is when the team, the usage or the win
 
 test('the bar takes room the rows never had, and a wheel at the end of the list goes no further', () => {
   const css = readCss('src/features/agents/activity-pane.css'), scroller = { overflow: 'hidden auto', 'overscroll-behavior': 'contain' };
-  // The text ends 12px from the pane's edge as ever: the app's 6px bar at the edge, then 6px free.
-  assertRule(css, '[data-scroll="list"] > .activity-routing-rows', { ...scroller, margin: '0 -12px 0 -4px', padding: '0 6px 0 4px', background: 'var(--bg-aside)' });
-  assertRule(css, '.activity-pane:has(> [data-scroll="pane"])', { ...scroller, 'padding-right': '6px' });
+  // The text ends 20px from the pane's edge as ever: the app's 6px bar at the edge, then 14px free.
+  assertRule(css, '[data-scroll="list"] > .activity-routing-rows', { ...scroller, margin: '0 -20px 0 -4px', padding: '0 14px 0 4px', background: 'var(--bg-aside)' });
+  assertRule(css, '.activity-pane:has(> [data-scroll="pane"])', { ...scroller, 'padding-right': '14px' });
   assertRule(css, '.activity-pane > [data-scroll="list"]', { flex: '0 1 auto', 'min-height': '0', 'grid-template-rows': 'auto minmax(0, 1fr)' });
 });
 

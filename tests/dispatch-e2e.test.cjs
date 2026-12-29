@@ -39,6 +39,8 @@ test('the first confirmed role notice survives restart until its conversation ac
   t.after(() => calls.dispose());
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const file = path.join(folder, 'workspace.json');
+  // An existing workspace: a new installation never gets the notice.
+  fs.writeFileSync(file, JSON.stringify({ version: 2, projects: [], settings: {} }));
   let store = new WorkspaceStore(file);
   const first = store.add(fs.mkdtempSync(path.join(folder, 'first-'))).project;
   const second = store.add(fs.mkdtempSync(path.join(folder, 'second-'))).project;

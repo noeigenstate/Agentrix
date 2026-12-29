@@ -2391,12 +2391,12 @@ test('Codex shows no connection row while legacy terminal snapshots require app-
     const codex = usageSection(html, 'Codex');
     assert.doesNotMatch(codex, NO_CONNECTION);
     assert.doesNotMatch(codex, /<span>终端<\/span>/);
-    assert.match(codex, sessionId ? /需用原生模式恢复/ : /<span>原生模式<\/span>/);
+    if (sessionId) assert.match(codex, /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span><\/dd>/); else assert.doesNotMatch(codex, /通道|原生模式/, 'native mode is not named');
     assert.doesNotMatch(codex, /app-server|SDK/);
   }
 });
 
-test('the usage block groups Claude and Codex separately: only a channel row, and one spend row under an API connection, the subscription bars under a subscription, the last switch under its agent', async () => {
+test('the usage block groups Claude and Codex separately: a channel row only outside native mode, and one spend row under an API connection, the subscription bars under a subscription, the last switch under its agent', async () => {
   const asked = [];
   const html = await usageHtml({ usage: async projectId => { asked.push(projectId); return { ok: true, value: usageOf() }; } });
   const claude = usageSection(html, 'Claude'), codex = usageSection(html, 'Codex');
@@ -2405,9 +2405,13 @@ test('the usage block groups Claude and Codex separately: only a channel row, an
   assert.match(html, /<h3 class="activity-card-title">运行方式与额度<\/h3>/);
   assert.match(claude, /<h4[^>]*><svg[^>]*agent-brand-claude[^>]*>.*<\/svg>Claude<\/h4>/);
   assert.match(codex, /<h4[^>]*><svg[^>]*agent-brand-codex[^>]*>.*<\/svg>Codex<\/h4>/);
-  assert.deepEqual(labels(claude), ['通道']); assert.deepEqual(labels(codex), ['通道']);
-  assert.ok(codex.includes('<dt>通道</dt><dd><span>原生模式</span></dd>'), 'who pays and which way it runs are told apart');
-  assert.ok(claude.includes('<dt>通道</dt><dd><span>原生模式</span></dd>'));
+  assert.deepEqual([labels(claude), labels(codex)], [[], []], 'native mode has no channel row');
+  for (const agent of ['Claude', 'Codex']) {
+    const old = await usageHtml({ usage: async () => ({ ok: true, value: usageOf() }) }, terminal('t1', { agent: agent.toLowerCase(), cliActive: true, sessionId: 'old' }));
+    const [outside, other] = [agent, agent === 'Claude' ? 'Codex' : 'Claude'].map(name => usageSection(old, name));
+    assert.deepEqual([labels(outside), labels(other)], [['通道'], []], 'only the agent outside native mode names its channel');
+    assert.ok(outside.includes('<dt>通道</dt><dd><span>需用原生模式恢复</span></dd>')); assert.match(outside, agent === 'Claude' ? /API 花费/ : /5 小时额度/, 'who pays and which way it runs are told apart');
+  }
   assert.doesNotMatch(html, /最近切换/, 'the owner asked for no last-switch row, even after a switch');
   assert.doesNotMatch(html, /新会话/, 'the new-session row is gone, and so is the route it showed');
   assert.doesNotMatch(claude + codex, NO_CONNECTION, 'the connection row is gone, and its source with it');
@@ -2460,9 +2464,13 @@ test('the allowance of each agent follows its connection: the current session’
   const usage = usageOf(), sub = { kind: 'subscription', source: null, observedAt: 1 };
   usage.agents.claude = { ...usage.agents.claude, connection: sub, limits: null };
   // The session's agent without windows from main falls back to what its own records gave; the other agent has neither context nor round.
-  const fallback = await usageHtml({ usage: async () => ({ ok: true, value: usage }) }, current('claude', { limits: [{ minutes: 300, percent: 20, resetsAt: future }, { minutes: 10080, percent: 26, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code' }));
+  const session = current('claude', { limits: [{ minutes: 300, percent: 20, resetsAt: future }, { minutes: 10080, percent: 26, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code' });
+  const fallback = await usageHtml({ usage: async () => ({ ok: true, value: usage }) }, session);
   const claude = usageSection(fallback, 'Claude'), codex = usageSection(fallback, 'Codex');
-  const order = ['<dt>通道</dt><dd><span>原生模式</span>', '5 小时额度', '每周额度'].map(text => claude.indexOf(text));
+  assert.ok(claude.indexOf('5 小时额度') >= 0 && claude.indexOf('5 小时额度') < claude.indexOf('每周额度'), 'the two windows');
+  assert.doesNotMatch(claude, /通道|原生模式/, 'native mode is not named');
+  const outside = usageSection(await usageHtml({ usage: async () => ({ ok: true, value: usage }) }, { ...session, sessionId: 'old' }), 'Claude');
+  const order = ['<dt>通道</dt><dd><span>需用原生模式恢复</span></dd>', '5 小时额度', '每周额度'].map(text => outside.indexOf(text));
   assert.ok(order.every((position, i) => position >= 0 && (!i || position > order[i - 1])), 'the channel, then the two windows');
   assert.doesNotMatch(claude, /本轮|本次对话/, 'no round or conversation row');
   assert.doesNotMatch(claude, /额度来自|本次对话的总量/, 'no line says where the numbers come from or that the total is in earlier records');
@@ -2487,7 +2495,7 @@ test('the allowance of each agent follows its connection: the current session’
   assert.equal(words().nextPathWord, undefined, 'the route of the next session is not drawn any more, so its words are gone');
 });
 
-test('Claude’s channel says it runs natively, or that a session in view still holding an older terminal needs restoring; no agent has a connection row', async () => {
+test('Claude’s channel is named only for a session in view still holding an older terminal, which needs restoring; no agent has a connection row', async () => {
   assert.equal(words().connectionWord, undefined, 'the connection words are gone with their row');
   const c = kind => ({ kind, source: 'terminal: Claude Code login', observedAt: 1 });
   const channel = async (next, terminal) => {
@@ -2499,8 +2507,8 @@ test('Claude’s channel says it runs natively, or that a session in view still 
   };
   const session = sessionId => ({ id: 't1', agent: 'claude', cliActive: true, sessionId, nativeMode: sessionId ? undefined : 'claude-sdk', agentUsage: { limits: [] } });
   assert.equal(await channel('api', session('s1')), '需用原生模式恢复', 'a session in view from an older version still holds a terminal');
-  assert.equal(await channel('api', session(null)), '原生模式');
-  assert.equal(await channel('api'), '原生模式');
+  assert.equal(await channel('api', session(null)), null, 'native mode has no channel row');
+  assert.equal(await channel('api'), null);
   assert.equal(await channel(null), null, 'nobody said: no channel row');
 });
 
@@ -2627,19 +2635,22 @@ test('in English the sentences main writes for a console balance and a billing m
   } finally { i18n.applyLanguage('zh'); }
 });
 
-test('when main gives no usage (a read that failed or has not come back, a project it cannot answer for, no bridge) the current session’s channel and bars stay, and the allowance reads 未知', async () => {
+test('when main gives no usage (a read that failed or has not come back, a project it cannot answer for, no bridge) the current session’s bars stay, with its channel outside native mode, and the allowance reads 未知', async () => {
   const future = Date.now() + 3600_000, round = { input: 496000, cached: 476000, output: 5100 };
   const session = { id: 't1', agent: 'claude', cliActive: true, sessionId: null, agentStartedAt: 1, agentUsage: { provider: null, limits: [{ minutes: 300, percent: 20, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code', context: { used: 170000, window: 1000000 }, round, total: null } };
   for (const bridge of [{ usage: async () => ({ ok: false, error: 'native sessions are local only' }) }, { usage: async () => new Promise(() => {}) }, null]) {
     const html = await usageHtml(bridge, session), claude = usageSection(html, 'Claude'), codex = usageSection(html, 'Codex');
-    assert.match(claude, /<dt>通道<\/dt><dd><span>原生模式<\/span>/); assert.match(claude, /5 小时额度/); assert.doesNotMatch(claude, /本轮|本次对话/, 'its channel and bar are the session’s own, with no round row');
+    const outside = usageSection(await usageHtml(bridge, { ...session, sessionId: 'old' }), 'Claude');
+    assert.match(outside, /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span><\/dd>/); assert.doesNotMatch(claude, /通道|原生模式/);
+    for (const section of [claude, outside]) { assert.match(section, /5 小时额度/); assert.doesNotMatch(section, /本轮|本次对话/, 'its bar is the session’s own, with no round row'); }
     assert.doesNotMatch(claude + codex, /上下文长度|<dt>连接<\/dt>/); assert.doesNotMatch(codex, />本轮</); assert.match(codex, /<dt>额度<\/dt><dd><span>未知<\/span>/);
     assert.equal((html.match(/role="alert"/g) ?? []).length, bridge?.usage.toString().includes('local only') ? 1 : 0, 'an error is one line, not the whole block');
   }
   assert.match(await usageHtml({ usage: async () => ({ ok: false, error: 'locked' }) }), /role="alert">无法读取额度：locked/, 'a failed read says so');
   assert.equal(await usageHtml(null), '', 'a window without the bridge and without a session shows no card');
   const unanswered = await usageHtml(null, { ...session, agentUsage: null });
-  assert.match(unanswered, /<dt>通道<\/dt><dd><span>原生模式<\/span>/, 'a session that has not answered yet still names its channel');
+  assert.doesNotMatch(unanswered, /通道|原生模式/);
+  assert.match(await usageHtml(null, { ...session, sessionId: 'old', agentUsage: null }), /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span><\/dd>/, 'a session that has not answered yet still names its channel');
   assert.doesNotMatch(unanswered, /上下文长度|第一次回复后显示/);
 });
 

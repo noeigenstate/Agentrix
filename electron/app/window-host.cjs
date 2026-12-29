@@ -14,7 +14,7 @@ function createWindowHost(host) {
   function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = 'dark'; }
   function updateStoreSettings(patch) {
     const { store, sessions, updateBootstrapBackground, report, windowZoom, macTitlebar } = host;
-    const { uiZoom, language, shortcuts, claudeBackgroundTasks } = store.settings || {};
+    const { uiZoom, language, shortcuts, claudeBackgroundTasks, autoUpdate } = store.settings || {};
     store.updateSettings(patch);
     if (claudeBackgroundTasks !== store.settings?.claudeBackgroundTasks) for (const session of sessions.values()) {
       if (session.bootstrapFile) {
@@ -23,6 +23,7 @@ function createWindowHost(host) {
     }
     // The settings IPC broadcasts after applying the window's new zoom.
     if (uiZoom !== store.settings.uiZoom) windowZoom?.update();
+    if (autoUpdate !== store.settings.autoUpdate) host.autoInstall?.settingsChanged();
     const languageChanged = language !== store.settings.language;
     if (languageChanged) trayMenu();
     if (languageChanged || JSON.stringify(shortcuts) !== JSON.stringify(store.settings.shortcuts)) {
@@ -127,6 +128,7 @@ function createWindowHost(host) {
     let menuUpdateReady = false;
     return state => {
       host.updatesIpc?.onStateChange(state);
+      host.autoInstall?.stateChanged();
       host.send('updates:changed', state);
       const ready = state.status === 'ready';
       if (ready !== menuUpdateReady) {

@@ -15,25 +15,34 @@ const LEAVING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0 }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
+  const labelOf = item => defaultAdapterOf(item.agent ?? item.nativeSpec?.agent)?.manifest.label;
   const ended = live => {
-    const labels = [...new Set(live.map(item => defaultAdapterOf(item.agent ?? item.nativeSpec?.agent)?.manifest.label).filter(Boolean))];
+    const labels = [...new Set(live.map(labelOf).filter(Boolean))];
     return labels.length ? t('所选终端内的 {agents} 和其他运行中的命令会被结束。项目文件会保留。', { agents: labels.join(t('、')) })
       : t('所选终端内运行中的命令会被结束。项目文件会保留。');
   };
-  // deletesConversations(): whether the removal deletes Antigravity conversations, asked as the question opens. It is no reason to ask.
+  const rolesStop = count => t('{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。', { count });
+  // Why removing a project asks, in one sentence: what still runs in it, its conversations that go for good, or both.
+  const removalReason = (live, roles, conversations) => {
+    if (!live.length && !conversations) return rolesStop(roles);
+    const names = [...new Set(live.map(item => labelOf(item) ?? t('命令行窗口'))), ...(roles ? [t('{count} 个角色', { count: roles })] : [])].join(t('、'));
+    if (!names) return t('它的 Antigravity 对话会被永久删除，无法恢复。');
+    return conversations ? t('还在运行的会停下：{names}；它的 Antigravity 对话也会被永久删除，无法恢复。', { names }) : t('还在运行的会停下：{names}。', { names });
+  };
+  // deletesConversations(): whether the removal deletes Antigravity conversations, looked at as the question would open. They cannot be brought back, so they are a reason to ask.
   async function confirmTerminalClose(id, verb, all = false, deletesConversations = () => false) {
     const project = findProject(id);
     const selected = () => all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
     const chosen = selected(), live = chosen.filter(item => item.status !== 'exited'), count = live.length;
     // Closing ends the roles the panes' conversations have at work, a restart keeps them.
     const roles = verb === '重启' ? 0 : await openRoles(all ? projectTerminalIds(project) : [id]);
-    if (!count && !roles) return true;
+    const conversations = deletesConversations(), removing = verb === '移除';
+    if (!count && !roles && !conversations) return true;
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
-      message: count || !all ? t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count: count || 1 }) : t('移除项目“{name}”？', { name: project.name }),
-      detail: [count ? ended(live) : all && t('项目文件会保留，以后可以重新添加。'),
-        roles && t('{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。', { count: roles }),
-        deletesConversations() && t('它的 Antigravity 对话会被永久删除，无法恢复。')].filter(Boolean).join('\n'),
+      message: removing ? t('移除项目“{name}”？', { name: project.name }) : t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count: count || 1 }),
+      detail: (removing ? [t('项目文件会保留，以后可以重新添加。'), removalReason(live, roles, conversations)]
+        : [count && ended(live), roles && rolesStop(roles)]).filter(Boolean).join('\n'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
     // A restored or restarted session can take the same pane while the dialog is open.

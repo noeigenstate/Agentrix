@@ -18,6 +18,8 @@
 /* The options' marks stand on the title's edge, as the field and the buttons do: the padding their hover ground fills reaches out of it. */
 .native-ask .reading-choice-options { clear: both; margin-inline: -12px; }
 .native-ask .reading-question-input { margin-top: 4px; padding-inline: 0; }
+/* The title floats at full width: a question with no options has its field, and the field its mistake, under it and not beside it. */
+.native-ask .reading-question-input, .native-ask .form-error { clear: both; }
 /* A limit the provider told: after its mark, in the words' own size and ink. */
 .reading-status.native-limit { font-size: calc(var(--fs-body) * var(--reading-text)); color: var(--text-1); }
 .native-limit > svg { flex: none; align-self: flex-start; margin-top: 2px; color: var(--warning); }

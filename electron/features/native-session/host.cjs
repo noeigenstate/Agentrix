@@ -1251,9 +1251,17 @@ function createNativeStartup(deps) {
     }
   }
   async function forget(id) { cancelLoading(id); blocked.delete(id); drafts.delete(id); return service?.forget(id); }
+  // While they are not there: everything the native sessions answer (index.cjs), told of none, and refused where it needs one (tests/native-stand-in.test.cjs).
+  const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
-    start, forget, snapshot: () => null, async applyRouting() {}, remoteModels: unavailable, remoteCheck: unavailable,
-    warm: () => Promise.resolve(false), focusChanged() {},
+    snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
+    has: no, isParked: no, isUnused: no, isOwnerStopped: no, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no, takesKept: no, keptFor: no,
+    applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
+    register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,
+    applyRouting: done, reconcile: done, reconcileLead: done, reconcileRestored: done, continueInterrupted: done, settled: done,
+    send: refuse, sendKept: refuse, shell: refuse, interrupt: refuse, answer: refuse, stop: refuse, newConversation: refuse, runOptions: refuse, commands: refuse, usage: refuse,
+    history: refuse, historyPage: refuse, openPrevious: refuse, testConnection: refuse, keySave: refuse, keyClear: refuse, remoteModels: unavailable, remoteCheck: unavailable,
+    start, forget, warm: () => Promise.resolve(false), focusChanged: nothing,
     draftChanged(id, active) { if (active) drafts.add(id); else drafts.delete(id); },
     startupBlocked: id => blocked.has(id),
     setStartupBlocked(id, value) { if (value) blocked.add(id); else blocked.delete(id); },

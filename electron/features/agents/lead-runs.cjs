@@ -758,7 +758,9 @@ const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check i
     + `(?: Outcome: (?:${OUTCOMES})\\.(?: Reason: (?:(?!\\[Agentrix\\])[^\\r\\n])+)?)?`,
   // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
-  '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');
+  '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.',
+  '\\[Agentrix\\] Kapelo was updated from [\\w.+-]+ to [\\w.+-]+ and reopened\\. Go on with the unfinished work (?:(?!\\[Agentrix\\])[^\\r\\n])+? '
+    + 'say so in one line\\.'].join('|');
 // A handback notice (roleEndText) is its head line, its seat (validSeat, or Role), run and outcome, then the role's own words:
 // everything after the head, later members of its batch included, is the batch's.
 const HANDBACK = `\\[Agentrix\\] (?:Role|[a-z][a-z\\d-]{0,31}(?:/[a-z][a-z\\d-]{0,23})?(?:#[2-9])?) \\(${UUID}\\) · (?:${OUTCOMES})(?:\\r?\\n[\\s\\S]*)?`;

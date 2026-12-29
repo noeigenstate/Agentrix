@@ -57,7 +57,7 @@
   box-shadow: var(--raised); }
 .reading-jump.icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .reading-unseen { padding: 4px 9px; border-radius: var(--radius-pill); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1);
-  background: var(--bg-menu); box-shadow: var(--raised); }
+  font-variant-numeric: tabular-nums; background: var(--bg-menu); box-shadow: var(--raised); }
 
 /* The answer, as Markdown. */
 /* Chinese next to Latin letters or digits written without a space ("调用API返回200") gets an eighth of an em between them, drawn only: copied text is unchanged. */
@@ -246,7 +246,7 @@
 /* The @ list lies over the conversation and whatever stands there: its notes and the result window are 6 (native-panel.css). It is placed in the room
    between the view's top and the message box (its anchor, styles.css), which 100% measures: in a low card it scrolls inside that room. */
 .reading-commands.dropdown { position: absolute; position-anchor: --chat-input; position-area: top center; inset: 4px 1px 3px; align-self: end; justify-self: stretch; width: auto; z-index: 7;
-  padding: 4px; max-height: min(266px, 100% - 7px); overflow-y: auto; transform-origin: bottom center; }
+  padding: 4px; max-height: min(266px, 100% - 7px); overflow-y: auto; overscroll-behavior: contain; transform-origin: bottom center; }
 /* That room is the view's only while the box does not contain the list; a flex item keeps its layer without a position. */
 .reading-view.is-listing .reading-composer { position: static; z-index: 7; }
 /* Slash commands listed in the page, between the conversation and the message box. */
@@ -363,7 +363,7 @@
 .reading-question-input[data-highlighted="true"] { background: var(--bg-hover); }
 .reading-question-input input { flex: 1; min-width: 0; height: var(--h-control); padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control); outline: 0;
   background: var(--bg-card); color: var(--text-1); font: inherit; }
-.reading-question-input input:focus { border-color: transparent; box-shadow: var(--focus-soft); }
+.reading-question-input input:focus-visible { outline: 2px solid transparent; border-color: transparent; box-shadow: var(--focus-soft); }
 .reading-question-input input::placeholder { color: var(--text-2); }
 .reading-question-input .icon-button { flex: none; width: 32px; height: var(--h-control); border-radius: var(--radius-control); }
 .reading-question-input.is-notes { margin-top: 8px; }
@@ -459,7 +459,7 @@
 }
 .reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
-.reading-notice-why { margin: 0; color: var(--danger); }
+.reading-notice-why { margin: 0; color: var(--danger-text); }
 .reading-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .reading-notice-actions .button { max-width: 100%; font-weight: var(--fw-regular); }
 /* The reading view's small buttons (notices, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */

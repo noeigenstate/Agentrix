@@ -40,9 +40,8 @@
    (Markdown.tsx); what of it stands below the reply is cut with the reply's paint. A pseudo-element, so no rule that counts a reply's blocks sees it.
    It stays, unseen and moved by nothing, until the reply is written. */
 .reading-markdown[data-fresh]::after { content: ''; position: absolute; inset: 0; background: var(--reading-surface); opacity: 0; pointer-events: none; }
-/* Send sinks a little deeper than other buttons. */
+/* Send sinks as every button does (styles.css); its colour changes at once, without the others' fade. */
 .reading-composer .icon-button.reading-send { transition: scale var(--motion-press) var(--ease-out); }
-.reading-composer .icon-button.reading-send:active:not(:disabled) { scale: .92; }
 
 :root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
   .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {

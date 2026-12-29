@@ -280,7 +280,7 @@ function FastTiers({ slot, tiers, value, label, note, choose }: {
 
 // The chosen member: who it is, what it may change, every model it could run, then its depth and speed.
 function RoleDetails({ state, role }: DialogPart & { role: TeamRole }) {
-  const { seatName } = state.source, { working, scope, baseline } = state.draft, { assign, submitCustom } = state.edits;
+  const { seatName } = state.source, { working, scope, baseline, config } = state.draft, { assign, submitCustom } = state.edits;
   const { custom, setCustom, menu, menuKeys, openMenu, detailsBox, detailsKeys, toCurrent } = state.popup;
   const id = role.id, name = roleName(role), english = englishName(id), mark = slotState(state, id), more = t('{seat}：角色操作', { seat: name });
   // A specialty is a library writer main derives from Developer; Developer itself sits in the library too.
@@ -299,7 +299,8 @@ function RoleDetails({ state, role }: DialogPart & { role: TeamRole }) {
       <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}
         onClick={event => openMenu(id, event.currentTarget)}><DotsThree size={20} weight="bold" aria-hidden="true" /></button>
     </header>
-    <p className="seats-side-duty"><b>{accessSummary(roleDefinition(role))}</b>{roleDuty(role)}</p>
+    {/* Without conductor mode the lead does every task itself: it is not read-only. */}
+    <p className="seats-side-duty">{(role.kind !== 'lead' || config.conductor) && <b>{accessSummary(roleDefinition(role))}</b>}{roleDuty(role)}</p>
     {mark && <p className="seats-side-warn" data-details-warning><Warning size={14} aria-hidden="true" /><span>{mark.title}</span></p>}
     <div className="seats-menu-list seats-model-list" role="menu" aria-label={t('{seat}：选择模型', { seat: seatName(id) })} onKeyDown={menuKeys}>
       <TeamModelOptions state={state} selected={working[id]?.model} pick={model => { assign(id, model); toCurrent(); }} lead={role.kind === 'lead'} />

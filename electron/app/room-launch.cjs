@@ -174,6 +174,12 @@ function remoteErrorReason(error, agent) {
 const ownerInstructions = readOnly => `这是主人直接发起的${readOnly ? '只读对话' : '可改项目文件的任务'}。`
   + '若 reply_owner 尚未接受该消息编号，直接在最终答复里回答主人。';
 
+// What the owner sees over a member's answer, in the app's language as it starts. A built-in member is named as the window names it.
+function ownerRunTitle({ name }, translate) {
+  const key = `席位 · ${name}`, label = translate(key);
+  return `${label === key ? translate(name) : label} · ${translate('回答主人')}`;
+}
+
 async function prepareRemoteImages(room, role, runId, { images, imageIds }, { uploadRemoteImages, stashBrokerImages }) {
   if (!images.length && !imageIds?.length) return { ok: true, fields: {} };
   if (workerOf(role.agent)?.sshImages === 'broker') {
@@ -258,7 +264,7 @@ const remoteWritesAll = (room, { id, origin, readOnly }) => readOnly === false
   && (origin === 'owner' || room.session?.calls?.calls?.get(id)?.allowDigest === EVERY_FILE_DIGEST);
 
 async function launchRemoteRole(room, role, request, deps) {
-  const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now } = deps;
+  const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now, translate } = deps;
   const { previous: prev, messageId, text, images = [], imageIds, includeBackground } = request;
   if (!remoteLaunch || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
   if (!workerOf(role.agent)?.sshImages) return { reason: '这个角色使用的工具暂不支持远程启动。' };
@@ -269,7 +275,7 @@ async function launchRemoteRole(room, role, request, deps) {
   if (request.sameAccess && !readOnly && !remoteWritesAll(room, prev)) return { reason: SCOPE_UNKNOWN };
   const rawCwd = prev?.cwd ?? room.cwd;
   const cwd = typeof rawCwd === 'string' && rawCwd.startsWith('/') && !rawCwd.includes('\0') ? rawCwd : undefined;
-  const title = `${role.name} · 回答主人`.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024) || '回答主人';
+  const title = ownerRunTitle(role, translate).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024);
   const prompt = `${String(text ?? '').replace(/\0/g, '')}\n\n${ownerInstructions(readOnly)}`
     + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : '');
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
@@ -345,10 +351,11 @@ async function cleanupFailedLaunch({ admitted, registered, unadmit, room, bindin
 }
 
 function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
-  report, tempRoot = os.tmpdir(), now = Date.now }) {
+  report, translate = text => text, tempRoot = os.tmpdir(), now = Date.now }) {
   return async function launch(room, role, request) {
     const { session, project } = room;
-    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now });
+    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages,
+      stashBrokerImages, clearBrokerImages, now, translate });
     if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
     const { previous, messageId, text, images = [], includeBackground } = request;
     const cwd = previous?.cwd ?? room.cwd;
@@ -371,7 +378,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     if (blockedBy) return { blockedBy };
     const artifacts = await createRoleArtifacts(tempRoot);
     const out = path.join(artifacts.folder, 'answer.md'), brief = path.join(artifacts.folder, 'brief.md');
-    const title = `${role.name} · 回答主人`;
+    const title = ownerRunTitle(role, translate);
     const env = { ...process.env, ...session.nativeSpec?.env, ...session.usageEnv, AGENTRIX_BOOTSTRAP: session.bootstrapFile,
       ELECTRON_RUN_AS_NODE: '1', AGENTRIX_ROOM_OWNER_MESSAGE_ID: messageId };
     let binding, result, team, admitted = false, registered = false;

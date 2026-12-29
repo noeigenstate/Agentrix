@@ -10,6 +10,7 @@ import { anotherConversation, asKnown, CONVERSATION_LEFT, copyTarget, deliveryTo
   unlisted, wayTo, wordsOn, type DeliveryTold, type RoomMember, type RoomReturned, type RoomTold } from '../../shared/room-types.ts';
 import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import type { KeptTarget, ReturnedDraft } from '../../shared/types';
+import { keepWordsWith } from '../../shared/first-message.ts';
 import { onFirstWorkspace, onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
 import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type ShownTarget, type SwitchState } from './native-bridge.ts';
 import { tellBox } from './composer-state.ts';
@@ -417,16 +418,35 @@ export function settlePane(terminalId: string) {
   const back = typedBack.get(terminalId);
   if (back && (back.why || wordsAlone(typedDraft(back)))) placeTyped(terminalId, []);
   const { box } = draftsOf(terminalId);
-  if (box.why && !wordsAlone(box)) keep(terminalId, now => ({ ...withAside(now, [{ ...box, kept: true }]), box: blankDraft() }));
+  if (box.why && !wordsAlone(box)) beginBox(terminalId, '');
+}
+// The box begins another draft with these words; what it held waits whole in the list.
+const beginBox = (terminalId: string, text: string) => keep(terminalId, now => ({ ...withAside(now, [{ ...now.box, kept: true }]), box: { ...blankDraft(), text } }));
+// What is typed there is the draft itself, so the conversation goes on with it. A draft that is more than words is not shown there, and never written over.
+keepWordsWith({ read: terminalId => paneWords(draftsOf(terminalId).box), write(terminalId, text) {
+  if (!text) emptyBox(terminalId);
+  else if (wordsAlone(draftsOf(terminalId).box)) writeBox(terminalId, { text });
+  else beginBox(terminalId, text);
+} });
+// Where the owner was typing in a box that goes: another box of the terminal that takes its place in the same commit goes on from there, so a key typed as a
+// conversation opens or a switch ends lands where the last one did.
+let typingAt: { terminalId: string; start: number; end: number } | null = null;
+export function leaveTyping(terminalId: string, box: HTMLTextAreaElement | null) {
+  if (!box || document.activeElement !== box) return;
+  const left = typingAt = { terminalId, start: box.selectionStart, end: box.selectionEnd };
+  queueMicrotask(() => { if (typingAt === left) typingAt = null; });
+}
+export function goOnTyping(terminalId: string, box: HTMLTextAreaElement | null) {
+  if (typingAt?.terminalId === terminalId) { box?.focus(); box?.setSelectionRange(typingAt.start, typingAt.end); }
 }
 // Whether a draft can go out from there: what it quotes goes in its words, but pictures and members need the conversation.
 export const fitsPane = ({ images, missing, nobody, targets }: Draft) => !images.length && !missing && !nobody && targets.every(({ lead }) => lead);
-// It takes the place of what the box holds, which waits in the list: typed is what the pane holds of its own; withQuote: the feed's. In one change, so the disk is never without either.
-export function takeInPane(terminalId: string, id: string, typed: string, withQuote: (excerpt: string | undefined, text: string, who?: string) => string) {
+// It takes the place of what the box holds, which waits in the list; withQuote: the feed's. In one change, so the disk is never without either.
+export function takeInPane(terminalId: string, id: string, withQuote: (excerpt: string | undefined, text: string, who?: string) => string) {
   const { box, unsent } = draftsOf(terminalId), found = unsent.find(draft => draft.id === id);
   if (!found || !fitsPane(found)) return;
   const words = { ...found, text: withQuote(found.quote?.excerpt, found.text, found.quote?.who), quote: null, targets: [] };
-  const aside = [box, { ...blankDraft(), text: typed }].filter(draft => !isBlank(draft)).map((draft): Draft => ({ ...draft, kept: true }));
+  const aside = isBlank(box) ? [] : [{ ...box, kept: true as const }];
   keep(terminalId, ({ hidden }) => ({ box: words, unsent: [...unsent.filter(draft => draft !== found), ...aside], hidden: new Set(hidden).add(box.id) }));
 }
 

@@ -174,7 +174,8 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
   assert.equal(launched.env.AGENTRIX_DISPATCH_DEPTH, '1'); assert.equal(launched.env.AGENTRIX_RUN_ID, declaration.id);
   assert.match(launched.env.AGENTRIX_RUN_PROOF, /^[a-f0-9]{64}$/);
   assert.equal(launched.env.AGENTRIX_BOOTSTRAP, undefined, 'the worker receives no reporting credential');
-  assert.equal(launched.env.PATH.split(path.delimiter)[0], shims);
+  const search = Object.keys(launched.env).filter(name => name.toUpperCase() === 'PATH'); // GitHub's Windows calls it Path.
+  assert.equal(launched.env[search[0]].split(path.delimiter)[0], shims);
   launched = null;
   assert.equal(await start({ PATH: shims }), 0, reports);
   assert.equal(launched.file, 'synthetic-resolved-codex', 'the helper never launches its own shim again');

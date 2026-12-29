@@ -33,6 +33,7 @@ Each agent shows its channel and quota windows as soon as a project opens. An al
 - No agent, in any run mode, shows this round's or this conversation's token counts — test: `tests/activity-route.test.cjs` › "no CLI shows round or conversation token rows, and the bars and other rows stay"
 - The routing section only shows the team; its settings open from Team and models at the bottom left — test: `tests/activity-route.test.cjs` › "the routing card is a read-only section with no arrow and nothing to click"
 - Every member in the routing section can be reached: the list scrolls where it does not fit, or the whole pane where fewer than four rows would show, never both — test: `tests/fps-panels.test.cjs` › "with no room for four rows under the usage the whole pane scrolls, never the list inside it as well"
+- The panel's words stand 20px from both edges, with a scroll bar or without — test: `tests/activity-pane-gutter.test.cjs` › "both sides of the panel have the same gap, and a scroll bar stands inside it"
 
 ## Not ours
 - Reading agent records and account data — Activity pane.

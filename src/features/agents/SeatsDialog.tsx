@@ -56,7 +56,7 @@ function RoutingTabs({ tab, tabs, choose, counts }: { tab: Tab; tabs: Tab[]; cho
     choose(next);
     event.currentTarget.querySelector<HTMLButtonElement>(`[data-routing-tab="${next}"]`)?.focus();
   };
-  return <div className="seats-tabs" role="tablist" aria-label={t('模型路由')} onKeyDown={onKeyDown}>
+  return <div className="seats-tabs" role="tablist" aria-label={t('团队与模型')} onKeyDown={onKeyDown}>
     {tabs.map(id => <button key={id} type="button" className="seats-btn"
       id={`seats-${id}-tab`} data-routing-tab={id} role="tab" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
       aria-controls={`seats-${id}-panel`} onClick={() => choose(id)}>{t(labels[id])}
@@ -277,12 +277,12 @@ function keepDraft(info: SeatsInfo, draft: ScopeDraft) {
 }
 
 // Saves the scope's draft, and holds a close asked for meanwhile until main answers: saved, the dialog goes; not saved, it stays with the
-// draft and the reason. `stay` takes that close back: the owner went on editing.
+// draft and the reason. `stay` takes that close back: the owner went on editing. closing: 保存并关闭 was chosen, and useDraft saves each scope in turn.
 function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (previous: Drafts) => Drafts) => void, { projectId, onError, onSaved, onClose }: SeatsDialogProps) {
   const { latest, alive, setNotice, loadInfo } = source;
   const [sending, setSending] = useState<Sending>(null), [conflicts, setConflicts] = useState<Conflicts>({});
   const setConflict = (scope: Scope, changed: boolean) => setConflicts(previous => ({ ...previous, [scope]: changed }));
-  const [slow, setSlow] = useState(false), [discarding, setDiscarding] = useState(false);
+  const [slow, setSlow] = useState(false), [discarding, setDiscarding] = useState(false), [closing, setClosing] = useState(false);
   const leaving = useRef(false), detached = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -290,7 +290,7 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setSlow(true), 8000);
   };
-  const stay = () => { leaving.current = false; };
+  const stay = () => { leaving.current = false; setClosing(false); };
   const leave = () => {
     setDiscarding(false);
     if (sending && !slow) { leaving.current = true; return; }
@@ -301,7 +301,8 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     }
     onClose();
   };
-  const send = async (scope: Scope, config: RoutingConfig, draft: ScopeDraft) => {
+  const send = async (scope: Scope, config: RoutingConfig, draft: ScopeDraft, last = false) => {
+    if (last) leaving.current = true;
     setNotice(null);
     const base = draft.base.digest;
     setDrafts(previous => ({ ...previous, [scope]: draft }));
@@ -340,7 +341,7 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     setSlow(false);
     setSending(null);
   };
-  return { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding };
+  return { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding, closing, setClosing };
 }
 
 // The team saved from elsewhere, by the Orchestrator or another window, under unsaved edits: its changes are taken over and the edits stay. A role both
@@ -384,7 +385,7 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
 function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps) {
   const { info, whole, scope, setScope, catalog, alive, setNotice, loadInfo } = source;
   const [drafts, setDrafts] = useState<Drafts>({});
-  const { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding } = useSave(source, setDrafts, props);
+  const { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding, closing, setClosing } = useSave(source, setDrafts, props);
   const original = editedConfig(info, scope);
   const current = drafts[scope] ?? { config: original, base: { config: original, digest: savedDigest(info, scope) } };
   const { config } = current;
@@ -415,7 +416,23 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const { state: routingState, actions } = info.routing;
   const mayOverwrite = scope === 'template' || routingState === 'trusted' || routingState === 'absent' ||
     routingState === 'rejected' && actions.includes('overwrite');
-  const setConfig = (next: RoutingConfig, editing = false, batch = current.batch) => {
+  // Who last set each scope's conductor mode in this window: the owner at the switch, or the first member that joined.
+  const modeBy = useRef<Partial<Record<Scope, 'owner' | 'member'>>>({});
+  const modeTurnedOn = modeBy.current[scope] === 'member' && !!config.conductor && !current.base.config.conductor;
+  // The first member turns conductor mode on in the same change, and takes that along when it goes again. Once the owner used the switch, only the owner does.
+  const withMode = (next: RoutingConfig): RoutingConfig => {
+    const members = draftRoles(info, next).some(role => role.enabled && role.kind !== 'lead');
+    if (modeTurnedOn && !members) return { ...next, conductor: false };
+    if (!members || team.length || config.conductor || next.conductor || modeBy.current[scope] === 'owner') return next;
+    modeBy.current[scope] = 'member';
+    return { ...next, conductor: true };
+  };
+  const switchMode = () => {
+    modeBy.current[scope] = 'owner';
+    putConfig({ ...config, conductor: !config.conductor });
+  };
+  const setConfig = (next: RoutingConfig, editing = false, batch = current.batch) => putConfig(withMode(next), editing, batch);
+  const putConfig = (next: RoutingConfig, editing = false, batch = current.batch) => {
     stay();
     const draft = { config: next, base: current.base, editing, batch };
     const kept = sending?.scope === scope ? draft : keepDraft(info, draft);
@@ -433,7 +450,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   };
   const reset = () => {
     held.current[scope] = {};
-    setConfig({ roles: {} }, false, null);
+    putConfig({ roles: {} }, false, null);
     setDiscarding(false);
     setNotice({ kind: 'info', text: t('草稿已恢复默认设置') });
   };
@@ -444,16 +461,27 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     setConflict(scope, false);
     setNotice({ kind: 'ok', text: t('已重新载入配置') });
   };
-  const save = async () => {
-    if ((dirty || createFile) && !stale && !refusal && !teamError && !sending && mayOverwrite) await send(scope, clean, current);
+  const blocked = stale || !!refusal || !!teamError || !mayOverwrite;
+  const save = async (last = false) => {
+    if ((dirty || createFile) && !blocked && !sending) await send(scope, clean, current, last);
   };
+  const saveAndClose = () => { setDiscarding(false); setClosing(true); };
+  // One scope after the other. One that cannot be saved stays in view, where the strip says why; a failed save ends it too (useSave).
+  useEffect(() => {
+    if (!closing || sending) return;
+    const other: Scope = scope === 'project' ? 'template' : 'project';
+    if (dirty && blocked) stay();
+    else if (dirty) void save(!unsaved[other]);
+    else if (unsaved[other]) setScope(other);
+    else leave();
+  });
   return {
     baseline, accepted, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, renamed, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
-    discardShown: discarding, setDiscarding, setDraft, heldSeats, hold, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
+    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, switchMode, setDraft, heldSeats, hold, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
   };
 }
 
@@ -496,7 +524,7 @@ function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }
     }
     (panel.querySelector<HTMLElement>('button:not(:disabled)') ?? panel).focus({ preventScroll: true });
   }, [discardShown]);
-  // A focused button that becomes disabled or goes away with any change (保存路由, a retired role's 停用) leaves the focus on the page, where Esc and Tab miss the dialog.
+  // A focused button that becomes disabled or goes away with any change (保存, a retired role's 停用) leaves the focus on the page, where Esc and Tab miss the dialog.
   useLayoutEffect(() => {
     const active = document.activeElement;
     if (active && (active === document.body || active.matches(':disabled'))) dialog.current?.focus({ preventScroll: true });
@@ -862,7 +890,7 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
 
 function useDialogState(props: SeatsDialogProps) {
   const [memoryUnsaved, setMemoryUnsaved] = useState(false);
-  const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved };
+  const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved, memoryUnsaved };
   const switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
   const panels = usePanels(draft), popup = useMenu(panels, draft.renamed, props.seat);
@@ -944,12 +972,11 @@ function PaneSwitches({ state }: DialogPart) {
 
 function DialogHeader({ state }: DialogPart) {
   const { whole: info } = state.source, { close } = state.panels;
-  const { scope, changeScope, saving, dirty, canReset, createFile, mayOverwrite, refusal, teamError, stale, save, unsaved } = state.draft;
+  const { scope, changeScope, saving, dirty, canReset, createFile, blocked, save, unsaved } = state.draft;
   const { projectId } = state.props;
   const { routing } = info;
   const switchScope = (scope: Scope) => { state.switchTab('team'); changeScope(scope); };
   const { busy } = state.review;
-  const saveLabel = createFile ? '为本项目创建配置' : scope === 'template' ? '保存模板' : '保存路由';
   const createHint = t('创建 .agentrix/routing.json。');
   // Each scope keeps its own draft: a scope with changes not saved says so on its own button, the one shown or not.
   const unsavedNote = (key: Scope) => unsaved[key] > 0 && <span className="seats-chg" title={t('未保存')} data-scope-unsaved={key}>●
@@ -958,7 +985,7 @@ function DialogHeader({ state }: DialogPart) {
   const tabs: Tab[] = projectId ? ['team', 'library', 'memory'] : ['team', 'library'];
   const counts = { team: state.draft.enabled.length, library: state.draft.roles.length, memory: state.memoryCount };
   return <header className="seats-head" inert={state.covered || undefined}>
-    <h2 id="seats-title">{t('模型路由')}</h2>
+    <h2 id="seats-title">{t('团队与模型')}</h2>
     {!state.review.visible && <RoutingTabs tab={state.tab} tabs={tabs} choose={state.switchTab} counts={counts} />}
     <div className="seats-head-actions">
       <div className="seats-sources" role="group" aria-label={t('设置范围')}>
@@ -975,8 +1002,8 @@ function DialogHeader({ state }: DialogPart) {
         <ArrowCounterClockwise size={16} aria-hidden="true" /><span className="seats-reset-word">{t('恢复默认')}</span>
       </button>
       <button type="button" className={`seats-btn${(dirty || saving) && !state.review.visible ? ' is-primary' : ''}`} data-save aria-busy={saving}
-        disabled={(!dirty && !createFile) || stale || !!refusal || !!teamError || saving || busy || !mayOverwrite || state.review.visible}
-        title={createFile ? createHint : undefined} aria-describedby={createFile ? 'seats-create-hint' : undefined} onClick={() => { void save(); }}>{t(saveLabel)}</button>
+        disabled={(!dirty && !createFile) || blocked || saving || busy || state.review.visible}
+        title={createFile ? createHint : undefined} aria-describedby={createFile ? 'seats-create-hint' : undefined} onClick={() => { void save(); }}>{t('保存')}</button>
       {createFile && <span id="seats-create-hint" className="seats-sr-only">{createHint}</span>}
     </div>
     <button type="button" className="seats-btn is-icon" aria-label={t('关闭')} disabled={busy} onClick={close}><X size={16} aria-hidden="true" /></button>
@@ -1037,7 +1064,7 @@ function ConversationChoices({ state }: DialogPart) {
 
 function DialogStrip({ state }: DialogPart) {
   const { moved, label, seatName, info } = state.source;
-  const { count, scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave, hasDrafts, batch, config } = state.draft;
+  const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave, hasDrafts, memoryUnsaved, dirty, blocked, saveAndClose, batch, config } = state.draft;
   const problem = state.source.notice?.kind === 'error' ? state.source.notice.text : outdated ? changedText(info, scope) : null;
   const { keepButton } = state.panels;
   const english = currentLanguage() === 'en';
@@ -1045,7 +1072,7 @@ function DialogStrip({ state }: DialogPart) {
   const movedText = moved.map(({ seat, from, to }) =>
     `${seatName(seat)}${roleColon()}${label(from)} → ${label(to)}`).join(english ? '; ' : '；');
   return (
-    <section className="seats-strip" aria-label={t('模型路由')} inert={state.covered || undefined}>
+    <section className="seats-strip" aria-label={t('团队与模型')} inert={state.covered || undefined}>
       {scope === 'project' && info.routing.notice === 'file-deleted' && <p role="status">{t('路由文件已删除。')}</p>}
       {scope === 'project' && info.routing.state === 'rejected' && <div className="seats-banner">
         <span>{t('已保留当前配置')}{info.routing.error && <> · {routingError(info.routing.error)}</>}</span>
@@ -1061,11 +1088,13 @@ function DialogStrip({ state }: DialogPart) {
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={16} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={16} aria-hidden="true" /><span>{refused}</span></div>}
-      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '放弃未保存的修改？')}><Warning size={16} aria-hidden="true" />
-        <span>{(!slow || hasDrafts) && (count ? t('有 {count} 个座位的修改还没保存，关闭会丢掉它们。', { count }) : t('关闭会丢掉未保存的修改。'))}
+      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '有改动还没保存')}><Warning size={16} aria-hidden="true" />
+        <span>{(!slow || hasDrafts) && t(slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
+          {!slow && memoryUnsaved && t('团队记忆里写到一半的内容，请先到「团队记忆」里保存。')}
           {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
-        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button>
-        <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button></div>}
+        {!slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
+        <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button>
+        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button></div>}
       {batch && <BatchNotice batch={batch} losses={undoLosses(config, batch)} undo={state.roles.undo} />}
       {problem && <div className="seats-banner is-bad"><Warning size={16} aria-hidden="true" /><span className="seats-notice" role="alert" data-kind="error">{problem}</span>
         {outdated && <button type="button" className="seats-btn" data-reload-routing disabled={saving} onClick={() => { void reload(); }}>{t('重新载入配置')}</button>}</div>}

@@ -6,11 +6,11 @@ import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
 import { followSeats } from '../../shared/routing-store.ts';
-import { draftOf, heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
+import { heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
-import { draftsOf, emptyBox, fitsPane, isUnsure, paneWords, readPane, settlePane, takeInPane, watchDrafts, wayOf, writeBox } from '../native-session/draft-handoff.ts';
+import { draftsOf, fitsPane, isUnsure, leaveTyping, paneWords, readPane, settlePane, takeInPane, typedOf, watchDrafts, wayOf } from '../native-session/draft-handoff.ts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { PlacedWords } from '../native-session/composer-text.ts';
@@ -197,16 +197,17 @@ export function LeadStart({
   const { halted, answered } = own;
   const askPast = () => { forgetLeadStarts(terminalId); dropEndedStart(terminalId); setHeld({ pane: terminalId, halted: false, answered: error }); };
   const told = error && error !== answered ? error : null;
-  // The pane's start and words, kept outside the box (lead-starts.ts, first-message.ts): a box drawn anew as a card is expanded or collapsed shows them as
-  // they are. The start is on its way while it has no notice; the words sent to it are under the split it goes to, and
+  // The pane's start and words, kept outside the box (lead-starts.ts, draft-handoff.ts, first-message.ts): a box drawn anew as a card is
+  // expanded or collapsed shows them as they are. The start is on its way while it has no notice; the words sent to it are under the split it goes to, and
   // under the box's own pane once it failed.
   const [drawn] = useState(boxDrawn), start = useStore(watchLeadStarts, () => leadStartOf(terminalId, drawn));
   readPane(terminalId);
+  // Drawn again as main's words of an earlier start come, so they find their place.
+  useStore(watchDrafts, () => typedOf(terminalId));
   useEffect(() => settlePane(terminalId));
-  const { box: draft, unsent } = useStore(watchDrafts, () => draftsOf(terminalId)), kept = paneWords(draft);
-  // The box shows the pane's own words, and else those that came back into it (取回, an earlier start of the app), which the disk has until they are sent.
-  const target = start && !start.notice ? start.pane : terminalId, typed = useStore(watchFirstMessage, () => draftOf(terminalId)), text = typed || kept;
-  const write = (words: string) => { if (typed || !kept) keepDraft(terminalId, words); else writeBox(terminalId, { text: words }); };
+  // The box shows the words of the terminal's draft, which its conversation goes on with and the disk has until they are sent.
+  const { box: draft, unsent } = useStore(watchDrafts, () => draftsOf(terminalId)), text = paneWords(draft);
+  const target = start && !start.notice ? start.pane : terminalId;
   const asked = useStore(watchFirstMessage, () => heldFirstMessage(target));
   // queued: the message is sent, and waits to know whether the CLI can start.
   const starting = !!start && !start.notice, queued = !!asked?.waits && !starting;
@@ -219,6 +220,12 @@ export function LeadStart({
     return leave;
   }, [terminalId]);
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
+  // The conversation that opens in its place goes on with the words and the typing, also in a split the start added that this box was not handed yet.
+  useLayoutEffect(() => () => {
+    const from = pane.current, going = leadStartOf(from, drawn), to = going && !going.notice ? going.pane : from;
+    if (to !== from) moveWords(from, to);
+    leaveTyping(to, box.current);
+  }, []);
   const shown = hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
   const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
@@ -255,7 +262,6 @@ export function LeadStart({
   // it, and one sent before it is known whether the CLI can start waits for that.
   const send = () => {
     if (!sendable) return;
-    if (!typed) { emptyBox(terminalId); keepDraft(terminalId, text); }
     if (!sendDraft(terminalId, target, !starting && !(agent && known)) || starting) return;
     askPast();
     if (agent && known) begin(agent, true);
@@ -271,7 +277,7 @@ export function LeadStart({
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
   const name = agent ? labelOf(agent) : t('总指挥');
-  const rows = returnedRows(terminalId, unsent, name, name, id => { takeInPane(terminalId, id, typed, withQuote); keepDraft(terminalId, ''); box.current?.focus(); });
+  const rows = returnedRows(terminalId, unsent, name, name, id => { takeInPane(terminalId, id, withQuote); box.current?.focus(); });
   // Only a small card's empty middle takes the mark: a pane of an expanded project starts at once.
   const Mark = agent ? brandIconOf(agent) : null, marked = split && !asked && !notice && !unsent.length && (image || Mark);
   return <div className="reading-view lead-start">
@@ -290,7 +296,7 @@ export function LeadStart({
     {unsentList(rows, t, Warning)}
     <div className="reading-composer">
       <PlacedWords input={box}><textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
-        onChange={event => write(event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
+        onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

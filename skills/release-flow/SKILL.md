@@ -1,14 +1,16 @@
 ---
 name: release-flow
-description: Publish a new Kapelo (formerly Agentrix) version — a beta prerelease on the one `beta` branch first, then, after the owner approves, the stable release. Covers the bump, update notes, affected or full tests, commit, tag, push and watching CI. Use when asked to 发布新版本 / release.
+description: Publish a new Kapelo (formerly Agentrix) version — a beta prerelease on the one `beta` branch first, then, when it holds up, the stable release. Covers the bump, update notes, affected or full tests, commit, tag, push and watching CI. Use when asked to 发布新版本 / release.
 ---
 
 # Releasing Kapelo
 
-## The default: a beta first, stable after approval
+## The default: a beta first, then stable
 
 Every release goes out as a beta first. The owner's rule: at most one branch, a test version, and only after the owner
-agrees does it become the stable release.
+agrees does it become the stable release. On 2026-12-29 the owner handed both decisions to the lead: publish a beta when
+it is ready, and the stable release when no known serious fault is left, the full matrix is green and the measured
+quality and speed below hold. Say in the report what was decided and why.
 
 - **One branch: `beta`.** Create it from `main` when it does not exist (`git switch -c beta main`). Release work lives
   there. Never create a `ci/preflight-*` branch or run `ci-preflight remote` for a beta.
@@ -24,6 +26,12 @@ agrees does it become the stable release.
   whatever the change touched. They check that the dispatch helper's hand-kept `RUNTIME_FILES` list in
   `integration/dispatch.cjs` carries every module it requires; 1.3.26-beta.9 shipped without two and the installed
   helper could not start.
+- **Quality and speed must rise with the versions** (the owner's yardstick). Measure the packaged app of a beta that
+  changes team rules, prompts, dispatch or models, and of every stable candidate, on the same six tasks:
+  `node scripts/mode-speed-check.mjs 02 03 05 08 10 14 --mode both --repeat 2 --app <Agentrix.exe> --out <folder>`, on an
+  otherwise idle computer, then `--compare` with the version before. First requirements met and data kept, then time as a
+  share of a single model, then fresh input. A lower first number blocks the release; a slower or costlier result needs a
+  repair or a stated reason. Record the numbers with the version in the development log.
 - **Check, commit, build, tag.** Run the task-authorized local checks (step 4), commit (step 6), push `beta` (no
   automatic build), then dispatch `build-windows.yml` on `beta` with `build_only=true`. Wait for that exact commit's
   Windows build to succeed before `git tag vX.Y.Z-beta.N` and pushing the tag. The beta tag reuses the verified
@@ -33,13 +41,13 @@ agrees does it become the stable release.
   its `.blockmap`, `latest.yml` and Windows checksums as a GitHub **prerelease** (`--prerelease --latest=false`).
   Installed Windows copies on the beta channel (Settings › About › 更新通道) receive it; stable-channel copies do not.
   A failed job is step 9; a code defect needs a new commit and the next beta number, keeping the old tag.
-- **Before requesting stable approval:** dispatch the workflow on `beta` with `build_only=false` and `full_matrix=true`,
+- **Before deciding on the stable release:** dispatch the workflow on `beta` with `build_only=false` and `full_matrix=true`,
   fix all failures and
   obtain a green full-platform run. When the beta changes how data is stored or recorded, also audit a copy of real
   data written by the installed beta: 1.6.8-beta.1 was green on every platform and
-  real use still showed about fifty defects. Then report the beta and that result to the owner. Nothing merges to `main` and no
-  stable tag exists until the owner approves. Stable releases always require the full matrix.
-- **After the owner approves:** on `beta`, `npm version X.Y.Z --no-git-tag-version`, replace the `docs/usage.md`
+  real use still showed about fifty defects. Nothing merges to `main` and no
+  stable tag exists before all of that is done. Stable releases always require the full matrix.
+- **After that decision:** on `beta`, `npm version X.Y.Z --no-git-tag-version`, replace the `docs/usage.md`
   versions (step 2), finish the notes, commit `Release X.Y.Z: …`; then `git switch main`, `git merge --ff-only beta`,
   `git tag vX.Y.Z`, push `main` first and wait until its run is green; only then push the tag. Pushed back to back,
   neither run can reuse the other and both build the full matrix in parallel. After the green `main` run the tag run
@@ -121,7 +129,7 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    Regenerate the selection after each follow-up change. Shared fixtures and package/version metadata force full
    coverage; do not override that decision with a manual unaffected-results exemption.
    Rebuild and verify the new version's artifacts. Before publication the required matrix must pass: Windows for beta
-   tags unless the owner selected build-only, all platforms for stable releases. Full-platform validation on `beta` precedes the stable approval request.
+   tags unless the owner selected build-only, all platforms for stable releases. Full-platform validation on `beta` precedes the stable release.
    The tag's release is published from its verified builds (step 7), including the explicitly selected build-only beta path.
 5. **Look at the pictures.** `test:workspace` saves `guide-whats-new.png` and `guide-shortcuts.png` in its
    `.test-output/workspace-*` folder: check the notes fit and read well before committing.
@@ -248,7 +256,7 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
 29. **Owner forbids the system clipboard.** `test:sessions`, `test:composer`, `test:workspace`, `test:editor-terminals`,
    `test:gpu-terminal` and `test:clipboard` write the system clipboard, and refuse to start outside GitHub Actions. Then run every other local step with `--only` (not a full `local` run)
    and leave those six suites to the CI run: in the beta flow the beta tag's run, which must be green before the owner is
-   asked to approve unless this is an explicitly selected build-only beta; before stable approval dispatch the full
+   asked to approve unless this is an explicitly selected build-only beta; before the stable release dispatch the full
    matrix with build_only=false. Outside it `ci-preflight remote` must be green before main moves.
 30. **Wrapper changes on a Windows machine.** The Bash/zsh wrapper tests (`linux-integration`, `zsh-integration`) and the
    real SSH worker test (`ssh-connection` with the native worker) run only on Linux and macOS, so `npm test` here skips them.

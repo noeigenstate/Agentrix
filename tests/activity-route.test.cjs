@@ -565,7 +565,7 @@ test('hover titles give one-decimal limit percentages and their observation time
   }
 });
 
-test('the lead shows the current prompt while Codex usage lists its channel and limit bars in order', () => {
+test('the lead shows the current prompt while Codex usage lists its limit bars, after its channel only outside native mode', () => {
   const terminal = { agent: 'codex', codexActivity: 'working',
     prompts: [{ id: 'work', text: 'Continue responding while usage hangs', summary: 'Continue responding while usage hangs', state: 'working' }],
     agentUsage: { provider: 'OpenAI', context: { used: 25000, window: 100000 }, limits: [{ minutes: 300, percent: 60 }], resets: { left: 2 }, resetQuery: { state: 'ready' }, calls: [{ agent: 'Codex', provider: 'OpenAI', model: 'gpt-6.1-sol', effort: null, fast: null, preparing: 0, running: 1, reviewing: 0, tasks: [], items: [{ state: 'running', role: '执行', title: 'one' }] }] },
@@ -574,7 +574,9 @@ test('the lead shows the current prompt while Codex usage lists its channel and 
   assert.match(/<section class="activity-card activity-main agent-team-group"[\s\S]*?<\/section>/.exec(html)[0], /Continue responding while usage hangs/);
   assert.doesNotMatch(html, /activity-calls|activity-context|activity-usage|activity-gauges|activity-tasks|正在处理的任务|activity-progress/, 'the called models and the figures are not blocks of the pane');
   const codex = agentSection(usageMarkup('zh', terminal), 'Codex');
-  const positions = ['<dt>通道</dt>', '5 小时额度'].map(name => codex.indexOf(name));
+  assert.match(codex, /5 小时额度/); assert.doesNotMatch(codex, /通道|原生模式/, 'native mode is not named');
+  const outside = agentSection(usageMarkup('zh', { ...terminal, sessionId: 'old' }), 'Codex');
+  const positions = ['<dt>通道</dt><dd><span>需用原生模式恢复</span></dd>', '5 小时额度'].map(name => outside.indexOf(name));
   assert.ok(positions.every((position, i) => position >= 0 && (!i || position > positions[i - 1])), 'the channel, then the limit bars');
   assert.doesNotMatch(codex, /上下文长度|aria-valuenow="25"/); assert.match(codex, /aria-valuenow="60"/);
   assert.match(html, /class="loading-spinner"/);
@@ -784,14 +786,15 @@ test('the main model section: the model its latest reply records (the setting on
   assert.ok(main(mainMarkup([], 'en', { agentUsage: usage({}) })).includes('<h4>Orchestrator</h4>'));
 });
 
-test('an agy session shows its model and effort in the Orchestrator head; its usage card names the channel and shows no context length, as Codex does', () => {
+test('an agy session shows its model and effort in the Orchestrator head; its usage card names the channel only outside native mode and shows no context length, as Codex does', () => {
   const agy = { id: 'placeholder', agent: 'agy', cliActive: true, prompts: [], agentSettings: { model: 'gemini-4-neon', effort: 'high', fast: null },
     agentUsage: { provider: 'Google Antigravity', limits: [], calls: [], model: 'gemini-4-neon', context: { used: 17400, window: 1000000 } } };
   const head = /<li class="activity-call-head" title="([^"]*)">[\s\S]*?<p><b>([^<]*)<\/b><span class="activity-call-settings">([^<]*)<\/span>/.exec(mainMarkup([], 'zh', agy));
   assert.ok(head, 'the Orchestrator head names the model and how it runs');
   assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / Gemini 4 Neon\n高', 'Gemini 4 Neon', '高']);
   const markup = usageMarkup('zh', agy, { agy: 'subscription' }), section = agentSection(markup, 'Antigravity');
-  assert.match(section, /<dt>通道<\/dt><dd><span>原生模式<\/span><\/dd>/);
+  assert.doesNotMatch(section, /通道|原生模式/);
+  assert.match(agentSection(usageMarkup('zh', { ...agy, sessionId: 'old' }, { agy: 'subscription' }), 'Antigravity'), /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span><\/dd>/);
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');
 });
 
@@ -808,7 +811,10 @@ test('no CLI shows round or conversation token rows, and the bars and other rows
       const terminal = { agent, nativeMode, agentUsage }, options = { agy: 'subscription', limits: { claude: limits, codex: limits, agy: limits } };
       const plan = agentSection(usageMarkup(language, terminal, options), name);
       assert.doesNotMatch(plan, rows, `${agent} ${nativeMode ?? 'terminal'} has no round or conversation row`);
-      assert.match(plan, /<dt>[^<]+<\/dt><dd><span>[^<]+<\/span>/, 'the channel row stays');
+      assert.doesNotMatch(plan, /<dt>/, 'native mode has no channel row');
+      const outside = agentSection(usageMarkup(language, { ...terminal, sessionId: 'old' }, options), name);
+      assert.doesNotMatch(outside, rows, 'nor has a session outside native mode a round or conversation row');
+      assert.match(outside, /<dt>[^<]+<\/dt><dd><span>[^<]+<\/span>/, 'its channel row stays');
       assert.equal((plan.match(/class="activity-metric(?: is-warn)? activity-limit"/g) || []).length, 2, 'the 5-hour and weekly bars stay');
       if (agent === 'agy') continue;
       const api = agentSection(usageMarkup(language, terminal, { ...options, [agent]: 'api' }), name);

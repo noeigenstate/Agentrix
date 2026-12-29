@@ -403,7 +403,7 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   assert.equal(await page.locator('.status-badge').first().innerText(), 'Not started');
-  const english = 'Message it · Enter to send, Shift+Enter for a new line';
+  const english = 'Write a message · Enter to send, Shift+Enter for a new line';
   await waitFor(async () => await page.locator('.lead-start textarea').getAttribute('placeholder') === english, 'the conversation’s message box is in English');
   await chooseFromAppMenu(page, 'Settings');
   await page.getByRole('heading', { name: 'Workspace settings', exact: true }).waitFor();

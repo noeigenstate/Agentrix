@@ -168,6 +168,8 @@ export type Settings = {
   voiceGpuMode: VoiceGpuMode;
   voiceCorrector: VoiceCorrectorId;
   updateChannel: 'stable' | 'beta';
+  // A downloaded update installs itself once the app is idle; only the installed Windows app does it.
+  autoUpdate: boolean;
   betaAgreement: string | null;
   codexPermissions: CodexPermissions;
   agyPermissions: AgyPermissions;
@@ -295,7 +297,12 @@ export type GitCommitFiles = { files: { path: string; status: string; originalPa
 export type FilePageRequest = number | { byteStart: number } | { byteEnd: number };
 type TextPage = { index: number; count: number; byteStart: number; byteEnd: number; encoding: string; bom: number; pageBytes: number };
 export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 'linux';
-export type AppUpdateState = { supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean; status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null };
+// autoFailed: the automatic install of this version did not work, so the owner has to start it.
+export type AppUpdateState = {
+  supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean;
+  status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null;
+  autoFailed?: boolean;
+};
 // Worker seats follow accepted routing. The lead uses its launch seat.
 export type SeatId = string;
 // A seat's fast setting: off, fast, or ultrafast (only on a model whose list row has ultrafast: true).

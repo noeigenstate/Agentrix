@@ -1,4 +1,4 @@
-// The activity pane's second block, 运行方式与额度: per agent how it runs (通道) and what it has left. Everything that measures sits in the agent it belongs to:
+// The activity pane's second block, 运行方式与额度: per agent what it has left, and how it runs (通道) only when that is not its native mode. Everything that measures sits in the agent it belongs to:
 //   - a subscription shows its 5-hour and weekly bars and where they come from (Codex also its limit resets), never API spend;
 //   - an API connection shows the API spend (today and this month, one row, information only: nothing reads it to decide anything), never the subscription windows;
 //   - Claude on the API also has a link to the console's billing page (the spend is an estimate; the console has the bill); a balance rejection brings the same button next to its notice, never two;
@@ -28,7 +28,7 @@ import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import './activity-pane.css';
 
-// Read again a minute after the last read while the window is shown (the month turns over, a limit recovers), and a second after an event says the numbers moved.
+// Read again each minute (the month turns over, a limit recovers) and at most once a second as events say the numbers moved, only while the window is seen.
 const REFRESH_MS = 60_000, REVISION_DELAY_MS = 1000;
 const AGENTS = adapters().filter(({ manifest }) => support(manifest, 'accountLimits').ok);
 type Installations = Partial<Pick<AgentsState, NativeAgent>>;
@@ -159,11 +159,8 @@ function shownGroups(display: UsageDisplay, limits: LimitsPayload | null | undef
   return ids.map(id => ({ id, label: named ? t(display.quotaGroups?.[id] ?? buckets[id]?.limitName ?? '额度') : null }));
 }
 
-// How the agent runs: every agent runs natively; a session in view that still holds a terminal from an older version needs restoring. Null when that is not known.
-function channelOf(state: NativeUsage['agents'][NativeAgent] | undefined, terminal: ProjectTerminal, current: boolean) {
-  if (!current && !state?.next?.path) return null;
-  return current && terminal.sessionId ? t('需用原生模式恢复') : t('原生模式');
-}
+// How the agent runs, said only when it is not its native mode: a session in view that still holds a terminal from an older version needs restoring.
+const channelOf = (terminal: ProjectTerminal, current: boolean) => current && terminal.sessionId ? t('需用原生模式恢复') : null;
 
 // update: a newer published release of this CLI than the installed one; its mark only opens the agents settings.
 export function AgentSection({ agent, usage, terminal, projectId, models, update = null }: {
@@ -180,7 +177,7 @@ export function AgentSection({ agent, usage, terminal, projectId, models, update
   const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, label = display?.label ?? manifest?.label ?? agent;
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
-  const channel = channelOf(state, terminal, current);
+  const channel = channelOf(terminal, current);
   // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped
     ? windowsOf(state?.limits).some(Boolean) : useScreen && windowsFromScreen(tokens).length > 0)));
@@ -248,8 +245,9 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
     if (!bridge) return;
     let active = true, latest = 0;
     const state = reader.current;
-    // Reads overlap (minute, revision, visibility); only the newest one may write the card and the cache.
+    // Reads overlap (minute, revision, visibility); only the newest one may write the card and the cache. In a window nobody sees none is asked for.
     const read = async () => {
+      if (!isSeen()) return;
       const mine = ++latest;
       state.last = Date.now();
       const result = await bridge.usage(projectId).catch((failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) }));
@@ -257,18 +255,19 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
       if (result.ok) { observe(key, bridge, result.value); setUsage(result.value); setError(null); } else setError(result.error);
     };
     state.read = () => void read();
-    // The minute's read pauses while the window is hidden; coming back into view reads once and starts the minute again.
+    const cancel = () => { clearTimeout(first); if (state.timer) clearTimeout(state.timer); state.timer = null; };
+    // Hidden, the minute's read pauses and one that waits is dropped; coming back into view reads once, however often the page tells of it, and starts the minute again.
     let again = isSeen() ? setInterval(state.read, REFRESH_MS) : undefined;
     const onVisibility = () => {
-      clearInterval(again); again = undefined;
+      if (isSeen() === (again !== undefined)) return;
+      cancel(); clearInterval(again); again = undefined;
       if (isSeen()) { state.read(); again = setInterval(state.read, REFRESH_MS); }
     };
     const first = setTimeout(state.read, 0);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      active = false; clearTimeout(first); clearInterval(again); document.removeEventListener('visibilitychange', onVisibility);
-      if (state.timer) clearTimeout(state.timer);
-      state.timer = null; state.read = () => {};
+      active = false; cancel(); clearInterval(again); document.removeEventListener('visibilitychange', onVisibility);
+      state.read = () => {};
     };
   }, [projectId]);
   // A change main reports reads at once, unless a read ran within the last second: then one read closes that window. The 60 s timer is not touched.

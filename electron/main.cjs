@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog: systemDialog, desktopCapturer, Tray, Menu, nativeImage, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
 const { configureApplication, prepareWindowIcon, prepareShellIntegration } = require('./app/platform-startup.cjs');
 const { installed, appUserModelId, relaunchDisplayName, voiceDirectory, initializeDevProfile } = configureApplication(app);
 if (!app.requestSingleInstanceLock()) {
@@ -17,7 +17,7 @@ const { endOwnedProcesses, endLeaving } = require('./features/agents/own-process
 endOwnedProcesses({ helper: processJob.helper });
 
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
-const { registerApplicationIpc, runningWork, createTypedDrafts } = require('./app/application-ipc.cjs');
+const { registerApplicationIpc, runningWork, createTurnHold, createTypedDrafts, createHeldMessages, createCarryOn } = require('./app/application-ipc.cjs');
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { ownerDecisionsOf } = require('./app/owner-decisions.cjs');
@@ -30,7 +30,7 @@ const { openMainWindow, loadMainWindow, registerLaunchRequests } = require('./ap
 const { createProjectPreviews, autoProjectImages } = require('./app/project-previews.cjs');
 const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
-const { registerWindowContents, registerWindowLifecycle, setShortcutRecording } = require('./app/window-events.cjs');
+const { registerWindowContents, registerWindowLifecycle, windowPlace, setShortcutRecording } = require('./app/window-events.cjs');
 const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
@@ -79,6 +79,8 @@ const { createEditorGuard } = require('./features/files/editor-guard.cjs');
 const { createGitRuntime } = require('./features/git/runtime.cjs');
 const { registerGitIpc } = require('./features/git/ipc.cjs');
 const { registerUpdatesIpc } = require('./features/updates/ipc.cjs');
+const { createAutoInstall, countDialogs } = require('./features/updates/auto-install.cjs');
+const dialog = countDialogs(systemDialog);
 const { createCliUpdates, registerCliUpdatesIpc } = require('./features/updates/cli-updates.cjs');
 const { registerAgentsIpc } = require('./features/agents/ipc.cjs');
 const { createInterventions } = require('./features/agents/interventions.cjs');
@@ -158,7 +160,7 @@ const t = createTranslator(() => store);
 setConversationTranslator(t);
 // The one budget of memory and CPU every local child process asks before it starts.
 const processBudget = createProcessBudget({ report: error => report(t(String(error?.message || error))), onLoad: () => broadcast() });
-let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null;
+let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, autoInstall, projectImageAuto, windowZoom, dashboardWindow = null;
 let macTitlebar = null;
 const sessions = new Map();
 const memberAvailability = createMemberAvailability({
@@ -246,7 +248,7 @@ const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
 const { windowBackgroundColor, applyNativeTheme, updateStoreSettings, updateIndicators, trayImage,
   macMenu, trayMenu, showWindow, notifyCompletion, updateListener } = createWindowHost({
   nativeTheme, nativeImage, app, Menu, path, root, t, send, updateBootstrapBackground, sessions, report,
-  get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; },
+  get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; }, get autoInstall() { return autoInstall; },
   get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; }, get updateManager() { return updateManager; },
   get dashboardWindow() { return dashboardWindow; },
   get requestQuit() { return requestQuit; }, get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
@@ -280,6 +282,9 @@ class RoomRemoteConnection extends RemoteConnection {
     } }, connect);
   }
 }
+
+const heldMessages = createHeldMessages({ file: path.join(app.getPath('userData'), 'held-messages.json'), has: id => !!store.findTerminal(id),
+  loaded: () => isWorkspaceLoaded(store), threadOf: id => store.findTerminal(id)?.record.restore?.threadId ?? null, report: error => console.error('Held messages:', error) });
 
 const host = {
   processBudget, sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
@@ -323,7 +328,7 @@ const host = {
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
   isStartupRestore, startRestored,
-  createNativeSessions: options => createNativeSessions({ ...options, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
+  createNativeSessions: options => createNativeSessions({ ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerRoleStarts({ control: options.control, processBudget });
@@ -374,6 +379,8 @@ host.readLeadRoles = async (...args) => {
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host), createSshView(host));
+const carryOn = createCarryOn({ host, file: path.join(app.getPath('userData'), 'carry-on.json'), version: app.getVersion() });
+host.rememberNativeInput = carryOn.hearOwner(host.rememberNativeInput);
 const wakeLead = (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice);
 host.ciWatch = createCiWatch({ report, wakeLead,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd) });
@@ -517,7 +524,8 @@ host.memberPresence = (info, projectId, terminalId) => {
   for (const role of [...decorated?.roles ?? [], ...decorated?.currentRoles ?? []]) refreshMemberPresenceAt(role.presence?.resetsAt);
   return decorated;
 };
-const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
+const turnHold = createTurnHold(host);
+const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: (...question) => turnHold.seen(host.memberPresence(...question)), send, report,
   previewImage: src => (window && !window.isDestroyed() ? roomPreview(window.webContents, src) : Promise.reject(new Error('无法读取群聊图片，请重新附图。'))), claimModeNote,
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t,
   remoteLaunch: (room, payload) => launchRemoteRun(room.terminalId, payload),
@@ -576,7 +584,7 @@ app.whenReady()
         return { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
           appliedRouting: session.remoteConnection?.appliedRouting, confirmedLead, switchState: session.switchState || null };
       },
-      getProjects: () => store.projects, getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
+      getProjects: () => store.projects, loaded: () => isWorkspaceLoaded(store), getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         teamEdits?.settingsChanged();
@@ -618,7 +626,7 @@ app.whenReady()
     sshAuth = await new SSHAuthServer(queue => send('ssh:auth-changed', queue)).start();
     updateManager = new UpdateManager({
       updater: isInstalledBuild(app.isPackaged, process.execPath) ? require('electron-updater').autoUpdater : null,
-      channel: store.settings.updateChannel, betaAgreement: store.settings.betaAgreement,
+      channel: store.settings.updateChannel, betaAgreement: store.settings.betaAgreement, autoUpdate: store.settings.autoUpdate,
       version: app.getVersion(), distribution: distributionOf({ isPackaged: app.isPackaged, platform: process.platform, installed }), onChange: updateListener(),
       startOutside: processJob.startOutside,
     });
@@ -629,7 +637,11 @@ app.whenReady()
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
     listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
     listen('native:warm', terminalId => { if (validNativeId(terminalId)) void nativeSessions?.warm?.(terminalId); });
-    registerApplicationIpc({
+    const typedDraftsFile = path.join(app.getPath('userData'), 'typed-drafts.json');
+    const typedDrafts = createTypedDrafts({ file: typedDraftsFile, has: id => !!store.findTerminal(id), loaded: () => isWorkspaceLoaded(store),
+      talked: id => !!store.findTerminal(id)?.record.restore?.threadId, report: error => console.error('Typed drafts:', error) });
+    heldMessages.returnUnopened(id => !!pendingStartupRestore(id), typedDrafts.giveBack);
+    const restart = registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, openOutside: processJob.openOutside, sessions, findProject, dashboard, interventions,
       registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
@@ -644,18 +656,21 @@ app.whenReady()
       saveTarget, adapterOf, folderHistory, nativeSpecs,
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
-      typedDrafts: createTypedDrafts({ file: path.join(app.getPath('userData'), 'typed-drafts.json'), has: id => !!store.findTerminal(id),
-        talked: id => !!store.findTerminal(id)?.record.restore?.threadId, report: error => console.error('Typed drafts:', error) }),
+      typedDrafts, draftsFile: typedDraftsFile, holdTurns: turnHold.hold, openRoles: ids => host.closeRoles.running(ids),
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
-      get quitting() { return quitting; }, set quitting(value) { quitting = value; },
+      get quitting() { return quitting; }, set quitting(value) { carryOn.installing(value); quitting = value; },
       set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; }, set voiceSegments(value) { voiceSegments = value; },
       get activeTerminal() { return activeTerminal; }, set activeTerminal(value) { setActiveTerminal(value); },
       get activeFileTree() { return activeFileTree; }, set activeFileTree(value) { activeFileTree = value; },
     });
+    // As with the update check itself, a test profile installs nothing by itself.
+    autoInstall = createAutoInstall({ app, file: path.join(app.getPath('userData'), 'auto-install.json'), updateManager, updatesIpc, ...restart,
+      enabled: () => store.settings.autoUpdate && !process.env.AGENTRIX_DATA_DIR, inUse: () => !!BrowserWindow.getFocusedWindow(), windowPlace: () => windowPlace(window) });
     const windowStartup = {
+      openAs: autoInstall.openAs, desktopCapturer,
       store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
@@ -696,6 +711,8 @@ app.whenReady()
     await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, broadcast, isQuitting: () => quitting,
       startTerminal: restoreAtStartup, startupRestores });
+    carryOn.start();
+    heldMessages.start(() => nativeSessions);
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => {
     dialog.showErrorBox(t('Kapelo 无法启动'), t(String(error?.stack || error)));

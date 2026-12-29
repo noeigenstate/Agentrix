@@ -456,7 +456,7 @@ test('settings reject invalid layout and font values', () => {
     startView: 'decisions', fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
     focusAnimation: 'smooth', uiZoom: null, language: 'en',
     terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell',
-    closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
+    closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true, autoUpdate: false,
     voiceModel: 'sensevoice', voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
   });
   // The spoken notice and desktop notifications are gone: their old settings are dropped.

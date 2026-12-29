@@ -252,9 +252,9 @@ function watchRoutingRoot(root, onChange, initial, pollers) {
 }
 
 class RoutingStore {
-  constructor({ dataDir, guideFile, getProjects = () => [], getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
+  constructor({ dataDir, guideFile, getProjects = () => [], loaded = () => true, getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
     getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [], getUsedSeatsAsync = null }) {
-    Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now });
+    Object.assign(this, { dataDir, getProjects, loaded, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
     const options = loadOptions(this.optionsFile, report);
@@ -345,12 +345,9 @@ class RoutingStore {
     const ids = roleIds(entry);
     const roles = modelSeats.cleanStoredSeats(team?.global, ids);
     const template = { roles };
-    const local = Object.fromEntries(this.getProjects().flatMap(({ id }) => {
-      const seatOverride = Object.hasOwn(team?.projects || {}, id);
-      if (!seatOverride) return [];
-      const projectRoles = modelSeats.cleanStoredSeats(team.projects[id], ids);
-      return [[id, { roles: { ...roles, ...projectRoles } }]];
-    }));
+    // Those of removed projects go with pruneProjects, which knows whether the project list could be read.
+    const local = Object.fromEntries(Object.entries(team.projects || {}).map(([id, seats]) =>
+      [id, { roles: { ...roles, ...modelSeats.cleanStoredSeats(seats, ids) } }]));
     this.options = { ...rest, routing: { template, local, trust: {} } };
   }
 
@@ -410,6 +407,8 @@ class RoutingStore {
   pruneProjects() {
     const active = this.getProjects(), projects = new Set(active.map(project => project.id));
     this.rememberProjectPaths(active);
+    // A project list that could not be read (`loaded`) proves no project removed.
+    if (!this.loaded()) return false;
     let modified = false;
     for (const id of this.routingSeedTried) if (!projects.has(id)) this.routingSeedTried.delete(id);
     for (const id of this.routingSeen) if (!projects.has(id)) this.routingSeen.delete(id);

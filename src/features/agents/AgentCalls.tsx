@@ -159,11 +159,17 @@ const DETAIL_WORDS: Record<string, string> = {
 const BARE_CODE = /^(?:[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+|E[A-Z][A-Z0-9_]+|(?:exit(?:ed)?(?: with)?(?: code)? ?)?-?\d+)$/;
 const detailText = (detail: string, spoken: boolean) => Object.hasOwn(DETAIL_WORDS, detail) ? t(DETAIL_WORDS[detail])
   : BARE_CODE.test(detail) || !spoken && /^[a-z]+$/i.test(detail) ? null : detail;
+// A role's last words come as its last lines of Markdown joined by " / " (integration/dispatch.cjs lastWords): here as one plain line, without the marks.
+const plainWords = (words: string) => words.split(' / ').filter(line => !/^\s*(?:`{3,}\S*|[-*_|:\s]+)$/.test(line))
+  .map(line => line.replace(/^\s*(?:#{1,6}(?:\s+|$)|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*\||\|\s*$/g, '')
+    .replace(/(?<!\/)\*\*(?!\/)|~~|`+/g, '').replace(/(?<![\w*/])\*([^\s*][^*]*)\*(?![\w*/])/g, '$1').replace(/(?<!\w)__(.+?)__(?![\w.\\/])/g, '$1').trim())
+  .filter(Boolean).join(' ').replace(/\s+/g, ' ');
 export function failureText(failure: FailureFacts) {
-  const word = failureWord(failure), detail = failure.detail && detailText(failure.detail.trim(), failure.reason === 'no-result');
+  const spoken = failure.reason === 'no-result', word = failureWord(failure), said = failure.detail?.trim();
+  const detail = said && detailText(spoken ? plainWords(said) : said, spoken);
   // Main's detail for a restart is the reason's own words: said once.
   if (!detail || t(detail) === word) return word;
-  return failure.reason === 'no-result' ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
+  return spoken ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }
 
 // 停止 on a starting worker: the button waits while the request is out, and a refusal is said in words beside it.

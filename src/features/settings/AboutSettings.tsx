@@ -16,9 +16,15 @@ const distributionName = (distribution: Distribution) => ({
   development: t('开发版'), portable: t('便携版'), installed: t('已安装版本'), macos: t('macOS 版'), linux: t('Linux 版'),
 })[distribution];
 
+function readyLine({ version, autoFailed }: AppUpdateState, autoUpdate: boolean) {
+  const values = { version: version || '' };
+  if (autoFailed) return t('v{version} 没能自动装上，请手动重启安装。', values);
+  return autoUpdate ? t('v{version} 已下载，软件空闲时会自动重启并安装。', values) : t('v{version} 已下载，可在方便时重启安装。', values);
+}
+
 // What the update block says and offers: one state, one line, the one action that fits it. A build that cannot update itself says why and
 // where to get an installed build; one that can shows the live status and only the action that status calls for.
-function updateBlock(updates: AppUpdateState): { line: string; progress?: boolean; download?: string; install?: string; check?: string } {
+function updateBlock(updates: AppUpdateState, autoUpdate: boolean): { line: string; progress?: boolean; download?: string; install?: string; check?: string } {
   if (!updates.supported) {
     if (updates.distribution === 'development') return { line: t('这是开发版，随源码更新，不会自动检查更新。') };
     if (updates.distribution === 'macos') return { line: t('macOS 版不会自动更新。再次运行安装命令，即可更新到最新版本。'), download: t('打开下载页面') };
@@ -29,7 +35,7 @@ function updateBlock(updates: AppUpdateState): { line: string; progress?: boolea
     case 'checking': return { line: t('正在检查更新…') };
     case 'current': return { line: t('当前已是最新版本。'), check: t('检查更新') };
     case 'downloading': return { line: t('正在下载 v{version} · {percent}%', { version: updates.version || '', percent: updates.percent }), progress: true };
-    case 'ready': return { line: t('v{version} 已下载，可在方便时重启安装。', { version: updates.version || '' }), install: t('重启并安装更新') };
+    case 'ready': return { line: readyLine(updates, autoUpdate), install: t('重启并安装更新') };
     case 'error': return { line: t(updates.error || ''), check: t('重试更新') };
     default: return { line: t('启动后自动检查更新，并在后台下载新版本。'), check: t('检查更新') };
   }
@@ -103,7 +109,9 @@ export function Changelog() {
 }
 
 // The parts marked data-drawn-later are drawn just after the page's frame at its first look (useRowsInTurn in SettingsDialog.tsx).
-export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownloadPage }: { updates: AppUpdateState | null; onCheck: () => void; onInstall: () => void; onDownloadPage: () => void }) {
+export function AboutSettings({ updates: broadcast, autoUpdate, onAutoUpdate, onCheck, onInstall, onDownloadPage }: {
+  updates: AppUpdateState | null; autoUpdate: boolean; onAutoUpdate: (on: boolean) => void; onCheck: () => void; onInstall: () => void; onDownloadPage: () => void;
+}) {
   const [page, setPage] = useState<Page | null>(null);
   // The state a channel change returned, shown until main broadcasts a newer one (the prop then no longer equals the one it was returned against).
   const [returned, setReturned] = useState<{ against: AppUpdateState | null; state: AppUpdateState } | null>(null);
@@ -128,7 +136,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
       <LinkRow title={t('第三方许可')} page="notices" /><LinkRow title={t('GitHub 项目')} page="repository" />
     </div>
   </div>;
-  const block = updates && updateBlock(updates);
+  const block = updates && updateBlock(updates, autoUpdate);
   return <div className="about-page">
     <section className="about-product" aria-label={t('产品与更新')}>
       <div className="about-product-head">
@@ -143,6 +151,9 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
         {block.download && <button className="button primary" onClick={onDownloadPage}>{block.download}<ArrowUpRight size={16} /></button>}
         {block.install && <button className="button primary" onClick={onInstall}>{block.install}</button>}
         {block.check && <button className="button secondary" onClick={onCheck}>{block.check}</button>}
+        {updates.supported && <label className="setting-row"><span><ArrowsClockwise size={19} /><span><b>{t('自动安装更新')}</b>
+          <small>{t('下载好新版本后，等软件空闲时自动重启并安装：没有任务在跑，没有未保存的内容，并且 5 分钟没有操作。')}</small></span></span>
+          <input type="checkbox" checked={autoUpdate} onChange={event => onAutoUpdate(event.target.checked)} /></label>}
       </section>}
       {updates && <UpdateChannel updates={updates} onChanged={state => setReturned({ against: broadcast, state })} />}
     </section>

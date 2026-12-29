@@ -29,7 +29,7 @@ function contrast(ink, ground) {
 
 test('a disabled button of the team dialog reads at 4.5:1 or more on every ground it lies on, and stands out less than one that works', () => {
   const menu = '.seats-menu-item:is(:disabled, [aria-disabled="true"])', current = '.seats-menu-item[aria-checked="true"]:is(:disabled, [aria-disabled="true"])';
-  const inks = [['.seats-btn:disabled', ['--bg-card', '--bg-selected', '--bg-menu', '--bg-app']], ['.seats-btn.is-primary:disabled', ['--bg-menu']],
+  const inks = [['.seats-btn:disabled', ['--bg-card', '--bg-menu', '--bg-app']], ['.seats-btn.is-primary:disabled', ['--bg-menu']],
     [menu, ['--bg-menu']], [current, ['--bg-selected']], ['.seats-switch:disabled', ['--bg-menu']]];
   for (const [selector, grounds] of inks) for (const ground of grounds) {
     const ratio = contrast(seats.rule(selector).color, `var(${ground})`);

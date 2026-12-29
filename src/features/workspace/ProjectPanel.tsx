@@ -1,6 +1,6 @@
 import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
+import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
 import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { nativeShown, nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
@@ -93,6 +93,19 @@ export function placeMenu(node: HTMLDivElement | null) {
     overflowY: height > place.maxHeight ? 'auto' : '', transformOrigin: `${place.fromLeft ? 'left' : 'right'} ${place.up ? 'bottom' : 'top'}` });
 }
 
+// The ids of every project with this card one place earlier or later among the cards that show (a search hides the others), as a drag to that place
+// orders them; null at either end. The order is read from the grid's slots, which stand in the order the grid is drawn in.
+function movedOrder(card: HTMLElement | null, step: -1 | 1): string[] | null {
+  const slot = card?.closest<HTMLElement>('[data-project-slot]'), grid = slot?.parentElement;
+  if (!slot || !grid) return null;
+  const slots = [...grid.querySelectorAll<HTMLElement>(':scope > [data-project-slot]')], shown = slots.filter(item => item.style.display !== 'none');
+  const place = shown[shown.indexOf(slot) + step];
+  if (!place) return null;
+  const order = slots.map(item => item.dataset.projectSlot!), [id] = order.splice(slots.indexOf(slot), 1);
+  order.splice(slots.indexOf(place), 0, id);
+  return order;
+}
+
 // The 更多 menu by keyboard, from its button or an item: up and down move between the items, Escape closes it, back to the button and nothing else,
 // and Tab closes it and goes on from the button.
 export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
@@ -104,7 +117,7 @@ export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
   }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
   event.preventDefault(); event.stopPropagation();
-  const items = [...anchor.querySelectorAll<HTMLElement>('[role="menuitem"]')], at = items.indexOf(event.target as HTMLElement);
+  const items = [...anchor.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter(item => !item.disabled), at = items.indexOf(event.target as HTMLButtonElement);
   const target = event.key === 'ArrowDown' ? at + 1 : at < 0 ? items.length - 1 : at - 1;
   items[(target + items.length) % items.length]?.focus();
 }
@@ -211,6 +224,10 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   useEffect(() => setMenuOpen(false), [focused, hidden]);
   // The chosen row goes with the menu, so the menu's button takes the focus first; a dialog the row opens gives it back there.
   const action = (callback: () => void) => { menu.current?.querySelector('button')?.focus({ preventScroll: true }); setMenuOpen(false); callback(); };
+  const move = (step: -1 | 1) => action(() => {
+    const order = movedOrder(card.current, step);
+    if (order) void onAction(api.reorderProjects(order));
+  });
   // Drawn in the shell, not in the card: a notification can open another project meanwhile, and a modal dialog in a hidden card is unseen but blocks the window.
   const imageHost = imageOpen && card.current?.closest('.app-shell');
   // A sentence a pane already tells is not said again under the card: its native view's, or why main holds no session on it, which its conversation says.
@@ -261,6 +278,9 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
           <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>
+          {/* What dragging the header does, by the menu: an expanded project has no place to move to. */}
+          {!focused && <><button role="menuitem" disabled={!movedOrder(card.current, -1)} onClick={() => move(-1)}><CaretLeft size={16} />{t('前移')}</button>
+            <button role="menuitem" disabled={!movedOrder(card.current, 1)} onClick={() => move(1)}><CaretRight size={16} />{t('后移')}</button></>}
           {restartable && <button role="menuitem" onClick={() => action(() => { onAction(api.restartProject(project.id)); })}>
             <ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前项目')}</button>}
           <div className="menu-divider" />

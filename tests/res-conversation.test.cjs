@@ -37,7 +37,7 @@ async function eight(t) {
   return w;
 }
 
-test('behind an opened project a card is told of more words once in 0.1 s, not in every frame; opened, it reads them all, and a question is told at once', async t => {
+test('with no news of its return, a covered card is told of more words once in 0.1 s, not in every frame; opened, it reads them all, and a question is told at once', async t => {
   const w = await eight(t);
   w.page.opened = 't0'; w.pass(100);
   const heard = await w.count(async () => { for (let frame = 0; frame < 20; frame++) { for (const id of w.ids) w.say(id, 'b'); await w.draw(); w.pass(10); } });
