@@ -504,6 +504,8 @@ class TurnQueue {
     if (this.active !== turn) return;
     this.setState('running');
     if (this.active !== turn) return;
+    const sent = entry.content.find(block => block.type === 'text')?.text ?? '';
+    this.events.places?.heard(`${turnId}:input`, { kind: 'user-message', content: { text: sent, images: message.images } });
     this.events.publish('item.upsert', { kind: 'user-message', status: 'completed', content: message }, { itemId: `${turnId}:input` });
     void this.run(turn);
   }

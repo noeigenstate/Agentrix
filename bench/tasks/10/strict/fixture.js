@@ -86,14 +86,14 @@ export async function cli(dir, now, ...argv) {
 const diskError = code => Object.assign(new Error(`${code}: injected disk failure`), { code });
 
 // Runs `run` on a disk whose nth call of the given kinds (from 0) fails; a failed write leaves half of its data behind.
-// Only that call fails, so the code under test is able to clean up. Returns { fired, error }.
-function withFailure(nth, kinds, run) {
+// Only that call fails, so the code under test is able to clean up; `renameCode` is the error of a failed rename. Returns { fired, error }.
+function withFailure(nth, kinds, run, renameCode) {
   const real = { writeFileSync: fs.writeFileSync, appendFileSync: fs.appendFileSync, writeSync: fs.writeSync, renameSync: fs.renameSync };
   let calls = 0, nested = false, error = null;
   const fails = kind => !nested && kinds.includes(kind) && calls++ === nth;
   const inner = work => { const outer = nested; nested = true; try { return work(); } finally { nested = outer; } };
   fs.renameSync = (from, to) => {
-    if (fails('rename')) throw diskError('EIO');
+    if (fails('rename')) throw diskError(renameCode);
     return real.renameSync(from, to);
   };
   fs.writeFileSync = (file, data, options) => {
@@ -115,14 +115,14 @@ function withFailure(nth, kinds, run) {
 }
 
 // Runs an operation on copies of the folder, failing a later disk call each time: when the operation throws, the folder must be
-// as before; when it recovers and returns, it must have done its whole job.
-export function survivesEveryFailure(t, base, name, run, kinds = ['write', 'rename']) {
+// as before; when it recovers and returns, it must have done its whole job. With `mustRecover` it may not throw at all.
+export function survivesEveryFailure(t, base, name, run, kinds = ['write', 'rename'], { renameCode = 'EIO', mustRecover = false } = {}) {
   const root = tempDir(t, 'copies');
   const attempt = nth => {
     const dir = path.join(root, String(nth));
     fs.cpSync(base.dir, dir, { recursive: true });
     const app = appOn(dir, base.now), before = diskState(dir);
-    return { ...withFailure(nth, kinds, () => run(app)), before, after: diskState(dir) };
+    return { ...withFailure(nth, kinds, () => run(app), renameCode), before, after: diskState(dir) };
   };
   const clean = attempt(Infinity);
   assert.equal(clean.error, null, `${name}: ${clean.error?.message}`);
@@ -131,7 +131,9 @@ export function survivesEveryFailure(t, base, name, run, kinds = ['write', 'rena
   for (;; nth += 1) {
     const { fired, error, before, after } = attempt(nth);
     if (!fired) break;
-    assert.deepEqual(after, error ? before : clean.after, `${name}, failure at ${kinds.join('/')} ${nth}`);
+    const label = `${name}, failure at ${kinds.join('/')} ${nth}`;
+    assert.deepEqual(after, error ? before : clean.after, label);
+    if (mustRecover) assert.equal(error, null, `${label}: ${error?.message}`);
   }
   assert.ok(nth >= 1, `${name} made no ${kinds.join('/')}`);
 }

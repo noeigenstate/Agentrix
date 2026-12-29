@@ -494,6 +494,34 @@ test('I06 a payload nested thirty thousand levels deep is accepted or refused pr
   assert.ok(ids(await env.hub.list()).includes('e2:billing'));
 });
 
+// 派发 + 顺序与提交: whatever accept took in is sent whole, and settling it frees its slot; 接收: 65536 bytes are allowed.
+test('I07 a deeply nested payload that was accepted is also delivered and gives its slot back', T, async (t) => {
+  const shapes = [['[', ']'], ['{"a":', '}']];
+  for (const [shape, depth] of [[0, 1000], [0, 3000], [0, 8000], [0, 30000], [1, 3000], [1, 10000]]) {
+    const [open, close] = shapes[shape];
+    const label = `${depth} levels of ${open}`;
+    const env = await openEnv(t, { config: { ...ONE, maxInFlight: 1 } });
+    const inner = shape === 0 ? '' : 'null';
+    const raw = Buffer.from(`{"id":"e1","type":"order","key":"k1","payload":${open.repeat(depth)}${inner}${close.repeat(depth)}}`);
+    const [taken] = await Promise.allSettled([env.hub.accept(raw, headersFor(raw, START, 'n1'))]);
+    if (taken.status === 'rejected') {
+      assert.ok(taken.reason instanceof RelayError, `${label}: ${taken.reason}`);
+      continue;
+    }
+    await post(env, ev('e2', 'k2'), 'n2');
+    const rounds = [env.hub.runDue(), env.hub.runDue()];
+    const [first] = await Promise.allSettled(rounds);
+    assert.deepEqual([first.status, first.value], ['fulfilled', ['e1:billing']], `${label}: ${first.reason}`);
+    let levels = 0;
+    for (let at = env.calls[0].message.body; at && typeof at === 'object'; at = Object.values(at)[0]) levels += 1;
+    assert.equal(levels, depth, label);
+    await rounds[1];
+    await env.hub.runDue();
+    assert.deepEqual(await env.hub.stats(), { accepted: 2, pending: 0, sending: 0, delivered: 2, failed: 0 }, label);
+    assert.equal((await guardOf(env)).active, 0, label);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Order, commits and reads
 // ---------------------------------------------------------------------------------------------------------------------

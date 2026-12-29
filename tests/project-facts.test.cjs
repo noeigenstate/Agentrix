@@ -4,7 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { projectFacts } = require('../integration/project-facts.cjs');
+const facts = require('../integration/project-facts.cjs');
+
+// A clock that goes back leaves the reading all the time it needs: a slow machine is no failure here. The tests of the time limit bring their own clock.
+function projectFacts(cwd, options) {
+  let clock = 0;
+  return facts.projectFacts(cwd, { now: () => (clock -= 60_000), ...options });
+}
 
 function project(t, files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-facts-'));

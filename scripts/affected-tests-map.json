@@ -22,6 +22,7 @@
     "tests/affected-tests.test.cjs",
     "tests/agent-commands.test.cjs",
     "tests/agents.test.cjs",
+    "tests/agy-older-pages.test.cjs",
     "tests/agy-project-data.test.cjs",
     "tests/app-host-audit.test.cjs",
     "tests/app-name.test.cjs",
@@ -100,6 +101,7 @@
     "tests/session-files.test.cjs",
     "tests/ssh-config.test.cjs",
     "tests/start-box-words.test.cjs",
+    "tests/start-hint.test.cjs",
     "tests/state-updates.test.cjs",
     "tests/state.test.cjs",
     "tests/system-proxy.test.cjs",
@@ -643,7 +645,7 @@
         "electron/features/agy-acp/index.cjs"
       ],
       "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
-      "digest": "b8c1363ce5a45afcac4eca6bfa2bf265aceb78ec157565e9368bc252c299cbf2"
+      "digest": "11c7efe6a65ddc0ea12a54262a092cb7b2d62162c3596dd61f657e8d5101485a"
     },
     "electron/events.cjs": {
       "targets": [],
@@ -813,7 +815,7 @@
       "digest": "06e1b8729685998464f65d721ff25cde4f20bc84e3542cbe5e947c44d25c88d5"
     },
     "electron/features/agy-acp/index.cjs": {
-      "digest": "4b5d2ca137e856de95e038b43fb2a9e9a79f73040cca6811b08d8bc99ab8f623",
+      "digest": "31db9256ea86965c1803c03c56458b5ab06f950047a5c2e2a9c882b2eb3e937f",
       "targets": [
         "electron/features/agy-acp/catalog.cjs",
         "electron/features/agy-acp/replay-transcript.cjs",

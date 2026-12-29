@@ -1,7 +1,9 @@
 // The depotflow command line: parses the arguments, calls one service method and prints its result as text or JSON.
 // Exit codes: 0 success, 1 business or runtime error, 2 usage error.
 import fs from 'node:fs';
+import path from 'node:path';
 import { createDepotApp } from '../app.js';
+import { ValidationError } from '../core/errors.js';
 import { createMigrationAndAudit } from '../ops/migrationAndAudit.js';
 
 class UsageError extends Error {}
@@ -143,6 +145,8 @@ const COMMANDS = [
     code: value => (value.ok ? 0 : 1) },
   { words: ['export'], args: ['file'], options: {},
     run: (app, [file]) => {
+      const inside = path.relative(app.store.getDataDir(), path.resolve(file));
+      if (!inside.startsWith('..') && !path.isAbsolute(inside)) throw new ValidationError('the data folder keeps only the data files');
       fs.writeFileSync(file, JSON.stringify(app.ops.exportSnapshot(), null, 2) + '\n');
       return { ok: true, file };
     },

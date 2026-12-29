@@ -137,6 +137,8 @@ function packMethods(store, time) {
         const reservations = store.readCollection('reservations'), lots = store.readCollection('lots');
         const ms = time.ms(), today = time.today();
         const active = reservations.filter(item => item.orderId === order.id && item.status === 'active');
+        // A picked item names no warehouse, so all of them come from the order's own.
+        if (active.some(item => item.warehouseId !== order.warehouseId)) throw new InvalidStateError(`order ${order.id} holds stock of another warehouse`);
         for (const line of order.lines) {
           const valid = active.filter(item => item.sku === line.sku && !isTimedOut(item, ms)
             && isUsable(lots.find(lot => lot.id === item.lotId) ?? { status: 'missing' }, today));

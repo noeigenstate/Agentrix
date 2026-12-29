@@ -4569,5 +4569,6 @@
   "安装前先盖住窗口": "The window is covered before installing",
   "倒计时结束后，窗口会先盖住并再检查一遍，确认没有正在做的事才开始安装，避免丢掉刚输入的内容。": "When the countdown ends, the window is covered and the app checks once more that nothing is under way before it installs, so nothing just typed is lost.",
   "两侧更宽松，图标有了颜色": "More room at the sides, and a color icon",
-  "左右两栏的内容离边缘更远，看起来更舒展；左上角换成了彩色图标。": "The left and right panels keep their content further from the edge, and the icon at the top left is now in color."
+  "左右两栏的内容离边缘更远，看起来更舒展；左上角换成了彩色图标。": "The left and right panels keep their content further from the edge, and the icon at the top left is now in color.",
+  "（这里有内容的保存记录缺失或已损坏，无法显示）": "(Something here is missing: its saved record is lost or damaged.)"
 }

@@ -163,7 +163,7 @@ for (const agent of AGENTS) for (const conductor of [true, false]) {
     assert.deepEqual(onDisk, [null], 'the record is off the disk before the session has the notice');
     assert.equal(app.sent.length, 1);
     assert.deepEqual([app.sent[0].id, app.sent[0].thread, app.sent[0].internal], [second, before.record.threadId, true], 'its own words, in the kept conversation');
-    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Scheduled jobs .+ are gone: .+ in one line\.$/);
+    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Check your scheduled jobs: .+ in one line\.$/);
     assert.ok(app.sent[0].text.includes("The owner's latest words come before this notice: if they say to stop or not to go on, do not go on."));
     assert.ok(isNoticeText(app.sent[0].text), 'known again as the app\'s own in a history');
     assert.equal(app.shown.length, 1);

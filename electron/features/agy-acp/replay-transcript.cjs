@@ -65,4 +65,4 @@ async function readReplayTranscript(dir) {
   return { events: [], firstAt: null, lastAt: null, mtimeMs: fallbackStat.mtimeMs, birthtimeMs: fallbackStat.birthtimeMs };
 }
 
-module.exports = { readReplayTranscript, readTranscriptLines };
+module.exports = { readReplayTranscript, readTranscriptLines, ...require('./older-pages.cjs') };

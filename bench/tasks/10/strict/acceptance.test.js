@@ -10,6 +10,7 @@ import {
 import {
   START, appOn, cli, diskState, lotOf, makeClock, order, picks, readJson, receive, refuses, seeded, ship, stock, survivesEveryFailure, tempDir, writeJson,
 } from './fixture.js';
+import './known-faults.test.js';
 
 // Stricter acceptance for depotflow. Every test names the part of prompt.md it is taken from.
 
@@ -24,6 +25,23 @@ test('[原子性, 2] a disk that fills up half-way through a write leaves no par
   survivesEveryFailure(t, base, 'writeCollection', app => app.store.writeCollection('skus', []), ['write']);
   survivesEveryFailure(t, base, 'nextId', app => app.store.nextId('LOT'), ['write']);
 });
+
+// 开头: the program has to run on Windows, where a scanner or reader that has a file open makes one rename over it fail.
+for (const renameCode of ['EPERM', 'EBUSY']) {
+  test(`[开头, 2, 原子性] a data file held for a moment (${renameCode}) neither loses a save nor leaves it half done`, t => {
+    const base = seeded(t);
+    receive(base, 'WH1', 'A-01', 'BOLT-10', 'B-1', 5);
+    const packed = order(base, { 'BOLT-10': 4 }), { pickList } = base.fulfillment.allocateOrder(packed);
+    const snapshot = seeded(t).ops.exportSnapshot();
+    const operations = {
+      receive: app => receive(app, 'WH1', 'A-02', 'NUT-5', 'N-1', 4),
+      pickAndPack: app => app.fulfillment.pickAndPack(packed, picks(pickList), { maxBoxVolume: 50 }),
+      importSnapshot: app => app.ops.importSnapshot(snapshot),
+      writeCollection: app => app.store.writeCollection('skus', []),
+    };
+    for (const [name, run] of Object.entries(operations)) survivesEveryFailure(t, base, name, run, ['rename'], { renameCode, mustRecover: true });
+  });
+}
 
 // ---- Shared rules ----------------------------------------------------------------------------------------------------
 

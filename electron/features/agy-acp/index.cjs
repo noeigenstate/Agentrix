@@ -121,12 +121,29 @@ class AgySession {
     this.spec = { ...spec, agent: 'agy' };
     Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext, translate });
     this.events = createEvents(this.spec, emit, now, timers);
+    if (spec.owner === 'gui') this.keepPlaces(timers);
     // A role has no reader for the sentences: it ends with its codes.
     this.words = spec.owner === 'dispatch' ? null : loadFailureWords();
     this.turns = new TurnQueue({ events: this.events, spec: this.spec, words: this.words, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
       onActivity: this.reportActivity, limited,
       beforeTurn: () => this.applyPendingRouting(), ownAgentsOff: () => ownAgentsOff(this.spec),
       onDisconnect: code => { this.disconnect(code); void this.connection.close().catch(() => {}); } });
+  }
+
+  // An owner scrolls back past what the window's stream holds: those pages come from the log agy keeps of the conversation.
+  keepPlaces(timers) {
+    const { createPlaces, createOlderPages, readSaved, readSavedFile } = loadReplay();
+    this.events.places = createPlaces();
+    this.olderPages = createOlderPages(async () => this.profile ? readSavedFile(sessionBrainDir(this.profile, this.sessionId))
+      : this.spec.serverTranscript?.(this.sessionId, readSaved), this.events.places, timers);
+  }
+
+  // Where the saved conversation goes on before what the window's stream (`held`) keeps of it; null when that is all of it.
+  historyCursor(held = this.events.held()) { return this.sessionId && this.olderPages?.cursor(held) || null; }
+
+  async loadOlderHistory(options) {
+    if (this.closing || !this.olderPages) throw errorWithCode('session_closed');
+    return this.olderPages.page(options);
   }
 
   setState = (state, reason = null) => {
@@ -652,6 +669,7 @@ class AgySession {
         this.rejectRouting('session_closed');
         this.turns.end('interrupted', 'session_closed');
         this.events.dispose?.();
+        this.olderPages?.clear();
       }
       try { await this.endProcesses(); }
       finally {

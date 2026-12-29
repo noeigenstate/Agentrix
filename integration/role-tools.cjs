@@ -30,6 +30,7 @@ const RECENT_END_MS = 10 * 60 * 1000;
 const RECENT_END_LIMIT = 10;
 const LOCAL_WAIT_LIMIT = 15;
 const END_TURN_ADVICE = 'End your turn now; Agentrix will wake you when a role finishes or waits.';
+const REST_QUESTION = 'Is any part of the task not started yet that needs no earlier result? If so, start it now against its written interface.';
 const SUMMARY_TITLE_LIMIT = 64;
 const exec = promisify(execFile);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
@@ -625,6 +626,7 @@ async function settleLaunch(run, { events = [], timing, started, pending, error 
   await registry?.save([run]);
 }
 
+const needsRoom = status => status?.waiting?.kind === 'resources';
 const isFailure = event => /^dispatch\.(start-)?failed$/.test(event.type);
 const endedUnstarted = events => !events.some(isFailure) && events.find(event => event.type === 'dispatch.ended');
 
@@ -915,6 +917,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     reservation = next.catch(() => {});
     return next;
   }
+  const activeRuns = () => [...[...claimingSeats].filter(run => !runs.has(run.id)), ...openRuns()];
   async function claimSeat(claim, enabled) {
     if (localLead) await loadRuns();
     const baseSeat = canonicalSeat(claim.seat, enabled);
@@ -922,15 +925,14 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const open = openRuns();
     const writes = !claim.readOnly && claim.cwd, { taskId } = claim;
     await refresh(writes || taskId ? open : open.filter(same));
-    const active = () => [...[...claimingSeats].filter(run => !runs.has(run.id)), ...openRuns()];
-    const busy = taskId && active().find(run => run.taskId === taskId);
+    const busy = taskId && activeRuns().find(run => run.taskId === taskId);
     if (busy) throw new Error(`This task has a role still running or stopping: ${named(busy)}. Wait until it ends.`);
-    const occupied = new Map(active().filter(same).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
+    const occupied = new Map(activeRuns().filter(same).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
     if (occupied.size >= MAX_SEAT_REPLICAS) {
       throw new Error(`Seat ${baseSeat} already has ${MAX_SEAT_REPLICAS} active runs (the concurrency limit): ${[...occupied.values()].map(run => named(run)).join(', ')}. `
         + 'Wait until one finishes or assign another idle seat.');
     }
-    if (writes) claim.warning = await checkWriterScope(claim.cwd, claim.allow, active().filter(run => !run.readOnly && run.cwd), runs);
+    if (writes) claim.warning = await checkWriterScope(claim.cwd, claim.allow, activeRuns().filter(run => !run.readOnly && run.cwd), runs);
     let replica = 1;
     while (occupied.has(replica)) replica++;
     claim.seat = formatSeatReplica(baseSeatId(claim.seat), replica);
@@ -1029,6 +1031,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const status = timing.get(run.id);
       run.startedAt ??= timestamp(status?.startedAt);
       run.confirmedAt ??= timestamp(status?.confirmedAt);
+      if (status?.waiting || run.waiting) run.waiting = needsRoom(status);
       if (status?.routing) run.routing = mergeRouting(run.routing, status.routing);
       if (validRefusals(status?.refused) && status.refused.length >= (run.refused?.length ?? 0)) run.refused = status.refused;
       const relevant = events.filter(event => event.id === run.id);
@@ -1146,7 +1149,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           await launchRegistry?.save([run]);
         },
         ...(launched && { onLaunched: launched.resolve }),
-        onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
+        onTiming: status => {
+          const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting), waiting: needsRoom(status) });
+          if (run) void launchRegistry?.save([run]);
+        },
       });
       const launchedId = await startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice);
       // The shared text is the turn's once the run is listed and launched: a call rolled back after that lends it to none.
@@ -1183,11 +1189,31 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     } finally { claimingSeats.delete(claim); }
   }
 
+  // The reply to the first start of an owner's task asks once for parts held back, while a writer's place is free. In the owner's own
+  // turn the task is that turn's round. Elsewhere (a wake, a terminal, SSH) only the conversation's first start is surely one.
+  function withRestQuestion(reply, started) {
+    const run = runs.get(started[0]?.id), ownTurn = run?.leadTurn && run.ownerRound === run.leadTurn;
+    const first = allRuns().find(other => !ownerCalled(other) && (!ownTurn || other.ownerRound === run.ownerRound));
+    const opens = ({ id, args }) => {
+      const { readOnly, taskId } = runs.get(id) ?? { readOnly: true };
+      return !readOnly && !args.small && args.toOwner !== true && !args.depends_on?.length
+        && !(taskId && allRuns().some(other => other.id !== id && other.taskId === taskId));
+    };
+    if (!started.some(({ id }) => id === first?.id) || !started.some(opens) || openRuns().some(open => open.waiting)) return reply;
+    const seats = liveSeatMap(bootstrap) ?? {}, enabled = Object.keys(seats), busy = activeRuns().map(open => canonicalSeat(open.seat, enabled));
+    const free = enabled.some(id => id !== 'orchestrator' && !seats[id].unavailable && !readOnlyNotice(seats[id].access)
+      && busy.filter(seat => seat === id).length < MAX_SEAT_REPLICAS);
+    return free ? { ...reply, question: REST_QUESTION } : reply;
+  }
+
   const tools = {
     async suggest_scope(args = {}) {
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
-    start_role: (args, signal) => startRole(args, null, signal),
+    async start_role(args = {}, signal) {
+      const reply = await startRole(args, null, signal);
+      return withRestQuestion(reply, [{ id: reply.id, args }]);
+    },
     // Every role after the first of its CLI waits the same 1200 ms, about the time that one takes to write the prompt cache
     // they read; adding the wait per role made the second and third start before it and the later ones wait for nothing.
     async start_roles({ roles, shared, ownerMessage = false } = {}, signal) {
@@ -1203,7 +1229,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const started = [], failed = [];
       results.forEach((result, index) => result.status === 'fulfilled' ? started.push(result.value)
         : failed.push({ index, seat: roles[index]?.seat, title: roles[index]?.title, error: String(result.reason?.message || result.reason) }));
-      return { started, failed };
+      return withRestQuestion({ started, failed }, results.flatMap(({ value }, index) => value ? [{ id: value.id, args: roles[index] }] : []));
     },
     async roles_status() {
       if (localLead) await loadRuns();

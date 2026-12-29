@@ -445,8 +445,13 @@ function turnItems(events, turnId, replay = false) {
   const items = new Map();
   let plan = null;
   const remember = (itemId, item) => {
+    // Where the item stands in an owner's conversation, for its older pages (older-pages.cjs).
+    events.places?.heard(itemId, item);
     items.set(itemId, item);
-    if (items.size > 1000) items.delete(items.keys().next().value);
+    if (items.size <= 1000) return;
+    const [oldest, { kind }] = items.entries().next().value;
+    items.delete(oldest);
+    if (replay && events.places && kind !== 'reasoning-summary') events.places.cut = true;
   };
   const put = (itemId, kind, status, content, occurredAtMs = null) => {
     remember(itemId, { kind, status, content, occurredAtMs });
@@ -510,4 +515,4 @@ function turnItems(events, turnId, replay = false) {
   };
 }
 
-module.exports = { createEvents, turnItems, toolOutput, parseTimestamp, normalizeMatchText, resolveReplayTimestamps };
+module.exports = { createEvents, turnItems, toolOutput, parseTimestamp, normalizeMatchText, resolveReplayTimestamps, entryHeadText, buildToolEntry };

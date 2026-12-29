@@ -15,8 +15,8 @@ load('src/shared/i18n.ts').applyLanguage('zh');
 
 // The words of electron/app/carry-on.cjs, which main knows again in a history that is read back (isNoticeText).
 const NOTICE = "[Agentrix] Kapelo was updated from 1.7.5-beta.3 to 1.7.5 and reopened. Go on with the unfinished work and the standing orders of this conversation. "
-  + "The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. Scheduled jobs of the earlier process are gone: set them again if they "
-  + 'are still wanted. If nothing is left to do, say so in one line.';
+  + "The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. Check your scheduled jobs: some may be gone, so set again those still wanted."
+  + ' If nothing is left to do, say so in one line.';
 const LINE = 'Kapelo 已从 1.7.5-beta.3 更新到 1.7.5，接着做';
 const item = (sequence, itemId, kind, text, content = {}) => ({ schemaVersion: 1, eventId: `e${sequence}`, sequence, connectionEpoch: 'e', provider: 'claude', transport: 'claude-sdk',
   projectId: 'p', terminalId: 't', runtimeSessionId: 'r', receivedAtMs: sequence, occurredAtMs: sequence, replay: false, type: 'item.upsert', itemId,

@@ -32,7 +32,7 @@ const nativePolicy = {
   permissions: settings => ({ permissions: settings?.agyPermissions ?? 'full' }),
   ownerContext: (spec, { roleTools, notes }) => ({
     ...notes.startup(spec.context).config, ...(spec.roleServer && roleTools.config(spec.roleServer)),
-    ...(spec.child?.channel && { serverTranscript: id => serverTranscript(spec.child.channel, id) }),
+    ...(spec.child?.channel && { serverTranscript: (id, read) => serverTranscript(spec.child.channel, id, read) }),
   }),
   newConversationIdentity: started => started.providerSessionId,
   startupCode: 'agy_start_failed',
@@ -40,12 +40,12 @@ const nativePolicy = {
 };
 
 // An SSH conversation's transcript tail, read on the server in agy's own data folder (worker agy_transcript), for the times of the
-// messages a resumed view replays, as a local view reads them from its profile.
-async function serverTranscript(channel, sessionId) {
+// messages a resumed view replays, as a local view reads them from its profile, or by `read` for its older pages.
+async function serverTranscript(channel, sessionId, read = require('./replay-transcript.cjs').readTranscriptLines) {
   const { Readable } = require('node:stream');
   const value = await channel.request('agy-transcript', { sessionId }, { timeout: 16000 });
   const text = typeof value?.data === 'string' ? Buffer.from(value.data, 'base64').toString('utf8') : '';
-  return value && { ...await require('./replay-transcript.cjs').readTranscriptLines(Readable.from([text]), value.tail === true), mtimeMs: value.mtimeMs, birthtimeMs: value.birthtimeMs };
+  return value && { ...await read(Readable.from([text]), value.tail === true), mtimeMs: value.mtimeMs, birthtimeMs: value.birthtimeMs };
 }
 
 // Nobody sees this wait for free memory and CPU, so it waits no longer than a conversation of the owner.

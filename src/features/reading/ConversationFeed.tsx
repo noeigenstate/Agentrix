@@ -174,7 +174,8 @@ const OMITTED = '（内容过大，其余部分已省略）';
 const OMITTED_WORDS = '（内容太长，为避免界面卡顿只显示了开头；完整内容仍保存在对话记录里）';
 // What stands in place of the messages a server did not send (claude-sdk/history.cjs).
 const EARLIER_LEFT_OUT = '（更早的消息没有读取；完整内容仍保存在服务器的对话记录里）';
-const readable = (text: string) => text === EARLIER_LEFT_OUT ? t(EARLIER_LEFT_OUT) : text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
+const RECORD_LOST = '（这里有内容的保存记录缺失或已损坏，无法显示）';
+const readable = (text: string) => text === EARLIER_LEFT_OUT || text === RECORD_LOST ? t(text) : text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
 
 // The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
 const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [], NO_ASKS: readonly RoundAsk[] = [];

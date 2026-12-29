@@ -17,7 +17,7 @@ const isNewer = (version, than) => rank(version).localeCompare(rank(than), 'en',
 // that ended the work, so those come first.
 const noticeText = (from, to) => `[Agentrix] Kapelo was updated from ${from} to ${to} and reopened. Go on with the unfinished work and the standing orders `
   + "of this conversation. The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. "
-  + 'Scheduled jobs of the earlier process are gone: set them again if they are still wanted. If nothing is left to do, say so in one line.';
+  + 'Check your scheduled jobs: some may be gone, so set again those still wanted. If nothing is left to do, say so in one line.';
 
 // The input an event belongs to: a message's or a `!` command's receipt, or the card of a command, which one that was cut off has alone.
 const inputOf = ({ type, itemId, payload }) => type === 'input.receipt' ? payload.clientMessageId : itemId?.startsWith('shell:') ? itemId.slice('shell:'.length) : null;
