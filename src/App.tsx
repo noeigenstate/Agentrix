@@ -285,7 +285,7 @@ export function App() {
     else if (action === 'removeProject') {
       const id = currentProject();
       if (!id) { reportError(t('先点一下要移除的项目，再按 {key}。', { key: shortcut('removeProject') })); return; }
-      void perform(api.removeProject(id, true));
+      void perform(api.removeProject(id));
     }
     else if (action === 'maximize') { if (focusedId) void returnToGrid(); else { const id = currentProject(); if (id) void focusProject(id); } }
     else if (action === 'fullscreen') api.toggleFullScreen();
@@ -404,7 +404,7 @@ export function App() {
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
   const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
     [addOpen, reportError, language, shortcuts]);
-  if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Agentrix 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
+  if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Kapelo 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
   if (!workspace) return startupError
     ? <div className="startup-message is-failed" role="alert"><WarningCircle size={34} /><h1>{t('工作区没能打开')}</h1><p>{startupError}</p></div>
     : <div className="startup-message" role="status"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
@@ -435,7 +435,7 @@ export function App() {
       <main className="main-workspace">
         {projectSwitch && switchProject && switchPosition > 0 ? <ProjectSwitchHud target={{ name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition,
           total: navigation.current.length, sequence: projectSwitch.sequence }} /> : NO_SWITCH}
-        {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={16} /><span>{t('未检测到 {agents}。Agentrix 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={16} /></IconButton></div>}
+        {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={16} /><span>{t('未检测到 {agents}。Kapelo 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={16} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={16} />{t(workspace.warning)}</div>}
         {openFile}
         <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>

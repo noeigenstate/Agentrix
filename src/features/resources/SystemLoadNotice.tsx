@@ -32,7 +32,6 @@ function loadWords({ reason, freePercent, waiting }: SystemLoad) {
   const who = [
     waiting.roles > 0 && t('{count} 个角色', { count: waiting.roles }),
     waiting.conversations > 0 && t('{count} 个对话', { count: waiting.conversations }),
-    waiting.lab > 0 && t('{count} 个实验', { count: waiting.lab }),
   ].filter(Boolean).join(t('、'));
   return who ? t('{usage}，{who}正在等待，资源够了会自动开始。', { usage, who }) : usage;
 }

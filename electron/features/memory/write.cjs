@@ -1402,19 +1402,18 @@ const STEP_WAIT_MS = 50;
 const STEP_TEXT = 1000;
 const STEP_ITEMS = 20;
 const STEP_ACTS = new Set(['read', 'search', 'list', 'web', 'edit', 'run', 'check', 'look', 'ask', 'say', 'report', 'tool']);
-const STEP_STATUSES = new Set(['running', 'ok', 'failed', 'done']);
+const STEP_STATUSES = new Set(['running', 'ok', 'failed', 'interrupted', 'done']);
 const STEP_COLUMNS = ['run_id', 'id', 'at', 'ended_at', 'act', 'phase', 'status', 'count', 'area', 'phrase', 'check_json', 'items_json', 'said', 'detail', 'memory_json'];
 const UPSERT_STEP = `INSERT INTO run_steps(${STEP_COLUMNS}) VALUES (${STEP_COLUMNS.map(() => '?')})
   ON CONFLICT(run_id,id) DO UPDATE SET ${STEP_COLUMNS.slice(2).map(name => `${name}=excluded.${name}`)}
   WHERE (${STEP_COLUMNS.slice(2).map(name => 'run_steps.' + name)}) IS NOT (${STEP_COLUMNS.slice(2).map(name => 'excluded.' + name)})`;
 let runStepRules;
 // The one loader of the step rules for memory. The dispatch helper carries them as run-steps.cjs, since plain Node beside
-// it cannot load the app's .mjs; a bundled helper has only that copy. The app itself loads the .mjs.
+// it cannot load the app's .mjs. The app itself loads the .mjs.
 function runSteps() {
   if (runStepRules) return runStepRules;
   const fs = require('node:fs'), path = require('node:path'), carried = path.join(__dirname, '../run-steps/run-steps.cjs');
-  const bundled = module.agentrixRuntimeLayout === 'bundled';
-  return runStepRules = require(bundled || fs.existsSync(carried) ? carried : path.join(__dirname, '../run-steps/run-steps.mjs'));
+  return runStepRules = require(fs.existsSync(carried) ? carried : path.join(__dirname, '../run-steps/run-steps.mjs'));
 }
 
 const stepText = (value, name) => value == null ? null
@@ -1423,8 +1422,9 @@ const stepTally = value => value === null || Number.isSafeInteger(value) && valu
 
 function stepCheck(check) {
   if (check == null) return null;
-  if (typeof check.key !== 'string' || !stepTally(check.passed) || !stepTally(check.failed)) fail('invalid_input', 'Invalid step check');
-  return JSON.stringify({ key: stepText(check.key, 'Check key'), passed: check.passed, failed: check.failed });
+  if (typeof check.key !== 'string' || !stepTally(check.passed) || !stepTally(check.failed)
+    || check.atEnd !== undefined && check.atEnd !== true) fail('invalid_input', 'Invalid step check');
+  return JSON.stringify({ key: stepText(check.key, 'Check key'), passed: check.passed, failed: check.failed, atEnd: check.atEnd });
 }
 
 function stepRow(runId, step) {
@@ -1447,8 +1447,7 @@ const readRunSteps = (db, runId) => rowStatement(db, 'SELECT * FROM run_steps WH
 
 // Learn steps next to each other become one, the earliest first, as far as the limit needs.
 function mergedLearn(steps) {
-  const statuses = new Set(steps.map(step => step.status)), first = steps[0];
-  const status = statuses.has('running') ? 'running' : statuses.has('failed') ? 'failed' : 'done';
+  const first = steps[0], status = runSteps().mergedStatus(steps);
   return { ...first, status, endedAt: status === 'running' ? null : Math.max(first.at, ...steps.map(step => step.endedAt ?? step.at)),
     count: steps.reduce((sum, step) => sum + step.count, 0), area: steps.every(step => step.area === first.area) ? first.area : null,
     items: [...new Set(steps.flatMap(step => step.items))].slice(0, STEP_ITEMS), detail: steps.findLast(step => step.detail)?.detail ?? null };

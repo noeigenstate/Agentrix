@@ -5,6 +5,7 @@ import type { AgentActionBrief, ConversationEntry, GeneratedPicture } from '../.
 import type { AgentProvider } from '../../shared/agent-events';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { t } from '../../shared/i18n';
+import { shownMarks } from '../../shared/app-name.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
 import { keepRuns, recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
@@ -26,6 +27,7 @@ import { MessageCard, type MessageQuoteAction } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, ReplyFacts, RunningStatus, StepState } from './ResultCard';
 import { failureReason, latestResult, roundStartAt, unconfirmed, writtenBy, type RoundAsk, type RoundFacts } from './result-round';
+import { cutOff, wentWrong } from './step-end.ts';
 import { endedReplies, lastSaid, ownerShell, provesAny } from './reply-lead.ts';
 import { asksByReply, splitAnswer, type AsksByReply } from './answer-parts.ts';
 import { foldWhenFree, isNote, openOnJump, sawEnd, wasAnswer, wasCut, type ReaderPlace } from './round-notes.ts';
@@ -51,9 +53,10 @@ import './reply-lead.css';
 // unfinished: the latest round failed, was stopped, or its source could not say how it ended: what it said on the way stays in sight.
 // reader: the scroll the feed stands in, asked as a round's words on the way fold and as a jump opens them (round-notes.ts).
 // restoring: the conversation is still being replayed or restored, so nothing in it enters with motion (live-arrival.ts).
+// stopped: the latest round was cut off, not failed, so a step that went wrong in it does not mark its turn as failed.
 type Decorations = {
   start: number; hasEarlier?: boolean; restoring?: boolean; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
-  asks?: readonly RoundAsk[]; unfinished?: boolean; reader?: ReaderPlace;
+  asks?: readonly RoundAsk[]; unfinished?: boolean; stopped?: boolean; reader?: ReaderPlace;
   quote?: MessageQuoteAction;
   frame?: { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; before: ReactNode };
 };
@@ -242,7 +245,7 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
   const running = entries.some(entry => !entry.tool?.done);
   // Open while its step runs, until the reader folds or unfolds it: from then on it stays as they left it.
   const [choice, setChoice] = useState<boolean | null>(null);
-  const failed = entries.filter(entry => entry.tool?.failed).length;
+  const failed = entries.filter(entry => wentWrong(entry.tool)).length;
   const shown = choice ?? (live && running);
   // A picture being generated: Codex reports no progress, so the wait is shown as such, with the time it has taken.
   const drawing = entries.find(entry => !entry.tool?.done && /image_?gen/i.test(`${entry.tool?.tool} ${entry.tool?.target}`));
@@ -253,7 +256,7 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
     .map(file => file.split(/[\\/]/).pop() || file).filter(Boolean), [entries]);
   return <div data-reading-entry={entries[0]?.id} className={`reading-tools${running ? ' is-running' : ''}${shown ? ' is-open' : ''}${failed ? ' has-failed' : ''}`}>
     <button type="button" className="reading-tools-head" aria-expanded={shown} onClick={() => setChoice(!shown)}>
-      <StepState running={running} failed={failed > 0} unconfirmed={entries.some(entry => unconfirmed(entry.tool))} />
+      <StepState running={running} failed={failed > 0} stopped={entries.some(entry => cutOff(entry.tool))} unconfirmed={entries.some(entry => unconfirmed(entry.tool))} />
       <span>{groupSummary(entries)}</span>
       {failed > 0 && <em>{t('{count} 个失败', { count: failed })}</em>}
       {edited.slice(0, 3).map(file => <code key={file} className="reading-tools-file"><PathText text={file} literal /></code>)}
@@ -265,8 +268,8 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
       // A role's line and a memory line are words alone (is-role: no target column), a role's with its reason when it failed.
       const tool = entry.tool!, role = !!roleOf(tool), note = memoryOf(tool), said = note && memoryLine(note, t);
       const output = role ? '' : tool.output || '', reason = role && tool.failed ? failureReason(tool.output || '') : '', words = role || said ? ' is-role' : '';
-      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}${words}`}>
-        <StepState running={!tool.done} failed={tool.failed} unconfirmed={unconfirmed(tool)} filled />
+      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${wentWrong(tool) ? 'is-failed' : ''} reading-tool-${tool.kind}${words}`}>
+        <StepState running={!tool.done} failed={wentWrong(tool)} stopped={cutOff(tool)} unconfirmed={unconfirmed(tool)} filled />
         {head}{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
@@ -312,7 +315,7 @@ const StepsBlock = memo(function StepsBlock({ block, main, live, paused, showTim
   const at = atOf(block), group = (entries: ConversationEntry[]) => <ToolGroup entries={entries} live={live} paused={paused} projectId={projectId} runs={runs}
     onError={onError} />;
   if (!main) {
-    const state = block.entries.some(entry => !entry.tool?.done) ? 'running' : block.entries.some(entry => entry.tool?.failed) ? 'failed' : null;
+    const state = block.entries.some(entry => !entry.tool?.done) ? 'running' : block.entries.some(entry => wentWrong(entry.tool)) ? 'failed' : null;
     return <AgentTurnItem at={at} showTime={showTime} kind="tools" state={state} enter={enter}>{group(block.entries)}</AgentTurnItem>;
   }
   const { shell, files, memory } = answerParts(block.entries), remembered = memory.notes.length + memory.files.length > 0;
@@ -378,7 +381,8 @@ const Reply = memo(AssistantReply);
 const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, enter, onError }: {
   entry: ConversationEntry; lead: string | null; members: readonly TeamName[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
 }) {
-  const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner', text = readable(entry.text || '');
+  const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner';
+  const words = readable(entry.text || ''), text = speaker.kind === 'system' ? shownMarks(words) : words;
   const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
   return <TimelineStep at={entry.at} kind="user" who={who} detail={speaker.detail} latest={latest} mark={mark} enter={enter}>
     <Message id={entry.id} text={entry.omitted ? undefined : text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
@@ -423,7 +427,7 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
   reader, pathOf, plain, enter, itemEnter, onError }: AgentTurnProps) {
   const live = round?.status ?? null, liveStatus = statusBelow ? null : live, tail = turn.blocks.at(-1);
   const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
-  const state = liveStatus && round?.running || tools.some(entry => !entry.tool?.done) ? 'running' : tools.some(entry => entry.tool?.failed) ? 'failed' : null;
+  const state = liveStatus && round?.running || tools.some(entry => !entry.tool?.done) ? 'running' : !round?.stopped && tools.some(entry => wentWrong(entry.tool)) ? 'failed' : null;
   const holdsAnchor = turn.blocks.some(block => holds(block, anchor));
   // The main conversation leaves out a turn that was steps alone: nothing it keeps of them, no result on them and nothing live in it.
   const shown = main ? turn.blocks.filter(block => block.kind === 'message' || holds(block, anchor) || keepsAnswer(block.entries)) : turn.blocks;

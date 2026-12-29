@@ -1,7 +1,7 @@
 {
   "name": "agentrix",
   "productName": "Agentrix",
-  "version": "1.7.5-beta.2",
+  "version": "1.7.5-beta.3",
   "description": "面向未来的 AI 编辑器：任何 AI 编程命令行工具都能接入，多个项目并排开工，对话排成可读的文档，完成即提醒。",
   "author": "Agentrix",
   "license": "MIT",
@@ -90,7 +90,8 @@
   },
   "build": {
     "appId": "local.projectgrid.desktop",
-    "productName": "Agentrix",
+    "executableName": "Agentrix",
+    "productName": "Kapelo",
     "directories": {
       "output": "release"
     },
@@ -151,7 +152,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Agentrix",
+      "shortcutName": "Kapelo",
       "deleteAppDataOnUninstall": false,
       "include": "build/installer.nsh"
     },
@@ -200,7 +201,7 @@
       "gatekeeperAssess": false,
       "minimumSystemVersion": "12.0",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Agentrix 用麦克风做本地语音输入，声音只在这台 Mac 上识别。Agentrix uses the microphone for offline voice input; audio never leaves this Mac."
+        "NSMicrophoneUsageDescription": "Kapelo 用麦克风做本地语音输入，声音只在这台 Mac 上识别。Kapelo uses the microphone for offline voice input; audio never leaves this Mac."
       },
       "electronLanguages": [
         "zh_CN",
@@ -209,7 +210,7 @@
       "artifactName": "Agentrix-${version}-mac-${arch}.${ext}"
     },
     "dmg": {
-      "title": "Agentrix ${version}",
+      "title": "Kapelo ${version}",
       "artifactName": "Agentrix-${version}-mac-${arch}.${ext}"
     },
     "linux": {

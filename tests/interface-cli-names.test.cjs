@@ -78,10 +78,10 @@ test('adding an SSH project names the CLIs that run on the server, the ones that
     } finally { harness.dispose(); }
   };
   assert.equal(noteWith(cliNames), `沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；${all.slice(0, -1).join('、')} 和 ${all.at(-1)} 都在远端运行，`
-    + '都可做 Agentrix 版面的总指挥。');
+    + '都可做 Kapelo 版面的总指挥。');
   // A CLI without the SSH capability (Claude Code stands for one here) is named apart, and the orchestrator choice leaves it out.
   const runs = all.filter(label => label !== 'Claude Code'), list = (labels, word) => `${labels.slice(0, -1).join('、')} ${word} ${labels.at(-1)}`;
   const withheld = (joiner, remote) => remote === false ? 'Claude Code' : list(runs, joiner === 'or' ? '或' : '和');
   assert.equal(noteWith(withheld), `沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；${list(runs, '和')} 在远端运行，`
-    + `Claude Code 不能在 SSH 项目里运行。Agentrix 版面需要 ${list(runs, '或')} 做总指挥。`);
+    + `Claude Code 不能在 SSH 项目里运行。Kapelo 版面需要 ${list(runs, '或')} 做总指挥。`);
 });

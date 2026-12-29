@@ -92,14 +92,13 @@ test('file approval checks every path against the working tree and allowed patte
   assert.equal(edit(['linked/escape.txt'], { allow: ['**'] }), 'outside_worktree');
 });
 
-test('a Claude role runs on the SDK broker; the Lab’s print role with a result server uses a strict tool allowlist', () => {
+test('a Claude role runs on the SDK broker, and its policy with a result server uses a strict tool allowlist', () => {
   const { workerOf } = require('../electron/features/cli-adapters/workers.cjs');
   const worker = workerOf('claude'), server = { command: 'node', args: ['dispatch.cjs', 'mcp-role'] };
-  assert.deepEqual(worker.resultServer(server), { mcpServers: { agentrix_role: server } });
-  const options = { model: 'opus', effort: 'high', permission: 'dontAsk', roleConfig: 'result-mcp.json' };
-  assert.equal(worker.command(options), 'broker');
+  const { args, mcpConfig } = worker.policy(true, undefined, 'result-mcp.json', server);
+  assert.deepEqual(mcpConfig, { mcpServers: { agentrix_role: server } });
+  assert.equal(worker.command(), 'broker');
   assert.equal(worker.leadMode(false), 'native');
-  const args = worker.labCommand(options);
   const value = flag => args[args.indexOf(flag) + 1];
   assert.equal(value('--mcp-config'), 'result-mcp.json');
   assert.ok(args.includes('--strict-mcp-config'));
@@ -302,8 +301,6 @@ test('Antigravity roles use the main-process broker and describe their file scop
   assert.equal(worker.command({}), 'broker');
   assert.equal(worker.brokerMethod, 'agy-acp.run');
   assert.ok(brokerMethods.has(worker.brokerMethod));
-  assert.throws(() => worker.resultServer({ command: 'node' }), /require an Agentrix broker connection/);
-  assert.throws(() => worker.cliEnvironment({}), /require an Agentrix broker connection/);
   assert.deepEqual(worker.roleArgs(true), ['--read-only']);
   assert.deepEqual(worker.roleArgs(false), []);
   assert.match(worker.rules({ readOnly: true }), /do not change, create, or delete project files/);

@@ -66,7 +66,7 @@ function describe(name, given, asked, { mask, say, questions }) {
   return facts && { kind, title, preview: told.text, ...(facts.length && { facts }) };
 }
 // What the agent is told of a refusal: the owner's, or Agentrix's own while the lead moves (native-session/router.cjs denyWhileMoving).
-const REFUSED = '用户拒绝了此操作。', LEAD_MOVING = '正在更换总指挥，Agentrix 自动拒绝了此操作，并非用户拒绝。';
+const REFUSED = '用户拒绝了此操作。', LEAD_MOVING = '正在更换总指挥，Kapelo 自动拒绝了此操作，并非用户拒绝。';
 // translate: facts carry values, so they are written in the owner's language here; the window looks up the titles.
 function createRequests({ publish, state, isActive = () => true, clean = null, translate = value => value }) {
   const pending = new Map(), held = new Set();

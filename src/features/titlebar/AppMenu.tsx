@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, Flask, FolderSimplePlus, GearSix } from '@phosphor-icons/react';
+import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, FolderSimplePlus, GearSix } from '@phosphor-icons/react';
 import { shortcut } from '../shortcuts/shortcuts';
 import { BrandMark } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
 
 const MENU_GAP = 4;
 
-// The dashboard and the Virtual Lab are their own windows; a failure to open one has nowhere better to go than the console.
-const logFailure = (result: { ok: boolean; error?: string }) => { if (!result.ok) console.error(result.error); };
-const openDashboard = () => window.agentrix.openDashboard().then(logFailure, console.error);
-const openLab = () => window.agentrix.openLab().then(logFailure, console.error);
+// The dashboard is its own window; a failure to open it has nowhere better to go than the console.
+const openDashboard = () => window.agentrix.openDashboard().then(result => { if (!result.ok) console.error(result.error); }, console.error);
 
 function Item({ icon, label, keys, disabled, onSelect }: { icon: ReactNode; label: string; keys?: string; disabled?: boolean; onSelect: () => void }) {
   return <button type="button" role="menuitem" disabled={disabled} onClick={onSelect}>{icon}{label}{keys && <span className="menu-shortcut" aria-hidden="true">{keys}</span>}</button>;
@@ -28,13 +26,13 @@ export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onRe
 }) {
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
-  // A window of its own (the lab, the dashboard) is loading; its button says so until it shows.
+  // The dashboard's window is loading; the button says so until it shows.
   const [opening, setOpening] = useState(false);
   const open = place !== null;
   // Focus goes back to the button when the menu closes, before a chosen action runs.
   const close = () => { setPlace(null); trigger.current?.focus(); };
   const choose = (run: () => void) => { close(); run(); };
-  const openWindow = (show: () => Promise<void>) => { setOpening(true); void show().finally(() => setOpening(false)); };
+  const showDashboard = () => { setOpening(true); void openDashboard().finally(() => setOpening(false)); };
   const toggle = () => {
     if (open) return close();
     const button = trigger.current!;
@@ -66,15 +64,14 @@ export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onRe
 
   return <>
     <button type="button" ref={trigger} className={`titlebar-brand ${updateReady ? 'update-ready' : ''}`} aria-haspopup="menu" aria-expanded={open} aria-busy={opening || undefined} onClick={toggle}>
-      <BrandMark /><span>Agentrix</span>
+      <BrandMark /><span>Kapelo</span>
     </button>
     {place && createPortal(<div ref={menu} className="dropdown app-menu" role="menu" aria-label={t('应用菜单')} tabIndex={-1} style={place} onKeyDown={onKeyDown} onBlur={onBlur}>
       <Item icon={<FolderSimplePlus size={16} />} label={t('新建项目')} keys={shortcut('addProject')} onSelect={() => choose(onAddProject)} />
       <Item icon={<ArrowLeft size={16} />} label={t('返回项目')} keys={shortcut('overview')} disabled={!canReturn} onSelect={() => choose(onReturn)} />
       <div className="menu-divider" role="separator" />
       <Item icon={fullScreen ? <CornersIn size={16} /> : <CornersOut size={16} />} label={fullScreen ? t('退出全屏') : t('全屏')} keys={shortcut('fullscreen')} onSelect={() => choose(onFullScreen)} />
-      <Item icon={<Flask size={16} />} label={t('虚拟实验室')} onSelect={() => choose(() => openWindow(openLab))} />
-      <Item icon={<ChartBar size={16} />} label={t('数据看板')} onSelect={() => choose(() => openWindow(openDashboard))} />
+      <Item icon={<ChartBar size={16} />} label={t('数据看板')} onSelect={() => choose(showDashboard)} />
       {updateReady && <>
         <div className="menu-divider" role="separator" />
         <Item icon={<ArrowCircleUp size={16} />} label={t('重启并安装更新')} onSelect={() => choose(onInstallUpdate)} />

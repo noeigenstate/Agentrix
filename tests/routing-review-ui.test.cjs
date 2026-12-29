@@ -67,7 +67,7 @@ test('routing review shows every change, flag and custom text as plain text', ()
   assert.match(html, /<pre[^>]*id="routing-raw"/);
   assert.doesNotMatch(html, /<script>|<b>Plain output/);
   const changed = render({ ...foreign, layer: 'accepted', review: { ...foreign.review, reason: 'changed' } });
-  assert.match(changed, /文件在 Agentrix 之外被修改/);
+  assert.match(changed, /文件在 Kapelo 之外被修改/);
   assert.match(changed, /当前使用：上次接受的配置/);
   assert.doesNotMatch(changed, /<pre/);
 });

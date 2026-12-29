@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { randomBytes } = require('node:crypto');
-// Runs beside source/packaged helpers, carried runtime, or in-memory Lab bundle.
+// Runs beside source/packaged helpers, carried runtime, or an in-memory bundle.
 const runtime = [__dirname, path.join(__dirname, 'electron'), path.join(__dirname, '../electron')]
   .find(folder => fs.existsSync(path.join(folder, 'features/agents/dispatch-events.cjs'))) ?? __dirname;
 const { dispatchDirectory, dispatchFrame, verifyDispatchFrame, readEnvelope, WIRE_FIELDS } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));

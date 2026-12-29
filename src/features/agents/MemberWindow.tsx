@@ -5,7 +5,7 @@
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, X } from '@phosphor-icons/react';
+import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, Stop, X } from '@phosphor-icons/react';
 import type { FastMode, Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
@@ -311,7 +311,7 @@ function Report({ view, row, state, time, projectId }: { view: RunView | null; r
 }
 
 const MARKS: Record<ReturnType<typeof stepMark>, ReactNode> = {
-  run: <i className="member-window-dot is-running" />, ok: <Check size={12} />, bad: <X size={12} />, ask: <HourglassMedium size={12} />,
+  run: <i className="member-window-dot is-running" />, ok: <Check size={12} />, bad: <X size={12} />, cut: <Stop size={12} weight="fill" />, ask: <HourglassMedium size={12} />,
   say: null, done: <i className="member-window-dot is-plain" />,
 };
 

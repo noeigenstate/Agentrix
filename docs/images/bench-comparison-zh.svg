@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="900" viewBox="0 0 1040 900" role="img" aria-labelledby="title desc">
-  <title id="title">Agentrix：单兵 vs 指挥家团队实测用时对比</title>
+  <title id="title">Kapelo：单兵 vs 指挥家团队实测用时对比</title>
   <desc id="desc">严格同模型消融（全席位 claude-opus-5-5 中等推理、非快速）：题 05 单兵 169.4 秒 vs 团队 54.5 秒（3.1 倍，输出 -7%）；题 06 180.0 秒 vs 63.6 秒（2.8 倍，输出 -7%）；题 07 433.5 秒 vs 100.4 秒（4.3 倍，输出 -17%）。三家单兵 vs 团队：题 05 Claude 169.4 秒、Gemini 217.8 秒、GPT 快速 154.3 秒、多模型团队 68.4 秒、同模型团队 54.5 秒；题 07 Claude 433.5 秒、Gemini 430.1 秒、GPT 快速 421.7 秒、多模型团队 106.6 秒、同模型团队 100.4 秒。隐藏测试 100% 通过，bench/run.cjs。</desc>
   <style>
     text { font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif; fill: #e6edf3; }
@@ -17,13 +17,13 @@
   <rect x="1" y="1" width="1038" height="898" rx="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
 
   <text x="40" y="54" class="h1">单兵 vs 指挥家团队 — 实测墙钟耗时</text>
-  <text x="40" y="80" class="sub muted">Agentrix 1.7.0 · 题库与隐藏测试开源在 bench/ · 柱条越短越快</text>
+  <text x="40" y="80" class="sub muted">Kapelo 1.7.0 · 题库与隐藏测试开源在 bench/ · 柱条越短越快</text>
 
   <!-- 同模型消融 -->
   <text x="40" y="128" class="h2">严格同模型对照：单兵 vs 团队</text>
   <text x="40" y="149" class="sub muted">所有启用席位统一锁为 claude-opus-5-5 · 中等推理 · 关闭快速档</text>
   <rect x="784" y="117" width="14" height="14" rx="3" fill="#6e7681"/><text x="804" y="129" class="label">单兵</text>
-  <rect x="854" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="874" y="129" class="label">Agentrix 团队</text>
+  <rect x="854" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="874" y="129" class="label">Kapelo 团队</text>
 
   <g transform="translate(0,176)">
     <text x="40" y="20" class="task">题 05</text>
@@ -56,7 +56,7 @@
   <line x1="40" y1="446" x2="1000" y2="446" stroke="#30363d" stroke-width="1"/>
 
   <!-- 三家单兵 vs 团队 -->
-  <text x="40" y="484" class="h2">三家模型各自单兵 vs Agentrix 团队</text>
+  <text x="40" y="484" class="h2">三家模型各自单兵 vs Kapelo 团队</text>
   <text x="40" y="505" class="sub muted">每条标注：耗时 · 输出词元。多模型团队 = Claude 总指挥 + GPT 执行 · 同模型团队 = 全员 Claude Opus 5.5</text>
 
   <g transform="translate(40,530)">

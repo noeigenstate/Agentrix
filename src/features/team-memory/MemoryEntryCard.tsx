@@ -41,7 +41,7 @@ function ProofRow({ proven, anchors }: { proven: boolean; anchors: MemoryAnchor[
   const Icon = proven ? SealCheck : Question;
   const label = <><Icon size={12} weight={proven && anchors.length ? 'fill' : 'regular'} aria-hidden="true" />
     <span>{t(proven ? '程序已核实' : '仅为声称')}</span><span className="tm-num" data-count>{anchors.length}</span></>;
-  const found = t(proven ? 'Agentrix 自己查到了这些记录。提交和检查是证明；文件和运行只说明出处。' : '写的人这么说，Agentrix 没有查到对应的记录。');
+  const found = t(proven ? 'Kapelo 自己查到了这些记录。提交和检查是证明；文件和运行只说明出处。' : '写的人这么说，Kapelo 没有查到对应的记录。');
   return <Row label={label} mark={proven ? 'proven' : 'claimed'}>
     <div className={`tm-proof ${proven ? 'is-proven' : 'is-claimed'}`}>
       <p className="tm-hint">{anchors.length ? found : t(proven ? '没有程序核实过的证据。' : '没有只凭声称的证据。')}</p>

@@ -17,6 +17,7 @@ Both text backup generations stream the extra table as NDJSON body rows in backu
 A backup an older release wrote may also carry the retired keyed memories there (`memoryKeyRevisions`, `memoryKeyEdits`): restore checks their shape and reads past them.
 A run's steps live in `run_steps`, `run_step_heads` and `run_steps_since`, added in place the same way. They are a rewritable view, not evidence:
 updated by step ID, merged past 300 steps, written without the durable queue and left out of the text backups.
+A step still stored as running when its run has ended is read as `interrupted` (`runView`); its row stays, so an end that arrives later is the one shown.
 Their optional redacted memory metadata lives in a nullable column added on the first writable open. Older rows and read-only databases without that column remain readable.
 Nothing derived is stored. A stale wait, a settled task, a placeholder bug and a superseded failed check are predicates over the evidence rows
 (`predicates.cjs`), computed when a board, a role brief or a handoff is read. No model is called from this module.

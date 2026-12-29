@@ -6,7 +6,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { FINAL_LIMIT, FINAL_TTL } = require('../electron/features/agents/subagent-feed.cjs');
-const { estimateCost } = require('../electron/features/dashboard/cost.cjs');
 const { encodeClaudeCwd, findClaudeSession } = require('../electron/claude-sessions.cjs');
 const { containedFile, findRolloutSession } = require('../electron/session-files.cjs');
 const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
@@ -423,15 +422,13 @@ test('rate-only notifications respect the per-call limit across consecutive seco
   }
 });
 
-test('Claude subagent costs include cache writes in input and charge cache reads only once', async t => {
+test('Claude subagent usage counts cache writes as input and cache reads once', async t => {
   const f = await fixture(t), records = childRecords();
   Object.assign(records[1].message.usage, { cache_creation_input_tokens: 2, cache_read_input_tokens: 1_000_000 });
   await task(f, 'cached', records);
   f.calls.apply(notice('cached')); await f.calls.work;
   const { event } = f.finished[0];
-  const prices = { models: { [event.model]: { currency: 'USD', inputPerM: 15, cachedInputPerM: 1, outputPerM: 30 } } };
   assert.deepEqual([event.inputTokens, event.cachedTokens, event.totalOutputTokens], [10, 1_000_000, 20]);
-  assert.equal(estimateCost(event, prices).usd, (10 * 15 + 1_000_000 + 20 * 30) / 1e6);
 });
 
 test('Claude completion records drain the last reply, deduplicate usage and notifications, and preserve success/failure/stop', async t => {

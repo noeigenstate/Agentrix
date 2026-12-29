@@ -62,7 +62,7 @@ test('renderer first paint is English before settings arrive, including on a Chi
   assert.equal(ui.currentLanguage(), 'en');
   assert.equal(document.documentElement.lang, 'en');
   assert.equal(ui.t('正在打开工作区…'), 'Opening workspace…');
-  assert.equal(ui.t('Agentrix 是桌面应用'), 'Agentrix is a desktop app');
+  assert.equal(ui.t('Kapelo 是桌面应用'), 'Kapelo is a desktop app');
   assert.equal(ui.t('请在项目目录运行 npm start，或双击打包后的应用。'), 'Run npm start in the project directory, or open the packaged app.');
   assert.equal(ui.t('工作台设置'), 'Workspace settings');
   ui.applyLanguage('zh');
@@ -83,7 +83,7 @@ test('renderer first paint is English before settings arrive, including on a Chi
 test('backend translation before settings and for invalid language uses English; explicit Chinese stays Chinese', () => {
   for (const language of ['en', ...invalid]) {
     assert.equal(translate(language, '添加项目'), 'Add project');
-    assert.equal(translate(language, 'Agentrix 无法启动'), 'Agentrix could not start');
+    assert.equal(translate(language, 'Kapelo 无法启动'), 'Kapelo could not start');
     assert.equal(translate(language, '终端 {n}', { n: 2 }), 'Terminal 2');
     assert.equal(translate(language, '正在删除：报告.txt'), 'Deleting: 报告.txt');
   }
@@ -100,7 +100,7 @@ test('native menus follow default English and explicit Chinese', () => {
   context.t = createTranslator(() => context.store);
   const { macMenu, trayMenu } = createWindowHost(context);
   // No store yet: native fallbacks already use English.
-  assert.equal(macMenu()[0].submenu[0].label, 'About Agentrix');
+  assert.equal(macMenu()[0].submenu[0].label, 'About Kapelo');
   for (const language of [undefined, 'fr', 'en', 'zh']) {
     context.store = { settings: { language } };
     const chinese = language === 'zh';
@@ -108,6 +108,6 @@ test('native menus follow default English and explicit Chinese', () => {
     assert.equal(menu.length, 1);
     assert.equal(menu[0].submenu[3].label, chinese ? '设置…' : 'Settings…');
     trayMenu();
-    assert.equal(trayItems[0].label, chinese ? '打开 Agentrix' : 'Open Agentrix');
+    assert.equal(trayItems[0].label, chinese ? '打开 Kapelo' : 'Open Kapelo');
   }
 });

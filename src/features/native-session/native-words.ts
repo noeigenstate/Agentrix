@@ -7,6 +7,7 @@
 // only to name a step by (never shown, but for the note a memory call keeps);
 // an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
+import { shownName } from '../../shared/app-name.ts';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { effortWord, fastWord } from '../../shared/fast-mode.ts';
 import type { ClaudeFound, Result } from '../../shared/types';
@@ -96,7 +97,7 @@ export type Receipt = { status: string; reason?: string | null };
 export function receiptLine({ status, reason }: Receipt) {
   if (status !== 'rejected') return receiptWord(status) ?? t('送达状态未知');
   if (reason && Object.hasOwn(REJECTION_WORDS, reason)) return t(REJECTION_WORDS[reason]);
-  return `${t('未送达')} · ${reason && !CODE.test(reason) ? t(reason) : t('成员没有说明原因。')}`;
+  return `${t('未送达')} · ${reason && !CODE.test(reason) ? t(shownName(reason)) : t('成员没有说明原因。')}`;
 }
 
 // The route and failure codes the main process gives, in words.
@@ -112,7 +113,7 @@ const REASON_WORDS: Record<string, string> = {
   agy_cli_outdated: 'Google Antigravity CLI（agy）版本过低，请升级后重试。', agy_start_failed: '无法启动 Google Antigravity CLI（agy）会话。',
   cli_split_versions: '终端和原生用的 Claude Code 版本不同',
   agy_session_in_use: '这段对话正在其他终端运行，请先在那边关闭再试。', agy_session_not_found: '找不到这段对话，可能已被删除。',
-  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。', ssh_auth_cancelled: 'SSH 登录已取消。',
+  ssh_worker_outdated: '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。', ssh_auth_cancelled: 'SSH 登录已取消。',
   capabilities_mismatch: '两边的版本不匹配，请更新后重试。', handshake_failed: '没能建立连接，请重试。',
   unsupported_codex_capabilities: '这个 Codex 版本缺少需要的功能，请更新后重试。', native_cli_outdated: 'Claude Code 版本过低，请升级后重试。',
   claude_login_required: '请先登录 Claude Code。', codex_auth_required: '请先登录 Codex。', cli_not_installed: '没有找到需要的命令行程序，请先安装。',
@@ -129,7 +130,7 @@ export function shortPath(path: string, max = 32) {
 }
 // A reason in words: a code we know says it; a sentence main wrote for the owner is translated like any interface text (one without an English line stays as written); a code we do not know is not shown, and neither is no reason.
 const CODE = /^[a-z][a-z0-9_.-]*$/i;
-export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(reason));
+export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(shownName(reason)));
 
 // The codes main gives only as what stopped a switch or a send: errors its runtimes and connections raise, for which it writes no sentence of its own.
 const CAUSE_WORDS: Record<string, string> = {
@@ -146,11 +147,11 @@ const CAUSE_WORDS: Record<string, string> = {
   invalid_payload: '收到的回应无法读取', truncated_frame: '收到的回应无法读取',
   invalid_cwd: '项目文件夹的位置无效', EINVAL: '程序没能启动', codex_start_failed: 'Codex 没能启动', sdk_startup_failed: 'Claude Code 没能启动',
   ssh_start_failed: '服务器上的 Claude Code 没能启动', claude_cli_required: '服务器上没有找到 Claude Code', claude_cli_outdated: '服务器上的 Claude Code 版本过低',
-  capability_probe_failed: '没能确认这个 Codex 版本是否可用', hook_untrusted: 'Codex 没有接受 Agentrix 的安全检查设置', sandbox_mismatch: 'Codex 没有采用要求的权限设置',
+  capability_probe_failed: '没能确认这个 Codex 版本是否可用', hook_untrusted: 'Codex 没有接受 Kapelo 的安全检查设置', sandbox_mismatch: 'Codex 没有采用要求的权限设置',
   accounting_unavailable: '用量没能记录下来', route_config_unreadable: '无法读取 Claude 路由配置。',
   project_api_key_override: '项目 Claude 配置不能覆盖应用保存的 API 密钥。', user_api_key_override: 'Claude 用户设置不能覆盖应用保存的 API 密钥。',
   agy_invalid_model: '这个模型当前不可用', agy_invalid_effort: '这个模型不支持该强度', agy_config_mismatch: 'Google Antigravity CLI（agy）没有采用所选设置',
-  agy_unsupported_protocol: 'Google Antigravity CLI（agy）的版本和 Agentrix 不匹配', agy_role_server_conflict: '项目里已有同名的外部工具 agentrix_role',
+  agy_unsupported_protocol: 'Google Antigravity CLI（agy）的版本和 Kapelo 不匹配', agy_role_server_conflict: '项目里已有同名的外部工具 agentrix_role',
   agy_data_dir_required: 'Google Antigravity CLI（agy）的数据文件夹不可用', agy_invalid_data_dir: 'Google Antigravity CLI（agy）的数据文件夹不可用',
   agy_profile_required: 'Google Antigravity CLI（agy）的数据文件夹不可用', agy_invalid_project: 'Google Antigravity CLI（agy）的数据文件夹不可用',
   agy_invalid_projection: 'Google Antigravity CLI（agy）的数据文件夹不可用',
@@ -259,7 +260,7 @@ function crossCliFailure(state: SwitchState, agent: string, reason: string | nul
     case 'agy_cli_required':
       return t('本机未安装 {agent}。请安装后点「重试切换」。', { agent });
     case 'handoff_file_unavailable':
-      return t('无法生成可读的交接文件。请检查 Agentrix 数据目录的写入权限和磁盘空间，再重试切换。');
+      return t('无法生成可读的交接文件。请检查 Kapelo 数据目录的写入权限和磁盘空间，再重试切换。');
     case 'switch_target_timeout':
       return t('检查 {agent} 时没有收到响应。请确认它能启动，再重试切换。', { agent });
     case 'switch_start_failed':

@@ -229,7 +229,7 @@ test('an entry says who wrote it, by seat and model, and its state with how it g
   view = h.render();
   assert.equal(textOf(card(view, 'pinned').one('data-row', 'trail')), '状态记录已提出at 1检查通过at 2已钉住at 3');
   assert.equal(textOf(card(view, 'void').one('data-row', 'reason')), '作废原因It was wrong.', 'the owner’s reason is read from the invalidating event');
-  assert.equal(textOf(card(view, 'rolled').one('data-row', 'reason')), '作废原因它依据的提交已全部被回滚，Agentrix 自动作废了它。');
+  assert.equal(textOf(card(view, 'rolled').one('data-row', 'reason')), '作废原因它依据的提交已全部被回滚，Kapelo 自动作废了它。');
   assert.equal(textOf(card(view, 'rolled').one('data-row', 'trail')), '状态记录已提出at 1检查通过at 2已作废 · 提交被回滚at 5');
   assert.equal(textOf(card(view, 'pinned').one('data-row', 'key')), '条目编号key-pinned第 1 版');
 });
@@ -260,8 +260,8 @@ test('evidence reads in two rows that never mix: what the program verified under
   assert.deepEqual([seal('mixed', row('mixed', 'proven')), seal('mixed', within(card(view, 'mixed').one('data-proven')))], ['fill', 'fill']);
   assert.deepEqual([seal('bare', row('bare', 'proven')), seal('bare', within(card(view, 'bare').one('data-proven', 0)))], ['regular', 'regular'],
     'nothing verified: the seal is hollow, so a filled seal never stands beside a zero');
-  assert.match(row('mixed', 'proven').text, /^程序已核实2Agentrix 自己查到了这些记录。提交和检查是证明；文件和运行只说明出处。/);
-  assert.match(row('mixed', 'claimed').text, /^仅为声称3写的人这么说，Agentrix 没有查到对应的记录。/);
+  assert.match(row('mixed', 'proven').text, /^程序已核实2Kapelo 自己查到了这些记录。提交和检查是证明；文件和运行只说明出处。/);
+  assert.match(row('mixed', 'claimed').text, /^仅为声称3写的人这么说，Kapelo 没有查到对应的记录。/);
   assert.equal(row('bare', 'proven').text, '程序已核实0没有程序核实过的证据。');
   assert.equal(row('bare', 'claimed').text, '仅为声称0没有只凭声称的证据。');
   assert.equal(row('claims', 'proven').text, '程序已核实0没有程序核实过的证据。', 'a draft resting on claims alone says that nothing was verified');
@@ -532,7 +532,7 @@ test('every phrase of the panel has an English entry and the panel reads in Engl
   const h = mount(t, { language: 'en', conductor: false }, bridge.api), view = await h.shown();
   assert.doesNotMatch(view.text, /[一-鿿]/);
   assert.deepEqual(view.all('data-jump').map(textOf), ['Waiting for you1', 'Owner rules1', 'Verified1', 'History0']);
-  assert.match(card(view, 'd1').text, /Written by Developer · GPT-6.2-Sol.*Proven0No evidence that Agentrix verified\..*Claimed only0/);
+  assert.match(card(view, 'd1').text, /Written by Developer · GPT-6.2-Sol.*Proven0No evidence that Kapelo verified\..*Claimed only0/);
   assert.equal(textOf(card(view, 'v1').one('data-state-mark')), 'Verified · Check passed');
 });
 

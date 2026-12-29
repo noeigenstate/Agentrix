@@ -22,7 +22,7 @@ const UNKNOWN_REASONS = Object.freeze({
 const ENDED_UNREAD = new Set(['inbox_closed', 'worker_unavailable']);
 const REMOTE_INTERVENE_REASONS = Object.freeze({
   ssh_disconnected: 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。',
-  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+  ssh_worker_outdated: '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。',
   worker_attachments_unavailable: '角色结束时没能保留图片，消息没有送达，请重新发送。',
   control_unavailable: '角色结束前未收到消息，请再发一次。',
   git_required: '远程目录不是 Git 仓库，角色运行中收不到插话，请等它结束后再 @。',

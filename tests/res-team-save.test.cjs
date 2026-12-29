@@ -1,9 +1,8 @@
-// The team dialog beside a role that cannot run: what blocks a save, which speed is shown, and the room its model menu leaves the list;
-// and the row names of the lab's score plots. Rendered without a DOM.
+// The team dialog beside a role that cannot run: what blocks a save, which speed is shown, and the room its model menu leaves the list.
+// Rendered without a DOM.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
@@ -108,24 +107,4 @@ test('long settings scroll under the model list before it falls under several ro
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-menu-list', { 'overflow-y': 'auto' });
   assertRule(css, '.seats-menu-settings', { 'flex-flow': 'row wrap', 'max-height': '45%' });
-});
-
-test('every row name of the score plots has room, also in the narrowest plot, and so has the number at its right', t => {
-  stubGlobals(t, { document: { documentElement: { dataset: {}, lang: '' }, getElementById: () => null } });
-  const load = rendererLoader({ '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) }, relative);
-  const { DotPlots } = load('src/features/lab/DotPlots.tsx'), arms = ['orchestrated', 'opus', 'sol', 'sonnet'];
-  const runs = arms.map(arm => ({ id: arm, taskId: 't', source: 'history', arm, repeat: 1, state: 'passed', testsPassed: 1, testsTotal: 1, score: 1 }));
-  const experiment = { id: 'e', arms, repeats: 1, runs, sources: ['history'], lanes: [{ source: 'history', metric: 'hidden-tests' }], tasks: [{ id: 't', source: 'history', kind: 'core' }] };
-  // Above what the interface fonts take at 12px: 6.5px a letter, 12px a Chinese character.
-  const wide = text => [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 12 : 6.5), 0);
-  const narrowest = Number(/minmax\((\d+)px, 1fr\)/.exec(readCss('src/features/lab/lab.css').rule('.small-multiples')['grid-template-columns'])[1]);
-  for (const [language, name] of [['en', 'Orchestration'], ['zh', '编排']]) {
-    load('src/shared/i18n.ts').applyLanguage(language);
-    const html = renderToStaticMarkup(React.createElement(DotPlots, { experiment })), width = Number(/class="chart" width="(\d+)"/.exec(html)[1]);
-    const rows = [...html.matchAll(/<text x="([\d.]+)" y="[\d.]+" text-anchor="end" class="row">([^<]+)/g)].map(match => [Number(match[1]), match[2]]);
-    assert.deepEqual([rows.length, rows[0][1], width], [4, name, narrowest]);
-    for (const [end, text] of rows) assert.ok(end >= wide(text), `${text} needs ${wide(text)}px and has ${end}px`);
-    const [, start, value] = /class="value" x="([\d.]+)" y="[\d.]+">([^<]+)/.exec(html);
-    assert.ok(width - start >= wide(value), `${value} ends inside the plot`);
-  }
 });

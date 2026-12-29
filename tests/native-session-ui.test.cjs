@@ -4429,6 +4429,19 @@ const endedRound = (completed, { reply = true, extra = [], provider = {} } = {})
 // The round's status in the name line, and the sentence for a round that did not complete, under the quote.
 const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/(?:time|span)><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">(?:<svg[^>]*><\/svg>)?[^<]*<\/p>/) ?? [''])[0];
 
+test('a conversation reopened on a turn cut off under a running command: its words and actions stay, the turn is quietly interrupted, and the command is nowhere in sight', async () => {
+  const command = ['cd /work/app', ...Array.from({ length: 20 }, (_, line) => `echo step ${line}`)].join('\n'), replay = { replay: true };
+  for (const status of ['interrupted', 'unknown', 'failed']) {
+    const html = await viewHtml(ev => [ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1', ...replay }),
+      ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'I will count first.' } }, { itemId: 'a1', ...replay }),
+      ev('item.upsert', { kind: 'command', status, content: { command } }, { itemId: 'k', ...replay }),
+      ev('turn.completed', { status: 'interrupted', error: null, message: mainWords.owner }, replay), ev('session.state', { state: 'idle', reason: null })]);
+    assert.match(resultRow(html), /is-stopped" role="status" aria-label="已中断"/, status);
+    assert.match(html, /I will count first\./); assert.match(html, /aria-label="重试"/); assert.match(html, /aria-label="继续修改"/);
+    assert.doesNotMatch(html, /echo step|cd \/work|result-failure|失败|is-failed is-latest|form-error/, status);
+  }
+});
+
 test('a resumed Codex result shows only its completion time', async () => {
   const row = resultRow(await viewHtml(ev => [
     ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'old question' } }, { itemId: 'u', replay: true }),

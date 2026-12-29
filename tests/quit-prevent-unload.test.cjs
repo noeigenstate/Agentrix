@@ -262,7 +262,6 @@ function mainStubs(env) {
     },
     './features/dashboard/records.cjs': { DashboardRecords: class { waitForQuit() {} }, quotaScope: () => null },
     './features/dashboard/index.cjs': { createDashboard: () => ({ sync: noop, dispose: noop, waitForQuit: noop }) },
-    './features/lab/index.cjs': { createLab: () => ({ sync: noop, dispose: noop, waitForQuit: noop }) },
     './app/protocols.cjs': { registerAppSchemes: noop, registerAppProtocols: noop },
     './app/window-zoom.cjs': { registerWindowZoom: () => ({ percent: 100, update: noop }) }, './app/mac-titlebar.cjs': { registerMacTitlebar: () => null },
     './app/images.cjs': {

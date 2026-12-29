@@ -434,6 +434,13 @@ function appendLiveChunk(state, kind, text, occurredAtMs) {
   state.events.publish('item.delta', { channel: 'text', text: piece }, { itemId: state.textKey, replay: false });
 }
 
+const CUT_OFF = { status: 'interrupted', terminalReason: 'cancelled', error: null, message: '本轮已中断。', durationMs: null, tokens: null };
+// Whether a saved conversation was cut off in its last turn: after its last words a step still runs, or the last one failed. A last step that
+// completed proves nothing, as a turn can end on it without closing words. A thought is no words.
+function endsCutOff(list) {
+  const steps = list.slice(list.findLastIndex(({ kind }) => kind === 'user-message' || kind === 'agent-message') + 1).filter(({ kind }) => kind !== 'reasoning-summary');
+  return steps.at(-1)?.status === 'failed' || steps.some(({ status }) => ['in-progress', 'pending'].includes(status));
+}
 function turnItems(events, turnId, replay = false) {
   const items = new Map();
   let plan = null;
@@ -489,6 +496,7 @@ function turnItems(events, turnId, replay = false) {
       if (replay) {
         state.resetReplay();
         publishReplay(events, items, status, timing);
+        if (endsCutOff([...items.values()])) events.publish('turn.completed', CUT_OFF, { replay: true });
         if (plan?.some(step => step.status !== 'completed')) events.publish('plan.updated', { explanation: null, steps: plan }, { replay: true });
         return;
       }

@@ -152,7 +152,7 @@ test('boundRunSteps skips running steps when merging learn steps and evicting, w
   } finally { db.close(); }
 });
 
-test('runView shows leftover running steps as done with the run end time once the run has ended', t => {
+test('runView shows leftover running steps as interrupted at the run end time once the run has ended', t => {
   const { filename } = location(t);
   const db = openMemoryDb(filename);
   try {
@@ -169,7 +169,7 @@ test('runView shows leftover running steps as done with the run end time once th
     writer.finalizeRun({ run_id: 'run-settle', reason: 'exit', answer_text: 'Done.', ended_at: T + 50 });
     const endedView = createMemoryReader(db).runView('run-settle');
     assert.deepEqual(endedView.steps.map(item => [item.id, item.status, item.endedAt]), [
-      ['s1', 'done', T + 2], ['s2', 'done', T + 50], ['s3', 'done', T + 100],
+      ['s1', 'done', T + 2], ['s2', 'interrupted', T + 50], ['s3', 'interrupted', T + 100],
     ]);
   } finally { db.close(); }
 });

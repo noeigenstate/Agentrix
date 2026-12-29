@@ -147,7 +147,9 @@ test('createStateBroadcaster avoids JSON.stringify on state, coalesces unchanged
   assert.ok(checkLead && !/JSON\.stringify/.test(checkLead.getText(mainTree)), 'checkLeadPresence must not call JSON.stringify');
   const [bcCall] = nodes(mainTree, n => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'createStateBroadcaster');
   const props = Object.fromEntries(bcCall.arguments[0].properties.map(p => [p.name.text, p.getText(mainTree)]));
-  assert.doesNotMatch(props.syncWindows, /dashboardWindow\?\.sync\(\);\s*labWindow\?\.sync\(\)/, 'syncWindows in main.cjs must gate on appearance changes');
+  assert.equal(props.syncWindows, 'syncWindows: syncSecondaryWindows');
+  const [syncSecondary] = nodes(mainTree, n => ts.isFunctionDeclaration(n) && n.name?.text === 'syncSecondaryWindows');
+  assert.match(syncSecondary.getText(mainTree), /^[^;]*;\s*if \(appearance === lastWindowAppearance\) return;[^]*dashboardWindow\?\.sync\(\);/, 'syncWindows in main.cjs must gate on appearance changes');
 });
 
 test('structuredEvent skips non-state events and applyActivity skips no-op replay broadcasts', () => {

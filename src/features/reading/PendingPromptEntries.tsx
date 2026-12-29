@@ -8,6 +8,7 @@ import './reading-quote.css';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { showPopup } from '../files/file-popup';
 import { t } from '../../shared/i18n';
+import { shownName } from '../../shared/app-name.ts';
 import { dayClock } from '../../shared/time';
 import { resourceWords } from '../../shared/project-state.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
@@ -150,7 +151,10 @@ const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: rea
 // its day when that is not today); a queued role behind another role's file changes names that role; one held until the computer has room for it says that it
 // waits, by main's sentence where there is one; why the run is read-only follows.
 const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
-  const { status, reason, expiresAt, blockedBy, accessNote, receiver, waitingFor } = note, name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
+  const { status, reason: saved, expiresAt, blockedBy, accessNote, receiver, waitingFor } = note;
+  const name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
+  // A reason saved under the app's former name is no entry of main's dictionary any more, so it is told and translated here.
+  const told = saved && shownName(saved), reason = told === saved ? saved : t(told!);
   const missed = MISSED_WORDS[status], takesName = named || receiver && !RECEIVED_WORDS[status];
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : missed ? t(takesName ? reason ? missed.namedWhy : missed.named : reason ? missed.why : missed.plain, { name, reason: reason ?? '' })

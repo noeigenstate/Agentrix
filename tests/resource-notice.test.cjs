@@ -6,7 +6,7 @@ const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 // The notice of high system usage, driven by the state main pushes; no timer runs by itself.
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const icon = () => null;
-const load = (waiting = {}, patch = {}) => ({ reason: 'memory', freePercent: 8, waiting: { roles: 0, conversations: 0, lab: 0, ...waiting }, ...patch });
+const load = (waiting = {}, patch = {}) => ({ reason: 'memory', freePercent: 8, waiting: { roles: 0, conversations: 0, ...waiting }, ...patch });
 
 function mount(t, asked = new Promise(() => {})) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -30,8 +30,8 @@ test('what waits is told at once with what is short, stays while it waits and le
   assert.equal(notice.draw().shown, null);
   assert.equal(notice.say(load({ roles: 3 })).shown, '系统占用过高（内存剩余 8%），3 个角色正在等待，资源够了会自动开始。');
   assert.equal(notice.pass(600000).shown, '系统占用过高（内存剩余 8%），3 个角色正在等待，资源够了会自动开始。');
-  assert.equal(notice.say(load({ roles: 1, conversations: 2, lab: 4 }, { reason: 'cpu', freePercent: 9.7 })).shown,
-    '系统占用过高（处理器剩余 9%），1 个角色、2 个对话、4 个实验正在等待，资源够了会自动开始。');
+  assert.equal(notice.say(load({ roles: 1, conversations: 2 }, { reason: 'cpu', freePercent: 9.7 })).shown,
+    '系统占用过高（处理器剩余 9%），1 个角色、2 个对话正在等待，资源够了会自动开始。');
   assert.equal(notice.say(null).shown, null);
   assert.equal(notice.say(undefined).shown, null, 'a state without the field');
 });
@@ -50,7 +50,7 @@ test('closed stays closed while the numbers change and when usage stays high, un
   const notice = mount(t);
   notice.say(load({ roles: 2 })).close();
   assert.equal(notice.draw().shown, null);
-  assert.equal(notice.say(load({ roles: 5, lab: 1 })).shown, null);
+  assert.equal(notice.say(load({ roles: 5, conversations: 1 })).shown, null);
   notice.say(load());
   assert.equal(notice.pass(10000).shown, null);
   assert.match(notice.say(load({ conversations: 1 })).shown, /1 个对话正在等待/);
@@ -59,7 +59,7 @@ test('closed stays closed while the numbers change and when usage stays high, un
 test('a screen reader hears it once: the words of the live region hold no number, and the toast is no live region and takes no focus', t => {
   const notice = mount(t);
   assert.equal(notice.draw().said, '');
-  const first = notice.say(load({ roles: 3 })), later = notice.say(load({ roles: 1, lab: 2 }, { freePercent: 4 }));
+  const first = notice.say(load({ roles: 3 })), later = notice.say(load({ roles: 1, conversations: 2 }, { freePercent: 4 }));
   assert.equal(first.said, '系统占用过高，有任务正在等待，资源够了会自动开始。');
   assert.equal(later.said, first.said);
   assert.notEqual(later.shown, first.shown);

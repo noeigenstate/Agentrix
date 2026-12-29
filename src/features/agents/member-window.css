@@ -149,6 +149,8 @@ button.member-window-step:active { background: var(--bg-selected); opacity: 1; }
 .member-window-mark { display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-3); }
 .member-window-mark.is-ok { color: var(--success); }
 .member-window-mark.is-bad { color: var(--danger); }
+/* A step cut off before it ended: the conversation's grey square, never the red of a failure. */
+.member-window-mark.is-cut { color: var(--text-3); }
 .member-window-mark.is-ask { color: var(--warning); }
 .member-window-caret { color: var(--text-3); transition: transform var(--motion-fast) var(--ease-out); }
 .member-window-step[aria-expanded="true"] .member-window-caret { transform: rotate(90deg); }

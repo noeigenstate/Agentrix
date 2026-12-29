@@ -21,7 +21,9 @@
     "tests/affected-tests.test.cjs",
     "tests/agent-commands.test.cjs",
     "tests/agents.test.cjs",
+    "tests/agy-project-data.test.cjs",
     "tests/app-host-audit.test.cjs",
+    "tests/app-name.test.cjs",
     "tests/app-shortcuts.test.cjs",
     "tests/bench-regrade.test.cjs",
     "tests/bench-report.test.cjs",
@@ -63,6 +65,7 @@
     "tests/main-material-cleanup.test.cjs",
     "tests/material-teardown.test.cjs",
     "tests/memory-fixture-isolation.test.cjs",
+    "tests/message-diagnostics.test.cjs",
     "tests/mode-speed-check.test.cjs",
     "tests/module-boundaries.test.cjs",
     "tests/motion-bounds.test.cjs",
@@ -103,6 +106,7 @@
     "tests/updates-provider.test.cjs",
     "tests/updates-release.test.cjs",
     "tests/updates.test.cjs",
+    "tests/upgrade-check.test.cjs",
     "tests/usage-level.test.cjs",
     "tests/user-avatar.test.cjs",
     "tests/voice-corrector.test.cjs",
@@ -193,7 +197,6 @@
       "electron/features/cli-adapters/BOUNDARY.md",
       "electron/features/codex-runtime/BOUNDARY.md",
       "electron/features/files/BOUNDARY.md",
-      "electron/features/lab/BOUNDARY.md",
       "electron/features/routing/BOUNDARY.md",
       "electron/features/ssh/BOUNDARY.md",
       "electron/features/terminal-events/BOUNDARY.md"
@@ -207,8 +210,7 @@
       "electron/features/memory/BOUNDARY.md",
       "electron/features/terminal-events/BOUNDARY.md",
       "electron/features/cli-adapters/BOUNDARY.md",
-      "electron/features/dashboard/BOUNDARY.md",
-      "electron/features/lab/BOUNDARY.md"
+      "electron/features/dashboard/BOUNDARY.md"
     ],
     "tests/claude-sdk-process-lifecycle.test.cjs": [
       "electron/features/claude-sdk/BOUNDARY.md"
@@ -562,7 +564,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "6b8fc05c7323db5ad3500b42d4f0e485e57354b01beb180d46e5f33f01cc6c4a",
+      "digest": "b111658031a685aa0ace9faae48d9c6275bc5d2a7c2c5747ebcdc0f79a112157",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -576,7 +578,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "ef54d57614f8a51aa24e4c7be7d20837dcb97853f1e0402ccdc3743c8ce64aba",
+      "digest": "fb6045a221c4229ad6dee6db41e3490e426377f14abbff5dd142617f1a674a07",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -592,14 +594,14 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "39463440bdd1d33800b7b64c22f942dbef1609ee69e23327e5a6565d226ddca9"
+      "digest": "7cf2f699db5951064b219f7501ca7af5cb1c788b019a6a37458483177d87ae61"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "6447ecd2068a241acfe1906fb837eaab98b849a929747c04e3a5572c4a8699bd"
+      "digest": "16dbf6a69ce40fddcc1d14717be57c481c09f1bc8c79dfe9c9e0eef229ed12c7"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -622,37 +624,18 @@
       "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
       "digest": "b8c1363ce5a45afcac4eca6bfa2bf265aceb78ec157565e9368bc252c299cbf2"
     },
-    "electron/features/lab/sandbox.cjs": {
-      "targets": [
-        "electron/features/lab/sandbox-win32.cjs"
-      ],
-      "reason": "Isolation dispatch calls the Windows adapter only on that platform.",
-      "digest": "e57ded690a3d44110a668b3e95cc12c12862c464a90d13005aa8278fb86f3e0e"
-    },
     "electron/events.cjs": {
       "targets": [],
       "reason": "Socket address helper loads only Node path and os builtins.",
       "digest": "d2ecb9a463fd55b521033953afa201fde17f4553194849a7c9948bd43d6ddb66"
-    },
-    "electron/features/lab/process.cjs": {
-      "targets": [
-        "electron/features/lab/sandbox-win32.cjs"
-      ],
-      "reason": "Process inspection and termination use the Windows sandbox only on that platform.",
-      "digest": "ad9a51d8bdf618a745fb230a6ba0c73dae31ae579630e785c6b8b08aa20e58cd"
     },
     "electron/features/claude-sdk/runtime.cjs": {
       "digest": "d7cd71fb870ef0459ba1077a65b7cda87ba713bd14b3d11d70729fad8ec68bf7",
       "targets": [],
       "reason": "Loads the installed external Agent SDK; dependency changes force full coverage."
     },
-    "electron/features/lab/executor.cjs": {
-      "digest": "46589209353d43ef2e8f9286c3e2b8c8de9edad898b7b1dae6979854f10eb098",
-      "targets": [],
-      "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
-    },
     "electron/remote-connection.cjs": {
-      "digest": "5ed932a9f4e38d9dfcf944980309c0fabd6e98b4acc7f276945072181722d4f0",
+      "digest": "578b6cb6059cd90650841669ae3ee06f2350385985fa0090dc3082fd627f00bb",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -671,7 +654,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "15f07cbede4eeb66429adaa3a5a539cf8a37831b1af63556a8338d033d7af4bf",
+      "digest": "74b4f442b362a32d0388bfe40cfa5e3233e9db7c27cc2a27ea3e1d6d100dbd99",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -716,7 +699,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "88c6d15613152df1aa89728a14b1b12beba52519887396f100f2ef1c9ea84682",
+      "digest": "f91f5ccf6fa1f36616ba558900c20ada5cd00873ebf8f44014b3a5f76d13d4c5",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -728,28 +711,20 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "739e08c5487a96b0ebc9e857b4db646ff66a684af5f5f9c6a92f644e409dd71a",
+      "digest": "f41cdcfdfd2230626185d70a165087568729005dbb120e5602764473b7465d58",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "0316ec61fc548ec57501592a613a51cc940b5bdba56c5531eb8f4c96da773bfc",
+      "digest": "284f43ec67e1dc2a67ca0fc72a513fb32f4c4d0551496f0b5e72400d13b21acc",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs",
         "electron/features/team/run-liveness.cjs"
       ],
       "reason": "Loads the dispatch wire and the run liveness check from the installed helper runtime, and the private conversation endpoint only on the desktop."
-    },
-    "electron/features/lab/session.cjs": {
-      "digest": "e204ef3c546f45ec0e07f93c2406d519fe9d75b30be9b0e7a4a37522f8f656c4",
-      "targets": [
-        "integration/shims/intercept.cjs",
-        "integration/dispatch.cjs"
-      ],
-      "reason": "The Lab loads the configured source or packaged dispatch helper to get its runtime bundle and render delegated events."
     },
     "integration/shims/intercept.cjs": {
       "digest": "b5fd9b44b56c5a0e9602c4719171d0f941a1a251c7d1f664bc8cbca78027c849",
@@ -786,7 +761,7 @@
         "electron/features/ssh/codex-process.cjs"
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
-      "digest": "284db8b999fb1352259ad311ad49d0fbf84cdc5da9b66f4799b851348e5a8f89"
+      "digest": "9b3109a561dc3b3ce1f1e0b412632df4f3b4f939bad682bd17382d0721ac03c4"
     },
     "electron/features/agy-acp/usage-reader.cjs": {
       "targets": [
@@ -800,7 +775,7 @@
         "electron/features/agents/own-processes.cjs"
       ],
       "reason": "Loads the end of an agy's own programs only where the app starts agy itself, keeping it out of the SSH dispatch runtime.",
-      "digest": "183ae0e45e70c2325d46cbcb56ebe1dcfef5ba4727bea328da89d0edba35fd9b"
+      "digest": "c5412775998015bcd19469edc6710af965f742dfc7bb630b128313920f713974"
     },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
@@ -813,10 +788,10 @@
         "electron/features/agents/own-processes.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "5fbe43d9d2771bcc5ad2d25c1e1a33b253cc8b739af493e0a550ca71b6f2163b"
+      "digest": "5b2bbba68d0cb03f13fb4e302e3e591097125ff81344fff5511c3ff055366e50"
     },
     "electron/features/agy-acp/index.cjs": {
-      "digest": "9844288b418c4dae0be6abe2070d16b707cfe80d4644c209d3d05fc3800fd5d0",
+      "digest": "20ab12cb05d3ef3ce94bc616f628d1a771886c424f0723afcf41377790f463fe",
       "targets": [
         "electron/features/agy-acp/catalog.cjs",
         "electron/features/agy-acp/replay-transcript.cjs",

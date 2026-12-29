@@ -128,7 +128,8 @@ class AgentCalls {
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => processAlive(call.helperPid),
     dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, remoteDispatch = null, workerAlive = processAlive, roles = () => null, conductor = () => true,
-    readDispatchWaiting = null, facts } = {}) {
+    readDispatchWaiting = null, facts, appStartedAt = -Infinity } = {}) {
+    this.appStartedAt = appStartedAt;
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.evictedIds = new Set();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
@@ -345,7 +346,7 @@ class AgentCalls {
       if (signal.kind === 'continue' && signal.toolUseId) call.revival = { toolUseId: signal.toolUseId, at: signal.at,
         previous: { ...call }, feed: entry && { completedAt: entry.completedAt, replies: new Map(entry.replies), usageUnknown: entry.usageUnknown } };
       clearTimeout(call.expiry);
-      Object.assign(call, { done: false, reviewed: false, hidden: false, recorded: false, recordable: false, drained: false,
+      Object.assign(call, { done: false, reviewed: false, hidden: false, earlier: false, recorded: false, recordable: false, drained: false,
         finishedAt: null, completedAt: null, failure: null, pendingReview: false, reviewAt: null, outcome: null,
         partial: false, rate: null, resumed: true, startedAt: signal.at, generation: (call.generation || 0) + 1 });
       call.meter = new TokenRates('claude', { sidechain: true });
@@ -439,7 +440,7 @@ class AgentCalls {
         ...callSeat(call, route.model), ...(call.cwd ? { worktree: call.worktree || call.cwd } : {}),
         ...(call.dispatch ? { brief: !!call.artifacts?.brief, log: !!call.artifacts?.log } : {}),
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
-        ...(call.openStep ? { openStep: true } : {}),
+        ...(call.openStep ? { openStep: true } : {}), ...(call.earlier ? { earlier: true } : {}),
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
@@ -562,7 +563,7 @@ class AgentCalls {
     call.pendingReview = !!call.failure;
     this.feeds.update(call); this.refresh(event.id);
     if (!this.local) this.feeds.finish(call);
-    this.hideAfterEnd(call);
+    this.retireAfterEnd(call);
     this.watchDispatch();
     this.dispatchEnded?.();
     return true;
@@ -615,6 +616,12 @@ class AgentCalls {
     try { value = await this.readDispatchWaiting(call); } catch { return; /* No fresh evidence. */ }
     if (this.calls === calls && calls.get(call.key) === call) this.noteWaiting(call, value);
   }
+  // An end is read again at each start: a role's until the lead was told of it, a helper's with the conversation. A failure from before
+  // this start of the app is history, not what its member does now: as a live row it would stand above every newer run of that member.
+  retireAfterEnd(call) {
+    call.earlier = !!call.failure && call.finishedAt !== null && call.finishedAt < this.appStartedAt;
+    if (call.earlier) call.hidden = true; else this.hideAfterEnd(call);
+  }
   hideAfterEnd(call) {
     let wait = HELPER_EXIT_POLL, waited = 0;
     const hide = alive => {
@@ -652,7 +659,7 @@ class AgentCalls {
     call.done = true; call.finishedAt = time(at); call.completedAt = this.now(); call.outcome = status;
     call.failure = status === 'completed' ? null : { reason: status === 'killed' ? 'killed' : 'error', exitCode: null };
     call.recordable = !this.replaying && call.finishedAt !== null && call.finishedAt >= this.since;
-    this.hideAfterEnd(call);
+    this.retireAfterEnd(call);
     return true;
   }
   recordSubagent(call) {

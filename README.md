@@ -1,10 +1,10 @@
-<h1 align="center">Agentrix</h1>
+<h1 align="center">Kapelo</h1>
 
 <p align="center">
-  <a href="https://github.com/noeigenstate/Agentrix/releases/latest"><img src="docs/images/hero.svg" alt="Agentrix: AI agents working in parallel on one grid" width="100%" /></a>
+  <a href="https://github.com/noeigenstate/Agentrix/releases/latest"><img src="docs/images/hero.svg" alt="Kapelo: AI agents working in parallel on one grid" width="100%" /></a>
 </p>
 
-<p align="center"><strong>A group-chat workbench for AI teams across many projects.</strong></p>
+<p align="center"><strong>Kapelo, formerly Agentrix: a group-chat workbench for AI teams across many projects.</strong></p>
 <p align="center">Run <strong>Claude Code</strong>, <strong>Codex</strong> and <strong>Antigravity</strong> on many projects from one grid. Open a project and you are in one shared room with the orchestrator and your own AI team, from goal to delivery.</p>
 
 <p align="center">
@@ -25,13 +25,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.webp" alt="Screen recording of the real Agentrix app: projects on the grid, one project opened into its group chat with the orchestrator and its roles" width="960" />
+  <img src="docs/images/demo.webp" alt="Screen recording of the real Kapelo app: projects on the grid, one project opened into its group chat with the orchestrator and its roles" width="960" />
 </p>
 <p align="center"><sub>Recorded in the real app · <a href="docs/images/demo.mp4">HD video</a></sub></p>
 
 ## ✨ At a glance
 
-Agentrix is a desktop app that runs AI coding agents for you. Add your project folders, tell each one what you want in plain words, and come back when its card lights up. One agent can do the work alone, or you can turn a project into a team: an orchestrator that plans and a set of roles (frontend, backend, review, testing and more) that each run on the model you pick.
+Kapelo is a desktop app that runs AI coding agents for you. Add your project folders, tell each one what you want in plain words, and come back when its card lights up. One agent can do the work alone, or you can turn a project into a team: an orchestrator that plans and a set of roles (frontend, backend, review, testing and more) that each run on the model you pick.
 
 On work that splits into parallel modules, a team on the **same model** finished **2.8×–4.3× faster** than one agent alone, wrote **fewer output tokens**, and passed every hidden test ([benchmarks](#-benchmarks-solo-vs-conductor-team)).
 
@@ -44,7 +44,7 @@ On work that splits into parallel modules, a team on the **same model** finished
   <tr>
     <td valign="top"><h3>📖 One clean conversation view</h3>Replies laid out like a document, with pictures, web pages and videos in place. Long conversations open on their last two screens.</td>
     <td valign="top"><h3>✅ Keep it hunk by hunk</h3>Review changes the way Git shows them and keep or revert each hunk in one click.</td>
-    <td valign="top"><h3>📊 See how models do</h3>A dashboard of each model's results over time, and a lab that compares a team with single models on your own past changes.</td>
+    <td valign="top"><h3>📊 See how models do</h3>A dashboard of each model's results over time, by project and by kind of task.</td>
   </tr>
 </table>
 
@@ -126,7 +126,7 @@ Open a project and you are talking to the **orchestrator**, the model that leads
 - **`@` anyone, any number.** Type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work or while the orchestrator is replying. Pasted screenshots go with the message, and for a simple request the role answers you directly.
 - **Clean hand-back cards.** A role's card shows its key conclusions, figures and anything waiting for your decision, with no extra folded sections. Pictures it makes appear right in the chat.
 - **Batch dispatch, tests on hand-back.** The orchestrator sends out several roles at once and does small tasks itself; when coding roles hand back, the project tests run once and the result is summed up.
-- **No idle waiting.** The orchestrator hands out work and moves on; Agentrix wakes it when a role finishes or gets stuck.
+- **No idle waiting.** The orchestrator hands out work and moves on; Kapelo wakes it when a role finishes or gets stuck.
 
 Tasks, results and findings are kept in a per-project record, so a role picking up later work knows what was already done and checked.
 
@@ -157,12 +157,9 @@ Every project opens straight into its conversation; there is no terminal or read
 
 Open a changed file from the Git tab and see it the way `git diff` does. Keep (stage) or revert each hunk on its own, unstage what you staged, and bring back a deleted file.
 
-### 📊 Dashboard and Virtual Lab
+### 📊 Dashboard
 
-Both open from the **Agentrix** menu at the top left, each in its own window.
-
-- **Dashboard**: by project and over the last 7 or 30 days, how many of each model's handed-out tasks came back with passing tests, how that rate changes, and how each model does on each kind of task. Its records stay on your machine.
-- **Virtual Lab** (Windows and macOS): replays a project's past changes that came with tests and compares a conducted team with single models on pass rate, review issues, time and cost, shown as charts.
+It opens from the **Kapelo** menu at the top left, in its own window. It shows, by project and over the last 7 or 30 days, how many of each model's handed-out tasks came back with passing tests, how that rate changes, and how each model does on each kind of task. Its records stay on your machine.
 
 ### 🎙️ Voice and project skills
 
@@ -177,7 +174,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 - **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder.
 - **Projects kept apart**: each project keeps its own sign-in and environment settings, and terminal commands run exactly as typed, with no wrapper layer.
 - **Install and sign in inside the window**: a missing Claude Code or Codex installs in one click, and sign-in runs in a pop-up. Install and sign in to Antigravity (`agy`) yourself.
-- **CLI updates on your terms**: Agentrix checks each CLI for a new version at startup and updates only when you click; for Antigravity it shows the official command to copy.
+- **CLI updates on your terms**: Kapelo checks each CLI for a new version at startup and updates only when you click; for Antigravity it shows the official command to copy.
 - **CI in the background**: waiting for a GitHub CI run happens quietly, and the orchestrator reports once when it ends.
 - **Files at hand**: a folder tree, an auto-saving editor, and previews for pictures, web pages, videos and Markdown.
 - **Terminal splits**: open a plain terminal beside the conversation for your own commands or other CLIs.
@@ -186,7 +183,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 
 ## 📦 Get started
 
-**You need:** Windows 10 / 11 x64, an Apple silicon Mac (macOS 12 or later), or a 64-bit Linux desktop (x64 / arm64), plus at least one of [Claude Code](https://docs.anthropic.com/claude-code), [Codex CLI](https://github.com/openai/codex) or the Antigravity CLI (`agy`). Agentrix can install Claude Code or Codex for you when Node.js and npm are present.
+**You need:** Windows 10 / 11 x64, an Apple silicon Mac (macOS 12 or later), or a 64-bit Linux desktop (x64 / arm64), plus at least one of [Claude Code](https://docs.anthropic.com/claude-code), [Codex CLI](https://github.com/openai/codex) or the Antigravity CLI (`agy`). Kapelo can install Claude Code or Codex for you when Node.js and npm are present.
 
 1. **Install** the build for your system from [Releases](https://github.com/noeigenstate/Agentrix/releases/latest).
 2. **Add projects** with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>: one or more folders, or an SSH project.
@@ -194,6 +191,8 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 4. **Want a team?** Open **Team & models** in the Agent tab, pick the roles and their models, and turn on **Conductor mode**.
 
 New installs start in English; switch to 中文 under **Settings → Appearance → Language**.
+
+The installer file, the program file and the `agentrix` command still carry the former name.
 
 | System | Download | Updates |
 | --- | --- | --- |
@@ -231,14 +230,14 @@ The macOS command installs the latest release after checking its SHA-256 checksu
 <details>
 <summary><strong>Is my code or data uploaded?</strong></summary>
 
-Agentrix itself **collects nothing and sends no analytics**. It contacts GitHub for update checks, Hugging Face (or its mirror) for the offline speech models, and npm when you install a CLI. Claude Code, Codex and Antigravity talk to their own services exactly as they do in a terminal. The dashboard's records stay on your machine; the Virtual Lab calls a model provider only with an API key you give it.
+Kapelo itself **collects nothing and sends no analytics**. It contacts GitHub for update checks, Hugging Face (or its mirror) for the offline speech models, and npm when you install a CLI. Claude Code, Codex and Antigravity talk to their own services exactly as they do in a terminal. The dashboard's records stay on your machine.
 
 </details>
 
 <details>
 <summary><strong>Does it change my CLI configuration?</strong></summary>
 
-No. What Agentrix needs is passed in at launch and never written to your configuration. Your own hooks, settings and instructions keep working.
+No. What Kapelo needs is passed in at launch and never written to your configuration. Your own hooks, settings and instructions keep working.
 
 </details>
 

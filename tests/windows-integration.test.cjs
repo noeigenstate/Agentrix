@@ -34,11 +34,11 @@ function registry(values = {}) {
 }
 
 const builds = [
-  { build: { packaged: false }, id: `${APP_ID}.development`, name: 'Agentrix Dev' },
-  { build: { packaged: true, installed: false }, id: `${APP_ID}.portable`, name: 'Agentrix Portable' },
-  { build: { packaged: false, profile: '/test/profile-a' }, id: `${APP_ID}.test`, name: 'Agentrix Test' },
-  { build: { packaged: true, installed: true, profile: '/test/profile-b' }, id: `${APP_ID}.test`, name: 'Agentrix Test' },
-  { build: { packaged: true, installed: true }, id: APP_ID, name: 'Agentrix' },
+  { build: { packaged: false }, id: `${APP_ID}.development`, name: 'Kapelo Dev' },
+  { build: { packaged: true, installed: false }, id: `${APP_ID}.portable`, name: 'Kapelo Portable' },
+  { build: { packaged: false, profile: '/test/profile-a' }, id: `${APP_ID}.test`, name: 'Kapelo Test' },
+  { build: { packaged: true, installed: true, profile: '/test/profile-b' }, id: `${APP_ID}.test`, name: 'Kapelo Test' },
+  { build: { packaged: true, installed: true }, id: APP_ID, name: 'Kapelo' },
 ];
 
 for (const { build, id, name } of builds) {
@@ -69,10 +69,10 @@ for (const { build, id, name } of builds) {
 
 test('notification registration repairs only a missing or changed value', async () => {
   const icon = path.resolve('隔离 配置', 'shell-icons', 'agentrix-fixture.ico');
-  for (const previous of [{ DisplayName: 'Electron', IconUri: icon }, { DisplayName: 'Agentrix Test' }, { DisplayName: 'Agentrix Test', IconUri: 'old.ico' }]) {
+  for (const previous of [{ DisplayName: 'Electron', IconUri: icon }, { DisplayName: 'Kapelo Test' }, { DisplayName: 'Kapelo Test', IconUri: 'old.ico' }]) {
     const mock = registry({ ...previous });
-    await registerNotificationIdentity({ appUserModelId: `${APP_ID}.test`, displayName: 'Agentrix Test', icon, execFile: mock.execFile });
-    assert.deepEqual(mock.values, { DisplayName: 'Agentrix Test', IconUri: icon });
+    await registerNotificationIdentity({ appUserModelId: `${APP_ID}.test`, displayName: 'Kapelo Test', icon, execFile: mock.execFile });
+    assert.deepEqual(mock.values, { DisplayName: 'Kapelo Test', IconUri: icon });
     const writes = mock.calls.filter(call => call.args[0] === 'add');
     assert.equal(writes.length, 1);
     assert.equal(writes[0].args[3], previous.DisplayName === 'Electron' ? 'DisplayName' : 'IconUri');
@@ -82,7 +82,7 @@ test('notification registration repairs only a missing or changed value', async 
 test('isolated profiles update one shared test registry key', async () => {
   const mock = registry();
   for (const profile of ['/test/profile-a', '/test/profile-b']) {
-    await registerNotificationIdentity({ appUserModelId: windowsAppId({ profile }), displayName: 'Agentrix Test', icon: path.join(profile, 'shell-icons', 'agentrix.ico'), execFile: mock.execFile });
+    await registerNotificationIdentity({ appUserModelId: windowsAppId({ profile }), displayName: 'Kapelo Test', icon: path.join(profile, 'shell-icons', 'agentrix.ico'), execFile: mock.execFile });
   }
   assert.deepEqual([...new Set(mock.calls.map(call => call.args[1]))], [`HKCU\\Software\\Classes\\AppUserModelId\\${APP_ID}.test`]);
   assert.equal(mock.calls.filter(call => call.args[0] === 'add' && call.args[3] === 'DisplayName').length, 1);
@@ -90,7 +90,7 @@ test('isolated profiles update one shared test registry key', async () => {
 });
 
 test('notification identity registration tolerates denied queries, failed writes and spawn failures', async () => {
-  const options = { appUserModelId: `${APP_ID}.development`, displayName: 'Agentrix Dev', icon: 'agentrix.ico' };
+  const options = { appUserModelId: `${APP_ID}.development`, displayName: 'Kapelo Dev', icon: 'agentrix.ico' };
   for (const execute of [
     (file, args, options, callback) => setImmediate(() => callback(new Error('access denied or timed out'), '')),
     () => { throw new Error('reg.exe unavailable'); },
@@ -119,23 +119,64 @@ test('search refresh backs up only this application cached icons and runs once p
   assert.equal(fs.readFileSync(owned, 'utf8'), 'regenerated branded bitmap');
 });
 
-test('repair keeps an idempotent branded search entry and leaves other shortcuts alone', t => {
+function shortcutFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-shortcuts-'));
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  const folders = Object.fromEntries(['userData', 'programs', 'commonPrograms', 'desktop'].map(name => { const folder = path.join(root, name); fs.mkdirSync(folder); return [name, folder]; }));
+  const folders = Object.fromEntries(['userData', 'programs', 'commonPrograms', 'desktop', 'commonDesktop'].map(name => { const folder = path.join(root, name); fs.mkdirSync(folder); return [name, folder]; }));
   const executable = path.join(root, 'Agentrix.exe'), iconSource = path.join(root, 'icon.ico');
   fs.writeFileSync(iconSource, 'fixture icon');
-  const foreign = path.join(folders.commonPrograms, 'Electron.lnk'), menu = path.join(folders.programs, 'Agentrix.lnk');
-  fs.writeFileSync(foreign, JSON.stringify({ target: path.join(root, 'electron.exe'), appUserModelId: 'another.application' }));
-  fs.writeFileSync(menu, JSON.stringify({ target: executable, appUserModelId: APP_ID, args: '--preserve-user-argument' }));
   const shell = { readShortcutLink: file => JSON.parse(fs.readFileSync(file)), writeShortcutLink: (file, mode, options) => { const previous = mode === 'update' ? JSON.parse(fs.readFileSync(file)) : {}; fs.writeFileSync(file, JSON.stringify({ ...previous, ...options })); return true; } };
-  const options = { ...folders, executable, iconSource, shell };
+  const link = (folder, name, options) => { const file = path.join(folders[folder], name); if (options) fs.writeFileSync(file, JSON.stringify(options)); return file; };
+  return { root, folders, executable, shell, link, options: { ...folders, executable, iconSource, shell } };
+}
+
+test('repair keeps an idempotent branded search entry and leaves other shortcuts alone', t => {
+  const { root, folders, executable, shell, link, options } = shortcutFixture(t);
+  const foreign = link('commonPrograms', 'Electron.lnk', { target: path.join(root, 'electron.exe'), appUserModelId: 'another.application' });
+  const menu = link('programs', 'Kapelo.lnk', { target: executable, appUserModelId: APP_ID, args: '--preserve-user-argument' });
   const result = repairShortcuts(options);
   assert.deepEqual(result.warnings, []);
   assert.equal(shell.readShortcutLink(foreign).appUserModelId, 'another.application');
   assert.equal(shell.readShortcutLink(menu).icon, result.icon);
   assert.equal(shell.readShortcutLink(menu).target, executable);
   assert.equal(shell.readShortcutLink(menu).args, '--preserve-user-argument');
-  assert.equal(fs.existsSync(path.join(folders.desktop, 'Agentrix.lnk')), false, 'startup does not recreate a desktop shortcut the user removed');
+  assert.equal(shell.readShortcutLink(menu).description, 'Kapelo · 面向未来的 AI 编辑器');
+  assert.deepEqual(fs.readdirSync(folders.desktop), [], 'startup does not recreate a desktop shortcut the user removed');
   assert.deepEqual(repairShortcuts(options).changes, []);
+});
+
+test('an old Agentrix shortcut of ours is renamed in every folder, keeping its arguments, and a deleted desktop link stays deleted', t => {
+  const { folders, executable, shell, link, options } = shortcutFixture(t);
+  link('programs', 'Agentrix.lnk', { target: 'C:/moved/Agentrix.exe', appUserModelId: APP_ID, args: '--mine' });
+  link('commonDesktop', 'Agentrix.lnk', { target: executable });
+  assert.deepEqual(repairShortcuts(options).warnings, []);
+  for (const name of ['programs', 'commonDesktop']) assert.deepEqual(fs.readdirSync(folders[name]), ['Kapelo.lnk'], name);
+  const menu = shell.readShortcutLink(link('programs', 'Kapelo.lnk'));
+  assert.equal(menu.args, '--mine'); assert.equal(menu.target, executable);
+  for (const name of ['desktop', 'commonPrograms']) assert.deepEqual(fs.readdirSync(folders[name]), [], name);
+  assert.deepEqual(repairShortcuts(options).changes, []);
+});
+
+test('an old shortcut beside our new one is removed; links that belong to something else are untouched', t => {
+  const { folders, executable, shell, link, options } = shortcutFixture(t), other = { target: 'C:/other/other.exe', appUserModelId: 'another.application' };
+  link('programs', 'Agentrix.lnk', { target: executable }); link('programs', 'Kapelo.lnk', { target: executable });
+  link('desktop', 'Agentrix.lnk', other);
+  link('commonDesktop', 'Agentrix.lnk', { target: executable }); link('commonDesktop', 'Kapelo.lnk', other);
+  repairShortcuts(options);
+  assert.deepEqual(fs.readdirSync(folders.programs), ['Kapelo.lnk']);
+  assert.deepEqual(fs.readdirSync(folders.desktop), ['Agentrix.lnk']);
+  assert.deepEqual(shell.readShortcutLink(link('desktop', 'Agentrix.lnk')), other);
+  assert.deepEqual(fs.readdirSync(folders.commonDesktop).sort(), ['Agentrix.lnk', 'Kapelo.lnk'], 'the only link to the app is kept');
+  assert.deepEqual(shell.readShortcutLink(link('commonDesktop', 'Kapelo.lnk')), other);
+});
+
+test('an old shortcut that cannot be renamed gives a warning and gets no duplicate beside it', t => {
+  const { folders, executable, link, options } = shortcutFixture(t);
+  link('programs', 'Agentrix.lnk', { target: executable });
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('locked'); });
+  assert.deepEqual(repairShortcuts(options).warnings, ['locked']);
+  assert.deepEqual(fs.readdirSync(folders.programs), ['Agentrix.lnk']);
+  rename.mock.restore();
+  repairShortcuts(options);
+  assert.deepEqual(fs.readdirSync(folders.programs), ['Kapelo.lnk']);
 });

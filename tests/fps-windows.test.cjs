@@ -1,6 +1,5 @@
-// What the dashboard, the Virtual Lab, the settings, team memory and the dictation window draw: nothing before their first picture is there, then only what
+// What the dashboard, the settings, team memory and the dictation window draw: nothing before their first picture is there, then only what
 // changed. Drawing is counted in elements made (jsx calls) by real React over a page of a few lines, or by the hook harness.
-require('./fixtures/lab-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -10,13 +9,10 @@ const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const jsxRuntime = require('react/jsx-runtime');
-const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { createDashboardWindow } = require('../electron/features/dashboard/window.cjs');
-const { createLabWindow } = require('../electron/features/lab/window.cjs');
 const { createDashboard } = require('../electron/features/dashboard/index.cjs');
-const { createLab } = require('../electron/features/lab/index.cjs');
 
 const noop = () => {};
 const turns = async () => { for (let turn = 0; turn < 30; turn++) await null; };
@@ -79,26 +75,23 @@ async function waitsForItsPage(t, create) {
   assert.deepEqual([never.made[0].shows, never.made[0].opacity], [1, [0, 1]], 'without any picture it still opens, and is never left see-through');
 }
 test('the dashboard whose load ends before its first paint is not shown until a frame of its page is there', t => waitsForItsPage(t, createDashboardWindow));
-test('the lab whose load ends before its first paint is not shown until a frame of its page is there', t => waitsForItsPage(t, createLabWindow));
 
-test('on macOS and Linux the dashboard and lab show without hiding opacity or waiting on capturePage', async () => {
+test('on macOS and Linux the dashboard shows without hiding opacity or waiting on capturePage', async () => {
   for (const platform of ['darwin', 'linux']) {
-    for (const create of [createDashboardWindow, createLabWindow]) {
-      const { made, window } = opened(create, { platform });
-      await window.open();
-      assert.deepEqual([made[0].shows, made[0].opacity, made[0].asked.length], [1, [], 0], `${platform}: load path`);
-      made[0].close();
-      const early = [], gate = Promise.withResolvers();
-      const { window: earlyWin } = opened(create, { platform, BrowserWindow: class extends FakeWindow {
-        constructor() { super(); early.push(this); }
-        loadURL() { return gate.promise; }
-      } });
-      const opening = earlyWin.open();
-      early[0].emit('ready-to-show');
-      assert.deepEqual([early[0].shows, early[0].opacity, early[0].asked.length], [1, [], 0], `${platform}: ready-to-show path`);
-      gate.resolve(); await opening;
-      early[0].close();
-    }
+    const { made, window } = opened(createDashboardWindow, { platform });
+    await window.open();
+    assert.deepEqual([made[0].shows, made[0].opacity, made[0].asked.length], [1, [], 0], `${platform}: load path`);
+    made[0].close();
+    const early = [], gate = Promise.withResolvers();
+    const { window: earlyWin } = opened(createDashboardWindow, { platform, BrowserWindow: class extends FakeWindow {
+      constructor() { super(); early.push(this); }
+      loadURL() { return gate.promise; }
+    } });
+    const opening = earlyWin.open();
+    early[0].emit('ready-to-show');
+    assert.deepEqual([early[0].shows, early[0].opacity, early[0].asked.length], [1, [], 0], `${platform}: ready-to-show path`);
+    gate.resolve(); await opening;
+    early[0].close();
   }
 });
 
@@ -119,12 +112,6 @@ const seenBy = async (t, create, notify, channel, wait) => {
 test('a hidden dashboard is sent nothing, and the newest state once it is seen again', t => {
   let tell;
   return seenBy(t, options => createDashboard({ ...options, records: { subscribe: run => { tell = run; return noop; } } }), () => tell('runs'), 'dashboard:changed', 1000);
-});
-test('a hidden Virtual Lab is sent nothing, and the newest state once it is seen again', t => {
-  let tell;
-  const engine = { ready: Promise.resolve(), subscribe: run => { tell = run; return noop; }, list: async () => [], close: noop };
-  for (const action of ['projects', 'sources', 'aaKey', 'sample', 'estimate', 'start', 'stop', 'remove']) engine[action] = noop;
-  return seenBy(t, options => createLab({ ...options, engine }), () => tell(), 'lab:changed', 250);
 });
 
 // ---- a page of a few lines for react-dom ----
@@ -177,12 +164,12 @@ function sources(given) {
 
 // The page of `file` drawn by React: made() gives the elements made since it was asked last, by component or tag name.
 function mount(t, file) {
-  const visibility = new Set(), document = new Node('#document', null, 9);
-  page = { reads: 0, unseen: false };
-  Object.assign(document, { documentElement: { dataset: {}, hasAttribute: () => page.unseen }, visibilityState: 'visible', activeElement: null,
+  const document = new Node('#document', null, 9);
+  page = { reads: 0 };
+  Object.assign(document, { documentElement: { dataset: {}, hasAttribute: () => false }, visibilityState: 'visible', activeElement: null,
     createTextNode: text => Object.assign(new Node('#text', document, 3), { nodeValue: text }),
     createElement: tag => new Node(tag, document), createElementNS: (_space, tag) => new Node(tag, document),
-    addEventListener: (type, run) => type === 'visibilitychange' && visibility.add(run), removeEventListener: (_type, run) => visibility.delete(run) });
+    addEventListener: noop, removeEventListener: noop });
   const window = { document, HTMLIFrameElement: class {}, addEventListener: noop, removeEventListener: noop, getSelection: () => null };
   document.defaultView = window;
   stubGlobals(t, { document, window, innerWidth: 1180, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} } });
@@ -193,8 +180,7 @@ function mount(t, file) {
   const root = require('react-dom/client').createRoot(document.appendChild(new Node('div', document)));
   stubGlobals(t, {}, () => React.act(() => root.unmount()));
   const made = () => { const now = counts; counts = {}; return Object.assign(now, { total: Object.values(now).reduce((sum, count) => sum + count, 0) }); };
-  return { document, made, exported: load(file), draw: element => React.act(async () => { root.render(element); await turns(); }),
-    see: seen => React.act(() => { page.unseen = !seen; visibility.forEach(run => run()); }) };
+  return { document, made, exported: load(file), draw: element => React.act(async () => { root.render(element); await turns(); }) };
 }
 const ok = value => ({ ok: true, value: structuredClone(value) });
 const actions = { minimize: noop, maximize: noop, close: noop };
@@ -227,58 +213,6 @@ test('the dashboard draws only the charts with new numbers, and the pointer over
   move(1100); assert.equal(view.document.find('tip').style.transform, 'translate(calc(1088px - 100%), 106px)', 'near the right edge it sits on the other side');
   assert.equal(page.reads, 1, 'where the chart starts is read once');
   await React.act(() => view.document.find('chart').props.onPointerLeave()); assert.equal(view.document.find('tip'), null);
-});
-
-function experiment(id, state = 'running', count = 30) {
-  const tasks = Array.from({ length: count }, (_, at) => ({ id: `t${at}`, source: 'history', title: `task ${at}`, kind: 'core' }));
-  const run = (task, arm) => ({ id: `${task.id}-${arm}`, taskId: task.id, source: 'history', arm, repeat: 1, state: 'queued', startedAt: null, endedAt: null, activeModel: null,
-    testsPassed: null, testsTotal: null, score: null, reviewIssues: null, costUsd: null, outputTokens: null, rework: null });
-  return { id, name: id, createdAt: 1, projectId: 'p', projectName: 'p', sources: ['history'],
-    lanes: [{ source: 'history', state, scope: 'p', metric: 'hidden-tests', budgetUsd: 9, spentUsd: 0, error: null }],
-    tasks, arms: ['opus', 'sol'], repeats: 1, budgetUsd: 9, spentUsd: 0, state, runs: tasks.flatMap(task => [run(task, 'opus'), run(task, 'sol')]) };
-}
-async function lab(t, experiments) {
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1e6 });
-  let push;
-  const bridge = { ...actions, list: async () => ok(experiments), projects: async () => ok([]), sources: async () => ok([]),
-    appearance: async () => ok({ language: 'zh', uiZoom: 100 }),
-    onAppearance: () => noop, onChange: run => { push = run; return noop; } };
-  const view = mount(t, 'src/features/lab/Lab.tsx');
-  await view.draw(React.createElement(view.exported.Lab, { bridge }));
-  return Object.assign(view, { send: async () => { view.made(); await React.act(async () => { push(structuredClone(experiments)); await turns(); }); return view.made(); } });
-}
-
-test('a push to the Virtual Lab draws only the experiment that changed, and one that changed nothing draws nothing', async t => {
-  const experiments = Array.from({ length: 12 }, (_, at) => experiment(`e${at}`, at ? 'done' : 'running', 4)), view = await lab(t, experiments);
-  assert.equal(view.made().MiniChart, 12);
-  assert.equal((await view.send()).total, 0);
-  experiments[0].runs[0].state = 'running';
-  assert.equal((await view.send()).MiniChart, 1);
-});
-
-test('a run that moves on draws its own tile, the clock draws one line a second, and a hidden window none', async t => {
-  const running = experiment('e0'), view = await lab(t, [running]);
-  running.runs[0].startedAt = 1e6 - 5000; await view.send();
-  await React.act(() => view.document.find('card-open').props.onClick());
-  assert.ok(view.made().Tile >= 60);
-  Object.assign(running.runs[0], { state: 'running', activeModel: 'opus' }); const icons = view.document.find('tile-row');
-  await view.send(); assert.match(icons.firstChild.className, /running/);
-  const tick = seconds => { view.made(); for (let at = 0; at < seconds; at++) React.act(() => t.mock.timers.tick(1000)); return view.made(); };
-  const before = view.document.find('overall-text').childNodes[1].text;
-  assert.deepEqual(tick(10), { p: 10, total: 10 }); assert.notEqual(view.document.find('overall-text').childNodes[1].text, before);
-  view.see(false); assert.equal(tick(10).total, 0);
-  view.see(true); assert.equal(tick(1).p, 1);
-});
-
-test('a hidden or minimized Virtual Lab tells its page, which then pauses what moves', async () => {
-  const { made, window } = opened(createLabWindow), opening = window.open();
-  await turns(); made[0].painted(); await opening;
-  const said = () => made[0].webContents.messages.splice(0).filter(([name]) => name === 'lab:seen').map(([, seen]) => seen);
-  assert.deepEqual(said(), [true]);
-  for (const event of ['minimize', 'restore', 'hide', 'show']) made[0].emit(event);
-  assert.deepEqual(said(), [false, true, false, true]);
-  const css = readCss('src/features/lab/lab.css');
-  for (const part of ['*', '*::before', '*::after']) assertRule(css, `:root[data-unseen] .lab ${part}`, { 'animation-play-state': 'paused' });
 });
 
 test('team memory read again draws no card whose entry is the same', async t => {

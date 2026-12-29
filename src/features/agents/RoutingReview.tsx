@@ -16,7 +16,7 @@ const errors: Record<string, string> = {
   'bad-utf8': '路由文件的文字编码不对，无法读取。请用文本编辑器重新保存，或用当前设置覆盖它。',
   'bad-json': '路由文件的格式写错了，无法读取。请检查是否漏了逗号、引号或括号。',
   'unknown-key': '路由文件包含未知字段。',
-  'newer-version': '需要更新的 Agentrix 版本。',
+  'newer-version': '需要更新的 Kapelo 版本。',
   link: '路由路径是链接。',
   'not-file': '路由路径不是普通文件。',
   'bad-format': '路由文件格式无效。',
@@ -174,7 +174,7 @@ export function RoutingReview({ source, roles = [], busy, refreshed, act, close,
   roles?: readonly SeatRole[];
 }) {
   const review = source.review && { ...source.review, roleChanges: source.review.roleChanges.filter(isShown) };
-  const reason = t(review?.reason === 'new-on-machine' ? '首次在此电脑打开' : '文件在 Agentrix 之外被修改（git、编辑器或代理）');
+  const reason = t(review?.reason === 'new-on-machine' ? '首次在此电脑打开' : '文件在 Kapelo 之外被修改（git、编辑器或代理）');
   return <section className="seats-routing-review" aria-labelledby="routing-review-heading" data-routing-review={source.state}>
     <div className="seats-review-main">
       <h3 id="routing-review-heading">{source.error ? t('这个文件没有被应用') : reason}</h3>

@@ -4,13 +4,11 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID, createHmac, createHash, randomBytes } = require('node:crypto');
-const { StringDecoder } = require('node:string_decoder');
 const { homedir, tmpdir, setPriority, constants: { signals, priority } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
 // Packaged and SSH helpers carry their runtime modules beside them.
-const bundled = module.agentrixRuntimeLayout === 'bundled';
-const runtime = path.join(__dirname, bundled || fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
+const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const isCarriedSshHelper = () => /^[a-f\d]{64}$/.test(path.basename(__dirname)) && (() => {
   try { return path.dirname(__dirname) === fs.realpathSync.native(path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-dispatch')); }
   catch { return false; }
@@ -19,7 +17,7 @@ const isSshDispatch = env => env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarried
 const lstatSafe = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const inside = (root, target) => { const r = path.relative(root, target); return !path.isAbsolute(r) && r !== '..' && !r.startsWith('..' + path.sep); };
 function compileCacheDir(env = process.env) {
-  if (bundled || env.NODE_DISABLE_COMPILE_CACHE === '1' || isSshDispatch(env)) return null;
+  if (env.NODE_DISABLE_COMPILE_CACHE === '1' || isSshDispatch(env)) return null;
   if (env.NODE_COMPILE_CACHE) return env.NODE_COMPILE_CACHE;
   const data = env.AGENTRIX_DATA_DIR, boot = env.AGENTRIX_BOOTSTRAP;
   const root = data && path.isAbsolute(data) ? data
@@ -37,7 +35,7 @@ function ensureCompileCacheDir(dir) {
     return dir;
   } catch { return null; }
 }
-if (!bundled && !process.env.NODE_COMPILE_CACHE && process.env.NODE_DISABLE_COMPILE_CACHE !== '1') {
+if (!process.env.NODE_COMPILE_CACHE && process.env.NODE_DISABLE_COMPILE_CACHE !== '1') {
   const dir = ensureCompileCacheDir(compileCacheDir(process.env));
   if (dir) try { require('node:module').enableCompileCache?.(dir); } catch {}
 }
@@ -53,12 +51,12 @@ const events = lazy(() => require(path.join(runtime, 'features/agents/dispatch-e
 const seats = lazy(() => require(path.join(runtime, 'features/agents/call-seat.cjs')));
 const roleDef = lazy(() => require(path.join(runtime, 'features/agents/role-definition.cjs')));
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
-const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
+const { detectOwnerMention } = require(fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const fails = lazy(() => require(path.join(runtime, 'features/agents/start-failure.cjs')));
-const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
+const outboxFile = path.join(__dirname, fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
 const outbox = lazy(() => require(outboxFile));
 const liveness = lazy(() => require(path.join(runtime, 'features/team/run-liveness.cjs')));
-const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
+const shimDirectory = path.join(__dirname, fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
 const shims = lazy(() => require(path.join(shimDirectory, 'intercept.cjs')));
 const runId = value => inboxes.runId(value);
 const workerOf = id => workers.workerOf(id);
@@ -78,7 +76,7 @@ const PINNED_SEATS = Symbol('pinned dispatch seats');
 // One stat a second finds a change whose watch event was lost; only a changed file is read.
 const POLL_INTERVAL = 250, WATCH_FALLBACK_MS = 1000, EXIT_SETTLE = 500;
 const HELPER_START_WINDOW = 120_000, PRUNE_INTERVAL = 10 * 60_000;
-const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500, LIMIT = 4 * 1024 * 1024;
+const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500;
 const prunedAt = new Map();
 const roles = new Map([['执行', '执行'], ['调查', '调查'], ['审查', '审查'], ['exec', '执行'], ['investigate', '调查'], ['review', '审查']]);
 const USAGE = () => `Usage: node dispatch.cjs <${workers.workerIds().join('|')}> --role <执行|调查|审查|exec|investigate|review>
@@ -381,13 +379,10 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   return options;
 }
 
-function commandOf(options, lab = false) {
-  const worker = workerOf(options.agent);
-  const command = (lab && worker?.labCommand || worker?.command)?.(options) ?? 'native';
-  if (command !== 'native') return Array.isArray(command) && options.inputFormat ? [...command, '--input-format', options.inputFormat] : command;
-  // The Lab's private home holds no Codex account, and the file store keeps its Codex off the owner's keyring.
-  return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
-    ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
+function commandOf(options) {
+  const command = workerOf(options.agent)?.command(options) ?? 'native';
+  if (command !== 'native') return command;
+  return [...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
 }
 
 const ROOM_IMAGE_LIMIT = 4, ROOM_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -468,19 +463,6 @@ function loadRoomImageFiles(files, { asDataUrl = false, platform = process.platf
     loaded.push(asDataUrl ? `data:${expected};base64,${buf.toString('base64')}` : file);
   }
   return loaded;
-}
-
-function claudeStreamInput(brief, images) {
-  const text = Buffer.isBuffer(brief) ? brief.toString('utf8') : String(brief);
-  const content = [
-    ...(text.trim() ? [{ type: 'text', text }] : []),
-    ...images.map(image => {
-      const [, media_type, data] = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image) || [];
-      if (!data) throw new Error('Invalid room attachments');
-      return { type: 'image', source: { type: 'base64', media_type, data } };
-    }),
-  ];
-  return JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }) + '\n';
 }
 
 // Over SSH the role's end answer rides in the 16 KiB signed frame.
@@ -804,11 +786,8 @@ function renderDispatchEnd(event) {
   const { id, agent, exitCode, reason, rate, scope, refused, needsDecision, result, routing, fallback,
     warnings = [], interventions, stops, stoppedBy, treeStopFailure, gitChange, audit } = event;
   if (!agent) {
-    const label = result.source === 'lab' ? (reason === 'killed' ? 'stopped' : reason) : 'error';
-    const failure = warnings.find(value => value.code === 'lab_dispatch_failed');
-    const detail = failure ? ' · ' + (failure.event ? renderDispatchLine(failure.event).slice(0, 1000) : failure.detail)
-      : reason === 'lost' || warnings.some(value => value.code === 'helper_lost') ? ' (helper exited without a final receipt)' : '';
-    return `ended ${id} · exit ${exitCode} reason ${label}${detail}`;
+    const detail = reason === 'lost' || warnings.some(value => value.code === 'helper_lost') ? ' (helper exited without a final receipt)' : '';
+    return `ended ${id} · exit ${exitCode} reason error${detail}`;
   }
   const speed = rate ? `${Math.round(rate.outputTokens * 1000 / rate.activeMs)} token/s (${rate.outputTokens.toLocaleString('en-US')} output tokens in ${Math.round(rate.activeMs / 1000)} s)`
     : 'token/s unreported';
@@ -936,7 +915,7 @@ function findTeamForRun(cwd, id, env, { includeDetached = false } = {}) {
   return { team, git };
 }
 
-async function stopWorker(argv, emit, { env, labMeter }) {
+async function stopWorker(argv, emit, { env }) {
   try {
     const options = argumentsOf(argv), { team } = findTeamForRun(options.cwd, options.id, env, { includeDetached: true });
     if (!team) throw new Error('Team commands require a git repository');
@@ -950,7 +929,7 @@ async function stopWorker(argv, emit, { env, labMeter }) {
     };
     if (await ended()) return 0;
     const notice = (code, detail) => emit(dispatchEvent('notice', options.id, { code, detail }));
-    const record = labMeter || isSshDispatch(env) ? undefined : fact => mem.recordDetachedControl(options.cwd, env, notice, fact);
+    const record = isSshDispatch(env) ? undefined : fact => mem.recordDetachedControl(options.cwd, env, notice, fact);
     try {
       await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
         ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
@@ -1128,14 +1107,11 @@ class WorkerOutput {
   }
   line(line, options) { for (const event of this.worker.output(line, options)) this.applyOutput(event); }
   record(record) { for (const event of this.worker.records(record)) this.applyOutput(event); }
-  applyOutput({ settings, measure, inputId, failure, capacity, confirmSession, resetFailure, silent, ...fields }) {
-    if (inputId != null) this.onInput?.(inputId);
+  applyOutput({ settings, failure, capacity, resetFailure, silent, ...fields }) {
     if (failure) this.failed = true;
     if (failure?.capacity || capacity) this.capacity = true;
     Object.assign(this, fields);
-    if (confirmSession) this.confirmed ||= !!this.sessionId;
     if (settings) for (const value of settings) this.settings(value);
-    if (measure) this.measure(measure);
     if (resetFailure) { this.failed = false; this.capacity = false; }
     if (!silent) this.changed();
   }
@@ -1246,59 +1222,6 @@ const locateClaude = async env => (await (helperClaudeLocator ??= require(path.j
 // Never resolve a bare Claude against the worker's shim-prefixed PATH.
 function executable(agent, args, _env, file) { return { file: file || agent, args }; }
 const notFound = name => Object.assign(new Error(`${name} was not found outside the Agentrix shim folder`), { code: 'ENOENT' });
-
-function readWorkerOutput(child, log, output, onStderr = () => {}) {
-  const tails = [];
-  for (const stream of [child.stdout, child.stderr]) {
-    const decoder = new StringDecoder('utf8');
-    let buffer = '', skipping = false, json = '';
-    const parseLine = line => {
-      // Claude's JSON result can be a pretty-printed array, or older builds can emit JSON lines.
-      if (stream !== child.stdout || !output.worker.multilineOutput || !json && !/^\s*[\[{]\s*$/.test(line)) {
-        output.line(line, { stderr: stream === child.stderr }); return;
-      }
-      json += line + '\n';
-      if (json.length > LIMIT) { json = ''; return; }
-      try { const record = JSON.parse(json, oversized.imageMetadata); json = ''; output.record(record); } catch {}
-    };
-    const accept = data => {
-      buffer += data;
-      let end;
-      while ((end = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
-        if (!skipping && line.length <= LIMIT) parseLine(line);
-        skipping = false;
-      }
-      if (buffer.length > LIMIT) { buffer = ''; skipping = true; }
-    };
-    stream.on('data', chunk => {
-      log.write(chunk);
-      const text = decoder.write(chunk);
-      if (stream === child.stderr) onStderr(text);
-      accept(text);
-    });
-    tails.push(() => { accept(decoder.end()); if (!skipping && buffer.trim()) parseLine(buffer); });
-  }
-  return () => { for (const tail of tails) tail(); };
-}
-
-function waitForWorkerClose(child) {
-  return new Promise(resolve => {
-    let settleTimer;
-    child.once('exit', (code, killedBy) => {
-      settleTimer = setTimeout(() => {
-        // An inherited pipe can outlive the worker: keep its exit status and stop waiting.
-        if (process.platform !== 'win32' && child.pid) {
-          try { process.kill(-child.pid, 'SIGTERM'); } catch { /* The process group may already be gone. */ }
-        }
-        child.stdout.destroy();
-        child.stderr.destroy();
-        resolve({ code, killedBy });
-      }, EXIT_SETTLE);
-    });
-    child.once('close', (code, killedBy) => { clearTimeout(settleTimer); resolve({ code, killedBy }); });
-  });
-}
 
 // Tie a provider echo to the channel that supplied its identifier. Content never selects an origin.
 function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls) {
@@ -1845,7 +1768,7 @@ async function run(argv, deps = {}) {
     else stdout?.write(usage);
     return 0;
   }
-  if (argv[0] === 'stop') return stopWorker(argv, emit, { env, labMeter: deps.labMeter });
+  if (argv[0] === 'stop') return stopWorker(argv, emit, { env });
   if (argv[0] === 'intervene') return interveneWorker(argv, emit, { env, stdin: deps.stdin });
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
@@ -1899,26 +1822,26 @@ function expandAutoTests(options, team, id, repo, readOnly) {
 }
 
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
-  locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, roomTimeout = ROOM_TIMEOUT, rateInterval = RATE_INTERVAL,
-  stepInterval = STEP_INTERVAL, pipeWakeTimeout = outbox.PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
+  locate = locateCodex, startTimeout = START_TIMEOUT, roomTimeout = ROOM_TIMEOUT, rateInterval = RATE_INTERVAL,
+  stepInterval = STEP_INTERVAL, pipeWakeTimeout = outbox.PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts,
   openMemory = openDispatchMemory, onMemoryTiming, accountReportTimers = globalThis }, emit) {
   const id = detached?.id || randomUUID(), ssh = isSshDispatch(env);
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
   const stage = (name, fields) => detached?.stage?.(name, fields);
-  const send = labMeter ?? outbox.eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !ssh);
+  const send = outbox.eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !ssh);
   // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
   let workerEnv = require(path.join(runtime, 'features/agent-projection/env.cjs')).roleEnvironment(env);
   if (workerEnv.NODE_COMPILE_CACHE && sameFolder(workerEnv.NODE_COMPILE_CACHE, compileCacheDir({ ...env, NODE_COMPILE_CACHE: '' }))) delete workerEnv.NODE_COMPILE_CACHE;
-  let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, rateTimer, rateOrigin = 0, lastRate, sentRoute, endSent = false;
+  let finalize, options, worker, usesAppServer, child, log, startTimer, rateTimer, rateOrigin = 0, lastRate, sentRoute, endSent = false;
   let finalizing = false, endSignaled = false, logFailed = null;
-  let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain, failedDetail;
+  let started = false, unconfirmed = false, killed = false, spawnError = null, before = null, failedDetail;
   let workerStartedAt, gitRoot = null;
   let team = null, registered = false, teamFinished = false, autoAllowedTests = [], autoTestsSkipped = null;
   let inbox = null, inboxTimer, inboxWatch, inboxRetry, inboxQueued = false, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false, stoppedBy = null;
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
-  let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed, brokerExited;
-  let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
+  let treeStop = Promise.resolve(), stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed, brokerExited;
+  let artifacts, localArtifacts, roleFolder, roleServer, roomRole;
   let memory, taskId, memoryRun, memorySeat, startCodeState, codeDigests, writeMemory = () => null, memorySettled = false, beforeGit;
   let recordRunFact = () => {}, stepTracker = null, checkObserver = null, controlRetry = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
@@ -1996,7 +1919,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (started) send(fact);
     recordRunFact(fact);
   }
-  const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds.filter(id => !nonOwnerControls.has(id)));
   function recordReceipt(messageId, status, reason) {
     if (!['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(status)) status = 'unknown';
     const previous = controlReceipts.get(messageId)?.status;
@@ -2048,7 +1970,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { code: 'team_bookkeeping_failed', detail: oneLine(error.message || error) };
     }
   };
-  let drained = new Promise(resolve => { drain = resolve; });
   const declared = () => ({ model: options.model, effort: options.effort, fast: options.fast });
   const knownTaskId = () => taskId ?? options?.taskId ?? null;
   const assignment = () => {
@@ -2072,7 +1993,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     // Even without a session, the pane needs a declared row before it can retain the failure.
     send({ ...assignment(), model: 'unreported', effort: null, fast: null, declared: declared(), unconfirmed: true });
     // A real timed-out process is stopped next and reports its end after it exits.
-    if (child?.pid && !exited && child.exitCode === null) return;
+    if (child?.pid && child.exitCode === null) return;
     send({ type: 'dispatch-end', id, model: 'unreported', effort: null, fast: null, exitCode, reason: 'unconfirmed', ...(detail && { detail }),
       inputTokens: null, cachedTokens: null, reportedCostUsd: null, outputTokens: null, totalOutputTokens: null, activeMs: null, verdict: 'unverified', endedAt: Date.now() });
     endSent = true;
@@ -2105,11 +2026,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     ? { ...output.routing(), verdict: routeCheck() } : null;
   // Start is confirmed only by the worker's own records (session + Codex turn context); final checks after exit.
   const confirm = (final = false) => {
-    if (segmentConfirmed || unconfirmed || spawnError || !child?.pid || !output.sessionId || !final && (exited || child.exitCode !== null)) return;
+    if (segmentConfirmed || unconfirmed || spawnError || !child?.pid || !output.sessionId || !final && child.exitCode !== null) return;
     if (resumeSession && output.sessionId !== resumeSession) { spawnError = new Error('Resumed worker reported a different session'); stop('SIGTERM', false); return; }
     if (!output.confirmed) { if (!final && usesAppServer) void rollout.read(); return; }
     segmentConfirmed = true; clearTimeout(startTimer);
-    if (!activeRuntime) for (const messageId of resumeControlIds) recordReceipt(messageId, 'delivered');
     const actual = output.routing(), requested = declared(), modelSource = output.modelSource(), effective = output.effective;
     const unverified = Object.keys(requested).filter(key => output[key] === null);
     const decision = routeCheck(), mismatch = decision === 'mismatch';
@@ -2150,7 +2070,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const next = !endSent && nextRate();
       if (!next) return;
       lastRate = next;
-      send({ type: 'dispatch-rate', id, ...lastRate, ...(labMeter && output.usage()) });
+      send({ type: 'dispatch-rate', id, ...lastRate });
     }, wait || rateInterval);
     rateTimer.unref?.();
   };
@@ -2222,78 +2142,30 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
   }
   const changed = () => { confirm(); reroute(); scheduleRate(); };
-  const workerOutput = () => {
-    const segment = new WorkerOutput(options.agent, changed);
-    segment.onInput = cliInput;
-    return segment;
-  };
+  const workerOutput = () => new WorkerOutput(options.agent, changed);
   let output, rollout;
   const stop = (kind, requested = true) => {
     if (requested) killed = true;
     wakeNative?.();
-    if (activeRuntime) {
-      const runtime = activeRuntime;
-      if (stoppingRuntime === runtime) return;
-      stoppingRuntime = runtime;
-      treeStop = Promise.resolve().then(() => runtime.interrupt()).catch(error => {
-        if (worker.brokerMethod) {
-          nativeStopUnconfirmed = true;
-          recordTreeStopFailure(error);
-        }
-      }).then(() => runtime.close()).catch(error => {
+    const runtime = activeRuntime;
+    if (!runtime || stoppingRuntime === runtime) return;
+    stoppingRuntime = runtime;
+    treeStop = Promise.resolve().then(() => runtime.interrupt()).catch(error => {
+      if (worker.brokerMethod) {
         nativeStopUnconfirmed = true;
         recordTreeStopFailure(error);
-      }).finally(() => {
-        nativeRunning = false; settleNative?.({ code: 1, killedBy: kind });
-      });
-      return;
-    }
-    if (exited || !child?.pid || child.exitCode !== null) return;
-    const victim = child;
-    if (stoppingChild === victim) return;
-    stoppingChild = victim;
-    if (process.platform === 'win32') {
-      treeStop = new Promise(resolve => {
-        const failed = error => {
-          recordTreeStopFailure(error);
-          try { victim.kill(); } catch { /* Keep the original tree stop diagnostic. */ }
-          resolve();
-        };
-        try {
-          const killer = launchTreeStop ? launchTreeStop(victim.pid)
-            : spawn('taskkill.exe', ['/pid', String(victim.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
-          killer.once('error', failed);
-          killer.once('close', (code, signal) => {
-            if (code !== 0 && (victim.exitCode == null && victim.signalCode == null || stoppedOnRequest())) {
-              failed(new Error(`taskkill ${signal ? `ended with ${signal}` : `exited with code ${code}`}`));
-            } else resolve();
-          });
-        } catch (error) { failed(error); }
-      });
-    } else {
-      try { process.kill(-victim.pid, kind); }
-      catch (error) {
-        if (error.code !== 'ESRCH') recordTreeStopFailure(error);
-        try { victim.kill(kind); } catch (failure) { recordTreeStopFailure(failure); }
       }
-      treeStop = new Promise(resolve => {
-        const finish = () => { clearTimeout(forceTimer); victim.off?.('exit', gone); resolve(); };
-        // The group's leader exiting is not enough: a child it leaves keeps the group until the SIGKILL.
-        const gone = () => { try { process.kill(-victim.pid, 0); } catch (error) { if (error.code === 'ESRCH') finish(); } };
-        forceTimer = setTimeout(() => {
-          try { process.kill(-victim.pid, 'SIGKILL'); }
-          catch (error) { if (error.code !== 'ESRCH') recordTreeStopFailure(error); }
-          finish();
-        }, 1000);
-        if (victim.exitCode != null || victim.signalCode != null) gone(); else victim.once?.('exit', gone);
-      });
-    }
+    }).then(() => runtime.close()).catch(error => {
+      nativeStopUnconfirmed = true;
+      recordTreeStopFailure(error);
+    }).finally(() => {
+      nativeRunning = false; settleNative?.({ code: 1, killedBy: kind });
+    });
   };
-  const canReply = () => !ending && !killed && !noResume && !segmentStopped && !exited && !brokerExited
-    && (activeRuntime ? !brokerDone && stoppingRuntime !== activeRuntime
-      && !['stopped', 'stopping', 'failed', 'disconnected'].includes(nativeState)
-      && !(workerProcess && (workerProcess.exitCode !== null || workerProcess.signalCode !== null))
-      : Boolean(child?.pid && child.exitCode === null && child.signalCode === null && stoppingChild !== child));
+  const canReply = () => !ending && !killed && !noResume && !segmentStopped && !brokerExited
+    && Boolean(activeRuntime) && !brokerDone && stoppingRuntime !== activeRuntime
+    && !['stopped', 'stopping', 'failed', 'disconnected'].includes(nativeState)
+    && !(workerProcess && (workerProcess.exitCode !== null || workerProcess.signalCode !== null));
   const brokerActive = () => Boolean(controlClient && worker.brokerMethod && !brokerDone && !segmentStopped && !killed);
   const canCloseInbox = () => {
     if (ending || killed || noResume) return true;
@@ -2398,12 +2270,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!detached && (parsed.runId || parsed.reserveWriter)) throw new Error('--run-id and --reserve-writer require --detach');
     options = parsed;
     worker = workerOf(options.agent);
-    // Only the Lab still runs Claude Code itself: its sandbox has no control channel to main's SDK broker.
-    const launchPath = (labMeter && worker.labCommand || worker.command)(options);
+    const launchPath = worker.command(options);
     sshRuntime = worker.sshRuntime && env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' && isCarriedSshHelper();
     const needsBroker = launchPath === 'broker' && !sshRuntime;
     usesAppServer = launchPath === 'native';
-    if (usesAppServer || needsBroker || sshRuntime) options.readOnly = roleReadOnly();
+    options.readOnly = roleReadOnly();
     output = workerOutput();
     rollout = usesAppServer ? new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), output) : null;
     if (needsBroker && ssh && !worker.sshBroker) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
@@ -2475,7 +2346,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     beforeGit = teamIsGit ? gitState(options.cwd, gitRoot) : null;
     const taskBrief = fs.readFileSync(options.brief);
     let memoryContext;
-    if (!labMeter && !ssh) {
+    if (!ssh) {
       const at = performance.now();
       let spooled = false;
       const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, leadId: send.conversation, repo,
@@ -2562,7 +2433,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const changed = (after && bounds.changedBetween(before, after)?.filter(file => !own.has(file) && !(outboxDir && file.startsWith(outboxDir + '/')))) ?? null;
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !bounds.matches(options.allow, file)) };
     };
-    if (labMeter) options.lab = true;
     options.language = roleDef.briefLanguage(ownerWords(taskBrief));
     let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     let brief = joinBrief(sections);
@@ -2625,29 +2495,26 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
     // Busy seats refuse new runs, including local Codex.
     if (!controlClient && (needsBroker || controlFailure === 'control_register/dispatch.seat_busy')) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
-    // The in-memory Lab helper cannot spawn its own MCP script.
-    if (fs.existsSync(__filename)) {
-      artifacts = require('./role-artifacts.cjs');
-      if (!roleArtifacts) localArtifacts = await artifacts.createRoleArtifacts();
-      roleFolder = (roleArtifacts ?? localArtifacts).folder;
-      roleServer = artifacts.roleResultServer(__filename, id, roleFolder, ssh);
-      if (taskId && memory.dbPath) {
-        const binding = { runId: id, taskId, agent: options.agent, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
-        try { await artifacts.writeRoleBinding(roleFolder, binding); }
-        catch { notice('memory_write_unavailable', 'role_binding'); }
-      }
-      const seat = options.seat ?? memorySeat;
-      const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
-      if ((inbox || runId(ownerMessageId)) && send.directory && events.validSeat(seat)) {
-        const def = (name, description, properties, required = []) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } });
-        const { createRoomRoleHandler } = teams.roomToolCatalog(def, artifacts.validInput);
-        const record = ssh ? null : event => mem.recordRoomMessage(memory, event,
-          { agent: options.agent, model: output.model }, notice);
-        try {
-          roomRole = await teams.openDispatchRoom({ env, bootstrap, team, runId: id, seat, emit: send, record, ownerMessageId, canReply,
-            createHandler: createRoomRoleHandler, earlyInputs: earlyRoomInputs, saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
-        } catch { notice('room_unavailable'); }
-      }
+    artifacts = require('./role-artifacts.cjs');
+    if (!roleArtifacts) localArtifacts = await artifacts.createRoleArtifacts();
+    roleFolder = (roleArtifacts ?? localArtifacts).folder;
+    roleServer = artifacts.roleResultServer(__filename, id, roleFolder, ssh);
+    if (taskId && memory.dbPath) {
+      const binding = { runId: id, taskId, agent: options.agent, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
+      try { await artifacts.writeRoleBinding(roleFolder, binding); }
+      catch { notice('memory_write_unavailable', 'role_binding'); }
+    }
+    const seat = options.seat ?? memorySeat;
+    const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
+    if ((inbox || runId(ownerMessageId)) && send.directory && events.validSeat(seat)) {
+      const def = (name, description, properties, required = []) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } });
+      const { createRoomRoleHandler } = teams.roomToolCatalog(def, artifacts.validInput);
+      const record = ssh ? null : event => mem.recordRoomMessage(memory, event,
+        { agent: options.agent, model: output.model }, notice);
+      try {
+        roomRole = await teams.openDispatchRoom({ env, bootstrap, team, runId: id, seat, emit: send, record, ownerMessageId, canReply,
+          createHandler: createRoomRoleHandler, earlyInputs: earlyRoomInputs, saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
+      } catch { notice('room_unavailable'); }
     }
     function answerWorkerApproval(requestId, kind, itemId) {
       const runtime = activeRuntime;
@@ -2776,7 +2643,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     // A Codex role's saved handback settles the run at once, through the same finalize; its turn is interrupted, not awaited.
     async function handBackEarly(turnId) {
-      const saved = await artifacts?.readRoleResultFile(roleFolder, id).catch(() => null);
+      const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => null);
       if (saved?.source !== 'finish-role' || !nativeRunning || nativeTurn !== turnId || endSent || killed) return;
       // Owner input now waits for a resumed segment, not a turn nobody awaits.
       handedBackEarly = true; nativeRunning = false; finishingCodex = activeRuntime;
@@ -2809,7 +2676,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try { answer = fs.readFileSync(options.out, 'utf8'); } catch {}
       let roleResult;
       try {
-        roleResult = await artifacts?.settleRoleResult({ folder: roleFolder, runId: id, answer,
+        roleResult = await artifacts.settleRoleResult({ folder: roleFolder, runId: id, answer,
           legacyDecision: send.conversation ? undefined : hasDecisionHeading, warnings: [...roleWarnings] });
         if (roleResult?.source === 'finish-role') fs.writeFileSync(options.out, roleResult.answer, { mode: 0o600 });
       } catch (error) {
@@ -2828,7 +2695,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const reason = endReason({
         unconfirmed, stopped, spawnError, capacity: output.capacity,
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
-        hasResult, approvalBlocked, handedBack: artifacts ? handedBack : undefined,
+        hasResult, approvalBlocked, handedBack,
       });
       const detail = stopped && hungUp || (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
         : nativeFail ?? result.detail ?? (result.killedBy ? `signal ${result.killedBy}`
@@ -2884,9 +2751,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       stagedImageFiles.add(sshRoomImages.manifestFile);
       trackStagedImages(sshRoomImages.imageFiles, 'images');
     }
-    const roomImages = roleFolder && runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !ssh
-      ? await mem.roomImages(roleFolder) : undefined;
-    let initialRoomImages = roomImages, initialImageRefs;
+    let initialRoomImages = runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !ssh ? await mem.roomImages(roleFolder) : undefined;
+    let initialImageRefs;
     if (sshRoomImages?.imageFiles) {
       if (!usesAppServer && !sshRuntime) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
       initialRoomImages = loadRoomImageFiles(sshRoomImages.imageFiles, { asDataUrl: Boolean(sshRuntime) });
@@ -2914,8 +2780,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         resumeImages = pendingImages.length ? pendingImages : undefined;
         resumeImageRefs = pendingRefs.length ? pendingRefs : undefined;
         for (const id of resumeControlIds) retriedControls.add(id);
-        segmentConfirmed = false; segmentStopped = false; stoppedBy = null; exited = false;
-        drained = new Promise(resolve => { drain = resolve; });
+        segmentConfirmed = false; segmentStopped = false; stoppedBy = null;
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
           ? mem.dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
@@ -2927,340 +2792,272 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         brief = joinBrief(sections);
       }
       const claude = worker.brokerMethod === 'claude-sdk.run';
-      if (controlClient || usesAppServer || sshRuntime) {
-        // Only main's answer starts the role (features/resources/role-starts.cjs); an older main refuses the request, which is one too.
-        // A Codex role whose main went away asks again once it is back; startTimer runs until main says that the role waits.
-        if (controlClient && !ssh && !stoppedOnRequest()) {
-          const since = Date.now();
-          await new Promise(resolve => {
-            wakeNative = resolve;
-            const limit = () => {
-              clearTimeout(startTimer);
-              startTimer = setTimeout(() => {
-                hungUp = `Agentrix ${controlClient.connected ? 'did not answer' : 'was closed'} before there was room, so this role was not started.`;
-                segmentStopped = true; resolve();
-              }, roomTimeout);
-            };
-            askRoom = async () => {
-              limit();
-              try { await controlClient.request('resources.hold', { since }); }
-              catch (error) {
-                if (!askRoom) return;
-                if (usesAppServer && error.message === 'control_disconnected') {
-                  if (startTimer) signal('waiting', { kind: 'resources', reason: 'memory',
-                    message: 'waiting for Agentrix. The role starts by itself when there is room; do not start it again.' });
-                  return limit();
-                }
+      // Only main's answer starts the role (features/resources/role-starts.cjs); an older main refuses the request, which is one too.
+      // A Codex role whose main went away asks again once it is back; startTimer runs until main says that the role waits.
+      if (controlClient && !ssh && !stoppedOnRequest()) {
+        const since = Date.now();
+        await new Promise(resolve => {
+          wakeNative = resolve;
+          const limit = () => {
+            clearTimeout(startTimer);
+            startTimer = setTimeout(() => {
+              hungUp = `Agentrix ${controlClient.connected ? 'did not answer' : 'was closed'} before there was room, so this role was not started.`;
+              segmentStopped = true; resolve();
+            }, roomTimeout);
+          };
+          askRoom = async () => {
+            limit();
+            try { await controlClient.request('resources.hold', { since }); }
+            catch (error) {
+              if (!askRoom) return;
+              if (usesAppServer && error.message === 'control_disconnected') {
+                if (startTimer) signal('waiting', { kind: 'resources', reason: 'memory',
+                  message: 'waiting for Agentrix. The role starts by itself when there is room; do not start it again.' });
+                return limit();
               }
-              resolve();
-            };
-            void askRoom();
-          });
-          clearTimeout(startTimer); askRoom = wakeNative = null; detached?.waited?.();
-          if (stoppedOnRequest()) { result = { code: 1, killedBy: 'SIGTERM' }; break; }
-        }
-        // Stagger later Claude roles in a batch so the first writes the shared prompt cache.
-        if (claude && !resumeSession && options.staggerMs > 0 && !stoppedOnRequest()) await new Promise(resolve => {
-          const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
-        });
-        if (stoppedOnRequest()) throw new Error('Dispatch interrupted before launch');
-        if (!started) stage('spawn_agent', { mode: usesAppServer ? 'native' : sshRuntime ? 'ssh' : 'broker', agent: options.agent });
-        const readOnly = roleReadOnly();
-        const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
-          cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
-          readOnly, allow: options.allow, env: workerEnv, roleServer,
-          providerSessionId: effective.resume || null };
-        const completion = new Promise(resolve => { settleNative = resolve; });
-        if (usesAppServer) {
-          spec.observeProtocol = codexActivity(evidence => detached?.activity?.(evidence), () => nativeTurn);
-          codexAccountKey = controlClient?.accountKey || null;
-          // Runtime launches synchronously; tests injecting only `launch` pass `locate`.
-          const codex = resolveExecutable === executable ? await locate(env) : null;
-          // A bare `codex` would find the shim folder again: no Codex outside it is a start failure.
-          const missing = resolveExecutable === executable && !codex && notFound('Codex');
-          const found = async () => { if (missing) throw missing; return 'codex'; };
-          activeRuntime = require(path.join(runtime, 'features/codex-app-server/index.cjs')).createCodexRuntime({
-            accountKey: codexAccountKey || undefined, resolveExecutable: found, appServerArgs: commandOf(effective, Boolean(labMeter)),
-            onTreeStopFailure: error => { if (stoppedOnRequest()) recordTreeStopFailure(error); },
-            // The hook a role's thread runs before each command (process-guard.cjs); a read-only role asks no approval.
-            ...(!bundled && { processGuard: { command: process.execPath, args: [__filename, 'guard-command'] } }),
-            onGuardUnavailable: reason => notice('process_guard_off', reason),
-            spawnProcess: (_file, args, spawnOptions) => {
-              const command = resolveExecutable('codex', args, env, codex);
-              if (!started) workerStartedAt = Date.now();
-              return trackWorker(launch(command.file, command.args, spawnOptions));
-            },
-          }).create(spec, acceptNative);
-          if (effective.resume) await rollout.prepare(effective.resume);
-          try { if (effective.resume) await activeRuntime.resume(); else await activeRuntime.start(); }
-          catch (error) {
-            await activeRuntime.close(); activeRuntime = null; controlClient?.close(); controlClient = null;
-            const stage = ['resolve_executable', 'spawn', 'initialize', 'capability_probe', 'thread_start', 'thread_resume']
-              .includes(error.stage) ? error.stage : 'startup';
-            const category = error.category && /^(?:rpc_-\d+|request_failed|unexpected_success|auth)$/.test(error.category) ? error.category
-              : Number.isInteger(error.code) ? `rpc_${error.code}`
-              : ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'codex_cli_required', 'rpc_timeout', 'process_failed', 'process_exited', 'disconnected',
-                'frame_limit', 'write_failed', 'invalid_response', 'invalid_json', 'invalid_frame', 'invalid_payload', 'truncated_frame', 'sandbox_mismatch',
-                'approval_policy_mismatch', 'invalid_thread', 'thread_in_use', 'unsupported_codex_capabilities',
-                'unsupported_codex_version'].includes(error.code || error.message) ? error.code || error.message : 'runtime_failed';
-            const detail = missing || ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? `：${(missing || error).message}` : '';
-            throw new Error(`Codex app-server startup failed (${stage}/${category})${detail}`);
-          }
-          child = { pid: activeRuntime.pid, exitCode: null };
-          const read = activeRuntime.readLimits().catch(error => {
-            if (pendingLimits === read && error.message !== 'account_changed') reportAccount(null);
-          }).finally(() => {
-            if (pendingLimits === read) pendingLimits = null;
-          });
-          pendingLimits = read;
-          rollout.watch();
-          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
-            images: resumeSession ? (resumeImages ?? options.images) : initialRoomImages ?? options.images });
-          if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
-          result = await completion;
-        } else if (sshRuntime) {
-          // The SSH installer puts each helper digest under the private ssh-dispatch state directory.
-          const dataDir = path.dirname(__dirname);
-          const { notes, roleTools } = shims.terminalFacets()[options.agent];
-          activeRuntime = require(path.join(runtime, 'features/agy-acp/index.cjs')).createAgyRuntime({ dataDir, onTreeStopFailure: recordTreeStopFailure,
-            ...(resolveExecutable !== executable && { resolveExecutable: () => options.agent }),
-            spawnProcess: (file, args, spawnOptions) => {
-              const command = resolveExecutable(options.agent, args, spawnOptions.env, file);
-              workerStartedAt ??= Date.now();
-              return trackWorker(launch(command.file, command.args, spawnOptions));
-            },
-          // As the server's lead does, on the server's agy sign-in in agy's own data folder.
-          }).create({ ...spec, decidePermission: () => null, serverDataFolder: true,
-            ...notes.startup('Follow the role brief and use the Agentrix role tools to report your result.').config,
-            ...(roleServer && roleTools.config(roleServer)) }, acceptNative);
-          nativeBilling = 'subscription';
-          // A failed start says the sentence the server's lead would.
-          try { await activeRuntime[effective.resume ? 'resume' : 'start'](); }
-          catch (error) {
-            await activeRuntime.close(); activeRuntime = null;
-            throw Object.assign(new Error(require(path.join(runtime, 'features/agy-acp/messages.cjs')).startupMessage(error,
-              { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
-          }
-          child = { pid: activeRuntime.pid, exitCode: null };
-          const segmentImages = resumeSession ? resumeImages : initialRoomImages;
-          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
-            ...(segmentImages?.length && { images: segmentImages }) });
-          if (receipt.status === 'rejected') {
-            if (segmentImages?.length) {
-              const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
-              throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
             }
-            throw new Error('native_input_rejected');
-          }
-          result = await completion;
-        } else {
-          nativeBilling = 'api';
-          activeRuntime = { send: async input => {
-            const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text,
-              ...(input.internal === true && { internal: true }),
-              ...(input.images?.length && { images: input.images }), ...(input.imageRef && { imageRef: input.imageRef }) });
-            return typeof receipt === 'string' ? { status: receipt } : receipt;
+            resolve();
+          };
+          void askRoom();
+        });
+        clearTimeout(startTimer); askRoom = wakeNative = null; detached?.waited?.();
+        if (stoppedOnRequest()) { result = { code: 1, killedBy: 'SIGTERM' }; break; }
+      }
+      // Stagger later Claude roles in a batch so the first writes the shared prompt cache.
+      if (claude && !resumeSession && options.staggerMs > 0 && !stoppedOnRequest()) await new Promise(resolve => {
+        const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
+      });
+      if (stoppedOnRequest()) throw new Error('Dispatch interrupted before launch');
+      if (!started) stage('spawn_agent', { mode: usesAppServer ? 'native' : sshRuntime ? 'ssh' : 'broker', agent: options.agent });
+      const readOnly = roleReadOnly();
+      const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
+        cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
+        readOnly, allow: options.allow, env: workerEnv, roleServer,
+        providerSessionId: effective.resume || null };
+      const completion = new Promise(resolve => { settleNative = resolve; });
+      if (usesAppServer) {
+        spec.observeProtocol = codexActivity(evidence => detached?.activity?.(evidence), () => nativeTurn);
+        codexAccountKey = controlClient?.accountKey || null;
+        // Runtime launches synchronously; tests injecting only `launch` pass `locate`.
+        const codex = resolveExecutable === executable ? await locate(env) : null;
+        // A bare `codex` would find the shim folder again: no Codex outside it is a start failure.
+        const missing = resolveExecutable === executable && !codex && notFound('Codex');
+        const found = async () => { if (missing) throw missing; return 'codex'; };
+        activeRuntime = require(path.join(runtime, 'features/codex-app-server/index.cjs')).createCodexRuntime({
+          accountKey: codexAccountKey || undefined, resolveExecutable: found, appServerArgs: commandOf(effective),
+          onTreeStopFailure: error => { if (stoppedOnRequest()) recordTreeStopFailure(error); },
+          // The hook a role's thread runs before each command (process-guard.cjs); a read-only role asks no approval.
+          processGuard: { command: process.execPath, args: [__filename, 'guard-command'] },
+          onGuardUnavailable: reason => notice('process_guard_off', reason),
+          spawnProcess: (_file, args, spawnOptions) => {
+            const command = resolveExecutable('codex', args, env, codex);
+            if (!started) workerStartedAt = Date.now();
+            return trackWorker(launch(command.file, command.args, spawnOptions));
           },
-            interrupt: () => controlClient.request('control.deliver', { messageId: randomUUID(), type: 'stop' }), close() {} };
-          child = { pid: 'broker', exitCode: null };
-          if (!started) workerStartedAt = Date.now();
-          if (!started) startTimer = setTimeout(() => {
-            failed(`session not reported within ${startTimeout / 1000} s`, null, 'timeout');
-            stop('SIGTERM', false);
-            const client = controlClient;
-            setTimeout(() => client?.close(), EXIT_SETTLE).unref?.();
-          }, startTimeout);
-          const segmentImages = resumeSession ? resumeImages : initialRoomImages;
-          const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
-          const prompt = claude ? sections.body : brief;
-          const remote = controlClient.request(worker.brokerMethod, { prompt: prompt.toString('utf8'), model: options.model, effort: options.effort,
-            ...(claude && { systemPrefix: sections.prefix }),
-            fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
-            ...(segmentImages?.length && { images: segmentImages }),
-            ...(segmentImageRefs?.length && { imageRefs: segmentImageRefs }),
-            ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
-            brokerDone = true;
-            nativeRunning = false;
-            wakeNative?.();
-            if (!started && value?.status !== 'completed') stage('broker_error', { status: value?.status || 'none' });
-            const detail = value?.status === 'completed' ? undefined : noteFail(value?.detail || value?.reason);
-            const result = { code: value?.status === 'completed' ? 0 : 1, outcome: value?.status || 'failed',
-              killedBy: value?.status === 'interrupted' && stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
-            settleNative?.(result); return result;
-          }).catch(error => {
-            brokerDone = true; nativeRunning = false; wakeNative?.();
-            stage('broker_error', { code: error?.code, message: error?.message });
-            if (!started) {
-              if (!nativeStartupCode && ROOM_IMAGE_CODES.has(error?.code)) nativeStartupCode = error.code;
-              const message = ROOM_IMAGE_CODES.has(error?.code) ? error.reason || error.message : error?.message;
-              if (!nativeStartupFailure && message) nativeStartupFailure = diagnosticLine(message);
-            }
-            const raw = error?.code === 'run_failed' && error?.reason ? error.reason
-              : typeof error?.code === 'string' && error.code ? error.code : error?.reason || error?.message;
-            const detail = noteFail(raw);
-            const failed = { code: 1, killedBy: stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
-            settleNative?.(failed); return failed;
-          });
-          void remote.then(() => clearTimeout(startTimer));
-          result = await Promise.race([completion, remote]);
-          activeRuntime.finished = remote;
+        }).create(spec, acceptNative);
+        if (effective.resume) await rollout.prepare(effective.resume);
+        try { if (effective.resume) await activeRuntime.resume(); else await activeRuntime.start(); }
+        catch (error) {
+          await activeRuntime.close(); activeRuntime = null; controlClient?.close(); controlClient = null;
+          const stage = ['resolve_executable', 'spawn', 'initialize', 'capability_probe', 'thread_start', 'thread_resume']
+            .includes(error.stage) ? error.stage : 'startup';
+          const category = error.category && /^(?:rpc_-\d+|request_failed|unexpected_success|auth)$/.test(error.category) ? error.category
+            : Number.isInteger(error.code) ? `rpc_${error.code}`
+            : ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'codex_cli_required', 'rpc_timeout', 'process_failed', 'process_exited', 'disconnected',
+              'frame_limit', 'write_failed', 'invalid_response', 'invalid_json', 'invalid_frame', 'invalid_payload', 'truncated_frame', 'sandbox_mismatch',
+              'approval_policy_mismatch', 'invalid_thread', 'thread_in_use', 'unsupported_codex_capabilities',
+              'unsupported_codex_version'].includes(error.code || error.message) ? error.code || error.message : 'runtime_failed';
+          const detail = missing || ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? `：${(missing || error).message}` : '';
+          throw new Error(`Codex app-server startup failed (${stage}/${category})${detail}`);
         }
-        const waitForNativeIdle = () => new Promise(resolve => {
-          if (nativeRunning || !brokerActive() || !['running', 'waiting'].includes(nativeState)) { resolve(); return; }
-          let done = false;
-          const wake = () => { if (!done) { done = true; wakeNative = null; resolve(); } };
-          wakeNative = wake;
-          settleNative = value => { result = value; wake(); };
-          void activeRuntime.finished.then(wake, wake);
+        child = { pid: activeRuntime.pid, exitCode: null };
+        const read = activeRuntime.readLimits().catch(error => {
+          if (pendingLimits === read && error.message !== 'account_changed') reportAccount(null);
+        }).finally(() => {
+          if (pendingLimits === read) pendingLimits = null;
         });
-        const finishBroker = async allow => {
-          const next = new Promise(resolve => { settleNative = resolve; });
-          const receipt = await controlClient.request('control.finish', allow ? {} : { allowContinuation: false })
-            .catch(() => ({ status: 'unknown' }));
-          continuedDeniedTurn ||= receipt?.continued === true;
-          // A queued finish may settle at idle or leave another turn to acknowledge.
-          if (receipt?.status !== 'queued' && !nativeRunning) return false;
-          const following = await Promise.race([next, activeRuntime.finished]);
-          if (brokerDone) return false;
-          result = following;
-          return true;
-        };
-        for (;;) {
-          if (nativeRunning) {
-            result = await new Promise(resolve => { settleNative = resolve; });
-            continue;
-          }
-          const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
-          if (sshRuntime && roleDenial && roleFolder && !segmentStopped && !killed && allowContinuation) {
-            await readInbox(false); await inboxRead;
-            if (!nativeRunning && !segmentStopped && !killed) {
-              const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => true);
-              if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
-                continuedDeniedTurn = true;
-                const denied = roleDenial, next = new Promise(resolve => { settleNative = resolve; });
-                const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). ${workers.refusalHint(denied.reason)}Skip it and call finish_role with your result.`;
-                const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
-                if (receipt.status !== 'rejected') { result = await next; continue; }
-              }
-            }
-          }
-          if (brokerActive() && ['running', 'waiting'].includes(nativeState)) {
-            await readInbox(false);
-            if (nativeRunning) continue;
-            if (brokerActive() && ['running', 'waiting'].includes(nativeState)) { await waitForNativeIdle(); continue; }
-          }
-          let finishSent = false;
-          if (brokerActive() && worker.recoversDeniedTurn && roleDenial && roleFolder && allowContinuation) {
-            await readInbox(false);
-            if (nativeRunning) continue;
-            if (brokerActive() && roleDenial && allowContinuation) {
-              if (await finishBroker(true)) continue;
-              finishSent = true;
-            }
-          }
-          await readInbox(true); await inboxRead;
-          if (nativeRunning || brokerActive() && ['running', 'waiting'].includes(nativeState)) continue;
-          if (!finishSent && brokerActive() && await finishBroker(allowContinuation)) continue;
-          break;
+        pendingLimits = read;
+        rollout.watch();
+        const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
+          images: resumeSession ? (resumeImages ?? options.images) : initialRoomImages ?? options.images });
+        if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
+        result = await completion;
+      } else if (sshRuntime) {
+        // The SSH installer puts each helper digest under the private ssh-dispatch state directory.
+        const dataDir = path.dirname(__dirname);
+        const { notes, roleTools } = shims.terminalFacets()[options.agent];
+        activeRuntime = require(path.join(runtime, 'features/agy-acp/index.cjs')).createAgyRuntime({ dataDir, onTreeStopFailure: recordTreeStopFailure,
+          ...(resolveExecutable !== executable && { resolveExecutable: () => options.agent }),
+          spawnProcess: (file, args, spawnOptions) => {
+            const command = resolveExecutable(options.agent, args, spawnOptions.env, file);
+            workerStartedAt ??= Date.now();
+            return trackWorker(launch(command.file, command.args, spawnOptions));
+          },
+        // As the server's lead does, on the server's agy sign-in in agy's own data folder.
+        }).create({ ...spec, decidePermission: () => null, serverDataFolder: true,
+          ...notes.startup('Follow the role brief and use the Agentrix role tools to report your result.').config,
+          ...roleTools.config(roleServer) }, acceptNative);
+        nativeBilling = 'subscription';
+        // A failed start says the sentence the server's lead would.
+        try { await activeRuntime[effective.resume ? 'resume' : 'start'](); }
+        catch (error) {
+          await activeRuntime.close(); activeRuntime = null;
+          throw Object.assign(new Error(require(path.join(runtime, 'features/agy-acp/messages.cjs')).startupMessage(error,
+            { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
         }
-        if (usesAppServer) { await rollout.pending; await rollout.read({ force: true }); }
-        confirm(true);
-        if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result, { mode: 0o600 });
-        const remoteResult = await activeRuntime.finished;
-        if (remoteResult?.code) result = remoteResult;
-        const early = handedBackEarly && stoppingRuntime !== activeRuntime;
-        if (usesAppServer && started && stoppingRuntime !== activeRuntime && !early) {
-          finishingCodex = activeRuntime;
-          // A short turn can end while the quota reply or its account read is still in flight.
-          await waitForAccountReport();
-          await inboxRead;
-        }
-        if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
-        // The end goes out first; the run's finally closes the interrupted Codex before the helper exits.
-        if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; rollout?.close(); break; }
-        await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; rollout?.close();
-        finishingCodex = null;
-        if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
-        if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
-          const { changed, outOfScope } = inspectScope();
-          if (teamIsGit && checking && (changed === null || outOfScope.length && exclusiveScope())) break;
-          resumeSession = output.sessionId; controlClient?.close(); controlClient = null;
-          // The rejected correction did not run: resume only that input, on the same billing path.
-          if (!sshRuntime) {
-            await new Promise(resolve => setTimeout(resolve, 20)); await openControl();
-            if (!controlClient && !usesAppServer) throw new Error('native_resume_control_unavailable');
+        child = { pid: activeRuntime.pid, exitCode: null };
+        const segmentImages = resumeSession ? resumeImages : initialRoomImages;
+        const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
+          ...(segmentImages?.length && { images: segmentImages }) });
+        if (receipt.status === 'rejected') {
+          if (segmentImages?.length) {
+            const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
+            throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
           }
-          signal('resume', { state: 'resuming', message: 'native worker ended before correction' });
+          throw new Error('native_input_rejected');
+        }
+        result = await completion;
+      } else {
+        nativeBilling = 'api';
+        activeRuntime = { send: async input => {
+          const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text,
+            ...(input.internal === true && { internal: true }),
+            ...(input.images?.length && { images: input.images }), ...(input.imageRef && { imageRef: input.imageRef }) });
+          return typeof receipt === 'string' ? { status: receipt } : receipt;
+        },
+          interrupt: () => controlClient.request('control.deliver', { messageId: randomUUID(), type: 'stop' }), close() {} };
+        child = { pid: 'broker', exitCode: null };
+        if (!started) workerStartedAt = Date.now();
+        if (!started) startTimer = setTimeout(() => {
+          failed(`session not reported within ${startTimeout / 1000} s`, null, 'timeout');
+          stop('SIGTERM', false);
+          const client = controlClient;
+          setTimeout(() => client?.close(), EXIT_SETTLE).unref?.();
+        }, startTimeout);
+        const segmentImages = resumeSession ? resumeImages : initialRoomImages;
+        const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
+        const prompt = claude ? sections.body : brief;
+        const remote = controlClient.request(worker.brokerMethod, { prompt: prompt.toString('utf8'), model: options.model, effort: options.effort,
+          ...(claude && { systemPrefix: sections.prefix }),
+          fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
+          ...(segmentImages?.length && { images: segmentImages }),
+          ...(segmentImageRefs?.length && { imageRefs: segmentImageRefs }),
+          roleResultFolder: roleFolder }).then(value => {
+          brokerDone = true;
+          nativeRunning = false;
+          wakeNative?.();
+          if (!started && value?.status !== 'completed') stage('broker_error', { status: value?.status || 'none' });
+          const detail = value?.status === 'completed' ? undefined : noteFail(value?.detail || value?.reason);
+          const result = { code: value?.status === 'completed' ? 0 : 1, outcome: value?.status || 'failed',
+            killedBy: value?.status === 'interrupted' && stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
+          settleNative?.(result); return result;
+        }).catch(error => {
+          brokerDone = true; nativeRunning = false; wakeNative?.();
+          stage('broker_error', { code: error?.code, message: error?.message });
+          if (!started) {
+            if (!nativeStartupCode && ROOM_IMAGE_CODES.has(error?.code)) nativeStartupCode = error.code;
+            const message = ROOM_IMAGE_CODES.has(error?.code) ? error.reason || error.message : error?.message;
+            if (!nativeStartupFailure && message) nativeStartupFailure = diagnosticLine(message);
+          }
+          const raw = error?.code === 'run_failed' && error?.reason ? error.reason
+            : typeof error?.code === 'string' && error.code ? error.code : error?.reason || error?.message;
+          const detail = noteFail(raw);
+          const failed = { code: 1, killedBy: stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
+          settleNative?.(failed); return failed;
+        });
+        void remote.then(() => clearTimeout(startTimer));
+        result = await Promise.race([completion, remote]);
+        activeRuntime.finished = remote;
+      }
+      const waitForNativeIdle = () => new Promise(resolve => {
+        if (nativeRunning || !brokerActive() || !['running', 'waiting'].includes(nativeState)) { resolve(); return; }
+        let done = false;
+        const wake = () => { if (!done) { done = true; wakeNative = null; resolve(); } };
+        wakeNative = wake;
+        settleNative = value => { result = value; wake(); };
+        void activeRuntime.finished.then(wake, wake);
+      });
+      const finishBroker = async allow => {
+        const next = new Promise(resolve => { settleNative = resolve; });
+        const receipt = await controlClient.request('control.finish', allow ? {} : { allowContinuation: false })
+          .catch(() => ({ status: 'unknown' }));
+        continuedDeniedTurn ||= receipt?.continued === true;
+        // A queued finish may settle at idle or leave another turn to acknowledge.
+        if (receipt?.status !== 'queued' && !nativeRunning) return false;
+        const following = await Promise.race([next, activeRuntime.finished]);
+        if (brokerDone) return false;
+        result = following;
+        return true;
+      };
+      for (;;) {
+        if (nativeRunning) {
+          result = await new Promise(resolve => { settleNative = resolve; });
           continue;
         }
+        const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
+        if (sshRuntime && roleDenial && !segmentStopped && !killed && allowContinuation) {
+          await readInbox(false); await inboxRead;
+          if (!nativeRunning && !segmentStopped && !killed) {
+            const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => true);
+            if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
+              continuedDeniedTurn = true;
+              const denied = roleDenial, next = new Promise(resolve => { settleNative = resolve; });
+              const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). ${workers.refusalHint(denied.reason)}Skip it and call finish_role with your result.`;
+              const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
+              if (receipt.status !== 'rejected') { result = await next; continue; }
+            }
+          }
+        }
+        if (brokerActive() && ['running', 'waiting'].includes(nativeState)) {
+          await readInbox(false);
+          if (nativeRunning) continue;
+          if (brokerActive() && ['running', 'waiting'].includes(nativeState)) { await waitForNativeIdle(); continue; }
+        }
+        let finishSent = false;
+        if (brokerActive() && worker.recoversDeniedTurn && roleDenial && allowContinuation) {
+          await readInbox(false);
+          if (nativeRunning) continue;
+          if (brokerActive() && roleDenial && allowContinuation) {
+            if (await finishBroker(true)) continue;
+            finishSent = true;
+          }
+        }
+        await readInbox(true); await inboxRead;
+        if (nativeRunning || brokerActive() && ['running', 'waiting'].includes(nativeState)) continue;
+        if (!finishSent && brokerActive() && await finishBroker(allowContinuation)) continue;
         break;
       }
-      const segmentImages = resumeSession ? resumeImages : roomImages;
-      const stdinPayload = segmentImages?.length ? claudeStreamInput(brief, segmentImages) : brief;
-      if (segmentImages?.length) effective.inputFormat = 'stream-json';
-      if (!resumeSession) signal('transport', { path: 'claude-cli', reason: `Agentrix control unavailable (${controlFailure || 'control/disconnected'})` });
-      const claudeFile = resolveExecutable === executable ? await findClaude(env) : null;
-      if (resolveExecutable === executable && !claudeFile) throw notFound('Claude Code');
-      if (roleServer && !roleConfig) {
-        roleConfig = path.join(roleFolder, 'role-mcp.json');
-        await fs.promises.writeFile(roleConfig, JSON.stringify(worker.resultServer(roleServer)), { flag: 'wx', mode: 0o600 });
+      if (usesAppServer) { await rollout.pending; await rollout.read({ force: true }); }
+      confirm(true);
+      if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result, { mode: 0o600 });
+      const remoteResult = await activeRuntime.finished;
+      if (remoteResult?.code) result = remoteResult;
+      const early = handedBackEarly && stoppingRuntime !== activeRuntime;
+      if (usesAppServer && started && stoppingRuntime !== activeRuntime && !early) {
+        finishingCodex = activeRuntime;
+        // A short turn can end while the quota reply or its account read is still in flight.
+        await waitForAccountReport();
+        await inboxRead;
       }
-      const command = resolveExecutable(options.agent, commandOf({ ...effective, roleConfig, roleToolNames: roleServer?.toolNames }, true), env, claudeFile);
-
-      if (killed) throw new Error('Dispatch interrupted before launch');
-      if (!started) { workerStartedAt = Date.now(); stage('spawn_agent', { mode: 'cli', agent: options.agent, bin: path.basename(command.file) }); }
-      workerEnv = worker.cliEnvironment(workerEnv);
-      child = trackWorker(launch(command.file, command.args, { cwd: options.cwd, env: workerEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-        detached: process.platform !== 'win32' }));
-      if (killed) stop('SIGTERM');
-      if (!resumeSession) log.on('error', error => { spawnError = error; stop('SIGTERM', false); });
-      startTimer = setTimeout(() => {
-        if (started) spawnError = new Error('Resumed session not reported within 30 s');
-        else failed('session not reported within 30 s', null, 'timeout');
-        stop('SIGTERM', false);
-      }, startTimeout);
-      const segmentOutput = output, segmentDrain = drained, stderr = fails.stderrCollector();
-      // A CLI that ends before its session leaves only its exit status and last stderr lines.
-      const unconfirmedExit = (exitCode, signal) => output.capacity ? 'at capacity'
-        : fails.startupDetail({ message: 'worker exited without a confirmed session' }, { stderr: stderr.text(), exitCode, signal });
-      child.once('exit', (code, signal) => {
-        exited = true; clearTimeout(startTimer); rollout?.close();
-        if (segmentConfirmed) return;
-        // Drain remaining pipe output briefly before deciding unconfirmed exit.
-        void Promise.race([segmentDrain, new Promise(resolve => setTimeout(resolve, EXIT_SETTLE))]).then(async () => {
-          if (output !== segmentOutput || segmentConfirmed || unconfirmed) return;
-          confirm(true);
-          if (!started) failed(unconfirmedExit(code, signal), code === 0 ? 1 : code);
-        });
-      });
-      const flushOutput = readWorkerOutput(child, log, output, stderr.push);
-      child.stdin.on('error', error => { if (error.code !== 'EPIPE') spawnError = error; });
-      child.stdin.end(stdinPayload);
-      child.once('error', error => { spawnError = error; });
-      result = await waitForWorkerClose(child);
-      flushOutput();
-      rollout?.close();
-      confirm(true); drain();
-      clearTimeout(startTimer); await treeStop;
-      if (!started) {
-        const why = spawnError?.message || unconfirmedExit(result.code, result.killedBy);
-        stage('cli_error', { exit: result.code, message: why });
-        failed(why, result.code === 0 ? 1 : result.code, spawnError ? 'spawn' : 'unconfirmed');
-      }
-      if (resumeSession && !segmentConfirmed) { spawnError ||= new Error('Resumed worker exited without a confirmed session'); result.code = result.code || 1; }
-      if (resumeSession && spawnError) signal('resume', { state: 'failed', message: oneLine(spawnError.message) });
-      if (output.result !== null && output.result !== undefined) fs.writeFileSync(options.out, output.result, { mode: 0o600 });
-      // Only a successful continuation has consumed its brief; a confirmed launch is delivery alone.
-      if (result.code === 0 && segmentConfirmed && (output.completed || typeof output.result === 'string' && output.result.trim())) {
-        for (const id of resumeControlIds) recordReceipt(id, 'consumed');
-      }
-      await readInbox(!messages.length);
-      if (!messages.length || killed || noResume || unconfirmed || spawnError) break;
-      if (teamIsGit && checking) {
+      if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
+      // The end goes out first; the run's finally closes the interrupted Codex before the helper exits.
+      if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; rollout?.close(); break; }
+      await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; rollout?.close();
+      finishingCodex = null;
+      if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
+      if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
         const { changed, outOfScope } = inspectScope();
-        if (changed === null || outOfScope.length && exclusiveScope()) break;
+        if (teamIsGit && checking && (changed === null || outOfScope.length && exclusiveScope())) break;
+        resumeSession = output.sessionId; controlClient?.close(); controlClient = null;
+        // The rejected correction did not run: resume only that input, on the same billing path.
+        if (!sshRuntime) {
+          await new Promise(resolve => setTimeout(resolve, 20)); await openControl();
+          if (!controlClient && !usesAppServer) throw new Error('native_resume_control_unavailable');
+        }
+        signal('resume', { state: 'resuming', message: 'native worker ended before correction' });
+        continue;
       }
-      resumeSession = output.sessionId;
+      break;
     }
     ending = true;
     roomRole?.close();
@@ -3317,12 +3114,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     clearInterval(inboxTimer);
     await inboxRead; await treeStop;
     try { rejectDeferredControls(); } catch { notice('deferred_control_unavailable'); }
-    clearTimeout(forceTimer);
     await rollout?.pending;
     // A runtime that fails to close still has the run's seat released and its listeners removed below.
     try { await activeRuntime?.close(); } catch (error) { notice('runtime_failed', oneLine(error?.message)); }
     finally {
-      const exitUnconfirmed = (workerProcess?.pid && workerProcess.exitCode == null && workerProcess.signalCode == null && !exited)
+      const exitUnconfirmed = (workerProcess?.pid && workerProcess.exitCode == null && workerProcess.signalCode == null)
         || (!workerProcess && treeStopError);
       if (exitUnconfirmed) detached?.deferArtifactSettlement?.();
       else if (localArtifacts) await fs.promises.rm(localArtifacts.folder, { recursive: true, force: true }).catch(() => {});
@@ -3338,7 +3134,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { get PLAIN_REPLIES() { return roleDef.reportRules('en'); }, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, briefSections,
+module.exports = { get PLAIN_REPLIES() { return roleDef.reportRules('en'); }, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, briefOf, briefSections,
   recordFindings: (...args) => teams.recordFindings(...args), WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart, loweredText,

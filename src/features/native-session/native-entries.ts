@@ -13,7 +13,7 @@ import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, 
 
 // The reading view's tool step, with what the step printed (a command's output, a tool's result): a "!" card shows it, and a failed round's last step
 // gives the first line as its reason.
-type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?: boolean };
+type Step = AgentActionBrief & { failed: boolean; output?: string; interrupted?: boolean; unconfirmed?: boolean };
 // The room's note main adds after the owner's next message to the lead (electron/app/room-host.cjs claimNote): "你不在场时的对话" and one
 // "<who> 对 <whom>：<words>" line per message, perhaps "另有 N 条，请查项目记录。". It is for the lead, so a record that kept it with the owner's words (a resumed
 // Claude transcript) shows the owner's words alone. Codex keeps the note as a part of its own, which its replay joins to the words with one line break.
@@ -63,9 +63,10 @@ function failureOf({ content: { error } }: NativeItem, state: StepMark) {
 const roleTarget = (role: RoleCall, tool: string) => role.call === 'start_role' ? role.title ? t('安排任务：{title}', { title: role.title }) : t('安排任务')
   : roleLines({ kind: 'mcp', tool, target: '', detail: '', done: true, failed: true, role }, new Map(), new Map(), t)?.[0] ?? spoken(tool);
 
-// A step that ended without a result is cut off, not done: it is drawn as stopped (the cross) and says so.
+// A step that ended without a result is cut off, not done: it counts as failed, but is marked interrupted, so it is drawn as stopped and says so (step-end.ts).
 // A step whose end the provider could not confirm ("unknown") is not drawn as done: it is marked unconfirmed (the reading view draws a question and counts it as no pass).
-const marks = (state: StepMark) => ({ done: state !== 'running', failed: state === 'failed' || state === 'interrupted', ...(state === 'unknown' ? { unconfirmed: true } : {}) });
+const marks = (state: StepMark) => ({ done: state !== 'running', failed: state === 'failed' || state === 'interrupted',
+  ...(state === 'interrupted' ? { interrupted: true } : {}), ...(state === 'unknown' ? { unconfirmed: true } : {}) });
 
 function toolStep(item: NativeItem, state: StepMark): Step {
   const { name, server: given, fields, path, result } = toolOf(item), joined = given ? null : /^mcp__(.+?)__(.+)$/.exec(name);

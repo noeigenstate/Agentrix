@@ -735,7 +735,7 @@ test('an unsupported effort and an unwritable file have distinct localized save 
   assert.equal(zh({ code: 'invalid-effort' }), '此模型不支持这个思考强度。');
   assert.equal(zh({ code: 'file-unwritable' }), '无法写入路由文件。');
   assert.equal(english({ code: 'invalid-effort' }), 'This model does not support this reasoning effort.');
-  assert.equal(english({ code: 'file-unwritable' }), 'Agentrix could not write the routing file.');
+  assert.equal(english({ code: 'file-unwritable' }), 'Kapelo could not write the routing file.');
 });
 
 for (const dismissal of ['Escape', 'Keep editing']) test(`${dismissal} preserves the draft and restores focus inside the dialog`, t => {

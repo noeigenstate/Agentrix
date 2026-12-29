@@ -18,6 +18,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { WorkerOutput, CodexRollout, argumentsOf } = require('../integration/dispatch.cjs');
+const { snapshotOf } = require('../electron/features/claude-sdk/usage.cjs');
 
 const counter = (input, cached, output) => ({ type: 'event_msg', payload: { type: 'token_count', info: {
   total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } } } });
@@ -31,13 +32,14 @@ test('ledger usage uses uncached input and one preferred source with real provid
   assert.equal(codex.usage().inputTokens, 100); assert.equal(codex.usage().cachedTokens, 50); assert.equal(codex.usage().totalOutputTokens, 25);
   assert.equal(codex.usage().outputTokens, null);
   const claude = new WorkerOutput('claude');
-  claude.record({ type: 'result', subtype: 'success', session_id: randomUUID(), total_cost_usd: 0.125, duration_api_ms: 50,
-    usage: { input_tokens: 20, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 10 } });
-  assert.deepEqual(claude.usage(), { inputTokens: 50, cachedTokens: 40, outputTokens: 10, totalOutputTokens: 10, activeMs: 50, reportedCostUsd: 0.125 });
-  claude.record({ type: 'result', usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 }, total_cost_usd: 0 });
+  const result = (cost, model) => claude.nativeUsage(snapshotOf({ total_cost_usd: cost, modelUsage: { 'claude-sonnet-5-5': model } }), false);
+  result(0, { inputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 0 });
   assert.equal(claude.usage().inputTokens, 0); assert.equal(claude.usage().cachedTokens, 0); assert.equal(claude.usage().reportedCostUsd, 0);
-  claude.record({ type: 'result', usage: { input_tokens: 20, output_tokens: 5 } });
-  assert.equal(claude.usage().inputTokens, null); assert.equal(claude.usage().cachedTokens, null); assert.equal(claude.usage().reportedCostUsd, null);
+  result(0.125, { inputTokens: 20, cacheCreationInputTokens: 30, cacheReadInputTokens: 40, outputTokens: 10 });
+  assert.deepEqual(claude.usage(), { inputTokens: 50, cachedTokens: 40, outputTokens: null, totalOutputTokens: 10, activeMs: null, reportedCostUsd: 0.125 });
+  // Counts a result leaves out stay unknown; the reported cost never goes back.
+  result(undefined, { inputTokens: 20, outputTokens: 5 });
+  assert.equal(claude.usage().inputTokens, null); assert.equal(claude.usage().cachedTokens, null); assert.equal(claude.usage().reportedCostUsd, 0.125);
   codex.rollout(counter(10, 20, 0)); assert.equal(codex.usage().inputTokens, null);
 });
 

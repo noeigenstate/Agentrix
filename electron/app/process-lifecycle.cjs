@@ -35,7 +35,7 @@ async function startNativeWithWarnings({ store, start, recover, onFailure, repor
 }
 
 function quitSteps(host, reportDispatchFailure) {
-  const { app, report, disposeDispatchInbox, dashboardWindow, labWindow,
+  const { app, report, disposeDispatchInbox, dashboardWindow,
     attentionTimer, voiceManager, fileOperations, routing, nativeSessions, claudeRuntime, updateManager, projectAccounts,
     codexAccounts, claudeAccounts, stateTimer, sessions, disposeTerminal,
     sshAuth, eventServer, dispatchControl, tray, cleanupAskpass, runtimeDir, fs, path, dashboard } = host;
@@ -54,7 +54,6 @@ function quitSteps(host, reportDispatchFailure) {
   run(disposeDispatchInbox);
   run(() => host.ciWatch?.dispose());
   run(() => dashboardWindow?.dispose());
-  run(() => labWindow?.dispose());
   clearTimeout(attentionTimer);
   run(() => host.clearTimers?.());
   run(() => voiceManager?.close());
@@ -90,7 +89,6 @@ function quitSteps(host, reportDispatchFailure) {
   if (runtimeDir) afterNative(() => removeRuntimeFolder(host, fs.realpathSync(app.getPath('userData')),
     path.join(fs.realpathSync(path.dirname(runtimeDir)), path.basename(runtimeDir))));
   run(() => dashboard.waitForQuit());
-  run(() => labWindow?.waitForQuit());
   if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, quitTimeout));
   return drains;
 }

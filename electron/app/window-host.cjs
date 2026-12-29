@@ -1,4 +1,5 @@
 const { buildMacMenuTemplate } = require('./mac-menu.cjs');
+const { APP_NAME } = require('../shared/app-name.cjs');
 const { translate } = require('../i18n.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 
@@ -37,7 +38,7 @@ function createWindowHost(host) {
     const { store, window, tray, t } = host;
     const unread = store.projects.filter(p => p.unread > 0 || decisions?.hasForProject(p)).length;
     if (window && !window.isDestroyed()) {
-      const title = platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${t('Agentrix')}`;
+      const title = platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${APP_NAME}`;
       if (indicatorWindow !== window || lastTitle !== title) {
         indicatorWindow = window;
         lastTitle = title;
@@ -47,7 +48,7 @@ function createWindowHost(host) {
     }
     if (tray && !tray.isDestroyed()) {
       const iconName = unread ? 'icon-alert.png' : 'icon.png';
-      const tip = unread ? t('Agentrix · {count} 个项目待查看', { count: unread }) : t('Agentrix');
+      const tip = unread ? t('Kapelo · {count} 个项目待查看', { count: unread }) : APP_NAME;
       const trayChanged = indicatorTray !== tray;
       if (trayChanged || lastIcon !== iconName) {
         lastIcon = iconName;
@@ -77,9 +78,9 @@ function createWindowHost(host) {
   // macOS: the application menu gives ⌘Q, ⌘H and ⌘M their usual meaning. Copy and paste stay with the window's
   // own key handling (before-input-event and the terminals), so there is no Edit menu to compete with it.
   function macMenu() {
-    const { Menu, app, t, store, updateManager, send, requestQuit, report } = host;
+    const { Menu, t, store, updateManager, send, requestQuit, report } = host;
     return Menu.buildFromTemplate(buildMacMenuTemplate({
-      appName: app.name, t, shortcuts: store?.settings.shortcuts,
+      appName: APP_NAME, t, shortcuts: store?.settings.shortcuts,
       updateReady: updateManager?.getState().status === 'ready', command: command => {
         showWindow();
         send('menu:command', command);
@@ -87,7 +88,6 @@ function createWindowHost(host) {
       quit: () => { showWindow(); requestQuit().catch(report); }, close: () => host.window?.close(),
       // A separate window: no need to show the main one. Errors reach the main window like the other main-process failures.
       openDashboard: () => host.dashboardWindow?.open().catch(report),
-      openLab: () => host.labWindow?.open().catch(report),
     }));
   }
 
@@ -100,7 +100,7 @@ function createWindowHost(host) {
     const { tray, Menu, t, requestQuit, report } = host;
     if (!tray || tray.isDestroyed()) return;
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: t('打开 Agentrix'), click: () => showWindow() },
+      { label: t('打开 Kapelo'), click: () => showWindow() },
       { type: 'separator' },
       { label: t('退出应用'), click: () => { showWindow(); requestQuit().catch(report); } },
     ]));

@@ -176,3 +176,13 @@ test('a quote names whose words it carries on its first line, and is read back w
   assert.equal(withQuote('x', 'y', '**前*端**\n'), '> **前 端**：\n> x\n\ny', 'a name cannot break the speaker line or the block');
   assert.equal(withQuote(undefined, 'y', '前端'), 'y', 'no quote, nothing added');
 });
+
+test('what was saved under the app’s former name is shown under the new one, and names in paths, addresses and commands stay', () => {
+  const { quotedSpeaker } = require('../src/features/reading/quoted-speaker.ts'), { shownMarks, shownName } = require('../src/shared/app-name.ts');
+  const same = text => text;
+  assert.equal(quotedSpeaker('Agentrix', [], same), 'Kapelo');
+  assert.equal(quotedSpeaker('Agentrix', ['Agentrix'], same), 'Agentrix', 'a role of that name keeps it');
+  assert.equal(shownMarks('[Agentrix notice 1] [Agentrix] Role run r1 has ended. Agentrix'), '[Kapelo notice 1] [Kapelo] Role run r1 has ended. Agentrix');
+  assert.equal(shownName('原生会话暂不可用，请重启 Agentrix。'), '原生会话暂不可用，请重启 Kapelo。');
+  for (const kept of ['C:\\Apps\\Agentrix\\data', 'Agentrix.exe', 'github.com/noeigenstate/Agentrix', 'agentrix_role', 'AGENTRIX_SEATS']) assert.equal(shownName(kept), kept);
+});

@@ -245,7 +245,7 @@ class AgySession {
       if (this.historyContext) { this.events.context(this.historyContext, { immediate: true }); this.historyContext = null; }
       const activeExtensions = [local.extensions?.hooks && 'agy hooks', local.extensions?.mcp && 'MCP servers'].filter(Boolean);
       if (!owner && activeExtensions.length) {
-        const text = `Project ${activeExtensions.join(' and ')} were enabled in this run. Some approvals may have bypassed Agentrix.`;
+        const text = `Project ${activeExtensions.join(' and ')} were enabled in this run. Some approvals may have bypassed Kapelo.`;
         this.events.publish('worker.notice', { text });
       }
       this.setState('idle');

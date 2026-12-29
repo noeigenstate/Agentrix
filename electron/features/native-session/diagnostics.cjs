@@ -49,6 +49,10 @@ const diagnosticCodes = new Set([
   'hook_untrusted', 'own_agents_off', 'permissions_failed', 'permissions_policy_refused', 'approval_policy_mismatch',
   'sandbox_mismatch', 'sign_in_route', 'credits_required', 'spend_limit', 'reset_continue_failed', 'switch_source_busy',
   'ssh_worker_outdated', 'agy_cli_outdated', 'agy_config_mismatch', 'agy_session_in_use',
+  'switch_in_progress', 'interrupted', 'stopped', 'input_rejected', 'wake_failed', 'api_unavailable', 'routing-owned', 'command-refused', 'process_failed',
+  'process_stop_timeout', 'connection_reset', 'sdk_initialization_timeout', 'cancel_timeout', 'frame_limit', 'routing_timeout', 'resume_not_idle',
+  'switch_target_unavailable', 'native_cli_required', 'claude_cli_required', 'claude_cli_outdated', 'claude_login_required', 'thread_in_use',
+  'agy_session_not_found', 'agy_role_server_conflict',
   'ENOENT', 'EACCES', 'EPERM', 'EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
 ]);
 function normalizeCode(value) {
@@ -56,6 +60,72 @@ function normalizeCode(value) {
   if (Number.isSafeInteger(value)) return `rpc_${value}`;
   if (typeof value === 'string' && /^rpc_-?\d{1,10}$/.test(value)) return value;
   return diagnosticCodes.has(value) ? value : 'unknown';
+}
+
+// What the runtimes themselves say of a message they did not send, word for word: their failure-words.cjs are not this module's to import.
+// tests/message-diagnostics.test.cjs holds the two together. Whatever else they say can quote the provider, or the message.
+const RUNTIME_WORDS = [
+  '你停止了 Claude Code，这条消息没有发送。需要时请再发送一次。', '和 Claude Code 的会话已结束，这条消息没有发送。请重新连接后再发送。',
+  'Claude Code 的设置在本轮中途更改，这条消息没有发送。请再发送一次。', 'Claude Code 现在不可用，这条消息没有发送。请检查设置里的 API 密钥和额度。',
+  'Claude Code 没能接收这条消息。请再发送一次。', '会话已停止。', '命令仍在运行，请等待结束。',
+  '你停止了 Codex，这条消息没有发出。需要时请重新发送。', 'Codex 的连接已断开，这条消息没有发出。请重新连接后再发送。',
+  'Codex 没有接受这条消息，也没有说明原因。请重新发送。', 'Codex 暂时没能处理，这条消息没有发出。请稍后重新发送。',
+  '本轮已停止，这条消息没有发给 Antigravity。需要时请再发送一次。', 'Antigravity 没能换到所选的模型或强度，这条消息没有发出。请重新选择模型后再发送。',
+  'Antigravity 的会话还没有准备好，这条消息没有发出。请稍后再发送。', '这条消息太大，没有发给 Antigravity。请减少图片或文字后再发送。',
+  'Antigravity 没有接收这条消息，也没有说明原因。请再发送一次。', '和 Antigravity 的连接断开了，这条消息没有发出。请再发送一次。',
+  'Antigravity 的后台程序意外退出了，这条消息没有发出。请再发送一次。', 'Antigravity 没有按时回应，这条消息没有发出。请再发送一次。',
+];
+const TRACKED_MESSAGES = 512, LINES_ALIKE = 5, FOLD_MS = 60_000;
+
+// The owner's messages that were not sent, one line for each message and outcome (router.cjs). Nothing of a message is kept or written: a
+// reason is, where it is a fixed sentence (`words`, RUNTIME_WORDS) or a known code. Lines alike are written LINES_ALIKE times, then counted:
+// one line a minute tells how many came since (`repeats`), until a minute passes without any. No failure in here reaches a send.
+function createMessageLog({ write, words, describe, state, now }) {
+  const known = new Set([...words, ...RUNTIME_WORDS]), messages = new Map(), folds = new Map();
+  const keyOf = (terminalId, clientMessageId) => JSON.stringify([terminalId, clientMessageId]);
+  const quietly = step => (...args) => { try { step(...args); } catch {} };
+  function tellFolded(fold) {
+    if (fold.repeats) write({ ...fold.line, repeats: fold.repeats });
+    fold.repeats = 0;
+  }
+  function watch(key, fold) {
+    fold.timer = setTimeout(quietly(() => {
+      if (!fold.repeats) { folds.delete(key); return; }
+      watch(key, fold);
+      tellFolded(fold);
+    }), FOLD_MS);
+    fold.timer.unref?.();
+  }
+  function tell(line) {
+    const key = JSON.stringify([line.terminalId, line.status, line.code, line.reason, line.state]);
+    let fold = folds.get(key);
+    if (!fold) { folds.set(key, fold = { lines: 0, repeats: 0 }); watch(key, fold); }
+    if (fold.lines < LINES_ALIKE) { fold.lines++; write(line); return; }
+    fold.repeats++;
+    fold.line = line;
+  }
+  return {
+    begin: quietly((terminalId, clientMessageId, record) => {
+      const key = keyOf(terminalId, clientMessageId);
+      if (messages.has(key)) return;
+      messages.set(key, { at: now(), told: new Set(), state: state(terminalId), fields: record?.spec ? describe(record) : { terminalId } });
+      if (messages.size > TRACKED_MESSAGES) messages.delete(messages.keys().next().value);
+    }),
+    end: quietly((terminalId, clientMessageId, status, { reason, code }, record) => {
+      const key = keyOf(terminalId, clientMessageId), message = messages.get(key);
+      if (!message || !['rejected', 'unknown'].includes(status) || message.told.has(status)) return;
+      // The owner has it back because the owner asked for it.
+      if (reason === 'taken_back') { messages.delete(key); return; }
+      message.told.add(status);
+      const fixed = diagnosticCodes.has(reason);
+      tell({ event: 'message_not_sent', ...(record ? describe(record) : message.fields), status, state: message.state, waitedMs: Math.max(0, now() - message.at),
+        code: normalizeCode(code ?? (fixed ? reason : null)), reason: !reason ? null : fixed || known.has(reason) ? reason : 'provider_reason' });
+    }),
+    close: quietly(() => {
+      for (const fold of folds.values()) { clearTimeout(fold.timer); tellFolded(fold); }
+      folds.clear();
+    }),
+  };
 }
 
 const startupMethods = new Map([
@@ -139,6 +209,7 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
       signal: typeof entry.signal === 'string' && entry.signal && (!timeout || Object.hasOwn(os.constants.signals, entry.signal)) ? entry.signal : null,
       reason: timeout ? null : scrub(entry.reason, REASON_LIMIT, hosts),
       stderr: scrub(retried ?? entry.stderr, STDERR_LIMIT, hosts),
+      ...(entry.event === 'message_not_sent' && { status: entry.status, state: entry.state, waitedMs: entry.waitedMs, ...(entry.repeats && { repeats: entry.repeats }) }),
     };
     const line = JSON.stringify(payload) + '\n';
     try {
@@ -151,4 +222,4 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
   return { file, record };
 }
 
-module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact, normalizeCode, timeoutDetail };
+module.exports = { createDiagnosticLog, createMessageLog, readRuntimeDiagnostics, fallbackRedact, normalizeCode, timeoutDetail };

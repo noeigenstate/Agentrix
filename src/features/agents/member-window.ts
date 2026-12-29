@@ -157,8 +157,14 @@ function commandText(step: RunStep, t: Translate) {
   if (isCheck(step)) return t(step.status === 'failed' ? '{phrase}，没过' : '{phrase}，通过', { phrase });
   return t(step.status === 'failed' ? '{phrase}，出错' : '{phrase}，完成', { phrase });
 }
-// One plain sentence per step: what it did, how many, where; a command or check says whether it passed. A memory call reads as the note it kept or took back.
+// One plain sentence per step: what it did, how many, where; a command or check says whether it passed, and a step cut off before it ended says that instead.
+// A memory call reads as the note it kept or took back.
 export function stepText(step: RunStep, t: Translate): string {
+  if (step.status !== 'interrupted') return endedText(step, t);
+  const command = step.act === 'run' || step.act === 'check';
+  return t('{step}，已中断', { step: command ? t(step.phrase ?? '运行命令') : endedText(step, t) });
+}
+function endedText(step: RunStep, t: Translate): string {
   if (step.memory) return memoryLine(step.memory, t);
   const count = step.act === 'edit' || step.act === 'read' ? step.items.length || step.count : step.count, name = step.items[0], area = step.area;
   const running = step.status === 'running';
@@ -171,20 +177,20 @@ export function stepText(step: RunStep, t: Translate): string {
     case 'run': case 'check': return commandText(step, t);
     case 'look': return running ? t('正在看界面') : t('看了 {count} 处界面', { count });
     // Only steps saved by older versions are 'ask' (the retired owner-confirmation wait).
-    case 'ask': return running ? t('在等你确认') : t('等你确认过了');
+    case 'ask': return running || step.status === 'interrupted' ? t('在等你确认') : t('等你确认过了');
     case 'say': return t('说：{text}', { text: step.said ?? '' });
     case 'report': return t('写了汇报');
     default: return t('用了工具 {name}', { name: step.phrase ?? '' });
   }
 }
 export const stepMark = (step: RunStep) => step.status === 'running' ? 'run' : step.status === 'ok' ? 'ok' : step.status === 'failed' ? 'bad'
-  : step.act === 'ask' ? 'ask' : step.act === 'say' ? 'say' : 'done';
+  : step.status === 'interrupted' ? 'cut' : step.act === 'ask' ? 'ask' : step.act === 'say' ? 'say' : 'done';
 
 // Why a run shows no steps, in words; never an error.
 export type Missing = 'remote' | 'not-kept' | 'not-started' | 'helper';
 export function missingText(missing: Missing, t: Translate): { title: string; detail: string } {
   if (missing === 'remote') return { title: t('这个项目在另一台电脑上运行'), detail: t('角色在远程电脑上工作，它的处理过程不保存在这台电脑上。') };
-  if (missing === 'not-kept') return { title: t('这次的处理过程没有保存下来'), detail: t('它在这个功能上线前运行，Agentrix 只留下了最终汇报和上面的数字。') };
+  if (missing === 'not-kept') return { title: t('这次的处理过程没有保存下来'), detail: t('它在这个功能上线前运行，Kapelo 只留下了最终汇报和上面的数字。') };
   if (missing === 'not-started') return { title: t('还没开始'), detail: t('确认开始后，这里会按时间一步步出现它在做的事。') };
   return { title: t('这个助手在总指挥的对话里工作'), detail: t('它的处理过程没有单独保存，看总指挥的对话就能看到。') };
 }

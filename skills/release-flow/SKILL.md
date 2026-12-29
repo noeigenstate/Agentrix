@@ -1,9 +1,9 @@
 ---
 name: release-flow
-description: Publish a new Agentrix version — a beta prerelease on the one `beta` branch first, then, after the owner approves, the stable release. Covers the bump, update notes, affected or full tests, commit, tag, push and watching CI. Use when asked to 发布新版本 / release.
+description: Publish a new Kapelo (formerly Agentrix) version — a beta prerelease on the one `beta` branch first, then, after the owner approves, the stable release. Covers the bump, update notes, affected or full tests, commit, tag, push and watching CI. Use when asked to 发布新版本 / release.
 ---
 
-# Releasing Agentrix
+# Releasing Kapelo
 
 ## The default: a beta first, stable after approval
 
@@ -19,7 +19,7 @@ agrees does it become the stable release.
 - **Beta version `X.Y.Z-beta.N`** (N starts at 1 and rises for each further beta of the same X.Y.Z):
   `npm version X.Y.Z-beta.N --no-git-tag-version`. Write the update notes (step 3) now. Leave the versions in
   `docs/usage.md` (step 2) alone until the stable bump.
-- **Packaging guards, every beta.** A build-only beta runs no tests remotely, so before pushing run
+- **Packaging guards, every beta.** A build-only beta runs only the upgrade check remotely, so before pushing run
   `node --test tests/boundary-dispatch.test.cjs tests/packaged-startup.test.cjs tests/trim-electron-pak.test.cjs`
   whatever the change touched. They check that the dispatch helper's hand-kept `RUNTIME_FILES` list in
   `integration/dispatch.cjs` carries every module it requires; 1.3.26-beta.9 shipped without two and the installed
@@ -134,11 +134,11 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    tags first run the "Select tested build" job, which looks
    for a successful run of this workflow on exactly this commit (the stable `main` push's own run, or outside the beta
    flow the `remote` preflight's dispatch run; every required job really run, installer artifacts not expired).
-   A tested beta reuse needs eight successful jobs and the Windows artifact. A beta tag may also reuse a same-SHA
+   A tested beta reuse needs ten successful jobs and the Windows artifact. A beta tag may also reuse a same-SHA
    successful beta dispatch whose Windows job successfully recorded `Record beta build-only mode`: only `Select tested
    build` and `Windows x64 build` must succeed. A merely skipped or missing test or desktop job without that marker is
    insufficient. Main and stable tags never accept a marked build-only run, even if all artifacts exist; they still
-   require all twelve jobs and all four platform artifacts. A Windows-only run cannot satisfy stable reuse. If it finds
+   require all fourteen jobs and all four platform artifacts. A Windows-only run cannot satisfy stable reuse. If it finds
    one, build and test jobs are skipped; only
    the tag's run adds the "Publish GitHub Release" job, which downloads that run's installers, checks their sha256
    sums and the version, and publishes exactly the verified files in about 1–2 minutes (as a prerelease for a beta tag).
@@ -151,7 +151,7 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    reading" shards that run the packaged desktop suites in parallel against the uploaded `win-unpacked`; beside them
    "Windows tests 1 / 2 / 3 of 3", which split the files of `npm test` with `scripts/unit-shards.mjs`, part 1 also
    running the offline real-CLI contract), Linux x64, Linux arm64, macOS Apple silicon, and Linux SSH integration (the real-ssh check of the
-   remote worker). Beta build-only dispatches skip every test job; `build_only=false`, `full_matrix=true` on beta runs
+   remote worker). Beta build-only dispatches skip every test job except `upgrade-check` (published versions updated in place by the new installer; no release goes out without it); `build_only=false`, `full_matrix=true` on beta runs
    all platforms. Beta branch pushes do not run this workflow.
    Wait for the tag's run (and, for stable, the `main` run), then confirm the release lists its
    assets: for a beta, only the Windows installer, its `.blockmap`, `latest.yml` and checksums, marked as a prerelease.

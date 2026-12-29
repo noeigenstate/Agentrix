@@ -183,7 +183,7 @@ export function useVoice<T>(select?: (voice: VoiceSnapshot) => T) { return useSy
 
 function microphoneMessage(error: unknown) {
   const name = (error as DOMException)?.name;
-  if (name === 'NotAllowedError') return isMac ? t('麦克风访问被拒绝，请在“系统设置 › 隐私与安全性 › 麦克风”中允许 Agentrix。') : isLinux ? t('麦克风访问被拒绝，请在系统的隐私或声音设置中允许 Agentrix 使用麦克风。') : t('麦克风访问被拒绝，请在 Windows 设置中允许桌面应用使用麦克风。');
+  if (name === 'NotAllowedError') return isMac ? t('麦克风访问被拒绝，请在“系统设置 › 隐私与安全性 › 麦克风”中允许 Kapelo。') : isLinux ? t('麦克风访问被拒绝，请在系统的隐私或声音设置中允许 Kapelo 使用麦克风。') : t('麦克风访问被拒绝，请在 Windows 设置中允许桌面应用使用麦克风。');
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return t('未检测到麦克风，请连接后重试。');
   if (name === 'NotReadableError') return t('麦克风无法使用，可能正被其他程序占用。');
   // Messages thrown in Chinese by the capture code (voice-audio.ts) are looked up here.

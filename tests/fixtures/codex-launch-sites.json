@@ -44,10 +44,6 @@
     "id": "electron/app/process-lifecycle.cjs:fea30961e3a4d4ab6b96ee35"
   },
   {
-    "text": "run(() => labWindow?.dispose())",
-    "id": "electron/app/process-lifecycle.cjs:de9bd2482e04e2ac2fc5f966"
-  },
-  {
     "text": "run(() => voiceManager?.close())",
     "id": "electron/app/process-lifecycle.cjs:b9059675b68b284ec8c18d31"
   },
@@ -134,10 +130,6 @@
   {
     "text": "run(() => dashboard.waitForQuit())",
     "id": "electron/app/process-lifecycle.cjs:a785dda1bbd52e43dbea3163"
-  },
-  {
-    "text": "run(() => labWindow?.waitForQuit())",
-    "id": "electron/app/process-lifecycle.cjs:38857967db727c07c46fabdd"
   },
   {
     "text": "run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, host.quitTimeout ?? QUIT_TIMEOUT))",
@@ -322,118 +314,6 @@
   {
     "text": "execFile('git', ['-C', project.path, ...args], { windowsHide: true, timeout: 3000 }, (error, stdout) => done(error ? '' : stdout.trim()))",
     "id": "electron/features/git/runtime.cjs:7d0a9d27c0840eae80b50ca0"
-  },
-  {
-    "text": "spawn(file, args, { ...options, env, detached: false })",
-    "id": "electron/features/lab/executor.cjs:accd3ae28936d1ee46d9d7ad"
-  },
-  {
-    "text": "memoryModules(modules).run(config.args, {\n    ...(config.dispatchId ? { detached: { id: config.dispatchId, admitted() {} } } : {}),\n    labMeter, env: process.env, launch: (file, args, options) => launch(file, args, options, true),\n  })",
-    "id": "electron/features/lab/executor.cjs:246688209a7b9fac30dc866b"
-  },
-  {
-    "text": "launch(file, args, options, true)",
-    "id": "electron/features/lab/executor.cjs:75eb2158c5f8b4c19511c234"
-  },
-  {
-    "text": "launch(config.command.file, config.command.args, {\n    cwd: config.cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'],\n  })",
-    "id": "electron/features/lab/executor.cjs:63fb36cd265994321b560259"
-  },
-  {
-    "text": "spawn('/usr/bin/sandbox-exec', [\n  '-p', config.profile, process.execPath, '--disable-sigusr1', config.executor,\n], { cwd: config.cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] })",
-    "id": "electron/features/lab/host.cjs:332b1becc77a6729a75f6534"
-  },
-  {
-    "text": "spawn(file, args, {\n      cwd, env, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe', ...(ipc ? ['ipc'] : [])],\n      windowsHide: true, windowsVerbatimArguments, detached: ipc && process.platform !== 'win32',\n    })",
-    "id": "electron/features/lab/process.cjs:9c56e50e9222810ea431a733"
-  },
-  {
-    "text": "source.context.tools.docker.exec(workspace.container.id, request.argv,\n        { stdin: request.stdin, timeoutMs: request.timeoutMs })",
-    "id": "electron/features/lab/runner.cjs:6e211413270991f2c8ab54f3"
-  },
-  {
-    "text": "childProcess.spawn(file, args, launchOptions)",
-    "id": "electron/features/lab/sandbox-win32-executor.cjs:4b6b9db31fd25f4864f8b7f9"
-  },
-  {
-    "text": "childProcess.spawn(file, args, { ...launchOptions, stdio })",
-    "id": "electron/features/lab/sandbox-win32-executor.cjs:f2ad64c60ecf9c6217d04a65"
-  },
-  {
-    "text": "execFileSync(config.windows.executable, ['pipe-namespace', config.windows.runId, config.windows.job],\n        { windowsHide: true, timeout: 5000, maxBuffer: 4096, encoding: 'utf8' })",
-    "id": "electron/features/lab/sandbox-win32-host.cjs:1bfa3d0258deb027403ce574"
-  },
-  {
-    "text": "spawn(config.windows.executable, ['run'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })",
-    "id": "electron/features/lab/sandbox-win32-host.cjs:f0bf83a8b34ab0b7f8237128"
-  },
-  {
-    "text": "exec(executable, args, {\n      windowsHide: true, timeout: args[0] === 'clean' ? 0 : 10000, maxBuffer: 1024 * 1024,\n      ...(diagnostics ? { env: { ...process.env, AGENTRIX_LAB_DIAGNOSTICS: '1' } } : {}), ...options,\n    })",
-    "id": "electron/features/lab/sandbox-win32.cjs:6faa63487ebe5760402e274f"
-  },
-  {
-    "text": "exec(compiler, ['/nologo', '/optimize+', '/target:exe', '/reference:System.Web.Extensions.dll', '/out:' + output, input], {\n        windowsHide: true, timeout: 30000, maxBuffer: 65536,\n        env: { SystemRoot: process.env.SystemRoot || 'C:\\\\Windows', TEMP: root, TMP: root },\n      })",
-    "id": "electron/features/lab/sandbox-win32.cjs:0af5e1687aca6b56639c3c7c"
-  },
-  {
-    "text": "exec(call.file, call.args, call.options)",
-    "id": "electron/features/lab/sandbox-win32.cjs:badfcd99e9e1e9861dfb5811"
-  },
-  {
-    "text": "resolveExecutable(command.file, env)",
-    "id": "electron/features/lab/sandbox-win32.cjs:5322bf4cd1269ae97a32bd7a"
-  },
-  {
-    "text": "resolveExecutable(name, env)",
-    "id": "electron/features/lab/sandbox-win32.cjs:1d21906143a54f2f6eacb749"
-  },
-  {
-    "text": "this.launch(args, options.jsonl ? { ...options, onLine: undefined, onEvent: event => options.onLine(JSON.stringify(event)) } : options)",
-    "id": "electron/features/lab/session.cjs:2b756659cc30a26d843c55cf"
-  },
-  {
-    "text": "this.launch(workerArgs, { ...options, onLine: undefined, dispatchId: id,\n      signal: AbortSignal.any([control.signal, this.controller.signal]), onEvent: event => {\n        if (event.id !== id && event.type !== 'dispatch.failed') return;\n        entry.activityAt = now();\n        if (event.type === 'dispatch.started') entry.started ||= event;\n        else if (event.type === 'dispatch.ended') entry.ended = event;\n        else if (['dispatch.start-failed', 'dispatch.failed', 'dispatch.request'].includes(event.type)) {\n          const message = boundedDispatchMessage(event);\n          entry.messages.push(message);\n          if (entry.messages.length > 16) entry.messages.shift();\n          if (event.type !== 'dispatch.request') entry.failure ||= message;\n        }\n        for (const listener of entry.listeners) listener();\n      } })",
-    "id": "electron/features/lab/session.cjs:6187f9844daa3937e5120634"
-  },
-  {
-    "text": "backend.resolveExecutable(executable.file, env)",
-    "id": "electron/features/lab/session.cjs:b65afab70924c94e3cc63f4d"
-  },
-  {
-    "text": "this.launch(args, options)",
-    "id": "electron/features/lab/session.cjs:017142ed0cfb5a29cc2426ff"
-  },
-  {
-    "text": "this.launch([], { ...options, network, command: { file, args } })",
-    "id": "electron/features/lab/session.cjs:f1e8c738644977d02c92990c"
-  },
-  {
-    "text": "spawn(file, args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })",
-    "id": "electron/features/lab/sources/tools.cjs:c7318f80bda2f34ee25ab24b"
-  },
-  {
-    "text": "run(['init', '--bare', ...(commit.length === 64 ? ['--object-format=sha256'] : []), target])",
-    "id": "electron/features/lab/sources/tools.cjs:f686293271af22132d4cf948"
-  },
-  {
-    "text": "run(['-C', target, 'rev-parse', '--is-bare-repository'])",
-    "id": "electron/features/lab/sources/tools.cjs:f563bd2c9e0518ad43fb6e83"
-  },
-  {
-    "text": "run(['-C', target, 'fetch', '--no-tags', '--depth=1', '--force', String(url), commit])",
-    "id": "electron/features/lab/sources/tools.cjs:2e443a7ea77b665d30426b97"
-  },
-  {
-    "text": "run(['-C', target, 'rev-parse', '--verify', commit + '^{commit}'])",
-    "id": "electron/features/lab/sources/tools.cjs:042b4fd8c0e753f69e080906"
-  },
-  {
-    "text": "['exec', '-i', id, ...argv]",
-    "id": "electron/features/lab/sources/tools.cjs:3d1ebc19a0815dcb1c29346c"
-  },
-  {
-    "text": "ctx.tools.docker.exec(id, argv, { timeoutMs: timeout(ctx) })",
-    "id": "electron/features/lab-aa/container.cjs:26ab6bd89a8b508b03ea74de"
   },
   {
     "text": "execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {\n      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' },\n    })",
@@ -736,16 +616,12 @@
     "id": "integration/dispatch.cjs:5a29bc4d4754b38d4adb9eb8"
   },
   {
-    "text": "launch(process.execPath, ['-e', script, __filename, file], {\n      cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['ignore', descriptor, descriptor],\n    })",
-    "id": "integration/dispatch.cjs:0d06e497f7ec9a5ac21b7973"
+    "text": "launch(process.execPath, ['-e', `require(${JSON.stringify(controlFile)}).runHelper(() => require(process.argv[1]), process.argv[1], process.argv[2])`, __filename, file], {\n      cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['ignore', descriptor, descriptor],\n    })",
+    "id": "integration/dispatch.cjs:838c1719e9b94c6cec66c2d5"
   },
   {
     "text": "run(entry.argv, { ...deps, env, stdout: null, onEvent, source: entry.source, detached,\n      startTimeout: 60000, roleArtifacts })",
     "id": "integration/dispatch.cjs:c7d545117692ee81bac3c9f6"
-  },
-  {
-    "text": "spawn('taskkill.exe', ['/pid', String(victim.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true })",
-    "id": "integration/dispatch.cjs:53d0f87c7ad1d1759cf0cb2c"
   },
   {
     "text": "execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: options.cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })",
@@ -766,14 +642,6 @@
   {
     "text": "resolveExecutable(options.agent, args, spawnOptions.env, file)",
     "id": "integration/dispatch.cjs:4cb826e3f7425925b1702275"
-  },
-  {
-    "text": "resolveExecutable(options.agent, commandOf({ ...effective, roleConfig, roleToolNames: roleServer?.toolNames }), env, claudeFile)",
-    "id": "integration/dispatch.cjs:6726b0be0ce3c6900b0a915f"
-  },
-  {
-    "text": "launch(command.file, command.args, { cwd: options.cwd, env: workerEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,\n        detached: process.platform !== 'win32' })",
-    "id": "integration/dispatch.cjs:103c8de2b784c8dbc9d0e2a0"
   },
   {
     "text": "run(process.argv.slice(2))",

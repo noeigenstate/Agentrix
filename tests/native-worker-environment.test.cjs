@@ -67,26 +67,24 @@ const synthetic = { PATH: '', ANTHROPIC_API_KEY: 'synthetic-key', anthropic_auth
   CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '123', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_SESSION_ACCESS_TOKEN: 'synthetic-session',
   CLAUDE_CONFIG_DIR: 'synthetic-config', AGENTRIX_CONTROL_CAPABILITY: 'synthetic-control', AGENTRIX_BOOTSTRAP: 'synthetic-bootstrap' };
 
-test("N5: the Lab's Claude Code runs without the host's keys and tokens and keeps its route", async t => {
+test("N5: a role's CLI runs without the host's keys and tokens and keeps its route", async t => {
   const lifetime = resources(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-env-test-'));
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md'); fs.writeFileSync(brief, 'Synthetic task');
   let stdout = '', launched = false;
-  const code = await run(['claude', '--role', 'review', '--title', 'Synthetic CLI', '--model', 'synthetic-model', '--effort', 'high',
-    '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], { env: { ...synthetic }, stdout: { write: value => { stdout += value; } },
-    labMeter: async () => true,
-    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-env.cjs'), ...args] }),
+  const code = await run(['codex', '--role', 'review', '--title', 'Synthetic CLI', '--model', 'synthetic-model', '--effort', 'high',
+    '--read-only', '--cwd', root, '--brief', brief, '--out', out], { env: { ...synthetic, CODEX_HOME: root }, stdout: { write: value => { stdout += value; } },
+    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }),
     launch: (file, args, options) => {
       launched = true;
       // Its sign-in is the stored one its config folder holds.
-      const expected = { PATH: '', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CONFIG_DIR: 'synthetic-config' };
-      if (process.platform === 'win32') expected.CLAUDE_CODE_USE_POWERSHELL_TOOL = '1';
+      const expected = { PATH: '', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CONFIG_DIR: 'synthetic-config', CODEX_HOME: root };
       // Plus the shim environment every worker gets (integration/shims/BOUNDARY.md).
       const { AGENTRIX_RUN_ID: runId, AGENTRIX_RUN_PROOF: proof } = options.env;
       assert.deepEqual(options.env, withShims(expected, { depth: 1, runId, proof })); return lifetime.child(spawn(file, args, options));
     } });
-  assert.equal(code, 0); assert.equal(launched, true); assert.match(stdout, /claude-cli:/);
+  assert.equal(code, 0, stdout); assert.equal(launched, true);
   assert.equal(synthetic.ANTHROPIC_API_KEY, 'synthetic-key', 'parent environment is never mutated');
 });
 

@@ -109,7 +109,7 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
     const said = `${error ?? ''}\n${output ?? ''}`;
     return [held ?? (missing ? t('没有找到 {label} 的程序文件。', { label }) : timeout ? t('更新超时。')
       : platform === 'win32' && locked(said) ? t('程序文件正被占用，请关闭正在使用它的窗口后重试。')
-        : ELEVATION.test(said) ? t('需要管理员权限才能更新。Agentrix 不会提权，请在有权限的终端里自己运行下面的命令。')
+        : ELEVATION.test(said) ? t('需要管理员权限才能更新。Kapelo 不会提权，请在有权限的终端里自己运行下面的命令。')
           : error ? `${t('更新失败。')} ${error}` : t('更新失败（退出码 {code}）。', { code })),
     output].filter(Boolean).join('\n');
   };
@@ -124,13 +124,13 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
   // The processes holding a CLI's `file`, read again at each step (null when they cannot be read), and the owner's words for them.
   const holding = (manifest, file) => {
     const { label } = manifest.install, named = (text, holders) => ({ held: `${text}\n${describe(holders, t, manifest)}` });
-    const inUse = holders => named(t('{label} 的程序文件正被下面的进程使用，Agentrix 不会结束它们。请结束它们后再更新：', { label }), holders);
+    const inUse = holders => named(t('{label} 的程序文件正被下面的进程使用，Kapelo 不会结束它们。请结束它们后再更新：', { label }), holders);
     const read = async () => { const list = await processes(); return list && holdersOf(list, file, manifest, { self, systemRoot: env.SystemRoot }); };
     return { read, named, inUse,
       // After the services were ended and npm still found the file held: the services there now started again.
       still: ({ services, others }) => ({ held: [services.length && named(t('{label} 的下面这些后台进程结束后又启动了，程序文件仍被它们占用：', { label }),
         services).held, others.length && inUse(others).held].filter(Boolean).join('\n') }),
-      unread: { held: t('读不到正在运行的进程，Agentrix 没有更新 {label}，请稍后再试。', { label }) } };
+      unread: { held: t('读不到正在运行的进程，Kapelo 没有更新 {label}，请稍后再试。', { label }) } };
   };
   // Windows cannot replace a program file a running process holds. The services the manifest declares holding `file` are
   // stopped, by the CLI's own stop command first and then by ending exactly the processes listed for them; any other holder
@@ -186,7 +186,7 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
     if (offline) throw new Error(t('隔离的配置里不更新命令行工具。'));
     if (updating || agents.getState().installing) throw new Error(t('已有编码助手正在安装或更新，请稍候。'));
     const { manifest } = adapterOf(agent), plan = updatePlan(manifest, agents.getState()[agent], platform === 'win32');
-    if (!plan?.runs) throw new Error(t('Agentrix 不替你运行这个更新，请自己在终端里运行它的更新命令。'));
+    if (!plan?.runs) throw new Error(t('Kapelo 不替你运行这个更新，请自己在终端里运行它的更新命令。'));
     Object.assign(entry, { error: null, command: null, message: null });
     if (busy(agent) || roles(agent)) { entry.error = t('有会话或角色在运行，结束后再更新。'); return changed(); }
     updating = agent; entry.updating = true; changed();

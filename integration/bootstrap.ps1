@@ -8,10 +8,10 @@ $bootstrapVersion = $global:AgentrixSession.version
 if ($global:AgentrixSession.PSObject.Properties['version'] -and
     (($bootstrapVersion -isnot [int] -and $bootstrapVersion -isnot [long] -and $bootstrapVersion -isnot [double]) -or $bootstrapVersion -ne 1 -or
         $global:AgentrixSession.format -cne 'agentrix.bootstrap')) {
-    throw 'Unsupported Agentrix bootstrap format or version.'
+    throw 'Unsupported Kapelo bootstrap format or version.'
 }
 if ($global:AgentrixSession.PSObject.Properties['format'] -and $global:AgentrixSession.format -cne 'agentrix.bootstrap') {
-    throw 'Unsupported Agentrix bootstrap format.'
+    throw 'Unsupported Kapelo bootstrap format.'
 }
 # The owner's own shell: every CLI typed here runs as it would in any terminal, with nothing of Agentrix added.
 Remove-Item Env:AGENTRIX_BOOTSTRAP, Env:AGENTRIX_DISPATCH_DEPTH, Env:AGENTRIX_RUN_ID, Env:AGENTRIX_RUN_PROOF, Env:AGENTRIX_SHIM_NODE, Env:AGENTRIX_ACCOUNT_BASELINE -ErrorAction SilentlyContinue
@@ -64,6 +64,6 @@ function global:prompt {
 }
 
 # No user profile is modified.
-Write-Host '  AGENTRIX' -ForegroundColor DarkGray
+Write-Host '  KAPELO' -ForegroundColor DarkGray
 Write-Host ''
 Send-AgentrixEvent 'shell-ready'

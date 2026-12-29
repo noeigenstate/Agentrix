@@ -31,8 +31,8 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--o
   - 用量记在 `ownAgents.usage`：Claude 取隔离配置 `dashboard/runs.jsonl` 里 `source` 为 `subagent` 的记录，记次数（`runs`）和三项 token；Codex 和 Antigravity 的自带子代理应用不写这种记录（只有 Claude 适配器观察子代理），`recorded` 为 `false`，次数和 token 都写 `未取到`，不估算。
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
-- `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Agentrix 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
-- `--app <Agentrix.exe>`：测一个打包好的 Agentrix（旁边要有 `resources/app.asar`），不构建也不加载本仓库的界面和主进程，所以跑的过程中改源代码不影响结果。不写时照旧测本仓库的源代码。隔离配置、资源记录、残留检查都一样；程序所在文件夹只读，不往里写。每次运行的 `results.json` 在 `app` 里记版本、程序路径和是不是安装包，启动后核对应用报的版本、数据目录和加载位置，不一致就报错退出。
+- `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Kapelo 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
+- `--app <Agentrix.exe>`：测一个打包好的 Kapelo（旁边要有 `resources/app.asar`），不构建也不加载本仓库的界面和主进程，所以跑的过程中改源代码不影响结果。不写时照旧测本仓库的源代码。隔离配置、资源记录、残留检查都一样；程序所在文件夹只读，不往里写。每次运行的 `results.json` 在 `app` 里记版本、程序路径和是不是安装包，启动后核对应用报的版本、数据目录和加载位置，不一致就报错退出。
 
 成功时退出码为 0（正式运行为 `done`，试运行为 `dry-run-ok`），否则为 1。终端最后打印一行摘要和 `results.json` 的位置。
 
@@ -51,14 +51,14 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
 - 中途停下再续跑：批次可以随时停（按进程号结束 `mode-speed-check.mjs` 那一个 node 进程；Windows 上正在跑的 `bench/run.cjs` 和应用随之结束，实测 2 秒内退干净）。之后用同一条命令加 `--resume`（`--out` 指向同一个汇总目录）接着跑：已有结果的（`done`、`timeout`）不重跑；被打断的那次从列表去掉并重跑；`error` 的留在列表里，另外再跑一次。续跑时写的题号和次数可以和上次不同，已有的结果都留在同一份汇总里。
 - `--app` 传给每一次运行；`batch.json` 的 `app` 记这次批次测的软件，`runs[].app` 记每次运行的。续跑时已有结果测的是别的版本或别的程序，终端会先写出“注意”再继续；`summary.md` 的“测的软件”一节和 `--compare` 也会指出来。
-- `summary.md` 的资源列（来自各次运行的 `resources.json`，算 Agentrix 和它启动的所有进程，不含测试脚本）：做题期间平均占用几个核心、专用内存最高值、同时最多进程数、共出现过多少进程、退出用时、退出 30 秒后还剩几个进程。没有这份记录的旧结果写“未取到”，照常汇总。表前一行写明单兵和团队的总指挥是否相同。
+- `summary.md` 的资源列（来自各次运行的 `resources.json`，算 Kapelo 和它启动的所有进程，不含测试脚本）：做题期间平均占用几个核心、专用内存最高值、同时最多进程数、共出现过多少进程、退出用时、退出 30 秒后还剩几个进程。没有这份记录的旧结果写“未取到”，照常汇总。表前一行写明单兵和团队的总指挥是否相同。
 - `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行不计；正在跑或驱动被外部结束的运行列为 `running`，不进中位数）。
 - `--compare` 按题号和模式并排两组的用时中位数、变化、隐藏测试全过的次数、角色运行和输出 token 的中位数；两组各是上面任一种结果目录。
 
 一次运行的步骤：
 
 1. 建两个同名目录：做题目录 `<系统临时目录>/agentrix-bench/<运行编号>/` 和结果目录 `<本仓库>/.test-output/bench/<运行编号>/`（见下文“目录与答案隔离”）。把 `starter/` 复制到做题目录的 `project/`，`git init` 并提交初始状态（这个提交是之后比较改动的基准）。
-2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Agentrix；带 `--app` 时不构建，直接启动那个程序。
+2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Kapelo；带 `--app` 时不构建，直接启动那个程序。
 3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是这次运行要的那个。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
 4. 在总指挥的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后不再发任何消息。
 5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起超过时限仍未完成记为 `timeout`（时限为题目 `grade.json` 的 `runTimeoutSec`，没写时 60 分钟），这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
@@ -76,7 +76,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 ## 隔离与真实配置
 
-- 应用只用这次运行自己的 `profile/`，启动后核对应用的数据目录确实是它，否则立即退出。不会关闭、重启或输入到正在使用的 Agentrix。
+- 应用只用这次运行自己的 `profile/`，启动后核对应用的数据目录确实是它，否则立即退出。不会关闭、重启或输入到正在使用的 Kapelo。
 - 从真实配置只**读取**、从不写回，复制的只有：
   - `routing-settings.json` 里的团队模板 `routing.template` 和 `seatDefaultModels`（总指挥的模型、强度和快速档保持原样，除非 `--solo-agent` 指定了别的；`conductor` 按方式设置）。项目信任记录等其他内容不复制。
   - `seat-models.json`（各 CLI 的模型目录），让两种方式用同样的模型清单。
@@ -113,7 +113,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | --- | --- |
 | `results.json` | 全部记录项，见下节 |
 | `resources.json` | 全程的系统资源和退出后的残留，见“资源记录”；只在 Windows 上有 |
-| `changes.diff` | 相对初始提交的全部改动（含新文件、二进制；不含 Agentrix 写的 `.agentrix/`），在跑测试之前保存，供盲审 |
+| `changes.diff` | 相对初始提交的全部改动（含新文件、二进制；不含 Kapelo 写的 `.agentrix/`），在跑测试之前保存，供盲审 |
 | `npm-test-output.txt` | 做题方项目里 `npm test` 的完整输出 |
 | `grade-output.txt` | 评分命令的完整输出 |
 | `driver-lost.json` | 仅当驱动进程被外部结束：应用发现驱动不在的时间和驱动的进程号 |
@@ -159,7 +159,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - `inputTokens`：不含缓存读取的输入（Claude 为普通输入加写入缓存的输入；Codex 为总输入减缓存读取；Antigravity 为普通输入加写入缓存的输入，没报写入缓存时按 0）。总指挥和角色按同一套规则换算（应用的 `electron/features/cli-adapters/workers.cjs` 里各 CLI 的 `nativeUsage`），所以三种 CLI 的单兵总指挥和团队角色口径相同。
 - `cachedTokens`：从缓存读取的输入。
 - `outputTokens`：输出。
-- `messages`：模型写出文字的消息条数。只调用工具、不写文字的回复不计在内，因为 Agentrix 没有单独记下这些回复的条数。
+- `messages`：模型写出文字的消息条数。只调用工具、不写文字的回复不计在内，因为 Kapelo 没有单独记下这些回复的条数。
 - `conversations`：合计里包含几段对话（总指挥算一段，每次角色运行、每个子代理各算一段）。
 
 数据从哪里读：
@@ -182,7 +182,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 - **不漏进程**：驱动启动应用前先被放进一个 Windows 作业对象（job object），此后它启动的每个后代一出现，系统就通知采样进程，所以只活几毫秒的命令也计数，父进程先退出的后代也跟得住。作业对象不限制、不结束里面的任何进程。收尾时用系统自己的计数核对，差额记为 `results.json` 的 `resources.missed`。进程用“进程号 + 启动时间”认。通过系统服务启动的进程（计划任务、WMI）不是后代，跟不到。
 - **口径**：`cpu` 是两次采样之间的处理器时间，单个核心为 100，含期间已结束的进程；`memMB` 是专用工作集，即任务管理器“详细信息”的“内存（专用工作集）”；`gpuMB` 是专用 GPU 内存。`system.cpu` 是整机 0-100，`system.memUsedMB` 是使用中的物理内存，都包括本机其它程序。任务管理器“进程”页的 CPU 以整机为 100，要和 `cpu` 比就把它乘以核心数。
-- **分组**：`window` 渲染进程，`graphics` 显卡进程，`main` 主进程，`helpers` Electron 其它进程和 Agentrix 自己的脚本（测源代码时是本仓库 `integration/`、`electron/` 下的，带 `--app` 时是程序旁边 `resources/integration/` 和 `app.asar` 里的），`cli` 三家 CLI 的程序，`commands` 其余后代，`driver` 测试脚本、启动应用的外壳和采样进程（不计入 `seen` 和残留）。
+- **分组**：`window` 渲染进程，`graphics` 显卡进程，`main` 主进程，`helpers` Electron 其它进程和 Kapelo 自己的脚本（测源代码时是本仓库 `integration/`、`electron/` 下的，带 `--app` 时是程序旁边 `resources/integration/` 和 `app.asar` 里的），`cli` 三家 CLI 的程序，`commands` 其余后代，`driver` 测试脚本、启动应用的外壳和采样进程（不计入 `seen` 和残留）。
 - **时间**：`t` 和 `phases` 以发出题目为 0，试运行以开始采样为 0。阶段：`open` 到发出题目，`work` 到做完，`settle` 是确认做完的 60 秒，`quit` 到主进程消失；之后的采样不属于任何阶段。
 - **退出**：调用窗口的 `agentrix.quit()`，和关闭按钮、托盘、设置里的退出走同一个请求（`requestQuit`）；应用问“退出并关闭终端？”时自动答“退出应用”。`exitMs` 从提出请求算到主进程消失；60 秒还没消失就写 `null`，照样查残留，再按进程号结束。
 - **残留**：`left` 列出仍活着的后代。命令行去掉密钥、个人目录、用户名和电脑名，最长 300 字。查完后逐个核对启动时间再按进程号结束。

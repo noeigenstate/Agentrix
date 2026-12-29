@@ -36,10 +36,10 @@ async function fixture(windowsOnly) {
 test('beta selects only Windows artifacts from a green dispatch on the exact commit; stable cannot reuse it', async () => {
   const { selectBuild } = await import('../scripts/ci-select-build.mjs');
   const beta = await fixture(true);
-  assert.equal(JSON.parse(beta.env.REQUIRED_JOBS).length, 8);
+  assert.equal(JSON.parse(beta.env.REQUIRED_JOBS).length, 10);
   assert.deepEqual(await selectBuild(beta), { runId: 101, artifactIds: [1001] });
   const stable = await fixture(false);
-  assert.equal(JSON.parse(stable.env.REQUIRED_JOBS).length, 12);
+  assert.equal(JSON.parse(stable.env.REQUIRED_JOBS).length, 14);
   assert.equal(await selectBuild({ read: beta.read, env: stable.env }), null);
   // Even with all four artifacts present, skipped non-Windows tests disqualify a stable release.
   beta.artifacts.push(...stable.artifacts.slice(1));

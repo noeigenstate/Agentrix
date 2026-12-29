@@ -101,7 +101,7 @@ test('quoted words open with their marks in the owner’s language, and follow a
   let words = t;
   const now = (text, values) => words(text, values), team = teamOf(roles), sent = '@总指挥 @测试 @测试组 look', ask = { id: 'a', text: sent, at: 1, inserted: false };
   const harness = hookHarness('src/features/reading/ReplyQuote.tsx', { '@phosphor-icons/react': { Image: () => null }, './i18n': { t: now }, './file-popup': {}, './motion.ts': {},
-    './useSeatNames.ts': { useTeam: () => team }, './Timeline': { stepTime: () => '' },
+    './useSeatNames.ts': { useTeam: () => team }, './Timeline': { stepTime: () => '' }, './result-round': {},
     './message-quote': require('../src/features/reading/message-quote.ts'), './pasted-pictures': { withPictures: text => ({ text, images: [] }) } });
   t2.after(() => harness.dispose());
   const { ReplyQuote } = harness.load('src/features/reading/ReplyQuote.tsx');

@@ -1,4 +1,5 @@
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+const { dispatchWithClaudeRole, writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,8 +7,6 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
-const { EventEmitter } = require('node:events');
-const { PassThrough } = require('node:stream');
 const { run, argumentsOf, briefOf, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { reportRules, ROLE_ANSWER_RULE, roleDefinitionText } = require('../electron/features/agents/role-definition.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
@@ -319,21 +318,17 @@ for (const [when, { message, steers, midTurn, reason }] of Object.entries({
   } finally { memory.close(); }
 });
 
-test('a stop whose processes could not be ended is killed, not 0, and says why, though the CLI then exits with 0', { skip: process.platform !== 'win32' }, async t => {
+test('a stop that could not be carried out is killed, not 0, and says why, though the role then completes', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-stop-failed-')), brief = path.join(cwd, 'brief.md'), frames = [];
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(brief, 'Synthetic role task');
-  const code = await run(['claude', '--role', 'review', '--title', 'Stop fixture', '--model', 'claude-sonnet-5-5', '--effort', 'high',
+  const started = Promise.withResolvers();
+  const helper = dispatchWithClaudeRole({ onFrame: frame => frames.push(frame), refuseStop: 'Synthetic access denied',
+    work: async role => { role.push('turn.started'); await started.promise; } });
+  const code = await helper.run(['claude', '--role', 'review', '--title', 'Stop fixture', '--model', 'claude-sonnet-5-5', '--effort', 'high',
     '--cwd', cwd, '--brief', brief, '--out', path.join(cwd, 'answer.md'), '--permission', 'plan'], {
-    env: dispatchEnvironment(), resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }), labMeter: async frame => { frames.push(frame); return true; },
-    stdout: { write: line => { if (line.startsWith('[dispatch] started ')) process.emit('SIGTERM'); } },
-    launchTreeStop: () => { const killer = new EventEmitter(); queueMicrotask(() => killer.emit('error', new Error('Synthetic access denied'))); return killer; },
-    launch: () => {
-      const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      child.stdin.once('finish', () => child.stdout.write(fs.readFileSync(path.join(__dirname, 'fixtures/claude-dispatch-stream.jsonl'))));
-      child.kill = () => queueMicrotask(() => { child.emit('exit', 0); child.stdout.end(); child.stderr.end(); child.emit('close', 0); });
-      return child;
-    },
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: writeBootstrap(path.join(cwd, 'boot.json')) }, resolveExecutable: () => assert.fail('a Claude role needs no CLI'),
+    stdout: { write: line => { if (line.startsWith('[dispatch] started ')) { process.emit('SIGTERM'); started.resolve(); } } },
   });
   const end = frames.find(frame => frame.type === 'dispatch-end');
   assert.deepEqual([code, end.exitCode, end.reason, end.treeStopFailure], [1, 1, 'killed', 'Synthetic access denied']);

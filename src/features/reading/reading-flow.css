@@ -131,6 +131,8 @@
 .reading-step-state.is-failed { color: var(--flow-fail); }
 /* A step whose end its source could not confirm: a grey question, never the check. */
 .reading-step-state.is-unknown { color: var(--text-3); }
+/* A step cut off before it ended: the grey square of a round that was stopped. */
+.reading-step-state.is-stopped { color: var(--text-3); }
 /* The steps as a tree under the pill: a branch meets the middle of each step's first line, and the trunk ends at the last one's. */
 .reading-tools-tree { position: relative; display: flex; flex-direction: column; gap: 2px; margin: 0 0 0 22px; padding: 2px 14px 10px 18px; list-style: none; }
 .reading-tools-tree li { --line-middle: calc(3px + .8em); position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0;

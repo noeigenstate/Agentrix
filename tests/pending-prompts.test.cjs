@@ -58,7 +58,7 @@ test("a message a model wrote is laid out as Markdown like a reply; yours with t
   assert.match(owner, /<p class="is-folded"># Project memory/);
 });
 
-test('the feed names system input as Agentrix and marks only planner text as rendered', t => {
+test('the feed names system input as Kapelo and marks only planner text as rendered', t => {
   const UserMessage = () => null, TimelineStep = () => null, UserAvatar = () => null;
   const view = conversationView({
     './UserAvatar': { UserAvatar }, './useReadingPaths': { useReadingPaths: () => ({ ref: { current: null } }) },
@@ -68,11 +68,13 @@ test('the feed names system input as Agentrix and marks only planner text as ren
       keepTurns: (_last, grouped) => ({ grouped, retained: [], ids: new Map() }) },
   }, { useContext: () => null });
   t.after(() => view.dispose());
-  const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }, { kind: 'system' }].map((sender, id) => ({ id, sender, text: String(id) }));
+  const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }, { kind: 'system' }].map((sender, id) => ({ id, sender, text: `[Agentrix] ${id}` }));
   // Each message is its own memoised step: draw it (it has no hooks) to read what it shows.
   const steps = viewElements(view.render('ConversationFeed', { entries, agent: 'codex', projectId: 'p', live: false }).result)
     .filter(node => node.type?.$$typeof === Symbol.for('react.memo'));
   const tree = steps.map(node => node.type.type(node.props));
   assert.deepEqual(viewElements(tree).filter(node => node.type === UserMessage).map(node => node.props.rendered), [false, false, true, false]);
-  assert.deepEqual(viewElements(tree).filter(node => node.type === TimelineStep).map(node => node.props.who), ['你', '你', '主模型', 'Agentrix']);
+  assert.deepEqual(viewElements(tree).filter(node => node.type === TimelineStep).map(node => node.props.who), ['你', '你', '主模型', 'Kapelo']);
+  assert.deepEqual(viewElements(tree).filter(node => node.type === UserMessage).map(node => node.props.text),
+    ['[Agentrix] 0', '[Agentrix] 1', '[Agentrix] 2', '[Kapelo] 3'], 'only the app’s own mark is shown by the new name');
 });

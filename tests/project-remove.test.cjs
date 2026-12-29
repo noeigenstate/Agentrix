@@ -41,14 +41,14 @@ test('workspace:remove rechecks editor dirty state after terminal confirmation a
     editorFile = { id: 'proj-1', path: 'note.txt' };
     return true;
   };
-  assert.equal(await handlers.get('workspace:remove')('proj-1', false), false);
+  assert.equal(await handlers.get('workspace:remove')('proj-1'), false);
   assert.equal(editorCalls, 1, 'editor guard must recheck unsaved text typed during terminal confirmation');
   assert.deepEqual(removed, [], 'project must not be removed while unsaved editor declines closing');
 
   // Removing via a split terminal id resolves to project.id for both editor guard and project cleanup.
   allowEditor = true;
   confirmCallback = async () => true;
-  assert.equal(await handlers.get('workspace:remove')('split-1', false), true);
+  assert.equal(await handlers.get('workspace:remove')('split-1'), true);
   assert.deepEqual(disposedProjects, ['proj-1']);
   assert.deepEqual(closedPreviews, ['proj-1']);
   assert.deepEqual(removed, ['proj-1']);

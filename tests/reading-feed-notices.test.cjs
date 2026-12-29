@@ -42,7 +42,7 @@ test('a notice is a quiet line of its own: no avatar, name or model, and the age
   const model = applyEvents(emptyModel(), [state(ev, 'starting'), ev('routing.updated', { observed: { model: 'gpt-6.3-astra' } }),
     ev('session.notice', { code: 'host_rules', path: RULES }), state(ev, 'idle'), said(ev, 'u1', 'user-message', 'hi'), said(ev, 'a1', 'agent-message', 'first'),
     ev('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 }), said(ev, 'a2', 'agent-message', 'second')]).model;
-  const entries = nativeEntries(model), rules = `本机 Codex 有全局规则文件 ${RULES}，它会作用于每个项目，Agentrix 无法为本会话关闭它。`;
+  const entries = nativeEntries(model), rules = `本机 Codex 有全局规则文件 ${RULES}，它会作用于每个项目，Kapelo 无法为本会话关闭它。`;
   assert.deepEqual(entries.filter(entry => entry.notice).map(entry => [entry.id, entry.model]), [['notice:3', undefined], ['notice:7', undefined]], 'marked, and spoken by no model');
   assert.deepEqual(drawn(feed(entries)), [rules, 'user', 'agent', '上下文已压缩（自动）· 18 万 → 2 万 token · 较早的对话已整理成摘要，可以接着聊', 'agent']);
   const alone = feed(entries.slice(0, 1));

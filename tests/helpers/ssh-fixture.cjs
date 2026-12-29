@@ -193,7 +193,7 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
             if (!shell.prompted || !/[\r\n]/.test(shell.line)) return;
             const word = shell.line.trim(); shell.line = '';
             if (word.startsWith('cd ')) shell.cwd = word.slice(3);
-            if (word === 'agentrix') { print(name, '已向 Agentrix 发出进入版面的请求。\r\n'); event(name, 'open-view'); }
+            if (word === 'agentrix') { print(name, '已向 Kapelo 发出进入版面的请求。\r\n'); event(name, 'open-view'); }
             promptAt(name);
           };
           const request = async message => {
@@ -233,7 +233,7 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
                 const shell = { projectId: message.projectId, token: message.token, sequence: 0, line: '', prompted: false };
                 shells.set(name, shell);
                 send(name, { type: 'ready', info: { root: '/srv/fixture', branch: 'main', platform: 'linux' } });
-                const first = () => { print(name, '\x1b[36m  AGENTRIX / SSH\x1b[0m\r\n\r\n'); shell.prompted = true; promptAt(name); typed(name); };
+                const first = () => { print(name, '\x1b[36m  KAPELO / SSH\x1b[0m\r\n\r\n'); shell.prompted = true; promptAt(name); typed(name); };
                 if (prompt.wait) void prompt.wait.then(first); else first();
               } else if (message.op === 'input') {
                 send(name, { type: 'data', data: message.data });

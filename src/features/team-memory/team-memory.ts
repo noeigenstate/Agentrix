@@ -67,7 +67,7 @@ export function stateWords(entry: MemoryEntry) {
 // Why an invalidated entry was invalidated: the owner's reason, or the revert the program acted on.
 export function invalidReason(entry: MemoryEntry) {
   const event = entry.state === 'invalidated' ? arrival(entry) : undefined;
-  return event?.note || (event?.evidence_kind === 'reverted' ? t('它依据的提交已全部被回滚，Agentrix 自动作废了它。') : '');
+  return event?.note || (event?.evidence_kind === 'reverted' ? t('它依据的提交已全部被回滚，Kapelo 自动作废了它。') : '');
 }
 // One step of an entry's history in words, by the change it made.
 export function eventWord(event: { from_state: string | null; to_state: string; evidence_kind: string }) {

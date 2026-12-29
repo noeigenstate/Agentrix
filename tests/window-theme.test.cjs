@@ -2,7 +2,6 @@ const { createMainWindow, openMainWindow } = require('../electron/app/window-sta
 const { createWindowHost } = require('../electron/app/window-host.cjs');
 const { createPublicState } = require('../electron/app/public-state.cjs');
 const { createDashboardWindow } = require('../electron/features/dashboard/window.cjs');
-const { createLabWindow } = require('../electron/features/lab/window.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -43,7 +42,7 @@ function fixture(t, settings = {}, { platform = 'win32', root, open = false, ext
     app: { isPackaged: false, getVersion: () => '1.0.0' }, appUserModelId: 'agentrix.test', relaunchDisplayName: 'Agentrix',
     t: text => text, process: { platform, execPath: 'electron', env: { AGENTRIX_DATA_DIR: directory } },
     nativeTheme: { shouldUseDarkColors: false, themeSource: 'system' }, macTitlebar: null, registerMacTitlebar: () => null,
-    windowZoom: null, registerWindowZoom: () => ({ percent: 100 }), createDashboard: () => null, createLab: () => null,
+    windowZoom: null, registerWindowZoom: () => ({ percent: 100 }), createDashboard: () => null,
     registerWindowContents: noop, registerWindowLifecycle: noop, screen: {}, ipcMain: {}, devUrl: null, dashboard: {},
     Menu: {}, clipboard: {}, previewResources: {}, pictureFrom: noop, requestQuit: noop, report: assert.fail,
     updateIndicators: noop, showRendererFailure: noop, send: noop, broadcast: noop, sessions: new Map(),
@@ -57,7 +56,7 @@ function fixture(t, settings = {}, { platform = 'win32', root, open = false, ext
   return context;
 }
 
-test('the three windows start in #101010 on a light system and macOS sets nativeTheme dark once at start', async t => {
+test('both windows start in #101010 on a light system and macOS sets nativeTheme dark once at start', async t => {
   for (const platform of ['win32', 'darwin', 'linux']) {
     const context = fixture(t, { theme: 'light' }, { platform, open: true });
     assert.equal(context.window.options.backgroundColor, '#101010', `${platform}: main window`);
@@ -68,19 +67,15 @@ test('the three windows start in #101010 on a light system and macOS sets native
     const Tracked = class extends FakeBrowserWindow { constructor(options) { super(options); created.push(this); } };
     const dashboard = createDashboardWindow({ BrowserWindow: Tracked, getSettings: () => context.store.settings,
       getMainWindow: () => context.window, t: text => text, platform });
-    const lab = createLabWindow({ BrowserWindow: Tracked, getSettings: () => context.store.settings,
-      getMainWindow: () => context.window, t: text => text, platform });
     await dashboard.open();
-    await lab.open();
     assert.equal(created[0].options.backgroundColor, '#101010', `${platform}: dashboard window`);
-    assert.equal(created[1].options.backgroundColor, '#101010', `${platform}: lab window`);
     context.nativeTheme.themeSource = 'changed-in-test';
     context.updateStoreSettings({ theme: 'light', fontSize: 14 });
     assert.equal(Object.hasOwn(context.store.settings, 'theme'), false);
     assert.equal(context.store.settings.fontSize, 14);
     assert.deepEqual(context.window.backgrounds, []);
     assert.equal(context.nativeTheme.themeSource, 'changed-in-test', 'updates never rewrite nativeTheme');
-    created[0].close(); created[1].close();
+    created[0].close();
   }
 });
 

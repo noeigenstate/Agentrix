@@ -221,9 +221,12 @@ export function ImageProgress({ step, paused = false }: { step: string; paused?:
 }
 
 // A step's state: a dot sending out a soft ring while it runs (as its node on the line does), a check when it is done,
-// a cross when it failed, a grey question when its source could not confirm how it ended.
-export function StepState({ running, failed, filled = false, unconfirmed = false }: { running: boolean; failed: boolean; filled?: boolean; unconfirmed?: boolean }) {
+// a cross when it failed, a grey square when it was cut off, a grey question when its source could not confirm how it ended.
+export function StepState({ running, failed, filled = false, stopped = false, unconfirmed = false }: {
+  running: boolean; failed: boolean; filled?: boolean; stopped?: boolean; unconfirmed?: boolean;
+}) {
   if (running) return <span className="reading-step-state is-running" role="img" aria-label={t('进行中')} />;
+  if (stopped && !failed) return <Stop size={16} weight="fill" className="reading-step-state is-stopped" aria-label={t('已中断')} />;
   if (unconfirmed && !failed) return <Question size={16} weight={filled ? 'fill' : 'regular'} className="reading-step-state is-unknown" aria-label={t('结果未能确认')} />;
   return failed ? <XCircle size={16} weight="fill" className="reading-step-state is-failed" aria-label={t('失败')} />
     : <CheckCircle size={16} weight={filled ? 'fill' : 'regular'} className="reading-step-state" aria-label={t('已完成')} />;

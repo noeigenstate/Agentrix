@@ -40,7 +40,7 @@ async function terminal() {
 if (process.argv[2] === 'terminal') terminal();
 else test('a cmd terminal shows its title and prompt, and what is typed after a resize stays behind the prompt', { skip: process.platform !== 'win32' }, () => {
   const [start, ...typed] = JSON.parse(execFileSync(process.execPath, [__filename, 'terminal'], { encoding: 'utf8', windowsHide: true, timeout: 60000 }));
-  const ran = typed.pop(), first = `  AGENTRIX\n\n\n${folder}>`, line = first + 'echo [%AGENTRIX_BOOTSTRAP%] ';
+  const ran = typed.pop(), first = `  KAPELO\n\n\n${folder}>`, line = first + 'echo [%AGENTRIX_BOOTSTRAP%] ';
   assert.equal(start, first);
   assert.deepEqual(typed, [line + '1', line + '12', line + '123']);
   assert.equal(ran.split('\n')[4], '[%AGENTRIX_BOOTSTRAP%] 123', 'the first command runs, and the pane file is not passed on to it');

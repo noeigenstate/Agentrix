@@ -30,7 +30,7 @@ const errorCode = error => typeof error.code === 'string' ? error.code : error.m
 // A turn end's reason as the session reports it (native-session/validate.cjs): text, never empty, at most REASON_LIMIT characters.
 // An empty or long stop reason or error text from agy is kept as far as it fits, so the router never refuses the turn's end.
 const reasonText = value => (typeof value === 'string' ? value.replaceAll('\0', '').trim() : '').slice(0, REASON_LIMIT) || 'missing_stop_reason';
-const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是关闭的，但仍有一个启动了：Agentrix 已停止本轮。';
+const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是关闭的，但仍有一个启动了：Kapelo 已停止本轮。';
 
 // agy also ends with end_turn a turn its model never answered: its reply is then a "⚠" line and no usage comes. Only output the
 // model reported makes end_turn a completed turn.
@@ -363,7 +363,7 @@ class TurnQueue {
   stopOwnAgent(turn, update) {
     if (update.status !== 'completed' || turn.cancelling || !this.ownAgentsOff?.()) return;
     this.events.publish('error', { code: 'own_agents_off', message: OWN_AGENT_STOPPED, retryable: false, willRetry: false, stage: 'turn' });
-    if (!this.owner) this.events.publish('worker.notice', { text: 'agy started a sub-agent of its own, which a role may not use. Agentrix stopped the turn.' });
+    if (!this.owner) this.events.publish('worker.notice', { text: 'agy started a sub-agent of its own, which a role may not use. Kapelo stopped the turn.' });
     void this.interrupt({ keepQueue: true });
   }
 

@@ -2176,7 +2176,7 @@ class RemoteOwnerShellTest(unittest.TestCase):
         self.assertEqual((len(sent), sent[1][0]), (2, "shell-prompt"))
         self.assertIn(sent[1][1], ("0", "1"))
         # The shell cannot know what the desktop answers: its line says the request was sent, never that the view was entered.
-        self.assertEqual(self.shell('printf \'SAID=%s\\n\' "$(agentrix)"\n')[0], ["SAID=已向 Agentrix 发出进入版面的请求。"])
+        self.assertEqual(self.shell('printf \'SAID=%s\\n\' "$(agentrix)"\n')[0], ["SAID=已向 Kapelo 发出进入版面的请求。"])
 
     def test_the_rc_file_defines_agentrix_and_no_function_or_alias_for_a_cli(self):
         self.assertRegex(remote.BASH_SOURCE, r"(?m)^agentrix\(\) \{$")

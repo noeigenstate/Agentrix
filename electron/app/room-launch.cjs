@@ -107,7 +107,7 @@ const REMOTE_IMAGE_REASONS = Object.freeze({
 // What remote-connection.cjs says of the channel itself comes before any words of the error.
 const REMOTE_CHANNEL_REASONS = Object.freeze({
   ssh_disconnected: 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。',
-  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+  ssh_worker_outdated: '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。',
 });
 const REMOTE_LAUNCH_UNSURE = 'SSH 连接已断开，无法确认角色是否已启动。请重新连接后查看，再决定是否重发。';
 const REMOTE_LAUNCH_FALLBACK = '远程角色未能启动，请重试。';

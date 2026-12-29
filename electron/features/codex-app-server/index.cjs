@@ -83,7 +83,7 @@ const dispatchRoleServer = ({ toolNames = ['finish_role'], ...server }) => ({ ..
   tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) });
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 // Windows and an SSH host answer a writable request read-only when their Codex has no Windows sandbox configured.
-const REMOTE_WRITE = '远端 Codex 只给了只读沙箱，无法使用「先询问」。远端是 Windows 时，请在远端 Codex 用户配置的 [windows] 中设置 sandbox = "unelevated"（Agentrix 不会改远端的配置），或改用「全部放开」或「按 Codex 配置」。';
+const REMOTE_WRITE = '远端 Codex 只给了只读沙箱，无法使用「先询问」。远端是 Windows 时，请在远端 Codex 用户配置的 [windows] 中设置 sandbox = "unelevated"（Kapelo 不会改远端的配置），或改用「全部放开」或「按 Codex 配置」。';
 const SANDBOX_REFUSALS = {
   start: {
     'read-only': 'Codex 未应用只读沙箱，已停止启动。请检查 Codex 沙箱配置后重试。',
@@ -403,6 +403,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           isAvailable: () => !closed && !!rpc && !!events.binding.providerSessionId,
           isClosed: () => closed,
           isRpcClosed: () => !rpc || rpc.closed,
+          failure: words && (error => words.failure(error, false)),
+          isWorking: () => active || !!startingTurn,
         });
         return historyPages;
       }

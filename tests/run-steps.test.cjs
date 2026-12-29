@@ -122,7 +122,7 @@ test('the step list keeps its limit and counts what it dropped; replays and late
   assert.deepEqual([fold.steps[0].said.length, fold.steps[0].said.at(-1)], [240, '…']);
   const ended = foldSteps([say('z1', 'Working.'), up('z2', 'command', 'running', { command: 'npm run dev', phrase: '启动项目' }), say('z3', 'Here is what I found.'),
     { type: 'run.end', at: 9999 }], options);
-  assert.deepEqual(ended.steps.map(step => [step.act, step.status]), [['say', 'done'], ['run', 'done'], ['report', 'done']], 'the last message is the report');
+  assert.deepEqual(ended.steps.map(step => [step.act, step.status]), [['say', 'done'], ['run', 'interrupted'], ['report', 'done']], 'the last message is the report');
   assert.equal(ended.steps[1].endedAt, 9999);
 });
 

@@ -203,7 +203,7 @@ function createHostInputs(deps) {
   function nativeSpec(id, agent, resume, validateOnly = false, launch = null) {
     const { findProject, sessions, nativeSpecs, store, randomUUID, routing } = deps;
     const project = findProject(id), old = sessions.get(id);
-    if (project.kind === 'ssh' && !supportsNative(agent, project.kind)) throw new Error('此 CLI 在 Agentrix 中不提供 SSH 原生会话。');
+    if (project.kind === 'ssh' && !supportsNative(agent, project.kind)) throw new Error('此 CLI 在 Kapelo 中不提供 SSH 原生会话。');
     if (validateOnly) return;
     if (old?.nativeStructured && old.status !== 'exited') return old.nativeSpec;
     if (old?.cliActive && old.status !== 'exited') throw new Error('请先停止当前会话。');

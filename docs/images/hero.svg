@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-labelledby="title desc">
-  <title id="title">Agentrix</title>
-  <desc id="desc">A neon grid of six project cards: one working in blue, one breathing pink because its round is done, one green after it was read. Beside them the Agentrix wordmark and the line: AI agents, in parallel, on one grid.</desc>
+  <title id="title">Kapelo</title>
+  <desc id="desc">A neon grid of six project cards: one working in blue, one breathing pink because its round is done, one green after it was read. Beside them the Kapelo wordmark and the line: AI agents, in parallel, on one grid.</desc>
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#060a18"/><stop offset=".55" stop-color="#0d0b22"/><stop offset="1" stop-color="#160a26"/>
@@ -76,7 +76,7 @@
     </g>
     <!-- The name and what it is. -->
     <g transform="translate(700 0)" font-family="'Segoe UI', 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif">
-      <text x="0" y="150" font-size="92" font-weight="800" letter-spacing="-2" fill="url(#word)">Agentrix</text>
+      <text x="0" y="142" font-size="118" font-weight="800" letter-spacing="-2" fill="url(#word)">Kapelo</text>
       <text x="4" y="196" font-size="24" font-weight="500" fill="#e8ecff" fill-opacity=".92">AI agents, in parallel — on one grid.</text>
       <g transform="translate(4 226)" font-size="14" font-weight="600" letter-spacing=".6">
         <rect width="112" height="30" rx="15" fill="#3c7dff" fill-opacity=".22" stroke="#3c7dff" stroke-opacity=".7"/><text x="56" y="20" text-anchor="middle" fill="#cfe0ff">CODEX</text>

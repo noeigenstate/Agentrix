@@ -231,8 +231,13 @@ const validRefusals = value => Array.isArray(value) && value.length <= REFUSAL_L
 // The role's own checks by result (finish_role verification), as the dashboard records them.
 const validChecks = value => object(value) && Object.keys(value).sort().join() === 'failed,passed,skipped'
   && Object.values(value).every(count => Number.isSafeInteger(count) && count >= 0);
-const validStepCheck = value => object(value) && Object.keys(value).length === 3 && stepText(value.key, 240)
-  && nullableCount(value.passed) && nullableCount(value.failed);
+// atEnd: the end of the run cut the check off (run-steps.mjs cutAtEnd).
+function validStepCheck({ check, status }) {
+  if (!object(check)) return false;
+  const atEnd = Object.hasOwn(check, 'atEnd');
+  return Object.keys(check).length === 3 + Number(atEnd) && (!atEnd || check.atEnd === true && status === 'interrupted')
+    && stepText(check.key, 240) && nullableCount(check.passed) && nullableCount(check.failed);
+}
 
 const stepPrivacy = (() => {
   try { const user = userInfo(); return { homes: [user.homedir], users: [user.username] }; }
@@ -259,12 +264,12 @@ function validStep(step) {
   if (Object.keys(step).length !== 13 + Number(memory) + Number(commandAt)) return false;
   if (memory && !validStepMemory(step) || commandAt && !validStepCommandAt(step)) return false;
   if (!Object.hasOwn(STEP_PHASE, step.act) || step.phase !== STEP_PHASE[step.act]) return false;
-  const statuses = step.act === 'run' || step.act === 'check' ? ['running', 'ok', 'failed', 'done'] : ['running', 'done', 'failed'];
+  const statuses = step.act === 'run' || step.act === 'check' ? ['running', 'ok', 'failed', 'interrupted', 'done'] : ['running', 'done', 'failed', 'interrupted'];
   if (!statuses.includes(step.status)) return false;
   if (step.status === 'running' ? step.endedAt !== null : !number(step.endedAt) || step.endedAt < step.at) return false;
   if (!Number.isSafeInteger(step.count) || step.count < 1 || step.count > STEP_COUNT_LIMIT) return false;
   if (!nullableLine(step.area, 240) || !nullableLine(step.phrase, 240) || !nullableLine(step.said, 240) || !nullableLine(step.detail, 240)) return false;
-  if (step.act === 'check' ? !validStepCheck(step.check) : step.check !== null) return false;
+  if (step.act === 'check' ? !validStepCheck(step) : step.check !== null) return false;
   return Array.isArray(step.items) && step.items.length <= STEP_ITEMS_LIMIT && step.items.every(item => line(item, 240));
 }
 
@@ -391,7 +396,7 @@ const WIRE_FIELDS = Object.freeze({
     withdrawn: fields('v type id messageId at time'),
     'control-receipt': fields('v type id messageId status at time', 'reason'),
     'dispatch-input': fields('v type id sessionId entryId inputId origin ownerMessageIds at time'),
-    // Historical dashboard and Lab rows can carry either time or at.
+    // Historical dashboard rows can carry either time or at.
     meeting: fields('v type', 'id time at meeting agent session title status confirmation'),
     skip: fields('v type id reason', 'time at meeting'),
     consolidate: fields('v type', 'id time at meeting'),

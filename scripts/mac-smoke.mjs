@@ -56,7 +56,7 @@ try {
   // The addon's native 总览 / 工作台 buttons sit after the traffic lights, so the page draws none of its own.
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.nativeTitlebar, true, 'the native title-bar buttons are attached');
   assert.equal(await page.locator('.home-nav').count(), 0, 'the page draws no copies of them');
-  assert.deepEqual(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map(item => item.label)), ['Agentrix'], 'the menu bar');
+  assert.deepEqual(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map(item => item.label)), ['Kapelo'], 'the menu bar');
   await page.locator('.titlebar').screenshot({ path: path.join(output, 'titlebar.png') });
 
   await openPlainTerminal(page, await firstProjectId(page));

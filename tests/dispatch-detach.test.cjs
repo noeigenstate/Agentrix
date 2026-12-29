@@ -1,5 +1,6 @@
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+const { dispatchWithClaudeRole, writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -255,40 +256,29 @@ test('concurrent reader process cannot break four hundred receipt replacements',
 });
 
 test('receipt write failures cannot prevent the signed start and end events', async t => {
-  const store = receipts(t), id = randomUUID(), filename = path.resolve(__dirname, '../integration/dispatch.cjs');
-  const { Module, createRequire } = require('node:module'), { PassThrough } = require('node:stream');
-  const realRequire = createRequire(filename), loaded = new Module(filename, module), attempts = [];
-  loaded.filename = filename; loaded.paths = module.paths;
-  const bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md');
-  fs.writeFileSync(brief, 'Synthetic receipt failure'); fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-pipe', projectId: 'synthetic', sessionKey: 'synthetic-key' }));
-  loaded.require = name => {
-    if (name.replaceAll('\\', '/').endsWith('/features/team/team.cjs')) return { ...realRequire(name), projectTeam: () => null };
-    if (name.endsWith('dispatch-outbox.cjs')) return { ...realRequire(name), DetachedRuns: class extends DetachedRuns {
+  const store = receipts(t), id = randomUUID(), attempts = [], events = [];
+  const bootstrap = writeBootstrap(path.join(store.directory, 'bootstrap.json')), brief = path.join(store.directory, 'brief.md');
+  fs.writeFileSync(brief, 'Synthetic receipt failure');
+  const helper = dispatchWithClaudeRole({ onFrame: event => events.push(event), stub: (name, load) => {
+    if (name.replaceAll('\\', '/').endsWith('/features/team/team.cjs')) return { ...load(name), projectTeam: () => null };
+    if (name.endsWith('dispatch-outbox.cjs')) return { ...load(name), DetachedRuns: class extends DetachedRuns {
       update(runId, changes) {
         if (changes.startedLine || changes.endedLine) { attempts.push(changes); throw Object.assign(new Error('Synthetic locked receipt'), { code: 'EPERM' }); }
         return super.update(runId, changes);
       }
     } };
-    if (name === 'node:net') return {
+    if (name === 'node:net') return { ...load(name),
       createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, callback) => queueMicrotask(callback); server.address = () => ({ port: 123 }); server.close = callback => callback(); return server; },
     };
-    return realRequire(name);
-  };
-  loaded._compile(fs.readFileSync(filename, 'utf8'), filename);
+    return load(name);
+  }, work: role => {
+    role.record({ type: 'system', model: 'claude-sonnet-5-5', effort: 'high', fast_mode_state: 'off' });
+    role.record({ type: 'result', result: 'done' });
+  } });
   store.create({ id, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failure', '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', path.join(store.directory, 'answer.md')] });
-  // Claude Code runs only in the Virtual Lab, so its meter carries the signed events.
-  const events = [];
-  const code = await loaded.exports.runDetached(store.file(id), {
-    env: { PATH: '', HOME: store.directory, USERPROFILE: store.directory, CODEX_HOME: path.join(store.directory, 'codex'), CLAUDE_CONFIG_DIR: path.join(store.directory, 'claude'), AGENTRIX_BOOTSTRAP: bootstrap },
-    labMeter: async event => { events.push(event); return true; },
-    resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), launch: () => {
-      const child = new EventEmitter(); child.pid = 123; child.exitCode = null; child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      child.stdin.once('finish', () => queueMicrotask(() => {
-        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: id, model: 'claude-sonnet-5-5', effort: 'high', fast_mode: false }) + '\n');
-        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: id, result: 'done' }) + '\n');
-        child.stdout.end(); child.stderr.end(); child.exitCode = 0; child.emit('exit', 0); child.emit('close', 0, null);
-      })); return child;
-    },
+  const code = await helper.runDetached(store.file(id), {
+    env: { ...dispatchEnvironment(), HOME: store.directory, USERPROFILE: store.directory, AGENTRIX_BOOTSTRAP: bootstrap },
+    resolveExecutable: () => assert.fail('a Claude role needs no CLI'),
   });
   assert.equal(code, 0); assert.equal(events.filter(event => event.type === 'dispatch-start').length, 1);
   assert.equal(events.filter(event => event.type === 'dispatch-end').length, 1); assert.equal(attempts.length, 2);
@@ -665,58 +655,47 @@ test('detached helper uses an independent process group, file stdio and the orig
   assert.deepEqual(timing, { id: launched.id, startedAt: 1000, confirmedAt: 2000, endedAt: undefined });
 });
 
-test('without detach the helper waits for the worker and preserves its exit code', async t => {
-  const store = receipts(t), filename = path.resolve(__dirname, '../integration/dispatch.cjs');
-  const { Module, createRequire } = require('node:module'), { PassThrough } = require('node:stream');
-  const realRequire = createRequire(filename), loaded = new Module(filename, module);
-  loaded.filename = filename; loaded.paths = module.paths;
-  loaded.require = name => name.replaceAll('\\', '/').endsWith('/features/team/team.cjs')
-    ? { ...realRequire(name), projectTeam: () => null } : realRequire(name);
-  loaded._compile(fs.readFileSync(filename, 'utf8'), filename);
-  const brief = path.join(store.directory, 'brief.md'), out = path.join(store.directory, 'answer.md'), session = randomUUID();
+test('without detach the helper waits for the worker and exits with its failure', async t => {
+  const store = receipts(t), ready = Promise.withResolvers(), release = Promise.withResolvers();
+  const brief = path.join(store.directory, 'brief.md'), out = path.join(store.directory, 'answer.md');
   fs.writeFileSync(brief, 'Synthetic foreground task');
-  let worker, release, launched, text = '', finished = false;
-  const ready = new Promise(resolve => { launched = resolve; });
-  const completed = loaded.exports.run(['claude', '--role', 'review', '--title', 'Synthetic foreground', '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out], {
-    env: { PATH: '', HOME: store.directory, USERPROFILE: store.directory, CODEX_HOME: path.join(store.directory, 'codex'), CLAUDE_CONFIG_DIR: path.join(store.directory, 'claude') },
-    // Claude Code runs only in the Virtual Lab: elsewhere a Claude role runs on main's SDK broker.
-    stdout: { write: value => { text += value; } }, resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), labMeter: async () => true,
-    launch: () => {
-      worker = new EventEmitter(); worker.pid = 123; worker.exitCode = null;
-      worker.stdin = new PassThrough(); worker.stdout = new PassThrough(); worker.stderr = new PassThrough();
-      release = () => {
-        worker.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, model: 'claude-sonnet-5-5', effort: 'high', fast_mode: false }) + '\n');
-        worker.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: session, result: 'done' }) + '\n');
-        worker.stdout.end(); worker.stderr.end(); worker.exitCode = 7; worker.emit('exit', 7); worker.emit('close', 7, null);
-      };
-      launched(); return worker;
-    },
+  let text = '', finished = false;
+  const helper = dispatchWithClaudeRole({ work: async role => {
+    ready.resolve(); await release.promise;
+    role.record({ type: 'system', model: 'claude-sonnet-5-5', effort: 'high', fast_mode_state: 'off' });
+    role.record({ type: 'result', result: 'done', is_error: true });
+    return 'failed';
+  } });
+  const completed = helper.run(['claude', '--role', 'review', '--title', 'Synthetic foreground', '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out], {
+    env: { ...dispatchEnvironment(), HOME: store.directory, USERPROFILE: store.directory, AGENTRIX_BOOTSTRAP: writeBootstrap(path.join(store.directory, 'bootstrap.json')) },
+    stdout: { write: value => { text += value; } }, resolveExecutable: () => assert.fail('a Claude role needs no CLI'),
   }).then(code => { finished = true; return code; });
-  await ready;
+  await ready.promise;
   assert.equal(finished, false);
-  release(); assert.equal(await completed, 7);
-  assert.match(text, /\[dispatch\] started /); assert.match(text, /exit 7 reason error/);
+  release.resolve(); assert.equal(await completed, 1);
+  assert.match(text, /\[dispatch\] started /); assert.match(text, /exit 1 reason error/);
 });
 
-// Real subprocess acceptance uses Node stand-ins only. The helper/worker inherit isolated provider homes;
-// resolveExecutable bypasses every installed CLI search. No provider API or owner profile is used.
+// A real detached helper process whose Claude role is the broker stand-in, held until its release file appears.
+// It inherits isolated provider homes; no CLI, provider API or owner profile is used.
 async function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-detach-worker-')), repo = path.join(root, 'repo');
   fs.mkdirSync(repo); fs.writeFileSync(path.join(repo, 'a.txt'), 'base');
   const git = args => execFileSync('git', args, { cwd: repo, stdio: 'ignore', windowsHide: true });
   git(['init', '-q']); git(['add', '.']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']);
-  const helper = path.resolve(__dirname, '../integration/dispatch.cjs'), worker = path.join(root, 'worker.cjs'), brief = path.join(root, 'brief.md');
+  const helper = path.resolve(__dirname, '../integration/dispatch.cjs'), role = path.join(root, 'role.cjs'), brief = path.join(root, 'brief.md');
   fs.writeFileSync(brief, 'Synthetic task');
-  fs.writeFileSync(worker, `const fs=require('node:fs'); const release=process.env.SYNTHETIC_RELEASE;
-    (async()=>{for await(const chunk of process.stdin){};
-    const directory=fs.realpathSync.native(require('node:path').dirname(release));
-    const watcher=fs.watch(directory,()=>{
-      if(!fs.existsSync(release)) return;
-      watcher.close();
-      process.stdout.write(JSON.stringify({type:'result',subtype:'success',session_id:process.env.SYNTHETIC_SESSION,result:'done'})+'\\n');
-    });
-    process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:process.env.SYNTHETIC_SESSION,model:'claude-sonnet-5-5',effort:'high',fast_mode:false})+'\\n');})();`);
-  const env = { ...dispatchEnvironment(), HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex') };
+  fs.writeFileSync(role, `const fs=require('node:fs'),path=require('node:path'),release=process.env.SYNTHETIC_RELEASE;
+    module.exports=require(${JSON.stringify(require.resolve('./helpers/fake-claude-role.cjs'))}).dispatchWithClaudeRole({session:process.env.SYNTHETIC_SESSION,work:async role=>{
+      role.record({type:'system',model:'claude-sonnet-5-5',effort:'high',fast_mode_state:'off'});
+      await new Promise(resolve=>{
+        const watcher=fs.watch(fs.realpathSync.native(path.dirname(release)),()=>{ if(fs.existsSync(release)){watcher.close();resolve();} });
+        void role.stopped.then(()=>watcher.close());
+      });
+      role.record({type:'result',result:'done'});
+    }});`);
+  const env = { ...dispatchEnvironment(), HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
+    AGENTRIX_BOOTSTRAP: writeBootstrap(path.join(root, 'bootstrap.json')) };
   for (const key of Object.keys(env)) if (/^CLAUDECODE$|^ANTHROPIC_/.test(key)) delete env[key];
   const store = new DetachedRuns(path.join(repo, '.git/agentrix/detached')), ids = [], releases = new Map();
   t.after(async () => {
@@ -731,10 +710,8 @@ async function fixture(t) {
     if (process.platform === 'win32') {
       const live = new Map();
       for (const id of ids) {
-        const { helperPid, started } = store.read(id);
-        const workerPid = started?.pid;
+        const { helperPid } = store.read(id);
         if (helperPid) live.set(helperPid, 'helper');
-        if (workerPid) live.set(workerPid, 'worker');
       }
       if (live.size) await store.observe(() => {
         for (const pid of live.keys()) {
@@ -753,8 +730,8 @@ async function fixture(t) {
     const out = path.join(root, randomUUID() + '.md'), release = out + '.release';
     const args = ['claude', '--detach', '--role', 'exec', '--title', 'Synthetic detached', '--model', 'sonnet', '--effort', 'high',
       '--permission', 'acceptEdits', '--cwd', repo, '--brief', brief, '--out', out, '--allow', scope];
-    // The foreground launcher exits; its detached Node helper and stand-in must remain alive.
-    const script = `const h=require(${JSON.stringify(helper)}),cp=require('node:child_process');h.startDetached(JSON.parse(process.argv[1]),{launch:(file,args,options)=>cp.spawn(file,['-e',${JSON.stringify(`require(${JSON.stringify(helper)}).runDetached(process.argv[1], {resolveExecutable:()=>({file:process.execPath,args:[${JSON.stringify(worker)}]}),locate:()=>null,locateClaude:()=>null,labMeter:async()=>true}).then(code=>{process.exitCode=code;});`)},args.at(-1)],options)}).then(code=>{process.exitCode=code;});`;
+    // The foreground launcher exits; its detached Node helper must remain alive.
+    const script = `const h=require(${JSON.stringify(helper)}),cp=require('node:child_process');h.startDetached(JSON.parse(process.argv[1]),{launch:(file,args,options)=>cp.spawn(file,['-e',${JSON.stringify(`require(${JSON.stringify(role)}).runDetached(process.argv[1]).then(code=>{process.exitCode=code;});`)},args.at(-1)],options)}).then(code=>{process.exitCode=code;});`;
     const child = spawn(process.execPath, ['-e', script, JSON.stringify(args)], { env: { ...env, SYNTHETIC_RELEASE: release, SYNTHETIC_SESSION: randomUUID() }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let text = '', errors = ''; child.stdout.on('data', bytes => { text += bytes; }); child.stderr.on('data', bytes => { errors += bytes; });
     const [code] = await once(child, 'close');

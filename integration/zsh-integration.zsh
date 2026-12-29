@@ -70,6 +70,6 @@ add-zsh-hook precmd __pg_precmd
 
 # The user's start-up files may have changed directory; the terminal opens where Agentrix asked.
 [[ -n $__pg_start && -d $__pg_start ]] && builtin cd -q -- $__pg_start
-print -P '%F{8}  AGENTRIX%f'
+print -P '%F{8}  KAPELO%f'
 print
 __pg_send shell-ready

@@ -11,7 +11,6 @@ const word = value => typeof value === 'string' && value.trim() ? value.trim() :
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const atCapacity = /\bat capacity\b|\boverloaded\b|\bcapacity exceeded\b/i;
 const capacityCodes = new Set(['overloaded_error', 'overloaded', 'capacity_exceeded', 529, '529']);
-const failedResult = record => /^error_/.test(record.subtype || '');
 
 // What Claude Code printed for one of its own commands: "Set model to `Opus 5.5` …", "Set effort level to max (…)",
 // and fast mode turned on or off.
@@ -174,14 +173,6 @@ const claudePolicy = (readOnly, platform, configFile, server) => ({
   refusal: ({ cwd, allow, real }, intent) => workerRefusal({ cwd, allow, readOnly, real }, intent),
   ...(server && { mcpConfig: roleResultConfig(server) }) });
 
-function claudeCommand(options) {
-  const settings = options.fast || options.fastFromSeat ? ['--settings', JSON.stringify({ fastMode: options.fast })] : [];
-  const readOnly = isReadOnly(options), mode = claudePermission(readOnly);
-  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames);
-  return ['-p', ...(options.resume ? ['--resume', options.resume] : []), '--model', options.model,
-    '--effort', options.effort, ...settings, '--permission-mode', mode, ...args, '--output-format', 'stream-json', '--verbose'];
-}
-
 function claudeOptions(options) {
   if (options.readOnly || options.images.length) throw new Error('Claude supports --permission, not Codex options');
   if (!['plan', READ_ONLY_MODE, 'acceptEdits'].includes(options.permission)) throw new Error('Expected --permission dontAsk or acceptEdits');
@@ -197,29 +188,6 @@ function claudeUsage({ input, cachedInput, cacheWrite, output, costUsdMicros }) 
   const micros = count(costUsdMicros);
   return { usage: stdoutUsage(count(input) !== null && count(cacheWrite) !== null ? count(input + cacheWrite) : null, cachedInput, output),
     cost: micros === null ? null : micros / 1e6 };
-}
-
-function claudeRecord(record) {
-  if (record.parent_tool_use_id || record.isSidechain) return null;
-  const { type, session_id: sessionId } = record;
-  if (type === 'system' && record.subtype === 'init') return { sessionId: word(sessionId), confirmed: true, settings: [record] };
-  if (type === 'assistant') return { settings: [record, record.message || {}], measure: record };
-  if (type === 'user') {
-    const content = record.message?.content;
-    const inputId = typeof record.uuid === 'string' && (typeof content === 'string' || content?.some(part => part.type === 'text')) ? record.uuid : null;
-    return { inputId, measure: record };
-  }
-  if (type !== 'result') return {};
-  const models = Object.keys(record.modelUsage || {}), settings = models.length === 1 ? [record, { model: models[0] }] : [record];
-  const { input_tokens: rawInput, cache_creation_input_tokens: rawCreation, cache_read_input_tokens: cached, output_tokens: output } = record.usage || {};
-  const input = count(rawInput), creation = count(rawCreation), cost = record.total_cost_usd, session = word(sessionId);
-  return { ...(session && { sessionId: session }), confirmSession: true, settings,
-    result: typeof record.result === 'string' ? record.result : null,
-    stdoutUsage: stdoutUsage(input !== null && creation !== null ? input + creation : null, cached, output),
-    reportedCostUsd: Number.isFinite(cost) && cost >= 0 ? cost : null,
-    resetFailure: !record.is_error && !failedResult(record),
-    // Final API totals can time the response without counting the whole process.
-    ...(count(output) !== null && { outputTokens: output, activeMs: Number.isFinite(record.duration_api_ms) && record.duration_api_ms > 0 ? record.duration_api_ms : null }) };
 }
 
 function codexRecord(record) {
@@ -242,7 +210,7 @@ function workerOutput(normalizeRecord) {
     if (!record || typeof record !== 'object') return;
     const event = normalizeRecord(record);
     if (!event) return;
-    if (['error', 'turn.failed'].includes(record.type) || record.is_error === true || record.type === 'result' && failedResult(record)) {
+    if (['error', 'turn.failed'].includes(record.type) || record.is_error === true) {
       event.failure = { capacity: capacityFailure(record) };
     }
     yield event;
@@ -284,10 +252,6 @@ function agyUsage({ input, cachedInput, cacheWrite, output }) {
   // ACP counts cached reads separately from uncached input. Cache writes belong to input.
   const uncached = count(input);
   return { usage: stdoutUsage(uncached === null ? null : count(uncached + (count(cacheWrite) ?? 0)), cachedInput, output), cost: null };
-}
-
-function agyBrokerRequired() {
-  throw new Error('Antigravity roles require an Agentrix broker connection.');
 }
 
 const readOnlyArgs = readOnly => readOnly ? ['--read-only'] : [];
@@ -339,11 +303,10 @@ function workerRules(rules) {
 // 'upload' sends them to the server as image IDs. `imageInputBySession` marks a CLI whose session decides image input.
 const claudeWorker = Object.freeze({
   roomImages: true, sshImages: 'broker', longWaitMs: 45_000,
-  // Every Claude role runs through main's SDK broker; only the Lab's sandbox, which has no broker, runs Claude Code itself.
-  command: () => 'broker', labCommand: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
-  resultServer: roleResultConfig,
+  // Every Claude role runs through main's SDK broker.
+  command: () => 'broker', policy: claudePolicy, validate: claudeOptions,
   roleArgs: readOnly => ['--permission', claudePermission(readOnly)],
-  nativeUsage: claudeUsage, multilineOutput: true, pinEffort: true, cliEnvironment: workerToolEnvironment,
+  nativeUsage: claudeUsage, pinEffort: true,
   confirmMemoryWithFirstModel: true,
   brokerMethod: 'claude-sdk.run', leadMode: () => 'native', routingVerdict: claudeRoutingVerdict,
   // In an SSH project too: the helper there asks main over the project's channel, and main runs the server's Claude Code.
@@ -375,7 +338,6 @@ const agyWorker = Object.freeze({
   longWaitMs: 120_000, // Measured on 1.5.25: the client ends an MCP call after 180 s.
   command: () => 'broker', leadMode: structured => structured ? 'native-independent' : null, brokerMethod: 'agy-acp.run', observedRouting: true, recoversDeniedTurn: true,
   sshRuntime: true,
-  resultServer: agyBrokerRequired, cliEnvironment: agyBrokerRequired,
   validate: options => {
     if (agentOfModel(options.model) !== 'agy') throw new Error('Expected an Antigravity model for --model.');
     if (options.permission || options.fast || options.images.length) throw new Error('Antigravity roles do not support --permission, --fast or --image.');

@@ -2,6 +2,8 @@ const { createHash } = require('node:crypto');
 const { claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
 const { claudeToolInterrupted, commandPhrase } = require('../../agent-actions.cjs');
 const { DISPLAY, savedNote, readSaved } = require('./saved-output.cjs');
+const { turnResult } = require('./result.cjs');
+const { savedTurnEnds } = require('./turn-end.cjs');
 const LIMIT = 2000, PREVIEW = 65536, MARKER = '<secret>', MARKER_MASK = '\0'.repeat(MARKER.length), PENDING_PLAIN_LIMIT = 4, TRUNCATED = '\n[输出已截断]';
 // A slice can keep an oversized provider frame alive; copy when clipping.
 const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
@@ -77,6 +79,16 @@ function createTaskList() {
     },
   };
 }
+// Whether a saved conversation that ends with this record was cut off there: a turn ends on words, so one whose record stops at a call or its result, or
+// at Claude Code's own line for a stop, never ended, unless that call is one that ends a turn (turn-end.cjs). Undefined for a record that says nothing of
+// it (thinking alone).
+const STOPPED = /^\s*\[Request interrupted by user(?: for tool use)?\]\s*$/;
+function cutOffAt({ type, message }, blocks) {
+  if (type === 'user') return blocks.some(block => block?.type === 'tool_result') || blocks.some(block => STOPPED.test(block?.text ?? ''));
+  if (message.stop_reason === 'end_turn') return false;
+  const last = blocks.findLast(block => block?.type === 'tool_use' || block?.type === 'text');
+  return last && last.type === 'tool_use';
+}
 function remember(map, key, value) {
   map.set(key, value);
   if (map.size > LIMIT) map.delete(map.keys().next().value);
@@ -97,8 +109,8 @@ function shellExit(record, block, text, input) {
 }
 // savedHere: the saved output files are on this computer; an SSH session's are on its server, so no local file is ever read for it.
 function createNormalizer(emit, clean = value => value, captureReply, savedHere = true) {
-  const records = new Map(), messages = new Map(), tools = new Map(), taskList = createTaskList();
-  let current, compacted = false, endedTurns = 0, pictureRoom = TOOL_PICTURES;
+  const records = new Map(), messages = new Map(), tools = new Map(), taskList = createTaskList(), savedEnds = savedTurnEnds();
+  let current, compacted = false, endedTurns = 0, pictureRoom = TOOL_PICTURES, cutOff = false;
   const endTurn = () => { endedTurns++; taskList.endTurn(); };
   function redactedAt(raw, cleaned, start) {
     if (cleaned === raw || !cleaned.startsWith(MARKER, start)) return false;
@@ -361,6 +373,11 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
     remember(records, signature, true);
     const content = message.message?.content;
     const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
+    if (message.isReplay) {
+      cutOff = cutOffAt(message, blocks) ?? cutOff;
+      if (message.type === 'assistant') for (const block of blocks.filter(block => block?.type === 'tool_use')) savedEnds.call(id, block);
+      else if (!blocks.some(block => block?.type === 'tool_result')) savedEnds.clear();
+    }
     if (message.type === 'user') {
       for (const block of blocks.filter(block => block.type === 'tool_result')) {
         const previous = tools.get(block.tool_use_id);
@@ -371,6 +388,7 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
         const payload = { kind: previous?.kind || 'tool', status: interrupted ? 'interrupted' : block.is_error ? 'failed' : 'completed',
           content: { ...previous?.content, output: text, ...exit, ...(images ? { images } : {}), ...(imagesOmitted ? { imagesOmitted } : {}) } };
         publish('item.upsert', payload, { itemId: block.tool_use_id });
+        if (message.isReplay) savedEnds.result(block.tool_use_id, block.content, payload.status === 'completed');
         const listed = payload.status === 'completed' && previous && taskList.apply(previous.content, text, message.tool_use_result ?? message.toolUseResult);
         // A replay tells the list once, as it stands at its end (settleReplay).
         if (listed && !message.isReplay) publish('plan.updated', { explanation: null, steps: taskList.steps() });
@@ -407,6 +425,8 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
     if (steps.length) emit('plan.updated', { explanation: null, steps }, { replay: true });
     for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status: 'unknown' }, { itemId, replay: true });
     tools.clear();
+    if (cutOff && !savedEnds.ended()) emit('turn.completed', turnResult({}, { interrupted: true }), { replay: true });
+    cutOff = false; savedEnds.clear();
   };
   normalize.settleTools = (status = 'interrupted') => {
     endTurn();

@@ -5,7 +5,7 @@ const path = require('node:path');
 
 // Their spelling here wins over any other case of the same word.
 const BUILTIN_HOTWORDS = ['README', 'Git', 'GitHub', 'bug', 'PR', 'CI', 'SVG', 'PNG', 'JSON', 'TypeScript', 'JavaScript', 'React',
-  'Electron', 'API', 'IPC', 'SSH', 'MCP', 'CLI', 'npm test', 'Claude', 'Codex', 'Antigravity', 'Agentrix', 'Windows', 'macOS', 'Linux'];
+  'Electron', 'API', 'IPC', 'SSH', 'MCP', 'CLI', 'npm test', 'Claude', 'Codex', 'Antigravity', 'Kapelo', 'Agentrix', 'Windows', 'macOS', 'Linux'];
 const CANONICAL = new Map(BUILTIN_HOTWORDS.map(word => [word.toLowerCase(), word]));
 const MAX_WORDS = 40, MAX_LENGTH = 380, MAX_WORD = 40, MAX_DEPENDENCIES = 6, MAX_FILE = 256 * 1024;
 

@@ -434,7 +434,7 @@ test('the question names the roles that stop, is asked for them alone too, and i
     dialog: { showMessageBox: async (_window, { message, detail }) => { asked.push([message, detail]); return { response: 1 }; } } });
   const line = ROLE_TEXT.replace('{count}', '2'), ended = '所选终端内运行中的命令会被结束。项目文件会保留。', kept = '项目文件会保留，以后可以重新添加。';
   await confirmTerminalClose('b', '关闭');
-  await confirmTerminalClose('a', '移除', true, true);
+  await confirmTerminalClose('a', '移除', true);
   sessions.set('b', { projectId: 'a', status: 'shell' });
   await confirmTerminalClose('b', '关闭');
   await confirmTerminalClose('b', '重启');

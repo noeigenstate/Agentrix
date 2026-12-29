@@ -1,12 +1,21 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { progressOf } = require('../electron/features/run-steps/run-steps.mjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+const { createStepTracker } = require('../electron/features/agents/dispatch-memory.cjs');
+const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
+const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { createMemoryReader } = require('../electron/features/memory/query.cjs');
+const { appendRunSteps, createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
 const { replyFiles } = require('../src/features/reading/reply-files.ts');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
@@ -448,6 +457,46 @@ test('a run minutes old with nothing counted has no 刚开始; its head says its
   assert.deepEqual((await shown({ state: 'starting' })).words, ['启动中', '']);
   const times = win.ui.all(win.ui.byClass('member-window-log')[0]).filter(node => node.type === 'time').map(node => win.ui.text(node));
   assert.deepEqual(times, ['07:02', '07:08']);
+});
+
+test('a step cut off before it ended is a grey square that says 已中断; a real failure keeps its cross, and the counts take both as before', async t => {
+  const check = (key, status) => step('check', 'check', { status, phrase: '运行测试', check: { key, passed: null, failed: null } });
+  const steps = [check('a', 'interrupted'), check('b', 'failed'), step('edit', 'edit', { status: 'interrupted', items: ['a.ts'] })];
+  const win = await open(t, { items: [task('m', 'frontend')], runs: { m: view('m', steps) } });
+  const marks = win.ui.byClass('member-window-mark').map(node => node.props.className.split(' ').at(-1));
+  assert.deepEqual(marks, ['is-cut', 'is-bad', 'is-cut']);
+  const { stepText } = win.windowRules, tr = win.source('shared/i18n.ts').t;
+  assert.deepEqual(steps.map(item => stepText(item, tr)), ['运行测试，已中断', '运行测试，没过', '改了 a.ts，已中断']);
+  const countsOf = list => progressOf(list, { live: true, failed: false }).counts;
+  assert.deepEqual(countsOf(steps), countsOf(steps.map(item => ({ ...item, status: 'failed' }))), 'no number changes');
+});
+
+// The whole way: Claude's own records, the helper's fold and frames, main's check on them, the database and its reader, the drawn window.
+test('a command cut off and one still running when its run ends reach the window as 已中断, from the assistant’s records to the drawn step', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'member-window-cut-')), runId = randomUUID(), frames = [];
+  initMemoryTestGit(dir);
+  const db = openMemoryDb(path.join(dir, 'memory.db')), writer = createMemoryWriter(db, { spoolDir: null });
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  writer.createRun({ run_id: runId, title: 'Task', description: 'Brief', agent: 'claude', seat: 'frontend', requested_model: 'm', started_at: NOW - 60_000 });
+  writer.confirmRun(runId, { at: NOW - 59_000, model: 'm' });
+  const tracker = createStepTracker({ id: runId, cwd: dir, env: {}, send: frame => frames.push(frame) });
+  const normalize = createNormalizer((type, payload, extra) => tracker.accept({ type, payload, itemId: extra?.itemId, occurredAtMs: extra?.occurredAtMs, receivedAtMs: NOW, replay: false }));
+  const use = (id, command) => normalize({ type: 'assistant', uuid: id, message: { id, content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const result = (id, extra) => normalize({ type: 'user', uuid: `r-${id}`, message: { content: [{ type: 'tool_result', tool_use_id: id, content: '', ...extra }] } });
+  use('cut', 'node --test a.test.cjs'); result('cut', { interrupted: true });
+  use('bad', 'node --test b.test.cjs'); result('bad', { is_error: true, content: 'Exit code 1' });
+  use('open', 'node --test c.test.cjs');
+  tracker.flush(NOW);
+  for (const frame of frames) { assert.equal(validDispatch(frame), true); appendRunSteps(db, runId, frame.steps, frame.removed); }
+  writer.finalizeRun({ run_id: runId, reason: 'killed', answer_text: '', ended_at: NOW });
+  const shown = createMemoryReader(db).runView(runId);
+  assert.deepEqual(shown.steps.map(item => item.status), ['interrupted', 'failed', 'interrupted']);
+  assert.deepEqual(shown.progress.counts, [{ key: 'checks', value: 3, failed: 2 }]);
+  const win = await open(t, { items: [], runs: { [runId]: shown }, runId }), lines = win.ui.byClass('member-window-step').map(node => win.ui.text(node));
+  assert.deepEqual(win.ui.byClass('member-window-mark').map(node => node.props.className.split(' ').at(-1)), ['is-cut', 'is-bad', 'is-cut']);
+  assert.deepEqual(lines.map(line => /运行测试，(已中断|没过|通过)/.exec(line)?.[1]), ['已中断', '没过', '已中断']);
+  const ask = win.windowRules.stepText(step('ask', 'ask', { status: 'interrupted' }), win.source('shared/i18n.ts').t);
+  assert.equal(ask, '在等你确认，已中断', 'an unanswered question is not told as answered');
 });
 
 test('a memory step reads as the note kept, updated or taken back; a step without one reads as before', async t => {

@@ -506,9 +506,16 @@ test('a round’s facts from its source (a native session) change only the row�
   const stopped = failed({ interrupted: true, stopped: true, facts: { message: 'Stopped at the turn limit.' } });
   assert.match(row(stopped), /aria-label="Interrupted"/); assert.ok(row(stopped).includes('<p class="result-sub">Stopped at the turn limit.</p>'));
   assert.doesNotMatch(row(failed({ facts: { durationMs: 1000 } })), /result-sub">Stopped/);
-  assert.ok(row(failed({})).includes('<p class="result-failure" role="note">npm test failed</p>'), 'the step that failed is told where the answer would be');
+  const line = html => html.match(/result-failure-line[^>]*>(.*?)<\/(?:p|summary)>/)[1].replace(/<[^>]*>/g, '');
+  assert.equal(line(row(failed({}))), 'npm test failed', 'the step that failed is told where the answer would be'); assert.doesNotMatch(row(failed({})), /<details/, 'said whole, it has nothing to open');
   const said = latestResult([ask, readingTool('npm test', 3, { failed: true, output: '\n  3 tests failed in reading-ui\nstack' })], idle);
-  assert.ok(row(said).includes('<p class="result-failure" role="note">npm test failed: 3 tests failed in reading-ui</p>'), 'with the first line it printed');
+  assert.equal(line(row(said)), 'npm test failed: 3 tests failed in reading-ui', 'with the first line it printed');
+  const script = 'cd /work/app\nfor file in *.log; do\n  wc -l "$file"\ndone', long = row(latestResult([ask, readingTool(script, 3, { failed: true })], idle));
+  assert.equal(line(long), 'cd /work/app… failed', 'a script is named by its first line'); assert.match(long, /^(?:(?!<details open).)*<details class="result-failure"><summary/s, 'closed until the reader opens it');
+  assert.match(long.split('</summary>')[1], /wc -l/, 'the whole command is behind the line');
+  assert.equal(line(row(latestResult([ask, readingTool('npm test -- a.test.cjs', 3, { failed: true, phrase: '运行测试' })], idle))), `${en['运行测试']} failed`, 'a step with a phrase is named by it');
+  const css = readCss('src/features/reading/result-card.css');
+  assertRule(css, '.result-failure-line', { display: 'flex', overflow: 'hidden', 'white-space': 'pre' }); assertRule(css, '.result-failure-step', { overflow: 'hidden', 'text-overflow': 'ellipsis' });
   assert.doesNotMatch(row(failed({ interrupted: true, stopped: true })), /result-failure/, 'a stopped round failed at nothing');
   assert.doesNotMatch(row(latestResult([ask, reply], { ...idle, failure: 'max_turns reached' })), /result-failure/, 'a failure its source told is its own sentence, not a step');
 });
@@ -601,7 +608,7 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   assert.equal((six.match(/class="reply-quote-thumb"/g) || []).length, 3);
   assert.match(six, /<span class="reply-quote-thumb is-more">\+3<\/span>/, 'four cells at most, the last counting the rest');
   const notice = quote([ask('n', '角色「执行」已结束', { sender: { kind: 'system' } })]);
-  assert.match(notice, /^<div class="reply-quote is-system">/); assert.match(notice, /<b class="reply-quote-who">Agentrix notice: <\/b>角色「执行」已结束/); assert.doesNotMatch(notice, /Me:|You/);
+  assert.match(notice, /^<div class="reply-quote is-system">/); assert.match(notice, /<b class="reply-quote-who">Kapelo notice: <\/b>角色「执行」已结束/); assert.doesNotMatch(notice, /Me:|You/);
   const two = quote([ask('a', 'make it a menu', { sender: { kind: 'owner' } }), ask('b', 'shorter text too', { inserted: true })]);
   assert.equal((two.match(/<b class="reply-quote-who">Me: <\/b>/g) || []).length, 2, 'each message of a merged quote says whose it is');
   assert.match(two, /<div class="reply-quote-item is-multi" data-ask="b"><span class="reply-quote-meta">23:57<em>Added mid-turn<\/em><\/span>/);
@@ -616,7 +623,7 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   assertRule(css, '.reply-quote.is-system', { outline: '1px dashed var(--border)' });
   assertRule(css, '.reply-quote-thumb', { width: '48px', height: '48px', 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.reply-quote-text > span', { '-webkit-line-clamp': '2' });
-  for (const words of ['我', '：', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
+  for (const words of ['我', '：', '中途补充', '{count} 张图片', 'Kapelo 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
     assert.ok(words in en, `${words} has an English translation`);
   }
 });

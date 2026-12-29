@@ -272,6 +272,8 @@ test('remote expectations expand both Linux architectures, all three Windows tes
     { name: 'Windows desktop interaction', conclusion: 'success' },
     { name: 'Windows desktop terminals', conclusion: 'success' },
     { name: 'Windows desktop reading', conclusion: 'success' },
+    { name: 'Windows upgrade from v1.7.4', conclusion: 'success' },
+    { name: 'Windows upgrade from v1.7.5-beta.2', conclusion: 'success' },
     { name: 'macOS Apple silicon build and desktop test', conclusion: 'success' },
     { name: 'Linux x64 build and desktop tests', conclusion: 'success' },
     { name: 'Linux arm64 build and desktop tests', conclusion: 'success' },
@@ -301,9 +303,10 @@ test('Windows-only expectations explicitly skip foreign jobs while remote prefli
   const parsed = await workflow();
   const full = expectedRemoteJobs(parsed);
   const windows = expectedRemoteJobs(parsed, { windowsOnly: true });
-  assert.equal(full.filter(job => job.conclusion === 'success').length, 12);
+  assert.equal(full.filter(job => job.conclusion === 'success').length, 14);
   assert.deepEqual(windows.filter(job => job.conclusion === 'success').map(job => job.name), [
     'Select tested build', 'Windows x64 build', 'Windows tests 1 of 3', 'Windows tests 2 of 3', 'Windows tests 3 of 3', 'Windows desktop interaction', 'Windows desktop terminals', 'Windows desktop reading',
+    'Windows upgrade from v1.7.4', 'Windows upgrade from v1.7.5-beta.2',
   ]);
   const jobs = windows.map(job => ({ ...job, status: 'completed' }));
   assert.equal(assessRemoteJobs(jobs, windows, 'success').success, true);

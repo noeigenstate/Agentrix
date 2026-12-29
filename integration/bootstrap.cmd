@@ -7,6 +7,6 @@ chcp 65001 >nul
 cls
 set "AGENTRIX_BOOTSTRAP="
 for /f "usebackq delims=" %%P in (`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0print-path.ps1"`) do set "PATH=%%P"
-echo   AGENTRIX
+echo   KAPELO
 echo.
 prompt $E]6973;Agentrix;prompt;$P$E\$P$G

@@ -1,4 +1,5 @@
 require('./fixtures/team-isolation.cjs');
+const { writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { createEventServer } = require('../electron/events.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
-const { acceptDispatch, admitDispatch, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+const { acceptDispatch, admitDispatch, dispatchDirectory, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
@@ -159,7 +160,6 @@ test('an Antigravity run folds steps through dispatch, records them and pushes r
     stdout: null,
     launch: () => assert.fail('broker run should not spawn CLI directly'),
     locate: () => assert.fail('unexpected codex locate'),
-    locateClaude: () => assert.fail('unexpected claude locate'),
     openMemory: () => ({ available: false, reason: 'memory_db_missing' }),
   });
   assert.equal(code, 0);
@@ -375,7 +375,7 @@ test('steps are throttled at 500ms, idle leaves no timer, and pending steps flus
   tracker.flush(clock);
   assert.equal(frames.length, 2, 'flush sends remaining steps immediately');
   assert.deepEqual(frames[1].steps.map(item => [item.id, item.act, item.status, item.endedAt]), [
-    ['c1', 'run', 'done', clock],
+    ['c1', 'run', 'interrupted', clock],
     ['m1', 'report', 'done', clock - 300],
   ]);
   t.mock.timers.tick(5000);
@@ -411,15 +411,15 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   }
-  const remote = require(remoteHelper);
-  const sent = [];
+  const remote = require(remoteHelper), bootstrap = writeBootstrap(path.join(install, 'bootstrap.json'), { controlAddress: undefined });
   const code = await remote.run(['codex', '--role', 'review', '--title', 'Remote task', '--model', 'gpt-6.1-sol', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--to-owner'], {
-    env: { ...process.env, AGENTRIX_REMOTE_ROLE_TOOLS: '1', CODEX_HOME: codexHome },
+    env: { ...process.env, AGENTRIX_REMOTE_ROLE_TOOLS: '1', CODEX_HOME: codexHome, AGENTRIX_BOOTSTRAP: bootstrap },
     stdout: null,
-    labMeter: event => sent.push(event),
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }),
   });
   assert.equal(code, 0);
+  const outbox = path.join(dispatchDirectory(bootstrap), fs.readdirSync(dispatchDirectory(bootstrap))[0]);
+  const sent = fs.readdirSync(outbox).filter(name => /^\d+\.json$/.test(name)).map(name => JSON.parse(fs.readFileSync(path.join(outbox, name), 'utf8')));
   assert.equal(sent.some(event => event.type === 'dispatch-steps'), false, 'SSH helper sends no dispatch-steps');
   assert.equal(sent.find(event => event.type === 'dispatch-declared')?.toOwner, true, 'an SSH run passed through to the owner says so to main');
   assert.ok(sent.find(event => event.type === 'dispatch-end')?.answer?.trim(), 'an SSH run’s end brings the role’s words for its card in the group chat');

@@ -157,7 +157,7 @@ async function projectExtensions(cwd) {
     if (config?.mcpServers && typeof config.mcpServers === 'object' && !Array.isArray(config.mcpServers)) names = Object.keys(config.mcpServers);
   } catch { /* The CLI handles unreadable or invalid project configuration. */ }
   if (names.some(name => name.toLowerCase() === ROLE_SERVER)) {
-    throw errorWithCode('agy_role_server_conflict', 'The project MCP server agentrix_role conflicts with Agentrix role tools.');
+    throw errorWithCode('agy_role_server_conflict', 'The project MCP server agentrix_role conflicts with Kapelo role tools.');
   }
   return { hooks, mcp: names.length > 0 };
 }

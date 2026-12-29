@@ -19,7 +19,7 @@ const roleArtifacts = require('../integration/role-artifacts.cjs');
 
 const integrationDir = path.resolve(__dirname, '../integration');
 const DISCONNECTED = 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。';
-const OUTDATED = '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。';
+const OUTDATED = '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。';
 const role = { id: 'docs', name: '文档', agent: 'codex', model: 'gpt-docs', access: 'read' };
 
 function localLaunch(t, startDetached) {

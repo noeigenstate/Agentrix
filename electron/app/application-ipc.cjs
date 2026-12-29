@@ -102,14 +102,14 @@ function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, s
 function registerAppWorkspace(host, handle) {
   const { registerWorkspaceIpc, publicState, dialog, t, store, projectImageAuto, fs, getEditorFile, allowEditorClose,
     confirmTerminalClose, disposeProjectTerminals, findProject, previewResources,
-    forgetBranch, broadcast, reorderTerminals, projectImageCandidates, updateStoreSettings, restorePlans, voiceManager, takeLaunchProject } = host;
+    forgetBranch, broadcast, reorderTerminals, projectImageCandidates, updateStoreSettings, restorePlans, voiceManager, takeLaunchProject, projectData } = host;
   registerWorkspaceIpc({ handle, publicState, dialog, getWindow: () => host.window, t, takeLaunchProject, addProject: (folder, name) => {
     const added = store.add(folder, name); projectImageAuto.enqueue(added.project); return added;
   }, getRecentProjects: () => store.recentProjects(), getRecentSSH: () => store.recentSSH(),
     forgetRecentSSH: (host, folder) => store.forgetSSH(host, folder), clearSSHHistory: () => store.clearSSHHistory(), existsSync: fs.existsSync,
     getRecentEntry: folder => store.recentEntry(folder), forgetRecent: folder => store.forget(folder), clearHistory: () => store.clearHistory(),
     getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews: id => previewResources.closeProject(id),
-    removeProject: id => removeProject(host, id),
+    removeProject: id => removeProject(host, id), projectData,
     forgetBranch, broadcast, acknowledgeProject: id => store.acknowledge(id), reorderProjects: ids => store.reorderProjects(ids), reorderTerminals,
     setProjectImage: (id, image, mode) => {
       store.setProjectImage(id, image, mode);

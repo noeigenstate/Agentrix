@@ -71,7 +71,7 @@ test('an agent is told whether the owner refused or Agentrix declined while the 
   const opened = [], requests = createRequests({ publish: (type, payload) => { if (type === 'request.opened') opened.push(payload.requestId); }, state() {} });
   const refuse = answer => { const asked = requests.open('Bash', { command: 'x' }); requests.answer(opened.at(-1), answer); return asked; };
   assert.deepEqual(await refuse({ decision: 'deny' }), { behavior: 'deny', message: '用户拒绝了此操作。' });
-  assert.deepEqual(await refuse({ decision: 'deny', reason: 'lead-moving' }), { behavior: 'deny', message: '正在更换总指挥，Agentrix 自动拒绝了此操作，并非用户拒绝。' });
+  assert.deepEqual(await refuse({ decision: 'deny', reason: 'lead-moving' }), { behavior: 'deny', message: '正在更换总指挥，Kapelo 自动拒绝了此操作，并非用户拒绝。' });
 });
 
 const said = (...call) => { const { facts, preview } = card(...call); return [facts, preview]; };

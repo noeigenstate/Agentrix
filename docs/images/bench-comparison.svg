@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="900" viewBox="0 0 1040 900" role="img" aria-labelledby="title desc">
-  <title id="title">Agentrix: solo vs team, measured wall-clock time</title>
+  <title id="title">Kapelo: solo vs team, measured wall-clock time</title>
   <desc id="desc">Same-model ablation, every seat claude-opus-5-5 medium: task 05 169.4 s solo vs 54.5 s team (3.1x, output -7%), task 06 180.0 s vs 63.6 s (2.8x, -7%), task 07 433.5 s vs 100.4 s (4.3x, -17%). Three models solo vs teams: task 05 Claude 169.4 s, Gemini 217.8 s, GPT fast 154.3 s, multi-model team 68.4 s, same-model team 54.5 s; task 07 Claude 433.5 s, Gemini 430.1 s, GPT 421.7 s, multi-model team 106.6 s, same-model team 100.4 s. 100% hidden tests passed, bench/run.cjs.</desc>
   <style>
     text { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
@@ -17,13 +17,13 @@
   <rect x="1" y="1" width="1038" height="898" rx="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
 
   <text x="40" y="54" class="h1">Solo vs Team — measured wall-clock time</text>
-  <text x="40" y="80" class="sub muted">Agentrix 1.7.0 · open benchmark tasks in bench/ · shorter bar is faster</text>
+  <text x="40" y="80" class="sub muted">Kapelo 1.7.0 · open benchmark tasks in bench/ · shorter bar is faster</text>
 
   <!-- Same-model ablation -->
   <text x="40" y="128" class="h2">Same model, solo vs team</text>
   <text x="40" y="149" class="sub muted">Every seat locked to claude-opus-5-5 · medium effort · fast mode off</text>
   <rect x="790" y="117" width="14" height="14" rx="3" fill="#6e7681"/><text x="810" y="129" class="label">Solo</text>
-  <rect x="862" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="882" y="129" class="label">Agentrix team</text>
+  <rect x="862" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="882" y="129" class="label">Kapelo team</text>
 
   <g transform="translate(0,176)">
     <text x="40" y="20" class="task">Task 05</text>
@@ -56,7 +56,7 @@
   <line x1="40" y1="446" x2="1000" y2="446" stroke="#30363d" stroke-width="1"/>
 
   <!-- Three models solo vs teams -->
-  <text x="40" y="484" class="h2">Three models alone vs Agentrix teams</text>
+  <text x="40" y="484" class="h2">Three models alone vs Kapelo teams</text>
   <text x="40" y="505" class="sub muted">Each bar: time · output tokens. Multi-model team = Claude lead + GPT builders · Same-model team = all Claude Opus 5.5</text>
 
   <g transform="translate(40,530)">

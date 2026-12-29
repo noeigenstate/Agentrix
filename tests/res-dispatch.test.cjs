@@ -637,12 +637,14 @@ test('readCodeFingerprint matches query.codeFingerprint, shares repo stage and d
   assert.equal(readCodeFingerprint(cwd, repo.root, { maxMs: 5000, maxBytes: 64 * 1024 * 1024, cacheDir }), nextExpected);
 });
 
-test('process-guard loads cleanly inside Lab memoryModules and lazily resolves process-kill.cjs on disk', () => {
+test('process-guard loads cleanly from the carried modules alone and lazily resolves process-kill.cjs on disk', t => {
   const { runtimeFiles } = require('../integration/dispatch.cjs');
-  const { memoryModules } = require('../electron/features/lab/executor.cjs');
-  const carried = Object.fromEntries(Object.entries(runtimeFiles()).map(([file, text]) => ['electron/' + file, text]));
-  carried['dispatch.cjs'] = fs.readFileSync(DISPATCH, 'utf8');
-  const guard = memoryModules(carried, 'electron/features/codex-app-server/process-guard.cjs');
+  const dir = makeDir(t, 'agx-res-guard-');
+  for (const [file, text] of Object.entries(runtimeFiles())) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  }
+  const guard = require(path.join(dir, 'features/codex-app-server/process-guard.cjs'));
   assert.equal(typeof guard.guardHookCommand, 'function');
   assert.equal(typeof guard.runGuard, 'function');
   const diskGuard = require('../electron/features/codex-app-server/process-guard.cjs');

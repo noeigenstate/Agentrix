@@ -210,14 +210,14 @@ export const windowsBetaCondition = `(${buildOnlyCondition}) || (!inputs.full_ma
 export const releaseMutationCondition = `${tagCondition} && !${dryRunCondition}`;
 export const releaseJobCondition = [
   `always() && !cancelled() && (${tagCondition} || ${dryRunCondition}) &&`,
-  "needs.reuse.result == 'success' && (needs.reuse.outputs['run-id'] != '' ||",
+  "needs.reuse.result == 'success' && needs['upgrade-check'].result == 'success' && (needs.reuse.outputs['run-id'] != '' ||",
   "(needs.windows.result == 'success' && needs['windows-tests'].result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))",
 ].join(' ');
 
 const condition = value => typeof value === 'string' ? value.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/\s+/g, ' ').trim() : '';
 
 export function expectedRemoteJobs(workflow, { windowsOnly = false } = {}) {
-  for (const id of ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux', 'release']) {
+  for (const id of ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'upgrade-check', 'macos', 'linux', 'remote-linux', 'release']) {
     if (!workflow.jobs[id]) throw new Error(`Required workflow job is missing: ${id}`);
   }
   const release = workflow.jobs.release;

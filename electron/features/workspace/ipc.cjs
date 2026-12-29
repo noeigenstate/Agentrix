@@ -27,7 +27,7 @@ function registerWorkspaceIpc({
   getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals,
   getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews,
   removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage,
-  listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel,
+  listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel, projectData,
 }) {
   // Adds a local folder as a project; an already open folder just returns its id. Its card then offers Claude Code
   // and Codex (new or continuing), so no terminal is opened before one is chosen.
@@ -76,16 +76,21 @@ function registerWorkspaceIpc({
   handle('workspace:recent-ssh', () => getRecentSSH());
   handle('workspace:forget-recent-ssh', (host, folder) => { forgetRecentSSH(String(host), String(folder)); return getRecentSSH(); });
   handle('workspace:clear-recent-ssh', () => { clearSSHHistory(); return getRecentSSH(); });
-  // ask: a removal by shortcut is confirmed even when no terminal runs (a key is easily pressed by mistake).
-  handle('workspace:remove', async (id, ask) => {
+  handle('workspace:remove', async id => {
     const project = findProject(id);
     const confirmEditor = () => getEditorFile()?.id !== project.id || allowEditorClose();
     if (!await confirmEditor()) return false;
-    if (!await confirmTerminalClose(project.id, '移除', true, ask === true)) return false;
+    if (!await confirmTerminalClose(project.id, '移除', true, () => projectData?.exists(project) === true)) return false;
     if (!await confirmEditor()) return false;
     const target = findProject(project.id);
-    try { disposeProjectTerminals(target); closeProjectPreviews(target.id); removeProject(target.id); forgetBranch(target.id); return true; }
-    finally { broadcast(); }
+    // Looked at only now, so a folder made while a question stood open goes too.
+    const data = projectData?.exists(target) ? projectData.leave(target) : null;
+    try {
+      try { disposeProjectTerminals(target); closeProjectPreviews(target.id); removeProject(target.id); }
+      catch (error) { data?.keep(); throw error; }
+      void data?.removed();
+      forgetBranch(target.id); return true;
+    } finally { broadcast(); }
   });
   handle('workspace:acknowledge', id => { findProject(id); if (acknowledgeProject(id)) broadcast(); });
   handle('workspace:reorder', ids => { reorderProjects(ids); broadcast(); });

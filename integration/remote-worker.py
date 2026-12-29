@@ -290,7 +290,7 @@ except Exception: pass
 BASH_SOURCE = r'''# A login file that hands over to another program (exec zsh) would end this shell and its reports: the hand-over is left out.
 exec() {
     if [ "$BASH_SUBSHELL" -gt 0 ] || [ "$#" -eq 0 ]; then builtin exec "$@"; return; fi
-    printf 'Agentrix：登录文件里的 exec %s 没有执行，这个终端仍是 Bash。\n' "$*" >&2
+    printf 'Kapelo：登录文件里的 exec %s 没有执行，这个终端仍是 Bash。\n' "$*" >&2
 }
 if [ -r /etc/profile ]; then . /etc/profile; fi
 __pg_bashrc=1
@@ -316,8 +316,8 @@ __pg_prompt() {
 # The one word Agentrix takes from this shell: it asks the desktop for the Agentrix view. Its own line says only that the
 # request was sent: the desktop opens the view or answers with a line of its own.
 agentrix() {
-    if [ "$#" -gt 0 ]; then printf '%s\n' '用法：agentrix（不带参数，进入 Agentrix 版面）' >&2; return 2; fi
-    printf '%s\n' '已向 Agentrix 发出进入版面的请求。'
+    if [ "$#" -gt 0 ]; then printf '%s\n' '用法：agentrix（不带参数，进入 Kapelo 版面）' >&2; return 2; fi
+    printf '%s\n' '已向 Kapelo 发出进入版面的请求。'
     "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" open-view >/dev/null 2>&1 || :
 }
 if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
@@ -329,7 +329,7 @@ fi
 # TUIs such as Codex. These bindings are private to this generated shell rc.
 bind -m emacs-standard '"\e[13;2u":"\C-v\C-j"' 2>/dev/null || true
 bind -m vi-insertion '"\e[13;2u":"\C-v\C-j"' 2>/dev/null || true
-printf '\033[36m  AGENTRIX / SSH\033[0m\n\n'
+printf '\033[36m  KAPELO / SSH\033[0m\n\n'
 '''
 
 class NotRegularFile(ValueError): pass
@@ -766,7 +766,7 @@ def check_agy_role_server(cwd):
     except (OSError, ValueError):
         return
     if isinstance(names, dict) and any(name.lower() == "agentrix_role" for name in names):
-        raise cli_error("agy_role_server_conflict", "The remote project MCP server agentrix_role conflicts with Agentrix role tools.")
+        raise cli_error("agy_role_server_conflict", "The remote project MCP server agentrix_role conflicts with Kapelo role tools.")
 
 def valid_dispatch_modules(modules):
     """Relative .cjs names under the runtime folder with text bodies, within the open message's share for them."""
@@ -2153,7 +2153,7 @@ class Worker:
         return node, login_path
 
     def dispatch_unavailable(self, reason):
-        return "Agentrix role tools are unavailable over SSH (%s)." % reason
+        return "Kapelo role tools are unavailable over SSH (%s)." % reason
 
     def role_server(self, agent):
         if self.dispatch_server:

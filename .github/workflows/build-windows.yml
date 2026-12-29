@@ -69,10 +69,12 @@ jobs:
           REQUIRED_JOBS: >-
             ${{ env.WINDOWS_ONLY == 'true' && '["Select tested build", "Windows x64 build",
             "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
-            "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading"]' ||
+            "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading",
+            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2"]' ||
             '["Select tested build", "Linux SSH integration", "Windows x64 build",
             "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
             "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading",
+            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2",
             "macOS Apple silicon build and desktop test", "Linux x64 build and desktop tests", "Linux arm64 build and desktop tests"]' }}
         shell: bash
         run: node scripts/ci-select-build.mjs
@@ -229,7 +231,7 @@ jobs:
           }
           $checksums | Set-Content -LiteralPath release/SHA256SUMS.txt -Encoding utf8
           @(
-            'Agentrix — Windows x64 installer'
+            'Kapelo — Windows x64 installer'
             "Commit: $env:GITHUB_SHA"
             "Installer with automatic updates: $installer"
             'Install the Setup executable to enable background update checks and downloads.'
@@ -360,14 +362,10 @@ jobs:
 
       - name: Run unit and integration tests
         if: ${{ !cancelled() && steps.affected.outcome == 'success' && (steps.affected.outputs.full == 'true') }}
-        env:
-          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
         run: node scripts/unit-shards.mjs --part ${{ matrix.part }}
 
       - name: Run selected test files
         if: ${{ !cancelled() && steps.affected.outcome == 'success' && (steps.affected.outputs.full != 'true') }}
-        env:
-          AGENTRIX_LAB_TEST_PREPARE_HOST: '1'
         run: node scripts/unit-shards.mjs --part ${{ matrix.part }} --plan .test-output/affected-tests.json
 
   windows-desktop:
@@ -565,6 +563,55 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  # Updates a real older installation in place with this build's installer, on a fresh runner per version. A reused build and a
+  # beta build-only run are checked too, so no installer is published without it.
+  upgrade-check:
+    name: Windows upgrade from ${{ matrix.from }}
+    needs: [reuse, windows]
+    if: ${{ !cancelled() && needs.reuse.result == 'success' && (needs.reuse.outputs['run-id'] != '' || needs.windows.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - from: v1.7.4
+          - from: v1.7.5-beta.2
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install the check's dependencies without desktop native builds
+        shell: bash
+        run: npm ci --ignore-scripts --no-audit --no-fund || { sleep 10; npm ci --ignore-scripts --no-audit --no-fund; }
+
+      - name: Remove bundled Claude platform binaries
+        run: node scripts/claude-sdk-pack.cjs --clean
+
+      - name: Download the installer of this build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Agentrix-windows-x64
+          path: release
+          run-id: ${{ needs.reuse.outputs['run-id'] || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Update the older installation in place
+        run: |
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          node scripts/upgrade-check.mjs --installer "release/Agentrix-Setup-$version-x64.exe" --from ${{ matrix.from }}
 
   macos:
     needs: reuse
@@ -890,9 +937,9 @@ jobs:
     # always() is required because a verified reuse deliberately skips the build dependencies.
     if: >-
       always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_dry_run)) &&
-      needs.reuse.result == 'success' && (needs.reuse.outputs['run-id'] != '' ||
+      needs.reuse.result == 'success' && needs['upgrade-check'].result == 'success' && (needs.reuse.outputs['run-id'] != '' ||
       (needs.windows.result == 'success' && needs['windows-tests'].result == 'success' && needs['windows-desktop'].result == 'success' && (needs.reuse.outputs['windows-only'] == 'true' || (needs.macos.result == 'success' && needs.linux.result == 'success' && needs['remote-linux'].result == 'success'))))
-    needs: [reuse, windows, windows-tests, windows-desktop, macos, linux, remote-linux]
+    needs: [reuse, windows, windows-tests, windows-desktop, upgrade-check, macos, linux, remote-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -995,7 +1042,7 @@ jobs:
             macos_install="AGENTRIX_VERSION=$RELEASE_VERSION bash"
           fi
           cat > release-notes.md <<EOF
-          ${release_notice}The Windows x64 installer of Agentrix, a macOS edition for Apple silicon, and Linux editions for x64 and arm64.
+          ${release_notice}The Windows x64 installer of Kapelo, a macOS edition for Apple silicon, and Linux editions for x64 and arm64.
 
           **Windows — recommended:** install **$RELEASE_INSTALLER** to enable automatic update checks and background downloads.
 
@@ -1005,7 +1052,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | $macos_install
           \`\`\`
 
-          Or download **$MAC_IMAGE** and drag Agentrix to Applications. The app is signed ad hoc, not notarized by Apple: on first open, allow it once in System Settings › Privacy & Security (Open Anyway), or run \`xattr -dr com.apple.quarantine "/Applications/Agentrix.app"\`. The macOS edition does not update itself; run the command again to update.
+          Or download **$MAC_IMAGE** and drag the app to Applications. The app is signed ad hoc, not notarized by Apple: on first open, allow it once in System Settings › Privacy & Security (Open Anyway), or run \`xattr -dr com.apple.quarantine "/Applications/Agentrix.app"\`. The macOS edition does not update itself; run the command again to update.
 
           **Linux (x64 and arm64):** download the AppImage for your processor (**Agentrix-$RELEASE_VERSION-x86_64.AppImage** or **Agentrix-$RELEASE_VERSION-arm64.AppImage**), make it executable with \`chmod +x\` and run it. The **.tar.xz** archives hold the same app: unpack and run \`./agentrix\` (on Ubuntu 23.10 or later, add \`--no-sandbox\`; the AppImage does that by itself when needed). Local terminals run Bash or zsh, chosen in Settings. The Linux edition does not update itself, but from 1.4.1 on the AppImage carries update information, so AppImageUpdate or another AppImage update tool can update it; to update the archive, download the new version.
 
@@ -1053,10 +1100,10 @@ jobs:
               exit 0
             fi
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --draft=false --title "Agentrix $RELEASE_TAG" --notes-file release-notes.md "${flags[@]}"
+            gh release edit "$RELEASE_TAG" --draft=false --title "Kapelo $RELEASE_TAG" --notes-file release-notes.md "${flags[@]}"
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --verify-tag --target "$GITHUB_SHA" --title "Agentrix $RELEASE_TAG" \
+              --verify-tag --target "$GITHUB_SHA" --title "Kapelo $RELEASE_TAG" \
               --notes-file release-notes.md "${flags[@]}"
           fi
 

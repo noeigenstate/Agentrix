@@ -1,6 +1,6 @@
 const { routingOwned, routingText } = require('./agent-command.cjs');
 
-// The slash commands of a CLI that Agentrix refuses before sending: each cannot work here, or writes the owner's global settings.
+// The slash commands of a CLI that Kapelo refuses before sending: each cannot work here, or writes the owner's global settings.
 // One whole sentence for each says why and what to use instead; the window shows it through t(), so it holds no values.
 // `commands`: the CLI's own commands, by sentence. `personal`: the sentence for a command file of the owner's home folder, which
 // the CLI's sessions do not load; left out where they do. `writes`: the commands that change the owner's global settings if the CLI
@@ -9,24 +9,24 @@ const { routingOwned, routingText } = require('./agent-command.cjs');
 const RULES = new Map(Object.entries({
   claude: {
     writes: ['config', 'settings', 'autocompact'],
-    personal: '个人命令不会加载到 Agentrix 的对话中，请把命令文件放到项目的 .claude/commands 文件夹。',
+    personal: '个人命令不会加载到 Kapelo 的对话中，请把命令文件放到项目的 .claude/commands 文件夹。',
     commands: {
-      '此命令会改写 Claude Code 的全局设置，请改用 Agentrix 的设置和模型路由。': 'config settings',
+      '此命令会改写 Claude Code 的全局设置，请改用 Kapelo 的设置和模型路由。': 'config settings',
       '此命令会改写 Claude Code 的全局设置，对话会自动压缩，也可以用 /compact 立即压缩。': 'autocompact',
       '此处不能回退对话，请直接说明要撤销的改动，或用 Git 恢复文件。': 'rewind checkpoint undo',
       '此处不能选择以前的对话，重新打开窗格会自动接上它上次的对话。': 'resume continue',
-      'Agentrix 的对话不使用 Claude Code 的个人记忆，请把项目约定写进 CLAUDE.md。': 'memory pause-memory',
+      'Kapelo 的对话不使用 Claude Code 的个人记忆，请把项目约定写进 CLAUDE.md。': 'memory pause-memory',
       '此处不能用命令更改工具权限，请在“设置 → Claude Code 权限”中更改。': 'permissions allowed-tools',
       '此处不能登录或退出 Claude Code，请在它所在电脑的终端中运行 claude 来操作。': 'login logout',
       '帮助页只在 Claude Code 的终端界面中显示，请输入 / 查看此处可用的命令。': 'help',
       '此处不能打开 Hook 设置，请编辑项目的 .claude/settings.json。': 'hooks',
       '此处不能用命令导出对话，请直接选中并复制需要的内容。': 'export copy',
-      'Agentrix 的对话不加载个人插件，请把需要的技能放到项目的 .claude/skills 文件夹。': 'plugin plugins marketplace',
+      'Kapelo 的对话不加载个人插件，请把需要的技能放到项目的 .claude/skills 文件夹。': 'plugin plugins marketplace',
       '此处没有技能菜单，请输入 / 直接选择技能。': 'skills',
       '此处不能用命令管理后台任务，请直接让 Claude 查看或停止它们。': 'tasks bashes stop background bg',
       '此处不支持顺带提问，请直接发送你的问题。': 'btw',
       '子代理菜单已被 Claude Code 移除，请直接让 Claude 创建或修改子代理。': 'agents',
-      'Agentrix 的对话只连接自带的 MCP 服务器，要用其他服务器请在终端中运行 claude。': 'mcp',
+      'Kapelo 的对话只连接自带的 MCP 服务器，要用其他服务器请在终端中运行 claude。': 'mcp',
       '此处不能更改输出风格，请直接说明你想要的回答方式。': 'output-style',
       '此命令只能在 Claude Code 的终端界面中使用，需要时请在终端中运行 claude。': 'add-dir advisor android app artifacts branch bug cd chrome desktop diff exit '
         + 'extra-usage feedback focus fork ide install-github-app install-slack-app ios keybindings limit-reset mobile passes plan powerup privacy-settings '
@@ -39,7 +39,7 @@ const RULES = new Map(Object.entries({
     commands: {
       '此处不能用命令停止后台终端，请直接让 Codex 停止它们。': 'stop',
       '此处没有子代理菜单，请直接询问 Codex 各子代理的进展。': 'subagents',
-      'Agentrix 的对话不加载插件，请把需要的技能放到项目的 .agents/skills 文件夹。': 'plugins',
+      'Kapelo 的对话不加载插件，请把需要的技能放到项目的 .agents/skills 文件夹。': 'plugins',
     },
   },
 }).map(([agent, { personal = null, writes = [], commands }]) => [agent, { personal, writes: new Set(writes),

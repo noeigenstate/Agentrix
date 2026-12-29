@@ -273,7 +273,8 @@ function conversationOf(view: ConversationView) {
   const pages = model.history, opening = view.restoring && !entries.length && !pending.prompts.length;
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
     status: statusInTurn ? status : null, running: working && !wakes, anchor: result?.anchor, ended: resultStatus,
-    unfinished: view.stopped || view.unknown || result?.kind === 'failed', reader: view.reader, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
+    unfinished: view.stopped || view.unknown || result?.kind === 'failed',
+    stopped: result?.kind === 'failed' && !result.failure, reader: view.reader, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
     quote: { disabled: view.writable ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}

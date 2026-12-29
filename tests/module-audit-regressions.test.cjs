@@ -68,43 +68,6 @@ test('SSH sends connected routing writes in order and an old acknowledgment cann
   assert.deepEqual(remote.appliedRouting.roles, ['two']);
 });
 
-test('lab preserves readable experiments when another experiment cannot be read', async t => {
-  const { LabStore } = require('../electron/features/lab/store.cjs');
-  const errors = [], store = new LabStore(folder(t), { report: error => errors.push(error.code) });
-  const valid = { id: randomUUID(), tasks: [], runs: [], createdAt: 2 };
-  const protectedId = randomUUID();
-  await store.save(valid);
-  await store.save({ ...valid, id: protectedId });
-  const read = fsp.readFile;
-  t.mock.method(fsp, 'readFile', async (file, ...args) => {
-    if (file === path.join(store.folder(protectedId), 'experiment.json')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
-    return read(file, ...args);
-  });
-  assert.deepEqual((await store.list()).map(entry => entry.id), [valid.id]);
-  assert.deepEqual(errors, ['EACCES']);
-});
-
-test('a dangling workspace link stays usable only when its unresolved target is inside the workspace', async t => {
-  const { validateLinks } = require('../electron/features/lab/workspace.cjs');
-  const directory = folder(t), root = path.join(directory, 'workspace');
-  await fsp.mkdir(root);
-  await fsp.symlink(path.join(root, 'missing/nested'), path.join(root, 'inside'), 'junction');
-  const visited = [];
-  await validateLinks(root, undefined, { onFile: name => visited.push(name) });
-  assert.deepEqual(visited, ['inside']);
-  await fsp.symlink(path.join(directory, 'outside/missing'), path.join(root, 'outside'), 'junction');
-  await assert.rejects(validateLinks(root), /escapes the isolated workspace/);
-});
-
-test('a lab run writes diff recovery failures to the run log', async t => {
-  const { recoverDiff } = require('../electron/features/lab/runner.cjs');
-  const root = folder(t), artifacts = path.join(root, 'artifacts');
-  const result = await recoverDiff({ cwd: path.join(root, 'missing') }, null, artifacts);
-  assert.equal(result, null);
-  const log = await fsp.readFile(path.join(artifacts, 'tests.log'), 'utf8');
-  assert.match(log, /ENOENT/);
-});
-
 test('routing cleanup reports a busy guide and continues deleting its siblings', t => {
   const { pruneGuides } = require('../electron/features/routing/guide-cleanup.cjs');
   const root = folder(t), snapshot = name => path.join(root, name.repeat(32) + '.md');

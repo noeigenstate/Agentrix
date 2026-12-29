@@ -4,7 +4,7 @@ const { REQUIRED } = require('../claude-runtime/locator.cjs');
 const FAILURES = {
   claude_cli_required: '远端未找到 Claude Code。请在远端登录 shell 中安装并登录 Claude Code，确认 type -P claude 能找到它。',
   claude_cli_outdated: '远端 Claude Code 版本过低，请在远端升级 Claude Code 后重试。',
-  ssh_worker_outdated: '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。',
+  ssh_worker_outdated: '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。',
   ssh_disconnected: 'SSH 连接已断开，请重新连接。',
 };
 

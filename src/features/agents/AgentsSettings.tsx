@@ -30,10 +30,10 @@ function releaseRow(manifest: Manifest, installation: AgentsState[AgentProvider]
       : newer ? t('可更新到 {version}', { version: latest }) : version ? t('已是最新版本') : t('最新版本 {version}', { version: latest });
   const minimum = belowMinimum(version, minVersion) ? t('低于最低要求 {version}', { version: minVersion }) : t('最低要求 {version}', { version: minVersion });
   const byHand = plan && !plan.runs && plan.command && (entry.check === 'unsupported'
-    ? t('{label} 不在 npm 上发布，Agentrix 无法检查它的新版本；可用下面的官方命令更新。', { label: manifest.label })
-    : t('Agentrix 不替你运行安装脚本。要更新，请自己在终端里运行官方命令：'));
-  const hints = [runs && switchUnverified(manifest, latest) && t('Agentrix 还没在 {version} 上验证过终端里的自动切换模型；更新后仍会尝试切换，切换不成功时会提示。', { version: latest }),
-    newer && plan && !plan.runs && !plan.command && t('Agentrix 不认识这种安装方式，请用当初安装它的工具更新。'), byHand, entry.message].filter(text => !!text) as string[];
+    ? t('{label} 不在 npm 上发布，Kapelo 无法检查它的新版本；可用下面的官方命令更新。', { label: manifest.label })
+    : t('Kapelo 不替你运行安装脚本。要更新，请自己在终端里运行官方命令：'));
+  const hints = [runs && switchUnverified(manifest, latest) && t('Kapelo 还没在 {version} 上验证过终端里的自动切换模型；更新后仍会尝试切换，切换不成功时会提示。', { version: latest }),
+    newer && plan && !plan.runs && !plan.command && t('Kapelo 不认识这种安装方式，请用当初安装它的工具更新。'), byHand, entry.message].filter(text => !!text) as string[];
   return { line: [state, minimum].filter(Boolean).join(' · '), hints, error: entry.error, runs, command: entry.command ?? (plan && !plan.runs ? plan.command : null) };
 }
 type InstallWords = { text: string; hint: string | null };
@@ -104,8 +104,8 @@ export function AgentsSettings({ agents, onChange, visible = true }: { agents: A
   };
   const entries = updates ? Object.values(updates) : [], checking = entries.some(entry => entry.check === 'checking');
   return <>
-    <p className="agents-intro">{t('安装与 Agentrix 搭配使用的命令行工具。')}</p>
-    {entries.some(entry => entry.check !== 'off') && <div className="agents-updates"><span>{t('每次打开 Agentrix 时会在后台检查新版本，不会自动安装。')}</span>
+    <p className="agents-intro">{t('安装与 Kapelo 搭配使用的命令行工具。')}</p>
+    {entries.some(entry => entry.check !== 'off') && <div className="agents-updates"><span>{t('每次打开 Kapelo 时会在后台检查新版本，不会自动安装。')}</span>
       <button type="button" className="button secondary small" disabled={checking} onClick={() => void ask(checkCliUpdates)}>{checking ? t('正在检查…') : t('检查更新')}</button></div>}
     {settingsAdapters.map(({ manifest }) => {
       const { id: agent, install: { label, npm, diagnostics, page, commands, minVersion } } = manifest;
@@ -123,8 +123,8 @@ export function AgentsSettings({ agents, onChange, visible = true }: { agents: A
       const outdated = manual && installation?.version && belowMinimum(installation.version, minVersion);
       const hint = outdated ? t('请升级到 {version} 或更新版本。', { version: minVersion }) : words ? words.hint : notFound ? reasonWords(notFound) : null;
       const places = missing ? placesOf(notFound) : [], step = !missing ? null
-        : search?.scan === 'done' ? t('也搜索了所有本地磁盘。用下面的命令安装，装好后 Agentrix 会自己发现。')
-          : search?.scan === 'partial' ? t('已搜索部分本地磁盘，下次启动会再搜索一次。用下面的命令安装，装好后 Agentrix 会自己发现。') : t('用下面的命令安装，装好后 Agentrix 会自己发现。');
+        : search?.scan === 'done' ? t('也搜索了所有本地磁盘。用下面的命令安装，装好后 Kapelo 会自己发现。')
+          : search?.scan === 'partial' ? t('已搜索部分本地磁盘，下次启动会再搜索一次。用下面的命令安装，装好后 Kapelo 会自己发现。') : t('用下面的命令安装，装好后 Kapelo 会自己发现。');
       const file = installation?.installed && (search || manual) && installation.fileShown;
       const settled = !!agents && agents.installing !== agent;
       const version = installation?.version;

@@ -18,9 +18,17 @@
 /* Why the round did not finish: in the words' own size and ink, a failure after its mark. */
 .result-sub { margin: 0; font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(var(--lh-body) * var(--reading-text)) var(--font-ui); color: var(--text-1); overflow-wrap: anywhere; }
 .result-sub > svg { margin-right: var(--space-2); vertical-align: -3px; color: var(--danger); }
-/* The step a failed round ended on and why, in a soft well where the answer would be. */
+/* The step a failed round ended on and why, in a soft well where the answer would be: one line, opened for the whole command. */
 .result-failure { margin: 0 0 0 var(--turn-pad); padding: 8px 12px; border-radius: var(--radius-control); background: var(--soft);
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
+.result-failure-line { display: flex; align-items: center; min-width: 0; overflow: hidden; white-space: pre; }
+.result-failure-step { flex: 0 1 auto; min-width: 6ch; overflow: hidden; text-overflow: ellipsis; }
+.result-failure-end { flex: 0 1 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; }
+.result-failure > summary { list-style: none; cursor: pointer; border-radius: var(--radius-control); }
+.result-failure > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.result-failure > summary > svg { flex: none; margin-left: var(--space-2); color: var(--text-3); }
+.result-failure[open] > summary > svg { transform: rotate(180deg); }
+.result-failure > pre { max-height: 240px; margin: var(--space-2) 0 0; overflow: auto; font: inherit; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .result-more { display: grid; flex: none; place-items: center; width: var(--h-control); height: var(--h-control); padding: 0; border: 0; border-radius: var(--radius-control); background: none;
   color: var(--text-2); cursor: pointer; }
 .result-more:hover, .result-more[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-1); }

@@ -30,7 +30,7 @@ function droppedLine({ content }: NativeItem) {
 }
 
 // No setting keeps a global rules file out of a Codex session, so the session started with it and the owner is told where it is.
-const hostRulesLine = ({ content }: NativeItem) => t('本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。', { path: String(content.path ?? '') });
+const hostRulesLine = ({ content }: NativeItem) => t('本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Kapelo 无法为本会话关闭它。', { path: String(content.path ?? '') });
 
 // The saved API key cannot be used now, so the session is billed to the plan Claude Code is signed in to; the reason says what to fix to return to the key.
 const SIGN_IN_ROUTE: Record<string, string> = {

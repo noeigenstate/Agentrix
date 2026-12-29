@@ -670,7 +670,7 @@ function createUnbegunRuns(directory, report) {
 }
 
 const HELD_STOPPED = '角色在等电脑空出资源时被停下，没有收到消息，请再发一次。';
-const HELD_OVER = '角色还在等电脑空出资源时，Agentrix 已关闭或角色已退出，所以没有启动，也没有收到消息，请再发一次。';
+const HELD_OVER = '角色还在等电脑空出资源时，Kapelo 已关闭或角色已退出，所以没有启动，也没有收到消息，请再发一次。';
 const HELD_UNSURE = '无法确认角色是否已经启动并收到消息。请先查看它的进展，再决定是否重发。';
 const begun = (call, receipt, run) => call?.done && !call.unconfirmed || receipt?.started || receipt?.confirmedAt
   || run?.session || ['running', 'waiting', 'done'].includes(run?.state);

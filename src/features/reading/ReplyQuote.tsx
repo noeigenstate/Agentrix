@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { Image as ImageIcon, XCircle } from '@phosphor-icons/react';
+import { CaretDown, Image as ImageIcon, XCircle } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
+import { shownMarks } from '../../shared/app-name.ts';
 import { jumpToMessage } from '../../shared/message-jump.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
@@ -10,7 +11,7 @@ import { withPictures } from './pasted-pictures';
 import { stepTime } from './Timeline';
 import { markedWords, type TeamName } from './room-mentions.ts';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
-import type { LatestResult, RoundAsk } from './result-round';
+import { failureReason, type LatestResult, type RoundAsk } from './result-round';
 import './reading-quote.css';
 
 // Agentrix attaches at most four pictures to a message; a terminal may hold more, and the fourth cell then counts the rest.
@@ -71,7 +72,8 @@ function Thumbs({ cells }: { cells: string[] }) {
 // lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words).
 function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string; many: boolean; lead: string | null; members: readonly TeamName[] }) {
   const shown = withPictures(ask.text, ask.images), placed = placePictures(shown.text, shown.images, () => true);
-  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = markedWords(quoteExcerpt(ownWords(placed.text)), lead, members);
+  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], said = ask.sender?.kind === 'system' ? shownMarks(placed.text) : placed.text;
+  const words = markedWords(quoteExcerpt(ownWords(said)), lead, members);
   return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
     {many && <span className="reply-quote-meta">{stepTime(ask.at)}{ask.inserted && <em>{t('中途补充')}</em>}</span>}
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>
@@ -103,7 +105,7 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   }, [open, shown]);
   if (!asks.length) return null;
   const speakers = asks.map(ask => userSpeaker(ask.sender, lead, t)), owner = speakers.every(speaker => speaker.kind === 'owner');
-  const names = speakers.map(({ kind, who }) => kind === 'owner' ? t('我') : kind === 'system' ? t('Agentrix 通知') : who);
+  const names = speakers.map(({ kind, who }) => kind === 'owner' ? t('我') : kind === 'system' ? t('Kapelo 通知') : who);
   const jump = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as Element;
     if (target.closest('button:not(.reply-quote-text)')) return;
@@ -116,12 +118,24 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   </div>;
 }
 
+const NAME = '\0';
+// The step a failed round ended on, in one line: what it did (its phrase, else its first line) and how it ended. The whole command and reason show once
+// the line is opened; a step the line says whole has nothing to open.
+function FailedStep({ target, phrase, reason }: NonNullable<LatestResult['failedStep']>) {
+  const first = failureReason(target), name = phrase ? t(phrase) : first && first !== target.trim() && !first.endsWith('…') ? `${first}…` : first;
+  // The sentence with the name taken out, so that a long name gives way before how the step ended does.
+  const [before, after] = (reason ? t('{step} 失败：{reason}', { step: NAME, reason }) : t('{step} 失败', { step: NAME })).split(NAME);
+  const line = <>{before}<span className="result-failure-step">{name}</span><span className="result-failure-end">{after}</span></>;
+  if (name === target.trim() && !reason) return <p className="result-failure result-failure-line" role="note">{line}</p>;
+  return <details className="result-failure"><summary className="result-failure-line">{line}<CaretDown size={12} aria-hidden="true" /></summary>
+    <pre>{[target, reason].filter(Boolean).join('\n\n')}</pre></details>;
+}
 // What goes above the latest result: the sentence its source gave for a round that did not complete, and the step a failed round ended on with why, in a
 // well where the answer would be (the conversation shows no step of its own). The quote heads the round's turn (ConversationDecorations.asks).
 export function ResultLead({ result }: { result: LatestResult }) {
   const step = result.failedStep;
   return <>
     {result.facts?.message && <p className="result-sub">{result.failure && <XCircle size={16} weight="fill" aria-hidden="true" />}{result.facts.message}</p>}
-    {step && <p className="result-failure" role="note">{step.reason ? t('{step} 失败：{reason}', { step: step.target, reason: step.reason }) : t('{step} 失败', { step: step.target })}</p>}
+    {step && <FailedStep {...step} />}
   </>;
 }

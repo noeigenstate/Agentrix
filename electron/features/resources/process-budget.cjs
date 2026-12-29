@@ -4,7 +4,7 @@ const { createMemoryReader, createCpuReader } = require('./system-readings.cjs')
 
 const MB = 1024 ** 2;
 // What one start is expected to take. A reading shows it only after a while, so the estimate is held meanwhile.
-const MEMORY = { claude: 400 * MB, codex: 200 * MB, agy: 300 * MB, lab: 800 * MB, probe: 250 * MB, other: 200 * MB };
+const MEMORY = { claude: 400 * MB, codex: 200 * MB, agy: 300 * MB, probe: 250 * MB, other: 200 * MB };
 const CPU_CORES = 0.5, CPU_SHARE_LIMIT = 0.25;
 const SETTLE_MS = 30000, OWNER_MS = 8000, LONE_MS = 60000, POLL_MS = 2000, FREE_IDLE_MS = 5000;
 // Running background work is looked at this often. Pressure ends a little above the reserve, so it does not flicker.
@@ -32,9 +32,9 @@ function createProcessBudget({ reserve = 0.1, readMemory = createMemoryReader(),
     const short = waiting[0]?.short ?? (runsBackground() && pressure?.reason === 'memory' ? pressure : null);
     if (!short) return null;
     const count = test => waiting.filter(test).length;
-    // A model probe belongs to none of the three.
-    return { reason: short.reason, freePercent: short.freePercent, waiting: { roles: count(({ kind, owner }) => !owner && kind !== 'lab' && kind !== 'probe'),
-      conversations: count(({ kind, owner }) => owner && kind !== 'probe'), lab: count(({ kind }) => kind === 'lab') } };
+    // A model probe belongs to neither.
+    return { reason: short.reason, freePercent: short.freePercent, waiting: { roles: count(({ kind, owner }) => !owner && kind !== 'probe'),
+      conversations: count(({ kind, owner }) => owner && kind !== 'probe') } };
   }
   function publish() {
     const next = load(), key = next && JSON.stringify([next.reason, Math.floor(next.freePercent / TOLD_STEP), next.waiting]);

@@ -10,6 +10,8 @@ const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAge
 const TERMINAL_EXIT_TIMEOUT_MS = 5000;
 const HISTORY_LENGTH = 1024 * 1024;
 const RESTARTING = new WeakMap();
+// By the panes of a project being removed: what tells its removal that a pane's conversation closed and its files go.
+const LEAVING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0 }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
@@ -18,19 +20,20 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     return labels.length ? t('所选终端内的 {agents} 和其他运行中的命令会被结束。项目文件会保留。', { agents: labels.join(t('、')) })
       : t('所选终端内运行中的命令会被结束。项目文件会保留。');
   };
-  // always: ask even with nothing running (removing a project by its shortcut).
-  async function confirmTerminalClose(id, verb, all = false, always = false) {
+  // deletesConversations(): whether the removal deletes Antigravity conversations, asked as the question opens. It is no reason to ask.
+  async function confirmTerminalClose(id, verb, all = false, deletesConversations = () => false) {
     const project = findProject(id);
     const selected = () => all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
     const chosen = selected(), live = chosen.filter(item => item.status !== 'exited'), count = live.length;
     // Closing ends the roles the panes' conversations have at work, a restart keeps them.
     const roles = verb === '重启' ? 0 : await openRoles(all ? projectTerminalIds(project) : [id]);
-    if (!count && !roles && !always) return true;
+    if (!count && !roles) return true;
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
       message: count || !all ? t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count: count || 1 }) : t('移除项目“{name}”？', { name: project.name }),
       detail: [count ? ended(live) : all && t('项目文件会保留，以后可以重新添加。'),
-        roles && t('{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。', { count: roles })].filter(Boolean).join('\n'),
+        roles && t('{count} 个角色正在做任务，会一起停掉，做了一半的改动会留在文件里。', { count: roles }),
+        deletesConversations() && t('它的 Antigravity 对话会被永久删除，无法恢复。')].filter(Boolean).join('\n'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
     // A restored or restarted session can take the same pane while the dialog is open.
@@ -43,7 +46,7 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     const programs = await ending.list();
     const names = new Set(programs.filter(program => program.hasWindow).map(({ name, pid }) => name.replace(/\.exe$/i, '') || `PID ${pid}`));
     return [
-      names.size && t('这些从 Agentrix 里启动的窗口程序会一起关闭：{names}。', { names: [...names].join(t('、')) }),
+      names.size && t('这些从 Kapelo 里启动的窗口程序会一起关闭：{names}。', { names: [...names].join(t('、')) }),
       (ending.installing() || programs.some(program => program.installing)) && t('正在安装或更新命令行工具，继续会中断它，之后可能要重新安装。'),
     ].filter(Boolean);
   }
@@ -62,7 +65,7 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     if (roles) notes.unshift(t('{count} 个角色正在做任务，退出会终止它们，做了一半的改动会留在文件里。', { count: roles }));
     if (count || notes.length) {
       const result = await dialog.showMessageBox(getWindow(), {
-        type: 'question', message: count ? t('退出并关闭 {count} 个终端？', { count }) : t('退出 Agentrix？'),
+        type: 'question', message: count ? t('退出并关闭 {count} 个终端？', { count }) : t('退出 Kapelo？'),
         detail: [...notes, t('运行中的任务会被结束。若要让任务继续，请最小化窗口或关闭到系统托盘。')].join('\n'),
         buttons: [t('继续运行'), t('退出应用')], defaultId: 0, cancelId: 0,
       });
@@ -172,7 +175,7 @@ function restoreTerminal(deps, id) {
   if (saved?.codex || saved?.nativeTransport) {
     terminalStartPath(deps, found.project, id);
     deps.restorePlans.delete(id);
-    if (!deps.nativeSessions) throw new Error(nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Agentrix。'));
+    if (!deps.nativeSessions) throw new Error(nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Kapelo。'));
     const interrupted = saved.interrupted === true;
     return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId, ...(saved.pendingLeadSwitch && { restoring: true }) }).catch(error => {
       deps.startupErrors.set(id, errorReason(deps, error)); deps.broadcast();
@@ -386,8 +389,13 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   deps.sessions.delete(id);
   deps.nativeSpecs.delete(id);
   if (preserveCalls && !preserveSwitch) (s?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
+  const leaving = LEAVING.get(deps.sessions)?.get(id);
   if (!preserveNative && !preserveSwitch) {
-    const forget = () => deps.nativeSessions?.forget(id).catch(deps.report);
+    const forget = () => {
+      const closed = deps.nativeSessions?.forget(id);
+      leaving?.closing(closed);
+      return closed?.catch(deps.report);
+    };
     if (roles) roles.forget(forget); else void forget();
   }
   if (!preserveSwitch && !preserveCalls) {
@@ -414,7 +422,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (!preserveSwitch) { s.promptQueue?.reset(); s.completionWork?.reset(); }
   if (!s.nativeStructured) killTerminal(deps, s.terminal);
   if (preserveSwitch && !discardStaged) return;
-  const clean = () => cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls);
+  const clean = () => { leaving?.cleaning(); cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls); };
   if (roles) roles.clean(clean); else clean();
 }
 
@@ -508,7 +516,7 @@ function keepConversation(host, id, { agent, threadId, cwd }, more) {
 async function reopenConversation(host, id, conversation) {
   const { agent, adapter, threadId, cwd } = conversation;
   if (!support(adapter.manifest, 'native').ok) throw new Error(translateOf(host)('没有启动成功。'));
-  if (!host.nativeSessions) throw new Error(adapter.nativePolicy?.restoreWithoutNative || translateOf(host)('原生会话暂不可用，请重启 Agentrix。'));
+  if (!host.nativeSessions) throw new Error(adapter.nativePolicy?.restoreWithoutNative || translateOf(host)('原生会话暂不可用，请重启 Kapelo。'));
   keepConversation(host, id, conversation);
   const launch = threadId || cwd ? { resume: Boolean(threadId), ...(threadId && { providerSessionId: threadId }), ...(cwd && { cwd }) } : null;
   await host.nativeSessions.start(id, { agent, resume: Boolean(threadId), ...(launch && { launch }) });
@@ -560,6 +568,36 @@ function restartPane(host, id, options) {
   return task;
 }
 
+// Settles once all that a project's panes run has ended: their shells, their conversations and the roles these dispatched. Asked before the
+// panes are disposed, while they still tell what that is. Rejects when something did not end.
+async function projectEnded(deps, project, { pollMs = 1000, giveUpMs = 300_000 } = {}) {
+  const ids = projectTerminalIds(project), panes = new Map(), leaving = LEAVING.get(deps.sessions) ?? new Map();
+  LEAVING.set(deps.sessions, leaving);
+  // A second look at the panes' roles, over what is copied here: the one that stops them forgets a pane as it closes.
+  const roles = deps.loadDispatch && createCloseRoles(Object.create(deps, { sessions: { value: panes }, store: { value: { findTerminal: () => ({ project }) } } }));
+  const waits = ids.flatMap(id => {
+    const s = deps.sessions.get(id), board = s?.calls || deps.AgentCalls.forTerminal(deps.sessions, id);
+    const closed = Promise.withResolvers(), cleaned = Promise.withResolvers();
+    const pane = { terminalId: id, sessionKey: s?.sessionKey, calls: board && { local: board.local, calls: new Map(board.calls) } };
+    // The lead's list of its runs goes with the pane's files, and what it started last is only there.
+    const look = () => {
+      panes.set(id, { ...pane, bootstrapFile: s?.bootstrapFile });
+      roles?.keep(id);
+      panes.set(id, pane);
+    };
+    look();
+    leaving.set(id, { closing: closed.resolve, cleaning() { look(); cleaned.resolve(); } });
+    const shell = s && !s.nativeStructured && s.status !== 'exited' && s.terminal?.onExit;
+    return [closed.promise, s && cleaned.promise, shell && new Promise(resolve => { s.terminal.onExit(resolve); })];
+  });
+  await Promise.all(waits);
+  for (const id of ids) leaving.delete(id);
+  for (const until = Date.now() + giveUpMs; await roles?.running(ids);) {
+    if (deps.quitting || Date.now() >= until) throw new Error('A role of the removed project is still running.');
+    await startupWait(pollMs);
+  }
+}
+
 function createTerminalLifecycle(deps) {
   const shellCache = { current: null };
   return {
@@ -571,6 +609,7 @@ function createTerminalLifecycle(deps) {
     disposeTerminal: disposeTerminal.bind(null, deps),
     cleanupTerminalFiles: cleanupTerminalFiles.bind(null, deps),
     restartPane: restartPane.bind(null, deps),
+    projectEnded: projectEnded.bind(null, deps),
     ...(deps.loadDispatch && { closeRoles: createCloseRoles(deps) }),
   };
 }

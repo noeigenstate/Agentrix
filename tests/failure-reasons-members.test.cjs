@@ -294,7 +294,7 @@ async function overSsh(answer, { images } = {}) {
 }
 const lost = () => Object.assign(new Error('Connection reset by peer'), { code: 'ssh_disconnected' });
 const outdated = () => Object.assign(new Error('不支持的远程请求。'), { remoteError: true, code: 'ssh_worker_outdated' });
-const OUTDATED = '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。', OFFLINE = 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。';
+const OUTDATED = '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。', OFFLINE = 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。';
 
 test('over SSH a lost connection, an old server and a server that does not answer each say so', async () => {
   const gone = [await overSsh(null), await overSsh(() => { throw lost(); })];
@@ -447,7 +447,7 @@ async function heldStart(t) {
 }
 const over = { settled: true, exitCode: 1, waiting: null };
 
-for (const [name, went, expected] of [['Agentrix closed before there was room', async () => {}, ['failed', /Agentrix 已关闭.*没有启动.*再发一次/]],
+for (const [name, went, expected] of [['Agentrix closed before there was room', async () => {}, ['failed', /Kapelo 已关闭.*没有启动.*再发一次/]],
   ['main had let it go', f => f.begin(), ['unknown', /无法确认.*再决定是否重发/]],
   ['it had begun', async f => { await f.begin(); await f.helper.update({ confirmedAt: 5 }); }, ['started', /内存不足/]]]) {
   test(`a held start found over after a restart is told by what is certain: ${name}`, async t => {

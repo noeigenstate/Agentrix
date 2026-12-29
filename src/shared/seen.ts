@@ -2,7 +2,7 @@
 // drawn (electron/app/window-events.cjs), so one with the focus is seen.
 const isHidden = () => document.visibilityState === 'hidden' && !document.hasFocus?.();
 // Whether anyone can see this window. A minimized one can still count as visible to the page, so main says it:
-// data-unseen on the root, with a visibilitychange (markSeen below in the main window, electron/features/lab/preload.cjs in the Virtual Lab).
+// data-unseen on the root, with a visibilitychange (markSeen below).
 export const isSeen = () => typeof document === 'undefined' || !isHidden() && !document.documentElement?.hasAttribute?.('data-unseen');
 
 // An unread card's breath (workspace.css). Each step of it redraws the page, so cards that breathe apart cost a redraw each and in step one for all:

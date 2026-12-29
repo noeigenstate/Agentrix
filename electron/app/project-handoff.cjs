@@ -249,7 +249,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
   async function scrubProjectSkills(project) {
     const changed = await scrubSkills(path.join(project.path, 'skills'), { homes: [os.homedir()], users: [os.userInfo().username],
       hosts: getStore().projects.filter(item => item.kind === 'ssh' && item.ssh?.host).map(item => item.ssh.host) });
-    if (changed.length) console.log(`Agentrix scrubbed personal data from ${changed.length} skill file(s) in ${project.name}.`);
+    if (changed.length) console.log(`Kapelo scrubbed personal data from ${changed.length} skill file(s) in ${project.name}.`);
     return changed;
   }
   return { handoffFile, scrubProjectSkills, refreshHandoff, recordMemoryRound,

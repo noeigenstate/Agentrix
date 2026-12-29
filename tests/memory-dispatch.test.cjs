@@ -6,12 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
+const { dispatchWithClaudeRole, writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
 const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetached, waitDetached, briefOf } = require('../integration/dispatch.cjs');
@@ -82,75 +82,30 @@ async function roleMcp(server, calls) {
   return replies;
 }
 
-// A Claude role runs on main's Agent SDK broker; this stand-in for the control channel plays that broker. `work` gets the
-// role's result server, a callback that reports the model late, and `record`, which turns a Claude Code user record into
-// the broker's user-message event. The Virtual Lab (labMeter) still runs Claude Code itself, so it keeps a fake CLI.
-async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, onEvent, ...overrides } = {}) {
-  const events = [], timing = [];
-  const session = randomUUID(), helper = require.resolve('../integration/dispatch.cjs');
+// One run of a Claude role on the broker stand-in. `work` gets the role's result server, a callback that reports the model late, and
+// `record`, which sends a Claude Code record's broker events. `acknowledge: false` leaves what the owner sent it unread.
+async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, acknowledge = true,
+  onEvent, onFrame, ...overrides } = {}) {
+  const events = [], timing = [], session = randomUUID(), model = { type: 'assistant', message: { model: 'claude-sonnet-5-5' } };
   let workerError, modelPrompt;
-  const answer = async (server, record) => {
-    try { return await work?.(server, () => record({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }), record) ?? 0; }
-    catch (error) { workerError = error; return 1; }
-  };
-  const options = { env: f.env, onEvent: event => { events.push(event); onEvent?.(event); }, onMemoryTiming: item => timing.push(item), ...overrides };
-  let exitCode;
-  if (overrides.labMeter) exitCode = await run(assignment(f, extras, allow, readOnly, seat), { ...options,
-    resolveExecutable: (_agent, args) => ({ file: 'fixture-claude', args }),
-    launch: (_file, args) => {
-      const child = Object.assign(new EventEmitter(), {
-        pid: process.pid, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-      });
-      const file = args[args.indexOf('--mcp-config') + 1];
-      const { mcpServers: { agentrix_role: server } } = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const chunks = [];
-      child.stdin.on('data', chunk => chunks.push(chunk));
-      queueMicrotask(async () => {
-        const record = value => child.stdout.write(JSON.stringify(value) + '\n');
-        record({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) });
-        const code = await answer(server, record);
-        modelPrompt = Buffer.concat(chunks).toString('utf8');
-        child.stdout.end(JSON.stringify({ type: 'result', session_id: session, result: 'Legacy answer' }) + '\n');
-        child.stderr.end(); child.exitCode = code;
-        child.emit('exit', child.exitCode, null); child.emit('close', child.exitCode, null);
-      });
-      return child;
-    },
-  });
-  else {
-    const bootstrap = path.join(f.root, 'bootstrap.json');
-    fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'fixture', projectId: 'fixture', sessionKey: 'fixture', controlCapability: 'fixture' }));
-    const dispatch = loadWithStubs(helper, (name, load) => path.basename(name) !== 'dispatch-control.cjs' ? load(name) : {
-      connectDispatchControl: async ({ onEvent: deliver, runId }) => {
-        const push = (type, payload = {}, extra = {}) => deliver({ type, payload, providerSessionId: session, turnId: 'turn', ...extra });
-        const delivered = [];
-        const record = value => {
-          if (value.type === 'assistant') push('routing.updated', { observed: { model: value.message.model } });
-          if (value.type === 'user') push('item.upsert', { kind: 'user-message', content: { clientMessageId: value.uuid } }, { itemId: value.uuid });
-        };
-        return { close() {}, async request(method, payload = {}) {
-          if (method === 'control.finish') return { status: 'completed' };
-          if (method === 'control.deliver') { delivered.push(payload.messageId); return 'queued'; }
-          assert.equal(method, 'claude-sdk.run');
-          modelPrompt = payload.prompt;
-          push('path.changed', { selected: 'api' });
-          push('turn.started', {});
-          if (!delayedModel) push('routing.updated', { observed: { model: 'claude-sonnet-5-5' } });
-          const code = await answer(roleResultServer(helper, runId, payload.roleResultFolder), record);
-          for (const messageId of delivered) {
-            push('input.receipt', { clientMessageId: messageId, status: 'delivered' });
-            push('item.upsert', { kind: 'user-message', content: { clientMessageId: messageId } }, { itemId: messageId });
-            push('input.receipt', { clientMessageId: messageId, status: 'consumed' });
-          }
-          push('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Legacy answer' } });
-          push('turn.completed', { status: code ? 'failed' : 'completed' });
-          return { status: code ? 'failed' : 'completed' };
-        } };
-      },
-    });
-    exitCode = await dispatch.run(assignment(f, extras, allow, readOnly, seat), { ...options, env: { ...f.env, AGENTRIX_BOOTSTRAP: bootstrap },
-      resolveExecutable: () => assert.fail('a Claude role needs no CLI') });
-  }
+  const dispatch = dispatchWithClaudeRole({ session, onFrame, work: async role => {
+    modelPrompt = role.payload.prompt;
+    role.push('turn.started');
+    if (!delayedModel) role.record(model);
+    let code;
+    try { code = await work?.(role.server, () => role.record(model), role.record) ?? 0; }
+    catch (error) { workerError = error; code = 1; }
+    for (const messageId of acknowledge ? role.delivered : []) {
+      role.push('input.receipt', { clientMessageId: messageId, status: 'delivered' });
+      role.push('item.upsert', { kind: 'user-message', content: { clientMessageId: messageId } }, { itemId: messageId });
+      role.push('input.receipt', { clientMessageId: messageId, status: 'consumed' });
+    }
+    role.push('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Legacy answer' } });
+    return code ? 'failed' : 'completed';
+  } });
+  const exitCode = await dispatch.run(assignment(f, extras, allow, readOnly, seat), { onEvent: event => { events.push(event); onEvent?.(event); },
+    onMemoryTiming: item => timing.push(item), ...overrides, env: { ...f.env, AGENTRIX_BOOTSTRAP: writeBootstrap(path.join(f.root, 'bootstrap.json')) },
+    resolveExecutable: () => assert.fail('a Claude role needs no CLI') });
   if (workerError) throw workerError;
   return { exitCode, events, timing, modelPrompt, session };
 }
@@ -660,11 +615,12 @@ test('dispatch records input and control receipt facts and replays them after a 
   });
 });
 
-test('lab dispatch emits input and rejection facts without opening project memory', { timeout: 15000 }, async t => {
+test('an SSH dispatch emits input and rejection facts without opening project memory', { timeout: 15000 }, async t => {
   const f = fixture(t), queued = Promise.withResolvers(), frames = [];
   const control = { id: randomUUID(), at: Date.now(), text: 'Retry this input' };
   const inputId = randomUUID();
   let runId;
+  f.env.AGENTRIX_REMOTE_ROLE_TOOLS = '1';
   const delivery = await dispatchFixture(f, [], async (server, _reportModel, record) => {
     if (runId) return 1;
     runId = server.args[2];
@@ -672,11 +628,12 @@ test('lab dispatch emits input and rejection facts without opening project memor
     await projectTeam(f.cwd).queueControl(runId, control);
     await queued.promise;
   }, {
-    labMeter: event => {
+    acknowledge: false,
+    onFrame: event => {
       frames.push(event);
       if (event.type === 'dispatch-receipt' && event.status === 'queued') queued.resolve();
     },
-    openMemory: () => assert.fail('Lab dispatch opened project memory'),
+    openMemory: () => assert.fail('An SSH dispatch opened project memory'),
   });
   assert.equal(delivery.exitCode, 1);
   assert.ok(frames.some(event => event.type === 'dispatch-input' && event.entryId === `u:${inputId}` && event.origin === 'planner'));

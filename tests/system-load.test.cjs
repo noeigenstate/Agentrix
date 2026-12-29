@@ -19,7 +19,7 @@ test('the public state carries the load and is sent when it changes', async t =>
   assert.equal(publicState().systemLoad, null);
   const role = processBudget.acquire('claude', { signal: control.signal, onWait: waited.resolve });
   await Promise.all([waited.promise, next.promise]);
-  const load = { reason: 'memory', freePercent: 6, waiting: { roles: 1, conversations: 0, lab: 0 } };
+  const load = { reason: 'memory', freePercent: 6, waiting: { roles: 1, conversations: 0 } };
   assert.deepEqual(sent, [load]); assert.deepEqual(publicState().systemLoad, load);
   next = Promise.withResolvers(); control.abort();
   await assert.rejects(role, { code: 'interrupted' }); await next.promise; assert.deepEqual(sent, [load, null]);

@@ -126,7 +126,7 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
     shell: id => { const s = sessions.get(id); return !!s && !s.nativeStructured && s.status === 'shell'; },
     view: id => { const s = sessions.get(id); return !!s?.nativeStructured && pane.opened.some(item => item.terminalId === id); },
     // The lines Agentrix wrote into a pane's terminal.
-    notices: id => (output.get(id) || '').split('\r\n').filter(line => line.startsWith('[Agentrix] ')),
+    notices: id => (output.get(id) || '').split('\r\n').filter(line => line.startsWith('[Kapelo] ')),
     idle: id => { const s = sessions.get(id); return !!s?.ready && !s.inputDirty; },
     // A live turn of the pane's conversation, the point from which the CLI keeps it and the pane saves it.
     turn(id) { const stream = pane.streams.get(id); stream.turn('turn'); stream.publish('turn.started', { origin: 'user', clientMessageId: null }); },
@@ -135,7 +135,7 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
   });
 }
 
-const stays = '这里仍是终端，输入 agentrix 可进入 Agentrix 版面。';
+const stays = '这里仍是终端，输入 agentrix 可进入 Kapelo 版面。';
 
 test('a window retry after a refused SSH resume reopens the saved conversation with or without a live shell', { timeout: 40000 }, async t => {
   const pane = await paneHost(t), { host } = pane;
@@ -186,7 +186,7 @@ test("the window's own start that reaches a shell the restore just opened change
     pane.host.startTerminal(closed.id);
     pane.host.ownerStartsTerminal(closed.id);
     await waitFor(() => pane.notices(closed.id).length, 'the line saying why');
-    assert.deepEqual([pane.notices(closed.id), pane.shell(closed.id)], [[`[Agentrix] 远端没有 curl，无法用 ${command} 检查外网。${stays}`], true]);
+    assert.deepEqual([pane.notices(closed.id), pane.shell(closed.id)], [[`[Kapelo] 远端没有 curl，无法用 ${command} 检查外网。${stays}`], true]);
 
     const typed = pane.add('/srv/typed');
     let answer;
@@ -199,7 +199,7 @@ test("the window's own start that reaches a shell the restore just opened change
     answer();
     await waitFor(() => pane.notices(typed.id).length, 'the line at the prompt');
     assert.deepEqual([pane.notices(typed.id), pane.shell(typed.id), pane.opened, pane.reports],
-      [[`[Agentrix] 你已经在用这个终端，没有自动切换。${stays}`], true, [], []]);
+      [[`[Kapelo] 你已经在用这个终端，没有自动切换。${stays}`], true, [], []]);
   });
 
 test("a cancelled login of the owner's own split waits for the owner too, and the split stays a terminal", async t => {
@@ -258,7 +258,7 @@ test('a server that does not reach the outside network, has no curl or cannot be
       pane.fixture.network.answer = answer;
       pane.host.startTerminal(project.id);
       await waitFor(() => pane.notices(project.id).length, `the ${answer} line`);
-      assert.deepEqual(pane.notices(project.id), [`[Agentrix] ${line}`], `${answer}: said once, and not typed into the server's shell, which would echo it`);
+      assert.deepEqual(pane.notices(project.id), [`[Kapelo] ${line}`], `${answer}: said once, and not typed into the server's shell, which would echo it`);
       assert.ok(pane.shell(project.id), `${answer}: still a terminal`);
       pane.type(project.id, 'echo typed\r');
       await waitFor(() => pane.text(project.id).includes('echo typed'), 'the echo');
@@ -273,7 +273,7 @@ test('an orchestrator seat on a CLI that cannot run over SSH leaves the terminal
     await waitFor(() => pane.notices(project.id).length, 'the seat line');
     const able = adapters().filter(({ manifest }) => pane.host.support(manifest, 'ssh.native').ok).map(({ manifest }) => manifest.label);
     assert.ok(able.length >= 2 && !able.includes(adapterOf('claude').manifest.label));
-    assert.deepEqual(pane.notices(project.id), [`[Agentrix] 总指挥用的 ${adapterOf('claude').manifest.label} 不能在 SSH 项目里运行，这里仍是终端。`
+    assert.deepEqual(pane.notices(project.id), [`[Kapelo] 总指挥用的 ${adapterOf('claude').manifest.label} 不能在 SSH 项目里运行，这里仍是终端。`
       + `请在「团队与模型」里为总指挥选 ${able.join('、')} 之一，再输入 agentrix。`]);
     pane.type(project.id, 'agentrix\r');
     await waitFor(() => pane.notices(project.id).length === 2, 'the line after agentrix');
@@ -297,7 +297,7 @@ test('what the owner typed before the answer came keeps the pane a terminal, and
   await waitFor(() => pane.idle(project.id), 'the prompt after the line');
   pane.lookAgain();
   await waitFor(() => pane.notices(project.id).length, 'the line at the prompt');
-  assert.deepEqual(pane.notices(project.id), [`[Agentrix] 你已经在用这个终端，没有自动切换。${stays}`]);
+  assert.deepEqual(pane.notices(project.id), [`[Kapelo] 你已经在用这个终端，没有自动切换。${stays}`]);
 });
 
 test('a paste still being read when the network answers keeps the SSH terminal and goes before the next key', { timeout: 40000 }, async t => {
@@ -318,7 +318,7 @@ test('a paste still being read when the network answers keeps the SSH terminal a
   await waitFor(() => pane.idle(id) && pane.text(id).includes('echo pasted\r'), 'the echo and next prompt');
   pane.lookAgain();
   await waitFor(() => pane.notices(id).length, 'the line at the next prompt');
-  assert.deepEqual([await held, pane.opened, pane.notices(id)], [true, [], ['[Agentrix] 你已经在用这个终端，没有自动切换。' + stays]]);
+  assert.deepEqual([await held, pane.opened, pane.notices(id)], [true, [], ['[Kapelo] 你已经在用这个终端，没有自动切换。' + stays]]);
 });
 
 test('agentrix typed in an SSH terminal opens the Agentrix view in the same pane without asking the network again', { timeout: 40000 }, async t => {
@@ -342,7 +342,7 @@ test('agentrix typed in an SSH terminal whose orchestrator seat is Claude Code o
     await waitFor(() => pane.notices(project.id).length, 'the no-curl line');
     pane.type(project.id, 'agentrix\r');
     await waitFor(() => pane.notices(project.id).length === 2, 'the failed start’s line');
-    assert.equal(pane.notices(project.id)[1], `[Agentrix] Agentrix 版面没有启动成功：${pane.failure.message}已回到终端，输入 agentrix 可重试。`);
+    assert.equal(pane.notices(project.id)[1], `[Kapelo] Kapelo 版面没有启动成功：${pane.failure.message}已回到终端，输入 agentrix 可重试。`);
     assert.ok(pane.shell(project.id), 'still a terminal');
     pane.failure = null;
     pane.type(project.id, 'agentrix\r');
@@ -359,7 +359,7 @@ test('agentrix typed in the owner’s own split is refused with a line: the spli
     await waitFor(() => pane.shell(split), 'the split');
     pane.type(split, 'agentrix\r');
     await waitFor(() => pane.notices(split).length, 'the refusal');
-    assert.deepEqual(pane.notices(split), ['[Agentrix] 这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。']);
+    assert.deepEqual(pane.notices(split), ['[Kapelo] 这个分屏是你自己的终端，会一直是终端。要进入 Kapelo 版面，请在项目的主窗格里输入 agentrix。']);
     assert.deepEqual([pane.shell(split), pane.opened, pane.fixture.network.asked, pane.reports], [true, [], 0, []]);
     pane.store.removeTerminal(project.id);
     assert.deepEqual([project.terminals[0].ownerShell, pane.shell(split), pane.opened, pane.fixture.network.asked], [undefined, true, [], 0]);
@@ -470,13 +470,13 @@ test('a line decided before the shell is up waits for the banner and the first p
   pane.held = [];
   pane.host.startTerminal(project.id);
   await waitFor(() => pane.held.length, 'the line, decided and held back');
-  assert.deepEqual([pane.notices(project.id), pane.text(project.id).includes('AGENTRIX / SSH')], [[], false], 'nothing is written above the banner');
+  assert.deepEqual([pane.notices(project.id), pane.text(project.id).includes('KAPELO / SSH')], [[], false], 'nothing is written above the banner');
   show();
   await waitFor(() => pane.idle(project.id), 'the first prompt');
   pane.lookAgain();
   await waitFor(() => pane.notices(project.id).length, 'the seat line');
   const text = pane.text(project.id), at = part => text.indexOf(part);
-  assert.ok(at('AGENTRIX / SSH') >= 0 && at('AGENTRIX / SSH') < at('SSH_TEST> ') && at('SSH_TEST> ') < at('[Agentrix] '), JSON.stringify(text));
+  assert.ok(at('KAPELO / SSH') >= 0 && at('KAPELO / SSH') < at('SSH_TEST> ') && at('SSH_TEST> ') < at('[Kapelo] '), JSON.stringify(text));
   assert.deepEqual([pane.notices(project.id).length, pane.fixture.network.asked, pane.reports], [1, 0, []]);
 });
 
@@ -510,7 +510,7 @@ test('a view that fails to start comes back to a terminal that says why, with no
   await waitFor(() => pane.notices(project.id).length, 'the line');
   // The reason is the router's own sentence for a provider that did not start.
   assert.equal(pane.notices(project.id).length, 1);
-  assert.match(pane.notices(project.id)[0], /^\[Agentrix\] Agentrix 版面没有启动成功：[^：]+。已回到终端，输入 agentrix 可重试。$/);
+  assert.match(pane.notices(project.id)[0], /^\[Kapelo\] Kapelo 版面没有启动成功：[^：]+。已回到终端，输入 agentrix 可重试。$/);
   await waitFor(() => pane.shell(project.id), 'the terminal');
   assert.notEqual(pane.sessions.get(project.id), first, 'the terminal the view took is replaced by a new one');
   assert.deepEqual([pane.opened, pane.startupErrors.size, pane.fixture.network.asked, pane.fixture.workers], [[], 0, 1, 1]);
@@ -527,7 +527,7 @@ test('a view the server can never run comes back to a terminal as well: a start 
   pane.host.startTerminal(project.id);
   const first = pane.sessions.get(project.id);
   await waitFor(() => pane.notices(project.id).length, 'the line');
-  assert.match(pane.notices(project.id)[0], /^\[Agentrix\] Agentrix 版面没有启动成功：.+已回到终端，输入 agentrix 可重试。$/);
+  assert.match(pane.notices(project.id)[0], /^\[Kapelo\] Kapelo 版面没有启动成功：.+已回到终端，输入 agentrix 可重试。$/);
   await waitFor(() => pane.shell(project.id), 'the terminal');
   assert.notEqual(pane.sessions.get(project.id), first, 'the terminal the view took is replaced by a new one');
   assert.deepEqual([pane.opened, pane.startupErrors.size], [[], 0]);

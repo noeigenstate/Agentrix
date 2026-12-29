@@ -7,7 +7,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createEventServer } = require('../electron/events.cjs');
-const { run, commandOf, claudeStreamInput, argumentsOf } = require('../integration/dispatch.cjs');
+const { run, commandOf, argumentsOf } = require('../integration/dispatch.cjs');
 const { createRoleArtifacts } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
@@ -192,32 +192,9 @@ test('a GUI Claude SDK planner passes its bootstrap to the helper and its role r
   assert.doesNotMatch(stdout, /claude-cli:|bootstrap\/missing_environment/);
 });
 
-test('claudeStreamInput and the Lab\'s commandOf encode validated multimodal stream-json payloads', () => {
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  const webp = 'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==';
-  const line = claudeStreamInput(Buffer.from('Inspect this layout'), [`data:image/png;base64,${png}`, `data:image/webp;base64,${webp}`]);
-  assert.ok(line.endsWith('\n'));
-  const message = JSON.parse(line);
-  assert.deepEqual(message, {
-    type: 'user',
-    parent_tool_use_id: null,
-    message: {
-      role: 'user',
-      content: [
-        { type: 'text', text: 'Inspect this layout' },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
-        { type: 'image', source: { type: 'base64', media_type: 'image/webp', data: webp } },
-      ],
-    },
-  });
-  for (const bad of ['C:/secret.png', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,']) {
-    assert.throws(() => claudeStreamInput('hi', [bad]), /Invalid room attachments/);
-  }
-  const base = { agent: 'claude', model: 'sonnet', effort: 'high', permission: 'dontAsk' };
-  assert.equal(commandOf(base), 'broker', 'a Claude role runs on the SDK broker');
-  assert.equal(commandOf(base, true).includes('--input-format'), false);
-  assert.deepEqual(commandOf({ ...base, inputFormat: 'stream-json' }, true).slice(-2), ['--input-format', 'stream-json']);
-  assert.deepEqual(commandOf({ agent: 'codex', inputFormat: 'stream-json' }), ['app-server', '--listen', 'stdio://']);
+test('a Claude role runs on the SDK broker and Codex on its app-server', () => {
+  assert.equal(commandOf({ agent: 'claude', model: 'sonnet', effort: 'high', permission: 'dontAsk' }), 'broker');
+  assert.deepEqual(commandOf({ agent: 'codex' }), ['app-server', '--listen', 'stdio://']);
 });
 
 test('a Claude role hands room image attachments to the SDK broker', async t => {

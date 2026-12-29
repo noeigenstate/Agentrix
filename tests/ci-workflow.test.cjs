@@ -168,7 +168,7 @@ test('each shard uploads screenshots under a unique name and workspace retains t
 
 function evaluate(expression, { ref = 'refs/tags/v1.3.24', event = 'push', dryRun = false, fullMatrix = false, buildOnly = false, reused = false,
   builds = {}, reuse = 'success', cancelled = false } = {}) {
-  const needs = Object.fromEntries(['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, { result: builds[id] || 'success' }]));
+  const needs = Object.fromEntries(['windows', 'windows-tests', 'windows-desktop', 'upgrade-check', 'macos', 'linux', 'remote-linux'].map(id => [id, { result: builds[id] || 'success' }]));
   const onlyBuild = event === 'workflow_dispatch' && ref === 'refs/heads/beta' && buildOnly;
   const windowsOnly = onlyBuild || !fullMatrix && ((ref.startsWith('refs/tags/v') && ref.includes('-beta.')) || ref === 'refs/heads/beta');
   needs.reuse = { result: reuse, outputs: { 'run-id': reused ? '1234' : '', 'windows-only': String(windowsOnly), 'build-only': String(onlyBuild) } };
@@ -183,13 +183,16 @@ test('release runs only for a version tag or explicit dry run, after every build
   const { releaseJobCondition } = await helpers;
   const parsed = await workflow();
   assert.equal(parsed.jobs.release.if.replace(/\s+/g, ' ').trim(), releaseJobCondition);
-  assert.deepEqual(new Set(parsed.jobs.release.needs), new Set(['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']));
+  assert.deepEqual(new Set(parsed.jobs.release.needs), new Set(['reuse', 'windows', 'windows-tests', 'windows-desktop', 'upgrade-check', 'macos', 'linux', 'remote-linux']));
   assert.equal(evaluate(releaseJobCondition), true);
-  for (const id of ['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
+  for (const id of ['windows', 'windows-tests', 'windows-desktop', 'upgrade-check', 'macos', 'linux', 'remote-linux']) {
     for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(evaluate(releaseJobCondition, { builds: { [id]: result } }), false);
   }
   const skipped = Object.fromEntries(['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux'].map(id => [id, 'skipped']));
   assert.equal(evaluate(releaseJobCondition, { reused: true, builds: skipped }), true);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(evaluate(releaseJobCondition, { reused: true, builds: { ...skipped, 'upgrade-check': result } }), false, 'a reused build needs the upgrade check too');
+  }
   assert.equal(evaluate(releaseJobCondition, { reused: true, reuse: 'failure' }), false);
   assert.equal(evaluate(releaseJobCondition, { reused: true, cancelled: true }), false);
   for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
@@ -251,7 +254,7 @@ test('beta tags and default beta dispatches run Windows only; full_matrix restor
   ]) {
     assert.equal(evaluate(windowsBetaCondition, context), windowsOnly, JSON.stringify(context));
     const jobs = JSON.parse(evaluate(required, context));
-    assert.equal(jobs.length, windowsOnly ? 8 : 12);
+    assert.equal(jobs.length, windowsOnly ? 10 : 14);
     for (const id of ['windows', 'windows-tests', 'windows-desktop']) assert.equal(evaluate(parsed.jobs[id].if, context), true);
     for (const id of ['macos', 'linux', 'remote-linux']) assert.equal(evaluate(parsed.jobs[id].if, context), !windowsOnly);
     for (const id of ['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
@@ -265,7 +268,7 @@ test('beta release accepts skipped platforms but still requires every Windows jo
   const skipped = { macos: 'skipped', linux: 'skipped', 'remote-linux': 'skipped' };
   const beta = { ref: 'refs/tags/v8.2.7-beta.12', builds: skipped };
   assert.equal(evaluate(parsed.jobs.release.if, beta), true);
-  for (const id of ['windows', 'windows-tests', 'windows-desktop']) {
+  for (const id of ['windows', 'windows-tests', 'windows-desktop', 'upgrade-check']) {
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.equal(evaluate(parsed.jobs.release.if, { ...beta, builds: { ...skipped, [id]: result } }), false);
     }
@@ -332,7 +335,7 @@ test('build-only is confined to beta dispatches and a beta tag can publish reuse
     assert.equal(parsed.jobs.windows.steps.find(step => step.name === name).if, undefined, name);
   }
   const tag = { ref: 'refs/tags/v8.2.7-beta.1', reused: true,
-    builds: Object.fromEntries(parsed.jobs.release.needs.filter(id => id !== 'reuse').map(id => [id, 'skipped'])) };
+    builds: Object.fromEntries(parsed.jobs.release.needs.filter(id => !['reuse', 'upgrade-check'].includes(id)).map(id => [id, 'skipped'])) };
   assert.equal(evaluate(required.ALLOW_BUILD_ONLY, tag), true);
   assert.equal(evaluate(required.ALLOW_BUILD_ONLY, { ref: 'refs/heads/main' }), false);
   assert.equal(evaluate(required.ALLOW_BUILD_ONLY, { ref: 'refs/tags/v8.2.7' }), false);
@@ -340,7 +343,23 @@ test('build-only is confined to beta dispatches and a beta tag can publish reuse
   assert.equal(evaluate(parsed.jobs.release.if, { ...tag, reused: false }), false);
   assert.equal(evaluate(parsed.jobs.release.if, { ...tag, reuse: 'failure' }), false);
   assert.equal(parsed.jobs.reuse.needs, undefined, 'reuse runs before the jobs it can skip');
-  assert.deepEqual(parsed.jobs.release.needs, ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']);
+  assert.deepEqual(parsed.jobs.release.needs, ['reuse', 'windows', 'windows-tests', 'windows-desktop', 'upgrade-check', 'macos', 'linux', 'remote-linux']);
+});
+
+test('the upgrade check updates each older version on its own runner, for a new, a reused and a build-only installer', async () => {
+  const job = (await workflow()).jobs['upgrade-check'];
+  assert.deepEqual(job.needs, ['reuse', 'windows']);
+  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: { include: [{ from: 'v1.7.4' }, { from: 'v1.7.5-beta.2' }] } });
+  assert.equal(job['runs-on'], 'windows-latest');
+  assert.deepEqual(job.continues, ["needs.reuse.result == 'success'"]);
+  const beta = { ref: 'refs/heads/beta', event: 'workflow_dispatch' };
+  for (const context of [{}, beta, { ...beta, buildOnly: true }, { reused: true, builds: { windows: 'skipped' } }]) assert.equal(evaluate(job.if, context), true);
+  for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(evaluate(job.if, { builds: { windows: result } }), false);
+  const download = job.steps.find(step => step.uses?.startsWith('actions/download-artifact@')).with;
+  assert.equal(download.name, 'Agentrix-windows-x64');
+  assert.equal(download['run-id'], "${{ needs.reuse.outputs['run-id'] || github.run_id }}");
+  assert.ok(job.steps.some(step => step.run?.startsWith('npm ci --ignore-scripts')), 'the script needs js-yaml and playwright-core');
+  assert.match(job.steps.at(-1).run, /^node scripts\/upgrade-check\.mjs --installer "release\/Agentrix-Setup-\$version-x64\.exe" --from \$\{\{ matrix\.from \}\}$/m);
 });
 
 test('release downloads the four pinned artifact IDs in one step and verifies their hashes and version', async () => {
@@ -428,7 +447,7 @@ test('the release shell verifies and lists Windows-only beta assets and keeps st
         assert.match(notes, /\*\*Windows:\*\* install \*\*Agentrix-Setup-8\.2\.7-beta\.12-x64\.exe\*\*/);
         assert.doesNotMatch(notes, /install-macos\.sh|\*\*macOS|\*\*Linux|chmod \+x|xattr -dr/);
       } else {
-        assert.match(notes, /^The Windows x64 installer of Agentrix, a macOS edition for Apple silicon, and Linux editions for x64 and arm64\./);
+        assert.match(notes, /^The Windows x64 installer of Kapelo, a macOS edition for Apple silicon, and Linux editions for x64 and arm64\./);
         assert.match(notes, /install-macos\.sh \| bash/);
         assert.match(notes, /\*\*Linux \(x64 and arm64\):\*\*.*\*\*Agentrix-8\.2\.7-x86_64\.AppImage\*\* or \*\*Agentrix-8\.2\.7-arm64\.AppImage\*\*.*AppImageUpdate/);
         assert.equal(list.length, 16);
@@ -551,7 +570,7 @@ test('reuse accepts only completed successful dispatch/push runs of this workflo
 
 test('reuse rejects missing, duplicated, failed or skipped required jobs, including reuse-of-reuse runs', async () => {
   const { findReusableRun } = await helpers;
-  for (let index = 0; index < 12; index++) {
+  for (let index = 0; index < 14; index++) {
     for (const result of ['missing', 'failure', 'skipped', 'cancelled', 'in_progress', 'duplicate']) {
       const fixture = await reuseFixture();
       const jobs = fixture.data.byRun[101].jobs;

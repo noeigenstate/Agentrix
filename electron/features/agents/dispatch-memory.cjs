@@ -8,7 +8,6 @@ const { createRepoCache, diffStatsBetween, matches, ownsOf, snapshot, statKeyOf 
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { isReadOnly } = require('../cli-adapters/workers.cjs');
 
-const bundled = module.agentrixRuntimeLayout === 'bundled';
 const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
 const MEMORY_ADMISSION_FAILURES = new Map([
   ['memory.task_already_running', 'This task already has a running role.'],
@@ -23,7 +22,7 @@ let loadedRunSteps;
 function loadRunSteps() {
   if (loadedRunSteps) return loadedRunSteps;
   const cjs = path.join(__dirname, '../run-steps/run-steps.cjs');
-  const steps = require(bundled || fs.existsSync(cjs) ? cjs : '../run-steps/run-steps.mjs');
+  const steps = require(fs.existsSync(cjs) ? cjs : '../run-steps/run-steps.mjs');
   const { stepRedactor } = require('../run-steps/redact.cjs');
   return loadedRunSteps = { ...steps, stepRedactor };
 }

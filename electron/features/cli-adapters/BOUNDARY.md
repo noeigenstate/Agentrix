@@ -18,8 +18,7 @@ Installer version floors describe the native runtime. Each capability's `via` de
 After the migration, adding a CLI requires only its manifest, adapter and screen files, with the entries wired into their registries.
 Keep CLI names out of generic control flow, including regex tests, string tricks and lookup tables that evade the branch guard.
 Regenerate branch count reductions with `node tests/cli-branch-guard.test.cjs --write` and review the affected module JSON in the same change.
-The S2 worker facet will expose `resultServer({ command, args, env })` for the role's own stdio result server.
-The facet translates its descriptor into provider launch options or the native runtime's server spec.
+The role's own stdio result server reaches the native runtime as its server spec.
 Git approval checks recognize explicit subcommands. The final snapshot can detect ref changes made by a script or alias.
 
 ## Owns
@@ -34,7 +33,7 @@ Git approval checks recognize explicit subcommands. The final snapshot can detec
 - `usage` (`electron/features/cli-adapters/usage.cjs`) — reads account limits, selects usage record handling and supplies dashboard identity and quota scope. `focusedLimits` projects a focused account read into the native usage payload.
 - `bindNativeAdapters` (`electron/features/cli-adapters/registry.cjs`) — binds each host's runtime as `native.create(spec, emit)`. The registered facet loads the factory with `native.load()`.
 
-- `workerOf` (`electron/features/cli-adapters/workers.cjs`) — the CJS worker registry for CLI argv, output and standing rules. Antigravity uses `agy-acp.run` and its routing verdict requires the observed model. Claude's `command` is always `broker` (the Agent SDK in main); its `labCommand` builds the `claude -p` argv only for the Virtual Lab, which runs the helper offline with no control channel. Every lead mode is `native`; there are no terminal answers.
+- `workerOf` (`electron/features/cli-adapters/workers.cjs`) — the CJS worker registry for CLI argv, output and standing rules. Antigravity uses `agy-acp.run` and its routing verdict requires the observed model. Claude's `command` is always `broker` (the Agent SDK in main). Every lead mode is `native`; there are no terminal answers.
 - `workerRefusal` (`electron/features/cli-adapters/workers.cjs`) — shared command and file scope decisions for worker approvals. The Claude worker policy also exposes it with the role's access level bound. A command line that stops processes by program name or pattern (taskkill /IM or /FI, Stop-Process -Name, pkill, killall, wmic … delete, or a lookup by name feeding a stop, read as the commands it runs: `killsByName`, also exported here) is refused as `kill_by_name`; `KILL_BY_NAME_HINT` is the sentence an agent is refused with (`KILL_BY_NAME_REFUSAL` the whole sentence a hook gives, `refusalHint(reason)` what a denied-operation message adds), and each runtime refuses the same line in an owner's session, lead or not. A lookup's result reaches a stop only within one statement (a pipeline, a substitution, a loop over the lookup) or through a name that statement gave a value; a comment and a here-document no shell reads are text. `process-kill.cjs` run as a file is an agy PreToolUse hook (`hookDecision`).
 - `isolatedRoot` (`electron/features/cli-adapters/worker-git.cjs`) — resolves the linked Git worktree root for dispatch scope restoration.
 - `worker-manifests` (`electron/features/cli-adapters/manifests/worker.cjs`) — the carried install floors and ordered model matches projected from the shared manifests.

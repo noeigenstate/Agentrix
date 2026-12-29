@@ -116,7 +116,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
     <LinkRow title={t('在 GitHub 查看全部版本')} page="releases" />
   </div>;
   if (page === 'info') return <div className="about-page">{back}
-    <h3 className="about-heading">{t('关于 Agentrix')}</h3>
+    <h3 className="about-heading">{t('关于 Kapelo')}</h3>
     <dl className="about-facts">
       <div><dt>{t('版本')}</dt><dd>{version ? `v${version}` : '—'}</dd></div>
       {updates && <div><dt>{t('分发形式')}</dt><dd>{distributionName(updates.distribution)}</dd></div>}
@@ -133,7 +133,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
     <section className="about-product" aria-label={t('产品与更新')}>
       <div className="about-product-head">
         <BrandTile className="about-tile" />
-        <span className="about-product-name"><b>Agentrix</b><small>{version ? t('版本 v{version}', { version }) : ''}</small></span>
+        <span className="about-product-name"><b>Kapelo</b><small>{version ? t('版本 v{version}', { version }) : ''}</small></span>
         {updates && <span className="about-chip">{distributionName(updates.distribution)}</span>}
       </div>
       {block && updates && <section className="update-module" data-drawn-later aria-label={t('应用更新')}>
@@ -148,7 +148,7 @@ export function AboutSettings({ updates: broadcast, onCheck, onInstall, onDownlo
     </section>
     <div className="about-rows" data-drawn-later>
       <EntryRow icon={<ListBullets size={19} />} title={t('更新日志')} hint={t('了解最近的版本改进与修复')} onClick={() => setPage('changelog')} />
-      <EntryRow icon={<Info size={19} />} title={t('关于 Agentrix')} hint={t('产品信息、文档与开源许可')} onClick={() => setPage('info')} />
+      <EntryRow icon={<Info size={19} />} title={t('关于 Kapelo')} hint={t('产品信息、文档与开源许可')} onClick={() => setPage('info')} />
     </div>
   </div>;
 }

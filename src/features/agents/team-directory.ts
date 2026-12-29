@@ -27,6 +27,10 @@ type Translate = (key: string, values?: Record<string, string | number>) => stri
 // A real failure: a run someone stopped (the lead, the owner, a dropped connection) ended as asked and is no red mark (member-window stoppedEnd).
 const failedRow = (row: CallRow | null | undefined) => !!row?.item.failure && !stoppedEnd(row.item.failure);
 
+// A failure in the live list that the member's newest finished run, begun after it and not failed, has left behind.
+const outdone = (row: CallRow, newest: CallRow | null) => failedRow(row) && row.item.endedAt != null && !!newest && !newest.item.failure
+  && (newest.item.startedAt ?? -Infinity) >= row.item.endedAt;
+
 // Sort tiers: waiting for the owner, then stuck, failed, working or starting, then an unread reply, then idle or offline.
 const tierOf = (member: Member) => member.status === 'awaiting' ? 0 : member.status !== 'idle' && member.status !== 'offline' ? 1 : member.unread ? 2 : 3;
 
@@ -73,9 +77,12 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
     if (!member) members.set(seat, member = { seat, name, temporary, status: 'idle', unread: false, active: [], finished: null, order: roles.length + members.size });
     return member;
   };
-  for (const row of active) memberOf(row).active.push(row);
-  for (const row of finished) { const member = memberOf(row); member.finished ??= row; }
+  // A failure from before this start of the app is no member's state and brings no temporary member; its window and the conversation keep it.
+  const current = (row: CallRow) => !row.item.earlier;
+  for (const row of active.filter(current)) memberOf(row).active.push(row);
+  for (const row of finished.filter(current)) { const member = memberOf(row); member.finished ??= row; }
   for (const member of members.values()) {
+    member.active = member.active.filter(row => !outdone(row, member.finished));
     member.unread = !!member.finished && unread(member.seat, member.finished);
     const stuckRow = [...member.active, ...member.finished ? [member.finished] : []].find(row => row.item.stuck);
     member.stuck = stuckRow?.item.stuck ? { row: stuckRow, stuck: stuckRow.item.stuck } : null;

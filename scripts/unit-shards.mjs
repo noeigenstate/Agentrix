@@ -12,8 +12,8 @@ export const shardCount = 3;
 // and a name that no longer exists is ignored, so the table never decides whether a file runs.
 const measured = {
   dispatch: 265, 'room-host': 134, 'native-session-ui': 106, 'memory-dispatch': 78, 'room-start-failures': 69,
-  'memory-backup': 66, 'room-ssh-send': 54, 'memory-ipc': 51, 'lab-oss': 51, 'hidden-terminal-draw': 44,
-  'native-worker-claude': 42, 'affected-tests': 40, 'git-status-switch': 39, 'lab-sandbox-win32': 39, 'room-ssh-restart': 39,
+  'memory-backup': 66, 'room-ssh-send': 54, 'memory-ipc': 51, 'hidden-terminal-draw': 44,
+  'native-worker-claude': 42, 'affected-tests': 40, 'git-status-switch': 39, 'room-ssh-restart': 39,
   'dispatch-scope': 37, 'memory-db': 37, 'ui-style-fixes': 35, 'guide-tour-shade': 35, 'res-dispatch': 34, 'dispatch-team': 33,
   'memory-role-tools': 28, 'memory-team-governance': 25, 'dispatch-memory-lock': 25, 'dispatch-interventions': 25,
   'project-git': 24, 'role-tools': 24, 'dispatch-inbox': 24, 'close-roles': 23, 'inbox-close': 22, 'risk-checks': 21,

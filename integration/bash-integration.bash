@@ -41,5 +41,5 @@ else PROMPT_COMMAND="__pg_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"; fi
 
 # The user's start-up files may have changed directory; the terminal opens where Agentrix asked.
 [[ -n $__pg_start && -d $__pg_start ]] && builtin cd -- "$__pg_start"
-printf '\e[90m%s\e[0m\n' '  AGENTRIX' ''
+printf '\e[90m%s\e[0m\n' '  KAPELO' ''
 __pg_send shell-ready

@@ -8,21 +8,22 @@ const { buildMacMenuTemplate } = require('../electron/app/mac-menu.cjs');
 const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
 const DEFAULT_SHORTCUTS = require('../electron/shortcuts.json');
 const { translate } = require('../electron/i18n.cjs');
+const { APP_NAME } = require('../electron/shared/app-name.cjs');
 const { cleanSettings } = require('../electron/state.cjs');
 const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
 
 function template(options = {}) {
-  return buildMacMenuTemplate({ appName: 'Agentrix', t: (text, values) => translate('zh', text, values), ...options });
+  return buildMacMenuTemplate({ appName: APP_NAME, t: (text, values) => translate('zh', text, values), ...options });
 }
 const labels = items => items.filter(item => item.visible !== false).map(item => item.type === 'separator' ? '─' : item.label);
 
-test('only the Agentrix app menu is visible with the agreed items and native roles', () => {
+test('only the Kapelo app menu is visible with the agreed items and native roles', () => {
   const menus = template();
-  assert.deepEqual(labels(menus), ['Agentrix']);
+  assert.deepEqual(labels(menus), ['Kapelo']);
   assert.equal(menus.length, 1);
-  assert.deepEqual(labels(menus[0].submenu), ['关于 Agentrix', '─', '新建项目', '设置…', '虚拟实验室', '数据看板', '─', '隐藏 Agentrix', '隐藏其他', '全部显示', '─', '退出 Agentrix']);
+  assert.deepEqual(labels(menus[0].submenu), ['关于 Kapelo', '─', '新建项目', '设置…', '数据看板', '─', '隐藏 Kapelo', '隐藏其他', '全部显示', '─', '退出 Kapelo']);
   assert.deepEqual(menus[0].submenu.filter(item => item.visible !== false && item.role).map(item => item.role), ['about', 'hide', 'hideOthers', 'unhide']);
-  assert.equal(menus[0].submenu.find(item => item.label === '退出 Agentrix').accelerator, 'Command+Q');
+  assert.equal(menus[0].submenu.find(item => item.label === '退出 Kapelo').accelerator, 'Command+Q');
 });
 
 test('hidden window items retain native minimize and fullscreen roles and the custom close shortcut', () => {
@@ -37,21 +38,20 @@ test('hidden window items retain native minimize and fullscreen roles and the cu
 
 test('ready updates appear after settings and every application item sends its exact command', () => {
   const commands = [], opened = [];
-  const menus = template({ updateReady: true, command: name => commands.push(name), openLab: () => opened.push('lab'), openDashboard: () => opened.push('dashboard') });
-  assert.deepEqual(labels(menus[0].submenu).slice(0, 8), ['关于 Agentrix', '─', '新建项目', '设置…', '虚拟实验室', '数据看板', '重启并安装更新', '─']);
-  for (const label of ['新建项目', '设置…', '虚拟实验室', '数据看板', '重启并安装更新']) menus[0].submenu.find(item => item.label === label).click();
+  const menus = template({ updateReady: true, command: name => commands.push(name), openDashboard: () => opened.push('dashboard') });
+  assert.deepEqual(labels(menus[0].submenu).slice(0, 7), ['关于 Kapelo', '─', '新建项目', '设置…', '数据看板', '重启并安装更新', '─']);
+  for (const label of ['新建项目', '设置…', '数据看板', '重启并安装更新']) menus[0].submenu.find(item => item.label === label).click();
   assert.deepEqual(commands, ['addProject', 'settings', 'installUpdate']);
-  assert.deepEqual(opened, ['lab', 'dashboard']);
+  assert.deepEqual(opened, ['dashboard']);
 });
 
 test('the dashboard item sits after settings and calls the injected opener without sending a command', () => {
   const opened = [], commands = [];
-  const items = template({ command: name => commands.push(name), openLab: () => opened.push('lab'), openDashboard: () => opened.push('dashboard') })[0].submenu;
-  const settings = items.findIndex(item => item.label === '设置…'), lab = items[settings + 1], dashboard = items[settings + 2];
-  assert.equal(lab.label, '虚拟实验室'); assert.equal(lab.accelerator, undefined);
+  const items = template({ command: name => commands.push(name), openDashboard: () => opened.push('dashboard') })[0].submenu;
+  const settings = items.findIndex(item => item.label === '设置…'), dashboard = items[settings + 1];
   assert.equal(dashboard.label, '数据看板'); assert.equal(dashboard.accelerator, undefined);
-  lab.click(); dashboard.click();
-  assert.deepEqual(opened, ['lab', 'dashboard']); assert.deepEqual(commands, []);
+  dashboard.click();
+  assert.deepEqual(opened, ['dashboard']); assert.deepEqual(commands, []);
 });
 
 test('template accelerators merge custom bindings over defaults', () => {
@@ -64,14 +64,14 @@ test('template accelerators merge custom bindings over defaults', () => {
     ]) {
       assert.equal(item.accelerator, bindings[action], action);
     }
-    for (const label of ['虚拟实验室', '数据看板', '重启并安装更新']) assert.equal(menus[0].submenu.find(item => item.label === label).accelerator, undefined);
+    for (const label of ['数据看板', '重启并安装更新']) assert.equal(menus[0].submenu.find(item => item.label === label).accelerator, undefined);
   }
 });
 
 test('all menu labels use existing English vocabulary', () => {
   const menus = template({ t: (text, values) => translate('en', text, values), updateReady: true });
-  assert.deepEqual(labels(menus), ['Agentrix']);
-  assert.deepEqual(labels(menus[0].submenu), ['About Agentrix', '─', 'New project', 'Settings…', 'Virtual Lab', 'Dashboard', 'Restart and install update', '─', 'Hide Agentrix', 'Hide Others', 'Show All', '─', 'Quit Agentrix']);
+  assert.deepEqual(labels(menus), ['Kapelo']);
+  assert.deepEqual(labels(menus[0].submenu), ['About Kapelo', '─', 'New project', 'Settings…', 'Dashboard', 'Restart and install update', '─', 'Hide Kapelo', 'Hide Others', 'Show All', '─', 'Quit Kapelo']);
   for (const menu of menus) for (const item of menu.submenu) if (item.label) assert.doesNotMatch(item.label, /[一-鿿]/);
 });
 
@@ -84,7 +84,7 @@ function mainFixture(platform = 'darwin') {
     process: { platform }, Menu: { buildFromTemplate: items => items, setApplicationMenu: menu => menus.push(menu) },
     send: (...args) => messages.push(args),
     window: { close: () => calls.close++, isDestroyed: () => false, isMinimized: () => false, show: () => calls.show++, focus() {} },
-    tray: { isDestroyed: () => false, setContextMenu: () => calls.tray++ }, dashboardWindow: null, labWindow: null, windowZoom: undefined, macTitlebar: null,
+    tray: { isDestroyed: () => false, setContextMenu: () => calls.tray++ }, dashboardWindow: null, windowZoom: undefined, macTitlebar: null,
     updateManager: { getState: () => update }, updatesIpc: { onStateChange: () => calls.updates++ },
     requestQuit: async () => { calls.quit++; }, report: assert.fail,
   };
@@ -108,16 +108,14 @@ test('real menu wiring sends commands and retains quit and close behavior', () =
 
 test('real menu wiring opens the dashboard without showing the main window and reports failures', async () => {
   const { context, messages, calls } = mainFixture();
-  for (const [label, key] of [['Dashboard', 'dashboardWindow'], ['Virtual Lab', 'labWindow']]) {
-    const errors = []; let opened = 0, fail = false;
-    context[key] = { open: async () => { opened++; if (fail) throw new Error('boom'); } };
-    context.report = error => errors.push(error.message);
-    const item = context.macMenu()[0].submenu.find(item => item.label === label);
-    await item.click();
-    fail = true; await item.click();
-    assert.equal(opened, 2); assert.deepEqual(errors, ['boom']);
-    assert.deepEqual(messages, []); assert.equal(calls.show, 0);
-  }
+  const errors = []; let opened = 0, fail = false;
+  context.dashboardWindow = { open: async () => { opened++; if (fail) throw new Error('boom'); } };
+  context.report = error => errors.push(error.message);
+  const item = context.macMenu()[0].submenu.find(item => item.label === 'Dashboard');
+  await item.click();
+  fail = true; await item.click();
+  assert.equal(opened, 2); assert.deepEqual(errors, ['boom']);
+  assert.deepEqual(messages, []); assert.equal(calls.show, 0);
 });
 
 test('every menu command shows a hidden window before dispatch', () => {
@@ -165,28 +163,28 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`${platform} keeps tit
   };
   const mac = platform === 'darwin';
 
-  context.updateIndicators(); assert.equal(titles.at(-1), 'Agentrix');
+  context.updateIndicators(); assert.equal(titles.at(-1), 'Kapelo');
   store.projects = [{ unread: 2 }, { unread: 0 }, { unread: 5 }];
-  context.updateIndicators(); assert.equal(titles.at(-1), '(2) Agentrix');
-  setPageTitle('Agentrix'); assert.equal(titles.at(-1), '(2) Agentrix');
+  context.updateIndicators(); assert.equal(titles.at(-1), '(2) Kapelo');
+  setPageTitle('Kapelo'); assert.equal(titles.at(-1), '(2) Kapelo');
   fullscreen = true; window.emit('enter-full-screen');
-  setPageTitle('Agentrix');
-  assert.equal(titles.at(-1), mac ? '' : '(2) Agentrix');
+  setPageTitle('Kapelo');
+  assert.equal(titles.at(-1), mac ? '' : '(2) Kapelo');
   assert.deepEqual(messages, [['window:fullscreen-changed', true]]);
 
   store.projects = [{ unread: 1 }];
-  context.updateIndicators(); assert.equal(titles.at(-1), mac ? '' : '(1) Agentrix');
+  context.updateIndicators(); assert.equal(titles.at(-1), mac ? '' : '(1) Kapelo');
   assert.equal(images.at(-1), 'icon-alert.png');
   store.projects = [];
-  context.updateIndicators(); assert.equal(titles.at(-1), mac ? '' : 'Agentrix');
+  context.updateIndicators(); assert.equal(titles.at(-1), mac ? '' : 'Kapelo');
   assert.equal(images.at(-1), 'icon.png'); assert.equal(flashes.at(-1), false);
 
   store.projects = [{ unread: 3 }];
   fullscreen = false; window.emit('leave-full-screen');
-  assert.equal(titles.at(-1), '(1) Agentrix');
+  assert.equal(titles.at(-1), '(1) Kapelo');
   assert.deepEqual(messages, [['window:fullscreen-changed', true], ['window:fullscreen-changed', false]]);
   store.projects = [];
-  context.updateIndicators(); assert.equal(titles.at(-1), 'Agentrix');
+  context.updateIndicators(); assert.equal(titles.at(-1), 'Kapelo');
 });
 
 for (const platform of ['darwin', 'win32', 'linux']) test(`${platform} close hides to the tray${platform === 'darwin' ? ' after leaving fullscreen' : ''}`, () => {

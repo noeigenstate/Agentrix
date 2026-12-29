@@ -86,5 +86,5 @@ test('the member list says a restart once, in either language', () => {
   const restart = { reason: 'restart-interrupted', exitCode: 1, detail: '应用重启时中断' };
   assert.equal(failureText(restart), '应用重启时中断');
   i18n.applyLanguage('en');
-  try { assert.equal(failureText(restart), 'Interrupted when Agentrix restarted'); } finally { i18n.applyLanguage('zh'); }
+  try { assert.equal(failureText(restart), 'Interrupted when Kapelo restarted'); } finally { i18n.applyLanguage('zh'); }
 });

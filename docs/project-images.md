@@ -1,6 +1,6 @@
 # Project thumbnails
 
-Agentrix automatically picks a local image to help identify each project in the grid and keyboard switch hint. The image stays fixed as the project changes. Terminals within a project share its thumbnail; projects without a suitable image keep their original number.
+Kapelo automatically picks a local image to help identify each project in the grid and keyboard switch hint. The image stays fixed as the project changes. Terminals within a project share its thumbnail; projects without a suitable image keep their original number.
 
 ## Manage thumbnails
 

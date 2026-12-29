@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, clipboard,
 const { configureApplication, prepareWindowIcon, prepareShellIntegration } = require('./app/platform-startup.cjs');
 const { installed, appUserModelId, relaunchDisplayName, voiceDirectory, initializeDevProfile } = configureApplication(app);
 if (!app.requestSingleInstanceLock()) {
-  console.log(`Agentrix is already running with the profile ${app.getPath('userData')}; its window was brought to the front.`);
+  console.log(`Kapelo is already running with the profile ${app.getPath('userData')}; its window was brought to the front.`);
   return app.quit();
 }
 
@@ -67,6 +67,7 @@ const { adapters, adapterOf, adapterOfModel, bindNativeAdapters, legacyRestoreAg
 const { createSdkLoader } = require('./features/claude-sdk/runtime.cjs');
 const { registerClaudeWorker, registerAgyWorker } = require('./features/native-session/worker.cjs');
 const { agyProfileDir } = require('./features/agy-acp/profile.cjs');
+const { createProjectData } = require('./features/agy-acp/project-data.cjs');
 const { registerWorkspaceIpc } = require('./features/workspace/ipc.cjs');
 const { listProjectImageCandidates, LIMITS: PROJECT_IMAGE_LIMITS } = require('./features/workspace/project-images.cjs');
 const { createProjectImageAuto } = require('./features/workspace/project-image-auto.cjs');
@@ -96,7 +97,6 @@ const { AgentCalls } = require('./features/agents/agent-calls.cjs');
 const { sameDirectory, disposeAll: disposeSessionFiles } = require('./session-files.cjs');
 const { DashboardRecords, quotaScope } = require('./features/dashboard/records.cjs');
 const { createDashboard } = require('./features/dashboard/index.cjs');
-const { createLab } = require('./features/lab/index.cjs');
 const { routingNote } = require('./features/dashboard/decisions.cjs');
 const { CodexAccountUsage } = require('./features/agents/codex-account-usage.cjs');
 const { createRpc: createResetRpc } = require('./features/codex-app-server/codex-rpc.cjs');
@@ -158,7 +158,7 @@ const t = createTranslator(() => store);
 setConversationTranslator(t);
 // The one budget of memory and CPU every local child process asks before it starts.
 const processBudget = createProcessBudget({ report: error => report(t(String(error?.message || error))), onLoad: () => broadcast() });
-let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null, labWindow = null;
+let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null;
 let macTitlebar = null;
 const sessions = new Map();
 const memberAvailability = createMemberAvailability({
@@ -248,7 +248,7 @@ const { windowBackgroundColor, applyNativeTheme, updateStoreSettings, updateIndi
   nativeTheme, nativeImage, app, Menu, path, root, t, send, updateBootstrapBackground, sessions, report,
   get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; },
   get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; }, get updateManager() { return updateManager; },
-  get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
+  get dashboardWindow() { return dashboardWindow; },
   get requestQuit() { return requestQuit; }, get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
 });
 const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCliChecks({
@@ -263,6 +263,9 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = cr
     installing: () => !!agents.installing || Object.values(cliUpdates.state()).some(cli => cli.updating),
     roles: () => runningWork(host).reduce((sum, project) => sum + project.roles, 0),
   } : null });
+// A removed project's Antigravity conversations go with it.
+const projectData = createProjectData({ dataDir: app.getPath('userData'), projects: () => store.projects, loaded: () => isWorkspaceLoaded(store),
+  ended: project => host.projectEnded(project), stopped: () => quitting, report: error => console.error('Antigravity folder of a removed project:', error) });
 // The modules carved out of main read the app shell through `host` on every call, the way main's own functions read
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
@@ -339,8 +342,8 @@ const host = {
         const provider = { create(spec, emit) {
           const runtime = createRuntime({ dataDir: app.getPath('userData'), clientVersion: app.getVersion(),
             onTreeStopFailure: error => { treeStopFailure = error; } }).create(spec, emit);
-          const close = runtime.close.bind(runtime);
-          runtime.close = async () => { await close(); if (treeStopFailure) throw treeStopFailure; };
+          const close = runtime.close.bind(runtime), release = projectData.hold(spec.geminiDir);
+          runtime.close = async () => { await close(); if (treeStopFailure) throw treeStopFailure; release(); };
           return runtime;
         } };
         return bindNativeAdapters({ [id]: provider })(id).native;
@@ -457,7 +460,6 @@ function syncSecondaryWindows() {
   if (appearance === lastWindowAppearance) return;
   lastWindowAppearance = appearance;
   dashboardWindow?.sync();
-  labWindow?.sync();
 }
 const stateBroadcaster = createStateBroadcaster({
   send,
@@ -635,7 +637,7 @@ app.whenReady()
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
       publicState: () => { stateBroadcaster.reset(); return publicState(); },
-      projectImageAuto, fs,
+      projectImageAuto, fs, projectData,
       takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
@@ -656,15 +658,15 @@ app.whenReady()
     const windowStartup = {
       store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
-      ipcMain, devUrl, dashboard, windowBackgroundColor, createLab: options => createLab({ ...options, processBudget }), integrationDir, registerWindowContents, Menu,
+      ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
       resetRenderer: page => { detachTerminalViews(sessions, page); setActiveTerminal(null); activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
-      showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
+      showRendererFailure: () => dialog.showErrorBox(t('Kapelo 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Kapelo。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },
       set macTitlebar(value) { macTitlebar = value; },
       get windowZoom() { return windowZoom; }, set windowZoom(value) { windowZoom = value; },
-      set dashboardWindow(value) { dashboardWindow = value; }, set labWindow(value) { labWindow = value; },
+      set dashboardWindow(value) { dashboardWindow = value; },
       get tray() { return tray; }, set tray(value) { tray = value; },
       get activeTerminal() { return activeTerminal; }, get activeFileTree() { return activeFileTree; },
       get quitting() { return quitting; }, set quitting(value) { quitting = value; },
@@ -684,6 +686,7 @@ app.whenReady()
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
     cliUpdates.start();
     sweepLeadHandoffs();
+    projectData.startSweep();
     try {
       // The temp folder is shared: a test profile never sweeps it.
       if (!process.env.AGENTRIX_DATA_DIR) require('./features/claude-sdk/settings-sweep.cjs').startSettingsSweep();
@@ -695,7 +698,7 @@ app.whenReady()
       startTerminal: restoreAtStartup, startupRestores });
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => {
-    dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));
+    dialog.showErrorBox(t('Kapelo 无法启动'), t(String(error?.stack || error)));
     app.exit(1);
   });
 registerQuit({
@@ -710,7 +713,7 @@ registerQuit({
   closeRemoteLinks: () => remoteConnection.closeAllLinks?.({ force: true }),
   clearTimers: () => { stateBroadcaster.dispose(); processBudget.close(); for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
-  get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
+  get window() { return window; }, get dashboardWindow() { return dashboardWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },
   get routing() { return routing; }, get nativeSessions() { return nativeSessions; }, get claudeRuntime() { return claudeRuntime; },
   get updateManager() { return updateManager; }, get updatesIpc() { return updatesIpc; },

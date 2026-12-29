@@ -13,7 +13,7 @@ set -euo pipefail
 
 repo=noeigenstate/Agentrix
 app_name='Agentrix.app'
-fail() { printf 'Agentrix: %s\n' "$1" >&2; exit 1; }
+fail() { printf 'Kapelo: %s\n' "$1" >&2; exit 1; }
 
 [[ $(uname -s) == Darwin ]] || fail 'this installer is for macOS.'
 [[ $(sysctl -n hw.optional.arm64 2>/dev/null || true) == 1 ]] || fail 'this build needs a Mac with Apple silicon (M1 or later).'
@@ -36,7 +36,7 @@ else
   version=${tag#v}
   name="Agentrix-$version-mac-arm64.zip"
   base="https://github.com/$repo/releases/download/$tag"
-  printf 'Downloading Agentrix %s…\n' "$version"
+  printf 'Downloading Kapelo %s…\n' "$version"
   curl -fL --progress-bar -o "$work/$name" "$base/$name" || fail "$tag has no macOS build."
   curl -fsSL -o "$work/SHA256SUMS-mac.txt" "$base/SHA256SUMS-mac.txt" || fail 'the checksum file is missing from the release.'
   expected=$(awk -v file="$name" '$2 == file { print $1 }' "$work/SHA256SUMS-mac.txt")
@@ -57,10 +57,10 @@ target="$destination/$app_name"
 
 # A running copy is asked to quit first; it asks about running terminals, and nothing is replaced until it has.
 if pgrep -f "/$app_name/Contents/MacOS/Agentrix" >/dev/null 2>&1; then
-  printf 'Quitting the running Agentrix…\n'
-  osascript -e 'tell application id "local.projectgrid.desktop" to quit' >/dev/null 2>&1 || fail 'Agentrix is running. Quit it, then run this again.'
+  printf 'Quitting the running Kapelo…\n'
+  osascript -e 'tell application id "local.projectgrid.desktop" to quit' >/dev/null 2>&1 || fail 'Kapelo is running. Quit it, then run this again.'
   for _ in $(seq 1 120); do pgrep -f "/$app_name/Contents/MacOS/Agentrix" >/dev/null 2>&1 || break; sleep 1; done
-  pgrep -f "/$app_name/Contents/MacOS/Agentrix" >/dev/null 2>&1 && fail 'Agentrix is still running. Quit it, then run this again.'
+  pgrep -f "/$app_name/Contents/MacOS/Agentrix" >/dev/null 2>&1 && fail 'Kapelo is still running. Quit it, then run this again.'
 fi
 
 rm -rf "$target"

@@ -5,6 +5,7 @@
 // first decides a run's fate (DetachedRuns.decide) holds it, so a run never gives two results.
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+const { dispatchWithClaudeRole, writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,7 +13,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { PassThrough } = require('node:stream');
 const dispatch = require('../integration/dispatch.cjs');
 const { startDetached, waitDetached } = dispatch;
 const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
@@ -130,22 +130,20 @@ test('a run judged on a stale copy of its receipt is judged again on the receipt
 
 test('a helper whose run was already ended by a settler sends the app nothing and leaves the receipt to it', async t => {
   const root = folder(t, 'agx-start-settle-fence-'), store = new DetachedRuns(root), id = randomUUID();
-  const brief = path.join(root, 'brief.md'), bootstrap = path.join(root, 'bootstrap.json');
+  const brief = path.join(root, 'brief.md'), bootstrap = writeBootstrap(path.join(root, 'bootstrap.json')), events = [];
   fs.writeFileSync(brief, 'Synthetic fenced run');
-  fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-pipe', projectId: 'synthetic', sessionKey: 'synthetic-key' }), { mode: 0o600 });
-  const helper = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+  const helper = dispatchWithClaudeRole({ onFrame: event => events.push(event), work: () => assert.fail('a fenced helper starts no role'), stub: (name, load) => {
     if (name.replaceAll('\\', '/').endsWith('/features/team/team.cjs')) return { ...load(name), projectTeam: () => null };
-    if (name === 'node:net') return { createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
+    if (name === 'node:net') return { ...load(name), createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
       server.address = () => ({ port: 123 }); server.close = done => done(); return server; } };
     return load(name);
-  });
+  } });
   store.create({ id, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic fenced run', '--model', 'sonnet',
     '--effort', 'high', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')] });
   // The settler decided first and has yet to write its end: the helper passed its own first check.
   assert.equal(store.decide(id, 'settled'), true);
-  const events = [];
   const code = await helper.runDetached(store.file(id), {
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, labMeter: async event => { events.push(event); return true; },
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap },
     resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), launch: () => assert.fail('a fenced helper launches no worker'),
   });
   assert.equal(code, 1);
@@ -157,39 +155,30 @@ test('a helper whose run was already ended by a settler sends the app nothing an
 
 test('a failed start keeps its reason in its end, so role_result can say why', async t => {
   const root = folder(t, 'agx-start-settle-reason-'), store = new DetachedRuns(root), id = randomUUID();
-  const brief = path.join(root, 'brief.md'), bootstrap = path.join(root, 'bootstrap.json');
+  const brief = path.join(root, 'brief.md'), bootstrap = writeBootstrap(path.join(root, 'bootstrap.json'));
   fs.writeFileSync(brief, 'Synthetic failed start');
-  fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-pipe', projectId: 'synthetic', sessionKey: 'synthetic-key' }), { mode: 0o600 });
-  const helper = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+  const helper = dispatchWithClaudeRole({ work: () => { throw new Error(`exit 3 · stderr: Error: login expired for ${os.userInfo().homedir}`); }, stub: (name, load) => {
     if (name.replaceAll('\\', '/').endsWith('/features/team/team.cjs')) return { ...load(name), projectTeam: () => null };
-    if (name === 'node:net') return { createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
+    if (name === 'node:net') return { ...load(name), createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
       server.address = () => ({ port: 123 }); server.close = done => done(); return server; } };
     return load(name);
-  });
+  } });
   store.create({ id, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failed start', '--model', 'sonnet',
     '--effort', 'high', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')] });
   let helperLog = '';
   const code = await helper.runDetached(store.file(id), {
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, labMeter: async () => true, helperLog: { write: text => { helperLog += text; } },
-    resolveExecutable: () => ({ file: path.join(os.userInfo().homedir, 'bin', 'synthetic-worker'), args: [] }), launch: () => {
-      const child = new EventEmitter(); child.pid = 123; child.exitCode = null;
-      child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      child.stdin.once('finish', () => queueMicrotask(() => {
-        child.stderr.write(`Error: login expired for ${os.userInfo().homedir}\n`);
-        child.stdout.end(); child.stderr.end(); child.exitCode = 3; child.emit('exit', 3); child.emit('close', 3, null);
-      }));
-      return child;
-    },
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, helperLog: { write: text => { helperLog += text; } },
+    resolveExecutable: () => assert.fail('a Claude role needs no CLI'),
   });
   assert.notEqual(code, 0);
   const receipt = store.read(id, { fresh: true });
   assert.equal(receipt.ended.reason, 'unconfirmed');
-  assert.match(receipt.ended.detail, /worker exited without a confirmed session \(exit 3\).*login expired/);
-  // helper.log names each stage it reached, the CLI by its base name only, and ends with the CLI's scrubbed startup error.
+  assert.match(receipt.ended.detail, /exit 3 · stderr: Error: login expired/);
+  // helper.log names each stage it reached, and ends with the broker's scrubbed startup error.
   const stages = helperLog.trim().split('\n');
-  assert.deepEqual(stages.map(line => line.split(' ')[3]), ['start', 'prompt_built', 'admitted', 'control_ready', 'spawn_agent', 'cli_error']);
-  assert.match(stages[4], /^\[dispatch-stage\] \d{4}-\d\d-\d\dT[\d:.]+Z \+\d+ms spawn_agent mode=cli agent=claude bin=synthetic-worker$/);
-  assert.match(stages[5], /cli_error exit=3 message=".*login expired/);
+  assert.deepEqual(stages.map(line => line.split(' ')[3]), ['start', 'createRun_done', 'prompt_built', 'admitted', 'control_ready', 'spawn_agent', 'broker_error']);
+  assert.match(stages[5], /^\[dispatch-stage\] \d{4}-\d\d-\d\dT[\d:.]+Z \+\d+ms spawn_agent mode=broker agent=claude$/);
+  assert.match(stages[6], /broker_error message="exit 3 .*login expired/);
   assert.ok(!helperLog.includes(os.userInfo().homedir), 'no personal path reaches helper.log');
   // A receipt that holds only the failed start (a settler ended it) gives its reason as the end's detail.
   const other = randomUUID();
@@ -364,22 +353,20 @@ test('a live helper of an earlier version, which keeps no fate, is not ended pas
 // `team`: what replaces the team module's own functions.
 function fencedHelper(t, Runs, title, team = {}) {
   const root = folder(t, 'agx-start-settle-helper-'), store = new Runs(root), id = randomUUID();
-  const brief = path.join(root, 'brief.md'), bootstrap = path.join(root, 'bootstrap.json');
+  const brief = path.join(root, 'brief.md'), bootstrap = writeBootstrap(path.join(root, 'bootstrap.json')), events = [];
   fs.writeFileSync(brief, title);
-  fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-pipe', projectId: 'synthetic', sessionKey: 'synthetic-key' }), { mode: 0o600 });
-  const helper = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+  const helper = dispatchWithClaudeRole({ onFrame: event => events.push(event), work: () => assert.fail('this helper starts no role'), stub: (name, load) => {
     const file = name.replaceAll('\\', '/');
     if (file.endsWith('/features/team/team.cjs')) return { ...load(name), projectTeam: () => null, ...team };
     if (file.endsWith('/dispatch-outbox.cjs')) return { ...load(name), DetachedRuns: Runs };
-    if (name === 'node:net') return { createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
+    if (name === 'node:net') return { ...load(name), createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
       server.address = () => ({ port: 123 }); server.close = done => done(); return server; } };
     return load(name);
-  });
+  } });
   store.create({ id, source: 'dispatch', createdAt: Date.now(), fenced: true, argv: ['claude', '--role', 'review', '--title', title, '--model', 'sonnet',
     '--effort', 'high', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')] });
-  const events = [];
   return { store, id, events, run: () => helper.runDetached(store.file(id), {
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, labMeter: async event => { events.push(event); return true; },
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap },
     resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), launch: () => assert.fail('this helper launches no worker'),
   }) };
 }
@@ -559,7 +546,7 @@ test('a helper stuck before admission ends its failed start with its stage lines
     if (file.endsWith('/role-artifacts.cjs')) return { ...load(name), trackRoleProcess() {}, stampRoleArtifacts: async () => {} };
     if (file.endsWith('/dispatch-outbox.cjs')) return { ...load(name), DetachedRuns: class extends DetachedRuns {
       update(id, changes, guard) { return changes.admitted ? gate.promise.then(() => super.update(id, changes, guard)) : super.update(id, changes, guard); } } };
-    if (name === 'node:net') return { createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
+    if (name === 'node:net') return { ...load(name), createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
       server.address = () => ({ port: 123 }); server.close = done => done(); return server; } };
     return load(name);
   });
@@ -575,7 +562,7 @@ test('a helper stuck before admission ends its failed start with its stage lines
       child.kill = () => queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
       queueMicrotask(() => {
         child.emit('spawn');
-        running = helper.runDetached(args.at(-1), { env: options.env, labMeter: async () => true,
+        running = helper.runDetached(args.at(-1), { env: options.env,
           helperLog: { write: text => fs.appendFileSync(log, text) }, resolveExecutable: () => assert.fail('the stuck helper launches no worker') });
       });
       return child;
@@ -586,7 +573,7 @@ test('a helper stuck before admission ends its failed start with its stage lines
   assert.equal(code, 1);
   assert.equal(startFailed.code, 'timeout');
   assert.deepEqual(helperLogTail, startFailed.helperLogTail);
-  assert.deepEqual(helperLogTail.map(line => line.split(' ')[3]), ['start', 'prompt_built'], 'it hung after its prompt, at admission');
+  assert.deepEqual(helperLogTail.map(line => line.split(' ')[3]), ['start', 'createRun_done', 'prompt_built'], 'it hung after its prompt, at admission');
   assert.match(helperLogTail.at(-1), /^\[dispatch-stage\] \S+Z \+\d+ms prompt_built snapshotMs=\d+ dirty=0 briefBytes=\d+$/);
   assert.match(startFailed.message, /admission not confirmed within 2 s \(signal SIGTERM\) · helper\.log: \[dispatch-stage\] .* prompt_built/);
 });

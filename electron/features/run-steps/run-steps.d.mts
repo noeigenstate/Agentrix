@@ -14,11 +14,11 @@ export type RunStep = {
   at: number; endedAt: number | null;
   act: Act;
   phase: Phase | null;   // null for say: a message belongs to the stretch it falls in
-  status: 'running' | 'ok' | 'failed' | 'done';  // ok and failed only for run and check
+  status: 'running' | 'ok' | 'failed' | 'interrupted' | 'done';  // ok only for run and check; interrupted: cut off before it ended
   count: number;         // merged acts
   area: string | null;   // module (options.areaOf) or parent folder; a web step's site
   phrase: string | null; // run and check: a command-phrase.cjs phrase; tool: the tool name
-  check: { key: string; passed: number | null; failed: number | null } | null;
+  check: { key: string; passed: number | null; failed: number | null; atEnd?: true } | null; // atEnd: interrupted by the end of its run, so without a result
   items: string[];       // file names or sites, at most 20
   said: string | null;   // say and report: the role's words, redacted, one line, at most textLimit
   detail: string | null; // run and check: the command; web: the query or address; search: the pattern; redacted, at most textLimit
@@ -40,6 +40,10 @@ export type FoldOptions = {
   textLimit?: number;                        // said and detail length, default 240
 };
 
+/** A step still running when its run ended, as interrupted at that end; any other step as it is. */
+export function cutAtEnd(step: RunStep, ended: number): RunStep;
+/** The one state of several merged steps: running, failed, interrupted, else done. */
+export function mergedStatus(steps: readonly Pick<RunStep, 'status'>[]): RunStep['status'];
 export function emptyFold(): StepFold;
 export function evictIndex(steps: readonly RunStep[], allowRunning?: boolean): number;
 export function foldEvent(fold: StepFold, event: StepEvent, options: FoldOptions): StepFold;

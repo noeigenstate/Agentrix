@@ -9,7 +9,7 @@ const FILE = 'C:\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\code
 const SH = 'C:\\Git\\usr\\bin\\sh.exe', NODE = 'C:\\node\\node.exe', SCRIPT = 'C:\\npm/node_modules/@openai/codex/bin/codex.js';
 const NPM = ['cmd.exe', ['/d', '/s', '/c', 'npm install -g @openai/codex@latest']], STOP = [FILE, ['app-server', 'daemon', 'stop']];
 const SELF = 5, BUSY = '有会话或角色在运行，结束后再更新。';
-const IN_USE ='Codex CLI 的程序文件正被下面的进程使用，Agentrix 不会结束它们。请结束它们后再更新：';
+const IN_USE ='Codex CLI 的程序文件正被下面的进程使用，Kapelo 不会结束它们。请结束它们后再更新：';
 // A process as listed: `created` is its creation time (a parent is created before its child); `started` is what the owner reads.
 const row = (pid, parent, file, command, created = String(pid * 10), started = '2026-12-07 02:00') => ({ pid, parent, file, command, created, started });
 // The launchers npm puts above the program: its shell shim and Node running the package's bin script, with the program's arguments.
@@ -252,7 +252,7 @@ test('with no stop command the list is read once before ending; an unreadable la
     const services = machine(SERVICES);
     let reads = 0;
     const state = await updates(services, { processes: () => (++reads === unreadable ? null : services.processes()) }).update('codex');
-    assert.equal(state.codex.error, '读不到正在运行的进程，Agentrix 没有更新 Codex CLI，请稍后再试。');
+    assert.equal(state.codex.error, '读不到正在运行的进程，Kapelo 没有更新 Codex CLI，请稍后再试。');
     assert.deepEqual(services.launches.at(-1), STOP, 'npm does not run');
   }
 });

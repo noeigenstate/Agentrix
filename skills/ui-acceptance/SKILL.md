@@ -35,7 +35,7 @@ node scripts/ui-acceptance.mjs --executable "<app-executable>" member-window mem
 
 脚本使用桌面检查共用的锁，一次运行一个应用。每次运行在深色界面下启动一个新数据目录，每个界面重新载入同一个测试项目。默认窗口取应用实际打开的尺寸，小窗口核对内容区为 1024×768。当前工作区模式先将最新界面构建到临时目录。测试数据由启动的应用提供，按钮操作只对测试数据生效。
 
-始终保留主人正在运行的会话。只通过脚本新启动的应用实例操作，截图仅取其窗口内容。禁止桌面截图、系统剪贴板读写，以及运行 test:sessions、test:composer、test:workspace、test:editor-terminals、test:gpu-terminal、test:clipboard。
+始终保留主人正在运行的会话。只通过脚本新启动的应用实例操作，截图仅取其窗口内容。应用会弹出系统对话框时，先在独立实例里替换 `dialog.showMessageBox`，由脚本作答并核对传入的文字；真实对话框会出现在主人屏幕上，容易被当成主人自己的应用。禁止桌面截图、系统剪贴板读写，以及运行 test:sessions、test:composer、test:workspace、test:editor-terminals、test:gpu-terminal、test:clipboard。
 
 ## 读清单
 

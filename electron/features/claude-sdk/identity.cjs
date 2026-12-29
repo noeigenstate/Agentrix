@@ -33,7 +33,7 @@ const whyText = ({ text, values }) => text.replace(/\{(\w+)\}/g, (match, name) =
 // key), so either one still reported comes from a managed policy, which outranks flag settings.
 const MISMATCHES = [
   [({ apiKeySource, tokenSource }) => tokenSource === 'apiKeyHelper' || apiKeySource === 'apiKeyHelper',
-    'Claude Code 的托管策略配置了 apiKeyHelper，它优先于 Agentrix 的设置，请求会带上它给出的凭据，费用不一定记在这个密钥上。请联系管理员。（{detail}）'],
+    'Claude Code 的托管策略配置了 apiKeyHelper，它优先于 Kapelo 的设置，请求会带上它给出的凭据，费用不一定记在这个密钥上。请联系管理员。（{detail}）'],
   [({ tokenSource }) => tokenSource === 'ANTHROPIC_AUTH_TOKEN',
     'Claude Code 的托管策略设置了 ANTHROPIC_AUTH_TOKEN，它会覆盖这个密钥。请联系管理员。（{detail}）'],
   [({ apiKeySource }) => apiKeySource === '/login managed key',

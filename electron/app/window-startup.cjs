@@ -1,12 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { minWidth, minHeight } = require('../window-zoom.json');
+const { APP_NAME } = require('../shared/app-name.cjs');
 const electronDir = path.join(__dirname, '..');
 
 function createMainWindow({ BrowserWindow, t, windowBackgroundColor, root, process = globalThis.process }) {
   return new BrowserWindow({
     width: 1500, height: 940, minWidth, minHeight,
-    title: t('Agentrix'), backgroundColor: windowBackgroundColor(),
+    title: APP_NAME, backgroundColor: windowBackgroundColor(),
     // macOS keeps its own window buttons over the title bar; Windows draws them in the page.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 12 } } : { frame: false }),
     show: false, icon: path.join(root, 'assets/icon.png'),
@@ -21,7 +22,7 @@ function createMainWindow({ BrowserWindow, t, windowBackgroundColor, root, proce
 function openMainWindow(host, shellIcon) {
   const { store, applyNativeTheme, registerMacTitlebar, t, send, broadcast, process = globalThis.process,
     appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow, ipcMain, devUrl,
-    dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
+    dashboard, windowBackgroundColor, registerWindowContents, Menu,
     clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators } = host;
   applyNativeTheme();
   const window = host.window = createMainWindow(host);
@@ -32,9 +33,6 @@ function openMainWindow(host, shellIcon) {
   });
   host.windowZoom = registerWindowZoom({ window, screen, getZoom: () => store.settings.uiZoom, broadcast });
   host.dashboardWindow = createDashboard({ app, root, BrowserWindow, ipcMain, devUrl, t, records: dashboard,
-    getProjects: () => store.projects, getSettings: () => store.settings, getMainWindow: () => window,
-    getUiZoom: () => host.windowZoom?.percent ?? 100, backgroundColor: windowBackgroundColor });
-  host.labWindow = createLab({ app, root, BrowserWindow, ipcMain, devUrl, t, records: dashboard, helper: path.join(integrationDir, 'dispatch.cjs'),
     getProjects: () => store.projects, getSettings: () => store.settings, getMainWindow: () => window,
     getUiZoom: () => host.windowZoom?.percent ?? 100, backgroundColor: windowBackgroundColor });
   registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t,
@@ -61,7 +59,7 @@ function captureBranches(host) {
 function loadMainWindow(host) {
   const { Tray, trayImage, t, trayMenu, showWindow, Menu, process = globalThis.process, macMenu, window, devUrl } = host;
   const tray = host.tray = new Tray(trayImage('icon.png'));
-  tray.setToolTip(t('Agentrix'));
+  tray.setToolTip(APP_NAME);
   trayMenu();
   tray.on('click', () => showWindow());
   Menu.setApplicationMenu(process.platform === 'darwin' ? macMenu() : null);

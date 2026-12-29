@@ -1,5 +1,6 @@
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+const { dispatchWithClaudeRole, writeBootstrap, finishRole } = require('./helpers/fake-claude-role.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -91,11 +92,10 @@ test('custom and enabled specialty seats supply dispatch defaults while the orig
   assert.throws(() => argumentsOf([...base, 'developer/frontend'], { AGENTRIX_SEATS: '{}' }), /Missing --model/);
 });
 
-test('Claude fast constructs one JSON settings argv element and aliases follow future releases', () => {
+test('Claude fast is kept for the broker and aliases follow future releases', () => {
   const options = argumentsOf(['claude', '--role', 'exec', '--title', 'Synthetic', '--model', 'opus', '--effort', 'adaptive', '--fast',
     '--permission', 'plan', '--cwd', __dirname, '--brief', 'synthetic.md', '--out', 'synthetic.out']);
-  const command = commandOf(options, true);
-  assert.deepEqual(command.slice(command.indexOf('--settings'), command.indexOf('--settings') + 2), ['--settings', '{"fastMode":true}']);
+  assert.deepEqual([commandOf(options), options.fast], ['broker', true]);
   const verdict = require('../electron/features/cli-adapters/workers.cjs').workerOf('claude').routingVerdict;
   for (const alias of ['opus', 'sonnet', 'haiku']) {
     const declared = { model: alias, effort: 'high', fast: true };
@@ -116,16 +116,6 @@ test('Claude fast constructs one JSON settings argv element and aliases follow f
     const declared = { model: alias, effort: 'high', fast: false };
     assert.equal(verdict({ ...declared, model }, declared), expected, `${alias}: ${model}`);
   }
-});
-
-test('helper observes Claude user identifiers by record channel, excluding tool results and sidechains', () => {
-  const observed = [], output = new WorkerOutput('claude', () => {});
-  output.onInput = id => observed.push(id);
-  output.record({ type: 'user', uuid: 'brief', message: { content: '# Shared context' } });
-  output.record({ type: 'user', uuid: 'owner', message: { content: [{ type: 'text', text: 'ordinary words' }] } });
-  output.record({ type: 'user', uuid: 'tool-result', message: { content: [{ type: 'tool_result', content: 'not a human input' }] } });
-  output.record({ type: 'user', uuid: 'sidechain', parent_tool_use_id: 'child', message: { content: 'child prompt' } });
-  assert.deepEqual(observed, ['brief', 'owner']);
 });
 
 test('native helper input origins follow admitted control ids through new turns, steering and resumed briefs', () => {
@@ -157,70 +147,37 @@ async function savedFrames(bootstrap, runId) {
   return Promise.all(names.map(async name => JSON.parse(await fs.readFile(path.join(folder, name), 'utf8'))));
 }
 
-// Claude Code runs only in the Virtual Lab now, so the Lab's meter receives what the pipe would carry.
 test('a dispatched CLI inherits shim depth and signed identity while its declaration keeps intercepted', async t => {
-  const syncFs = require('node:fs');
-  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
-  const folder = syncFs.mkdtempSync(path.join(os.tmpdir(), 'agx-dispatch-shims-'));
-  t.after(() => syncFs.rmSync(folder, { recursive: true, force: true }));
-  const brief = path.join(folder, 'brief.md'), out = path.join(folder, 'answer.md'), bootstrap = path.join(folder, 'bootstrap.json');
-  syncFs.writeFileSync(brief, 'A synthetic worker brief');
-  syncFs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'not-connected', projectId: 'synthetic-terminal', sessionKey: 'synthetic-admission-key' }));
-  let launchedEnv;
-  const loaded = loadWithStubs(helper, (name, local) => {
-    name = name.replaceAll('\\', '/');
-    if (name.endsWith('features/claude-runtime/locator.cjs')) return { createLocator: () => ({ locate: async () => ({ terminal: { file: 'synthetic-resolved-claude' } }) }) };
-    if (name.endsWith('features/team/team.cjs')) return { ...local(name), projectTeam: () => null };
-    return local(name);
-  });
-  let reports = '';
-  const events = [];
-  const code = await loaded.run(['claude', '--role', 'exec', '--title', 'Synthetic intercepted worker', '--model', 'claude-sonnet-5-5',
-    '--effort', 'high', '--permission', 'plan', '--cwd', folder, '--brief', brief, '--out', out, '--seat', 'developer/backend'], {
-    source: 'intercepted', env: { PATH: '', AGENTRIX_BOOTSTRAP: bootstrap }, stdout: { write: value => { reports += value; } },
-    labMeter: async event => { events.push(event); return true; },
-    resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }),
-    launch: (_file, _argv, options) => {
-      launchedEnv = options.env;
-      const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      queueMicrotask(() => {
-        for (const record of claude) child.stdout.write(JSON.stringify(record) + '\n');
-        child.stdout.end(); child.stderr.end(); child.exitCode = 0; child.emit('exit', 0, null); child.emit('close', 0, null);
-      });
-      return child;
-    },
-  });
-  assert.equal(code, 0, reports);
+  const f = await fixture(t, codex, { hold: 0 }); await f.finished;
+  const { run } = require('../integration/dispatch.cjs'), bootstrap = path.join(f.directory, 'signed.json');
+  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: 'not-connected', projectId: 'synthetic-terminal', sessionKey: 'synthetic-admission-key' }));
+  const shims = path.resolve(__dirname, '../integration/shims');
+  let launched, reports = '';
+  // The resolved Codex stands outside the shim folder, which leads the worker's PATH.
+  const start = env => run([...f.args, '--seat', 'developer/backend'], { source: 'intercepted',
+    env: { ...dispatchEnvironment(), CODEX_HOME: path.join(f.directory, 'codex'), DISPATCH_FIXTURE: path.join(f.directory, 'fixture.json'), DISPATCH_CAPTURE: f.capture, ...env },
+    stdout: { write: value => { reports += value; } }, locate: async () => 'synthetic-resolved-codex',
+    launch: (file, args, options) => { launched = { file, env: options.env }; const argv = [worker, ...args]; return spawn(process.execPath, argv, options); } });
+  assert.equal(await start({ PATH: '', AGENTRIX_BOOTSTRAP: bootstrap }), 0, reports);
+  const events = await savedFrames(bootstrap);
   const declaration = events.find(event => event.type === 'dispatch-declared');
   assert.equal(declaration.source, 'intercepted');
-  const start = events.find(event => event.type === 'dispatch-start');
+  const started = events.find(event => event.type === 'dispatch-start');
   assert.equal(declaration.seat, 'developer/backend');
-  assert.equal(start.seat, declaration.seat);
-  assert.equal(start.log, out + '.log');
-  for (const event of [declaration, start]) {
+  assert.equal(started.seat, declaration.seat);
+  assert.equal(started.log, f.out + '.log');
+  for (const event of [declaration, started]) {
     assert.equal(validDispatch(event), true);
     assert.equal(validDispatch({ ...event, seat: 'developer/../outside' }), false);
     assert.equal(validDispatch({ ...event, seat: null }), true);
   }
-  assert.equal(launchedEnv.AGENTRIX_DISPATCH_DEPTH, '1'); assert.equal(launchedEnv.AGENTRIX_RUN_ID, declaration.id);
-  assert.match(launchedEnv.AGENTRIX_RUN_PROOF, /^[a-f0-9]{64}$/);
-  assert.equal(launchedEnv.AGENTRIX_BOOTSTRAP, undefined, 'the worker receives no reporting credential');
-  assert.equal(launchedEnv.PATH.split(path.delimiter)[0], path.resolve(__dirname, '../integration/shims'));
-  let resolvedFile;
-  assert.equal(await loaded.run(['claude', '--role', 'exec', '--title', 'Resolved CLI', '--model', 'claude-sonnet-5-5', '--effort', 'high',
-    '--permission', 'plan', '--cwd', folder, '--brief', brief, '--out', out], {
-    env: { PATH: path.resolve(__dirname, '../integration/shims') }, stdout: { write: () => {} }, labMeter: async () => true,
-    launch: (file, _argv, _options) => {
-      resolvedFile = file;
-      const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      queueMicrotask(() => {
-        for (const record of claude) child.stdout.write(JSON.stringify(record) + '\n');
-        child.stdout.end(); child.stderr.end(); child.exitCode = 0; child.emit('exit', 0, null); child.emit('close', 0, null);
-      });
-      return child;
-    }, locate: async () => assert.fail('Claude asked for Codex'),
-  }), 0);
-  assert.equal(resolvedFile, 'synthetic-resolved-claude', 'the helper never launches its own shim again');
+  assert.equal(launched.env.AGENTRIX_DISPATCH_DEPTH, '1'); assert.equal(launched.env.AGENTRIX_RUN_ID, declaration.id);
+  assert.match(launched.env.AGENTRIX_RUN_PROOF, /^[a-f0-9]{64}$/);
+  assert.equal(launched.env.AGENTRIX_BOOTSTRAP, undefined, 'the worker receives no reporting credential');
+  assert.equal(launched.env.PATH.split(path.delimiter)[0], shims);
+  launched = null;
+  assert.equal(await start({ PATH: shims }), 0, reports);
+  assert.equal(launched.file, 'synthetic-resolved-codex', 'the helper never launches its own shim again');
 });
 const codex = [
   { record: { type: 'thread.started', thread_id: session } },
@@ -242,11 +199,11 @@ async function cleanFixture(child, finished, server, paths) {
   }
 }
 
-// Claude Code itself runs only inside the Virtual Lab (a Claude role elsewhere runs on main's Agent SDK broker), so a Claude
-// fixture runs the helper the way the Lab does unless a test says otherwise.
-async function fixture(t, lines = codex, { agent = 'codex', role = '执行', declaredModel, bootstrap = true, exitCode = 0, holdStderr = false,
+// A Codex fixture is a real child process; a Claude one plays the same lines as main's Agent SDK broker (helpers/fake-claude-role.cjs).
+// `memory: false` runs the helper as where the project's memory cannot be opened.
+async function fixture(t, lines = codex, { agent = 'codex', role = '执行', declaredModel, bootstrap = true, exitCode = 0, memory = true,
   hold, timeout = 30000, detached = false, extra = [], setup, isolated = false, environment = () => ({}), thread, version,
-  captureWakes = false, lab = agent === 'claude', readOnly = !extra.includes('--allow'), fast = true } = {}) {
+  captureWakes = false, readOnly = !extra.includes('--allow'), fast = true } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-')));
   const directory = isolated ? path.join(root, 'worker') : root;
   if (isolated) {
@@ -269,18 +226,25 @@ async function fixture(t, lines = codex, { agent = 'codex', role = '执行', dec
   // Outside the worker's folder: the scope check reports any file that appears there.
   const release = hold === undefined ? path.join(os.tmpdir(), `agentrix-dispatch-release-${randomUUID()}`) : null;
   await fs.writeFile(input, JSON.stringify({ lines: typeof lines === 'function' ? lines(directory) : lines, exitCode,
-    hold: hold ?? 150, holdStderr, release, sessionId: session, thread, version }));
+    hold: hold ?? 150, release, sessionId: session, thread, version }));
   await fs.mkdir(path.join(directory, 'codex'));
   await fs.writeFile(path.join(directory, 'codex/config.toml'), 'service_tier = "flex"\n');
-  await fs.writeFile(config, JSON.stringify({ pipeName: server.name.startsWith('agentrix-') ? server.name : server.address, projectId: 'project', sessionKey: 'secret-for-test' }));
+  await fs.writeFile(config, JSON.stringify({ pipeName: server.name.startsWith('agentrix-') ? server.name : server.address, projectId: 'project', sessionKey: 'secret-for-test',
+    ...(agent === 'claude' && { controlAddress: 'synthetic', controlCapability: 'synthetic' }) }));
   const wakeLog = path.join(root, 'wakes.jsonl'), wakeFixture = path.join(__dirname, 'fixtures', 'dispatch-wake.cjs');
   const captureWakeScript = captureWakes
     ? `require(${JSON.stringify(wakeFixture)}).captureDispatchWakes(${JSON.stringify(server.address)}, ${JSON.stringify(wakeLog)});\n` : '';
-  await fs.writeFile(runner, `${captureWakeScript}const {run}=require(${JSON.stringify(helper)});
+  const loadHelper = agent === 'claude' ? `const fs=require('node:fs'),fixture=JSON.parse(fs.readFileSync(process.env.DISPATCH_FIXTURE,'utf8'));
+const {dispatchWithClaudeRole,playLines}=require(${JSON.stringify(require.resolve('./helpers/fake-claude-role.cjs'))});
+const {run}=dispatchWithClaudeRole({session:fixture.sessionId,work:role=>{
+  fs.writeFileSync(process.env.DISPATCH_CAPTURE,JSON.stringify({request:role.payload}));
+  return playLines(role,fixture.lines,role.payload.out+'/..');
+}});` : `const {run}=require(${JSON.stringify(helper)});`;
+  await fs.writeFile(runner, `${captureWakeScript}${loadHelper}
 process.on('message', signal => process.emit(signal));
 run(process.argv.slice(2), {startTimeout:${timeout},
   ${detached ? 'detached: { id: require("node:crypto").randomUUID(), admitted() {}, routing: value => console.error("receipt routing " + JSON.stringify(value)) },' : ''}
-  ${lab ? 'labMeter: event => process.send(event),' : ''}
+  ${memory ? '' : 'openMemory: () => ({ available: false, reason: "fixture" }),'}
   resolveExecutable:(_,args)=>({file:process.execPath,args:[${JSON.stringify(worker)},...args]})})
 .then(code=>{process.exitCode=code;process.disconnect?.();});`);
   const args = [agent, '--role', role, '--title', 'Exact dispatch task', '--model', declaredModel || (agent === 'codex' ? 'gpt-6.1-sol' : 'claude-sonnet-5-5'), '--effort', agent === 'codex' ? 'max' : 'high',
@@ -297,9 +261,8 @@ run(process.argv.slice(2), {startTimeout:${timeout},
   // A test that runs the helper again on this fixture passes that run's output here too, so its worker waits the same way.
   const unlock = () => { if (!release) return; releaseCount++; require('node:fs').writeFileSync(release, ''); };
   const releaseOn = text => {
-    if (text.includes('[dispatch] failed to start ') || !lab && text.includes('[dispatch] started ')) unlock();
+    if (text.includes('[dispatch] failed to start ') || text.includes('[dispatch] started ')) unlock();
   };
-  if (lab) child.on('message', event => { receive(event); if (event.type === 'dispatch-rate') unlock(); });
   child.stdout.on('data', chunk => { stdout += chunk.toString(); releaseOn(stdout); }); child.stderr.on('data', chunk => { stderr += chunk.toString(); });
   const finished = once(child, 'close').then(async ([code]) => {
     if (release) await fs.rm(release, { force: true });
@@ -309,8 +272,7 @@ run(process.argv.slice(2), {startTimeout:${timeout},
   t.after(() => cleanFixture(child, finished, server, [root, release, profile]));
   const waitForStart = () => Promise.race([started.promise, finished.then(result => { throw new Error('Worker exited before start: ' + result.stdout); })]);
   return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, stderr: () => stderr,
-    released: () => releaseCount > 0, releaseCount: () => releaseCount, releaseOn, waitForStart,
-    labMeter: async event => { receive(event); return true; } };
+    released: () => releaseCount > 0, releaseCount: () => releaseCount, releaseOn, waitForStart };
 }
 
 async function until(predicate, timeout = 5000) {
@@ -327,9 +289,12 @@ test('helper constructs exact Codex/Claude argv and rejects incomplete or ambigu
   assert.deepEqual(commandOf(options), ['app-server', '--listen', 'stdio://']);
   const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const git = shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`]);
-  assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits']), true),
-    ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', ['Read', 'Glob', 'Grep', 'LS', ...shells].join(','),
-      '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
+  const writing = argumentsOf(['claude', ...base, '--permission', 'acceptEdits']);
+  assert.deepEqual([commandOf(writing), writing.model, writing.effort], ['broker', 'test-model', 'high']);
+  const { args: tools, mode } = require('../electron/features/cli-adapters/workers.cjs').workerOf('claude').policy(false);
+  assert.equal(mode, 'acceptEdits');
+  assert.deepEqual(tools, ['--allowedTools', ['Read', 'Glob', 'Grep', 'LS', ...shells].join(','),
+      '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion', ...git].join(',')]);
   for (const seat of ['designer', 'developer/frontend', 'a' + '1'.repeat(31) + '/b' + '2'.repeat(23)]) {
     assert.equal(argumentsOf(['codex', ...base, '--seat', seat]).seat, seat);
   }
@@ -399,13 +364,6 @@ test('dispatch emits kind and provider token and cost totals for the ledger', as
   const end = codexRun.events.at(-1);
   assert.equal(codexRun.events[0].kind, 'core'); assert.equal(end.inputTokens, 1200); assert.equal(end.cachedTokens, 300);
   assert.equal(end.outputTokens, 150); assert.equal(end.totalOutputTokens, 150); assert.equal(end.reportedCostUsd, null); assert.equal(end.verdict, 'ok');
-  const lab = await fixture(t, lines, { lab: true, bootstrap: false });
-  const labResult = await lab.finished;
-  assert.equal(labResult.code, 0, labResult.stdout + labResult.stderr);
-  const rate = lab.events.findLast(event => event.type === 'dispatch-rate');
-  assert.deepEqual([rate.outputTokens, rate.inputTokens, rate.cachedTokens, rate.totalOutputTokens], [150, 1200, 300, 150]);
-  const capture = JSON.parse(await fs.readFile(lab.capture, 'utf8'));
-  assert.deepEqual(capture.args.slice(0, 2), ['-c', 'cli_auth_credentials_store="file"']);
   const claudeLines = structuredClone(claude).map(record => ({ record }));
   const result = claudeLines.at(-1).record;
   Object.assign(result.usage, { input_tokens: 100, cache_creation_input_tokens: 50, cache_read_input_tokens: 200 });
@@ -600,13 +558,12 @@ test('N4: the machine-readable routing verdict distinguishes a full alias from a
 });
 
 test('CLI JSONL and the default output carry the same events with the original line bytes', async t => {
-  const records = claude.map(record => ({ record }));
-  const human = await fixture(t, records, { agent: 'claude', bootstrap: false, hold: 0 });
-  const machine = await fixture(t, records, { agent: 'claude', bootstrap: false, extra: ['--events', 'jsonl'], hold: 0 });
+  const human = await fixture(t, codex, { bootstrap: false, hold: 0 });
+  const machine = await fixture(t, codex, { bootstrap: false, extra: ['--events', 'jsonl'], hold: 0 });
   const [plain, structured] = await Promise.all([human.finished, machine.finished]);
   assert.deepEqual([plain.code, structured.code], [0, 0]);
   const events = structured.stdout.trimEnd().split('\n').map(line => readEnvelope(line, { legacy: false }).value);
-  assert.deepEqual(events.map(event => event.type), ['dispatch.transport', 'dispatch.started', 'dispatch.ended']);
+  assert.deepEqual(events.map(event => event.type), ['dispatch.notice', 'dispatch.started', 'dispatch.ended']);
   for (const event of events) {
     const fields = WIRE_FIELDS.dispatch[event.type];
     assert.ok(fields.required.every(key => Object.hasOwn(event, key)));
@@ -619,9 +576,9 @@ test('CLI JSONL and the default output carry the same events with the original l
   const rendered = events.map(renderDispatchLine).join('\n') + '\n';
   assert.equal(normalize(plain.stdout, human.out), normalize(rendered, machine.out));
   assert.equal(normalize(plain.stdout, human.out), [
-    '[dispatch] transport <run> claude-cli: Agentrix control unavailable (bootstrap/missing_environment)',
-    '[dispatch] started <run> claude model claude-sonnet-5-5 effort high fast off · routing ok · pid <pid> session ' + session,
-    '[dispatch] ended <run> claude model claude-sonnet-5-5 effort high fast off · 38 token/s (150 output tokens in 4 s) · exit 0 reason no-result · not handed back (finish_role not called) · out <out> · routing ok',
+    '[dispatch] transport <run> app-server: Agentrix control unavailable (bootstrap/missing_environment)',
+    '[dispatch] started <run> codex model gpt-6.1-sol effort max fast on · routing ok · pid <pid> session ' + session,
+    '[dispatch] ended <run> codex model gpt-6.1-sol effort max fast on · 38 token/s (150 output tokens in 4 s) · exit 0 reason no-result · not handed back (finish_role not called) · out <out>',
     '',
   ].join('\n'));
 });
@@ -649,47 +606,17 @@ test('a Claude depth nothing reported shows as asked for and unverified; a repor
   const literalResult = await literal.finished;
   assert.match(literalResult.stdout, /model unreported effort high fast off · routing MISMATCH \(declared claude-sonnet-5-5 high fast off\)/);
   assert.doesNotMatch(literalResult.stdout, /model unverified/);
+
+  const modelOnly = await fixture(t, [{ record: { ...claude[0], effort: undefined, fast_mode_state: undefined } }, { record: claude.at(-1) }], { agent: 'claude' });
+  assert.match((await modelOnly.finished).stdout, /model claude-sonnet-5-5 effort high \(requested\) fast unreported · routing unverified \(effort, fast\)/);
 });
 
-test('Claude JSON and recorded stream-json init/result report settings and write only final text', async t => {
-  for (const format of ['lines', 'array', 'pretty']) {
-    const records = claude;
-    const lines = format === 'lines' ? records.map(record => ({ record })) : format === 'pretty' ? [{ raw: JSON.stringify(records, null, 2) + '\n' }] : [{ record: records }];
-    const f = await fixture(t, lines, { agent: 'claude' });
-    const result = await f.finished;
-    assert.equal(result.code, 0); assert.match(result.stdout, /routing ok/);
-    assert.equal(await fs.readFile(f.out, 'utf8'), 'Final Claude answer.\n');
-    assert.deepEqual([f.events.at(-1).outputTokens, f.events.at(-1).activeMs], [150, 4000]);
-  }
-});
-
-test('Claude per-message timestamps and usage give a live rate before the final API totals', { timeout: 15000 }, async t => {
-  const output = new WorkerOutput('claude');
-  for (const record of claude.slice(0, -1)) output.record(record);
-  assert.deepEqual([output.outputTokens, output.activeMs], [150, 4000]);
-  assert.deepEqual(output.routing(), { model: 'claude-sonnet-5-5', effort: 'high', fast: false });
-  const f = await fixture(t, claude.map((record, index) => ({ record, ...(index === claude.length - 1 ? { delay: 5700 } : {}) })), { agent: 'claude', role: 'review' });
-  await until(() => f.events.some(event => event.type === 'dispatch-rate'), 10000);
-  assert.equal(f.child.exitCode, null);
-  assert.equal(f.events[0].role, '审查');
-  await f.finished;
-  const rate = f.events.find(event => event.type === 'dispatch-rate');
-  assert.deepEqual([rate.outputTokens, rate.activeMs], [150, 4000]);
-});
-
-test('Claude final-only JSON sends available totals and leaves fast mode unreported', async t => {
-  const final = { ...claude.at(-1), modelUsage: { 'claude-sonnet-5-5': { outputTokens: 150 } } };
-  const f = await fixture(t, [{ record: final }], { agent: 'claude' });
+test('a Claude role writes only its final text and reports its totals', async t => {
+  const f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude' });
   const result = await f.finished;
-  assert.equal(result.code, 0);
-  assert.match(result.stdout, /model claude-sonnet-5-5 effort high \(requested\) fast unreported · routing unverified \(effort, fast\)/);
-  assert.deepEqual([f.events.at(-1).outputTokens, f.events.at(-1).activeMs], [150, 4000]);
-  const output = new WorkerOutput('claude');
-  output.record({ ...claude[0], effort: undefined, fast_mode_state: undefined });
-  output.record({ ...claude[2], timestamp: undefined });
-  assert.equal(output.effort, null); assert.equal(output.fast, null); assert.equal(output.activeMs, null);
-  output.record(final);
-  assert.equal(output.activeMs, 4000, 'only the final API duration is usable without message timestamps');
+  assert.equal(result.code, 0); assert.match(result.stdout, /routing ok/);
+  assert.equal(await fs.readFile(f.out, 'utf8'), 'Final Claude answer.\n');
+  assert.equal(f.events.at(-1).totalOutputTokens, 150);
 });
 
 test('rollout discovery binds the exact exec session and follows delayed and incomplete records read-only', async t => {
@@ -913,7 +840,7 @@ test('no session, timeout and spawn failure print failed-start once and end unco
   const f = await fixture(t); await f.finished;
   let stdout = '';
   const code = await run(f.args, { env: {}, stdout: { write: value => { stdout += value; } }, locate: async () => path.join(f.directory, 'missing-executable'),
-    locateClaude: async () => assert.fail('a Codex run asked for Claude Code'), launch: (_, args, options) => spawn(path.join(f.directory, 'missing-executable'), args, options) });
+    launch: (_, args, options) => spawn(path.join(f.directory, 'missing-executable'), args, options) });
   assert.notEqual(code, 0); assert.match(stdout, /failed to start .*ENOENT/);
   // No Codex outside the shim folder: nothing is launched, where a bare `codex` would find the shim again.
   stdout = '';
@@ -921,17 +848,18 @@ test('no session, timeout and spawn failure print failed-start once and end unco
   assert.match(stdout, /failed to start .*ENOENT/);
 });
 
-test('a command-line worker that exits before its session reports its exit code and redacted last stderr line', async t => {
-  const home = os.userInfo().homedir, token = 'synthetic-token-0123456789';
-  const said = `Error: login expired for ${path.join(home, '.claude')}, Authorization: Bearer ${token}`;
-  const f = await fixture(t, [{ stderr: true, raw: 'Starting\n' }, { stderr: true, raw: said + '\n' }], { agent: 'claude', exitCode: 3, hold: 0 });
-  const result = await f.finished;
-  assert.notEqual(result.code, 0);
-  const line = result.stdout.split('\n').find(text => text.includes('[dispatch] failed to start '));
-  assert.match(line, /worker exited without a confirmed session \(exit 3\) · stderr: Starting \/ Error: login expired for /);
-  const detail = f.events.at(-1).detail;
-  assert.match(detail, /\(exit 3\) · stderr: .*login expired/);
+test('a Claude role refused before its session reports the redacted reason', async t => {
+  const f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude' }); await f.finished;
+  const home = os.userInfo().homedir, token = 'synthetic-token-0123456789', frames = [];
+  const said = `exit 3 · stderr: Error: login expired for ${path.join(home, '.claude')}, Authorization: Bearer ${token}`;
+  const { run } = dispatchWithClaudeRole({ onFrame: event => frames.push(event), work: () => { throw new Error(said); } });
+  let stdout = '';
+  assert.notEqual(await run(f.args, { env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: path.join(f.directory, 'bootstrap.json') },
+    stdout: { write: text => { stdout += text; } }, resolveExecutable: () => assert.fail('a Claude role needs no CLI') }), 0);
+  const line = stdout.split('\n').find(text => text.includes('[dispatch] failed to start '));
+  const { detail } = frames.find(event => event.type === 'dispatch-end');
   for (const text of [line, detail]) {
+    assert.match(text, /exit 3 · stderr: Error: login expired for /);
     assert.ok(!text.includes(home) && !text.includes(token), text);
     assert.match(text, /Bearer <secret>/);
   }
@@ -947,11 +875,11 @@ test('a thread id alone cannot confirm a start and an exiting worker still leave
 });
 
 test('a worker that exits right after its records is confirmed from them; without them it still failed to start', async t => {
-  // Claude's stream carries its brief as a user record: the helper reports it as the planner's input, after the start.
+  // Claude's broker echoes its brief as a user message: the helper reports it as the planner's input, after the start.
   for (const [agent, lines, inputs] of [['codex', codex, []], ['claude', claude.map(record => ({ record })), ['u:fixture-prompt']]]) {
     const f = await fixture(t, lines, { agent, hold: 0 }), result = await f.finished;
     assert.equal(result.code, 0, agent);
-    assert.match(result.stdout, /\[dispatch\] started \S+ \w+ model .* · routing ok · pid \d+ session /, agent);
+    assert.match(result.stdout, /\[dispatch\] started \S+ \w+ model .* · routing ok · pid (?:\d+|broker) session /, agent);
     assert.match(result.stdout, / exit 0 reason no-result · not handed back \(finish_role not called\) · out /, agent);
     assert.deepEqual(f.events.map(event => event.type), ['dispatch-start', ...inputs.map(() => 'dispatch-input'), 'dispatch-end'], agent);
     assert.deepEqual(f.events.slice(1, -1).map(event => [event.entryId, event.origin, event.id]), inputs.map(entry => [entry, 'planner', f.events[0].id]), agent);
@@ -963,13 +891,26 @@ test('a worker that exits right after its records is confirmed from them; withou
   assert.equal(f.events[0].unconfirmed, true); assert.equal(f.events[1].reason, 'unconfirmed');
 });
 
-test('detached Codex and Claude expose engine timing and decisions through the receipt and end line', async t => {
+// A Codex app-server in this process; `kill` ends it.
+function codexPeer(cwd) {
   const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
   const { createRequire } = require('node:module'), { runInNewContext } = require('node:vm');
-  const peer = path.join(__dirname, 'fixtures/codex-app-server.cjs'), peerSource = await fs.readFile(peer, 'utf8');
+  const peer = path.join(__dirname, 'fixtures/codex-app-server.cjs');
+  const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, remote: true,
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  child.kill = () => {
+    child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0);
+  };
+  runInNewContext(readFileSync(peer, 'utf8'), { require: createRequire(peer), setTimeout, clearTimeout, process: {
+    argv: ['node', peer, 'app-server'], env: {}, cwd: () => cwd, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, exit: child.kill,
+  } });
+  return child;
+}
+
+test('detached Codex and Claude expose engine timing and decisions through the receipt and end line', async t => {
   const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-timing-')));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
-  const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md');
+  const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md'), bootstrap = writeBootstrap(path.join(cwd, 'boot.json'));
   await fs.writeFile(brief, 'Synthetic role task');
   const cases = [['codex', 'gpt-6.1-sol'], ['claude', 'claude-sonnet-5-5'], ['claude', 'claude-sonnet-5-5', true]];
   for (const [agent, model, structured] of cases) {
@@ -980,34 +921,18 @@ test('detached Codex and Claude expose engine timing and decisions through the r
     const policy = structured ? ['--permission', 'acceptEdits'] : agent === 'claude' ? ['--permission', 'plan'] : ['--read-only'];
     store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: [agent, '--role', 'review', '--title', 'Timed role',
       '--model', model, '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, ...policy] });
-    assert.equal(await runDetached(store.file(id), {
-      env: { CODEX_HOME: cwd }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
-      ...(agent === 'claude' && { labMeter: async () => true }),
-      launch: (_file, args) => {
-        const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, remote: true,
-          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        child.kill = () => {
-          child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0);
-        };
-        if (agent === 'codex') {
-          runInNewContext(peerSource, { require: createRequire(peer), setTimeout, clearTimeout, process: {
-            argv: ['node', peer, 'app-server'], env: {}, cwd: () => cwd, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, exit: child.kill,
-          } });
-        } else if (structured) {
-          assert.ok(args.includes('--strict-mcp-config'));
-          const configFile = args[args.indexOf('--mcp-config') + 1];
-          const { command, args: serverArgs } = JSON.parse(readFileSync(configFile, 'utf8')).mcpServers.agentrix_role;
-          const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: {
-            deadEnds: [], risks: [], answer: 'Structured answer', needsDecision: [{ question: 'Private options', options: [{ label: 'A', effect: 'Continue' }], recommendation: 'A' }],
-          } } };
-          const reply = JSON.parse(execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' }));
-          assert.deepEqual(JSON.parse(reply.result.content[0].text), { saved: true, calls: 1 });
-        }
-        if (agent === 'claude') child.stdin.once('finish', () => queueMicrotask(() => {
-          for (const record of claude) child.stdout.write(JSON.stringify(record.type === 'result' ? { ...record, result: answer } : record) + '\n');
-          child.kill();
-        }));
-        return child;
+    const broker = dispatchWithClaudeRole({ work: role => {
+      assert.equal(role.payload.roleResultFolder, roleArtifacts.folder);
+      if (structured) assert.deepEqual(finishRole(role, { answer: 'Structured answer',
+        needsDecision: [{ question: 'Private options', options: [{ label: 'A', effect: 'Continue' }], recommendation: 'A' }] }), { saved: true, calls: 1 });
+      for (const record of claude) role.record(record.type === 'result' ? { ...record, result: answer } : record);
+    } });
+    assert.equal(await (agent === 'claude' ? broker : { runDetached }).runDetached(store.file(id), {
+      env: { ...dispatchEnvironment(), CODEX_HOME: cwd, ...(agent === 'claude' && { AGENTRIX_BOOTSTRAP: bootstrap }) },
+      resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
+      launch: () => {
+        assert.equal(agent, 'codex', 'a Claude role starts no process');
+        return codexPeer(cwd);
       },
     }), 0, agent);
     const { format, version, createdAt, startedAt, confirmedAt, endedAt, settled, started, startedLine, ended, endedLine } = store.read(id);
@@ -1037,35 +962,24 @@ test('detached Codex and Claude expose engine timing and decisions through the r
 });
 
 test('a role’s finish_role checks reach its signed end event as counts by result', async t => {
-  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
   const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-checks-')));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
   const server = await createEventServer(() => {});
   t.after(() => server.close());
   const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md'), bootstrap = path.join(cwd, 'boot.json');
   await fs.writeFile(brief, 'Synthetic role task');
-  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: server.name, projectId: 'fixture', sessionKey: 'synthetic-session' }));
+  writeBootstrap(bootstrap, { pipeName: server.name });
   const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
   store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', '执行', '--title', 'Checks fixture',
     '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'acceptEdits'] });
   const ran = ['pass', 'pass', 'fail', 'skipped'].map(result => ({ command: 'node --test', result, note: '' }));
   const frames = [];
-  assert.equal(await runDetached(store.file(id), {
-    env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
-    labMeter: async frame => { frames.push(frame); return true; },
-    launch: (_file, args) => {
-      const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
-      const { command, args: serverArgs } = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.agentrix_role;
-      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', verification: { ran, unverified: [] }, deadEnds: [], risks: [] } } };
-      execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' });
-      child.stdin.once('finish', () => queueMicrotask(() => {
-        for (const record of claude) child.stdout.write(JSON.stringify(record) + '\n');
-        child.kill();
-      }));
-      return child;
-    },
-  }), 0);
+  const { runDetached } = dispatchWithClaudeRole({ onFrame: frame => frames.push(frame), work: role => {
+    finishRole(role, { answer: 'Done', verification: { ran, unverified: [] } });
+    claude.forEach(role.record);
+  } });
+  assert.equal(await runDetached(store.file(id), { env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap },
+    resolveExecutable: () => assert.fail('a Claude role needs no CLI') }), 0);
   const end = frames.find(frame => frame.type === 'dispatch-end');
   assert.ok(validDispatch(end));
   assert.deepEqual(end.checks, { passed: 2, failed: 1, skipped: 1 });
@@ -1073,7 +987,6 @@ test('a role’s finish_role checks reach its signed end event as counts by resu
 });
 
 test('a clean exit without finish_role ends as no-result with the role’s scrubbed last words; a handback still ends as exit', async t => {
-  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
   const { roleEndText } = require('../electron/features/agents/lead-runs.cjs');
   const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-handback-')));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
@@ -1081,31 +994,19 @@ test('a clean exit without finish_role ends as no-result with the role’s scrub
   t.after(() => server.close());
   const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md'), bootstrap = path.join(cwd, 'boot.json');
   await fs.writeFile(brief, 'Synthetic role task');
-  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: server.name, projectId: 'fixture', sessionKey: 'synthetic-session' }));
+  writeBootstrap(bootstrap, { pipeName: server.name });
   const said = 'Working on it.\nNOT_FOUND (code 404) token=sk-ant-synthetic1234567890';
   for (const handBack of [false, true]) {
     const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
     store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', '执行', '--title', 'Handback fixture',
       '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'acceptEdits'] });
     const frames = [];
-    assert.equal(await runDetached(store.file(id), {
-      env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
-      labMeter: async frame => { frames.push(frame); return true; },
-      launch: (_file, args) => {
-        const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
-        if (handBack) {
-          const { command, args: serverArgs } = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.agentrix_role;
-          const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', deadEnds: [], risks: [] } } };
-          execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' });
-        }
-        child.stdin.once('finish', () => queueMicrotask(() => {
-          for (const record of claude) child.stdout.write(JSON.stringify(record.type === 'result' ? { ...record, result: said } : record) + '\n');
-          child.kill();
-        }));
-        return child;
-      },
-    }), 0);
+    const { runDetached } = dispatchWithClaudeRole({ onFrame: frame => frames.push(frame), work: role => {
+      if (handBack) finishRole(role, { answer: 'Done' });
+      for (const record of claude) role.record(record.type === 'result' ? { ...record, result: said } : record);
+    } });
+    assert.equal(await runDetached(store.file(id), { env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap },
+      resolveExecutable: () => assert.fail('a Claude role needs no CLI') }), 0);
     const end = frames.find(frame => frame.type === 'dispatch-end'), { ended, endedLine } = store.read(id);
     assert.ok(validDispatch(end));
     assert.equal(end.reason, handBack ? 'exit' : 'no-result');
@@ -1135,43 +1036,33 @@ test('a mention, a fenced example and a different heading do not add a decision 
   assert.doesNotMatch(result.stdout, / · needs decision/);
 });
 
-test('a failed Windows tree stop reports killed and retains artifacts without worker exit proof', { skip: process.platform !== 'win32' }, async t => {
-  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
+test('a failed process tree stop reports killed and retains artifacts without worker exit proof', async t => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-tree-'));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
   const server = await createEventServer(() => {});
   t.after(() => server.close());
-  const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md'), bootstrap = path.join(cwd, 'boot.json');
+  const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md');
+  const bootstrap = writeBootstrap(path.join(cwd, 'boot.json'), { pipeName: server.name, controlAddress: undefined });
   await fs.writeFile(brief, 'Synthetic role task');
-  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: server.name, projectId: 'fixture', sessionKey: 'synthetic-session' }));
   for (const exited of [false, true]) {
     const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
-    store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Stop fixture',
-      '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'plan'] });
-    const frames = [];
-    const code = await runDetached(store.file(id), {
-      env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }),
-      labMeter: async frame => { frames.push(frame); return true; },
+    store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['codex', '--role', 'review', '--title', 'Stop fixture',
+      '--model', 'gpt-6.1-sol', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--read-only'] });
+    const stopChild = async (child, { onTreeStopFailure }) => {
+      onTreeStopFailure(new Error('Synthetic access denied'));
+      if (exited) child.kill();
+    };
+    const helperOf = loadWithStubs(helper, (name, load) => name.replaceAll('\\', '/').endsWith('features/codex-app-server/index.cjs')
+      ? { ...load(name), createCodexRuntime: options => load(name).createCodexRuntime({ ...options, stopChild }) } : load(name));
+    const code = await helperOf.runDetached(store.file(id), {
+      env: { ...dispatchEnvironment(), CODEX_HOME: cwd, AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }),
       stdout: { write: line => { if (line.startsWith('[dispatch] started ')) process.emit('SIGTERM'); } },
-      launchTreeStop: () => {
-        const killer = new EventEmitter();
-        queueMicrotask(() => killer.emit('error', new Error('Synthetic access denied')));
-        return killer;
-      },
-      launch: () => {
-        const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        child.stdin.once('finish', () => child.stdout.write(JSON.stringify(claude[0]) + '\n'));
-        child.kill = () => queueMicrotask(() => {
-          if (exited) child.emit('exit', 143);
-          child.stdout.end(); child.stderr.end(); child.emit('close', 143);
-        });
-        return child;
-      },
+      launch: () => codexPeer(cwd),
     });
-    assert.equal(code, 143);
+    assert.equal(code, 1);
     const receipt = store.read(id);
     assert.match(receipt.endedLine, /reason killed · tree stop failed: Synthetic access denied/);
-    const end = frames.find(frame => frame.type === 'dispatch-end');
+    const end = (await savedFrames(bootstrap, id)).find(frame => frame.type === 'dispatch-end');
     assert.ok(validDispatch(end));
     assert.equal(end.reason, 'killed');
     assert.equal(end.treeStopFailure, 'Synthetic access denied');
@@ -1210,35 +1101,21 @@ test("a session file in today's folder is found on the next read, without waitin
   assert.equal(output.confirmed, true); assert.equal(output.model, 'gpt-6.1-sol');
 });
 
-test('exit or timeout emits the unconfirmed pair before still-open stdout closes', async t => {
-  const { run } = require('../integration/dispatch.cjs');
-  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
+test('an ended or silent broker run emits the unconfirmed pair, a timeout before the run settles', async t => {
   const f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude' }); await f.finished;
   for (const cause of ['exit', 'timeout']) {
-    f.events.length = 0;
-    const child = new EventEmitter();
-    Object.assign(child, { pid: 0, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-    child.stdin.resume();
-    let completed = false;
-    const openAtFailure = [];
-    const running = run(f.args, { env: { CODEX_HOME: path.join(f.directory, 'codex'), AGENTRIX_BOOTSTRAP: path.join(f.directory, 'bootstrap.json') },
-      // A stand-in Claude Code: the injected launch below is what runs, whatever this machine has installed.
-      stdout: { write() {} }, startTimeout: cause === 'timeout' ? 20 : 30000, locate: async () => null, locateClaude: async () => 'stand-in-claude',
-      labMeter: f.labMeter,
-      onEvent: event => { if (event.type === 'dispatch.start-failed') openAtFailure.push(!child.stdout.destroyed); },
-      launch: () => {
-        if (cause === 'exit') queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0); });
-        return child;
-      } }).then(code => { completed = true; return code; });
-    try {
-      await until(() => f.events.length === 2);
-      assert.deepEqual(openAtFailure, [true], 'failure reports do not wait for stdout to close');
-      if (cause === 'timeout') assert.equal(completed, false, 'a timeout alone is not evidence the worker exited');
-      assert.deepEqual(f.events.map(event => event.type), ['dispatch-start', 'dispatch-end']);
-      assert.equal(f.events[0].unconfirmed, true); assert.equal(f.events[1].reason, 'unconfirmed');
-    } finally { child.emit('close', 0, null); }
-    assert.equal(await running, 1);
-    child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+    const frames = [], atFailure = [];
+    let settled = false, completed = false;
+    const { run } = dispatchWithClaudeRole({
+      onFrame: event => { if (['dispatch-start', 'dispatch-end'].includes(event.type)) frames.push(event); },
+      work: role => cause === 'exit' ? 'failed' : role.stopped.finally(() => { settled = true; }) });
+    const code = await run(f.args, { env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: path.join(f.directory, 'bootstrap.json') },
+      stdout: { write() {} }, startTimeout: cause === 'timeout' ? 20 : 30000, resolveExecutable: () => assert.fail('a Claude role needs no CLI'),
+      onEvent: event => { if (event.type === 'dispatch.start-failed') atFailure.push(!settled && !completed); } }).then(value => { completed = true; return value; });
+    assert.deepEqual(atFailure, [true], 'failure reports do not wait for the run to settle');
+    assert.deepEqual(frames.map(event => event.type), ['dispatch-start', 'dispatch-end']);
+    assert.equal(frames[0].unconfirmed, true); assert.equal(frames[1].reason, 'unconfirmed');
+    assert.equal(code, 1);
   }
 });
 
@@ -1353,31 +1230,6 @@ test('the dispatch CLI handles a rejected command with one diagnostic line', asy
   await assert.rejects(run(process.execPath, ['--require', preload, helper, 'intercept'], { env: dispatchEnvironment() }), {
     code: 1, stdout: '', stderr: '[dispatch] fixture command failed\n',
   });
-});
-
-test('Claude stderr capacity reports stay visible after an opening bracket', async t => {
-  const f = await fixture(t, [{ record: claude[0] }, { stderr: true, raw: '{\nmodel at capacity\n' }], { agent: 'claude', hold: 0, exitCode: 7,
-    extra: ['--events', 'jsonl'] });
-  const { code, stdout } = await f.finished;
-  assert.equal(code, 7);
-  assert.equal(stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.ended').reason, 'capacity');
-});
-
-test('a descendant holding stderr open cannot keep a confirmed role from settling', { timeout: 15000 }, async t => {
-  let f;
-  t.after(async () => {
-    if (!f) return;
-    const pid = await fs.readFile(f.capture + '.descendant', 'utf8').catch(() => '');
-    if (pid) {
-      try { process.kill(Number(pid), 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
-    }
-  });
-  f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude', hold: 0, holdStderr: true, extra: ['--events', 'jsonl'] });
-  const { code, stdout } = await f.finished;
-  assert.equal(code, 0);
-  assert.match(await fs.readFile(f.capture + '.descendant', 'utf8'), /^\d+$/);
-  const ended = stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.ended');
-  assert.deepEqual([ended.exitCode, ended.reason], [0, 'no-result']);
 });
 
 // The planner's output is the only place it learns that Agentrix heard nothing; the worker's own run is unaffected (no event waits for the pipe).
@@ -1563,7 +1415,7 @@ test('N5: resumed roles preserve their allow list and read-only assignment', () 
   assert.equal(argumentsOf(['codex', ...base, '--resume', session, '--allow', 'src/**']).resume, session);
   assert.throws(() => argumentsOf(['codex', ...base, '--resume', 'bad id']), /session id/);
   const claude = argumentsOf(['claude', ...base, '--permission', 'plan', '--resume', session]);
-  assert.deepEqual(commandOf(claude, true).slice(0, 3), ['-p', '--resume', session]);
+  assert.deepEqual([commandOf(claude), claude.resume], ['broker', session]);
 });
 
 test('the worker reads the ledger, the boundaries of the modules it may change, its allowed paths and how to hand back', async t => {
@@ -1672,7 +1524,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
     assert.match(readOnly, /read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\./);
     assert.doesNotMatch(readOnly, /Files you may change/);
   }
-  assert.match(section({ lab: true }), /^- Run only the tests the task touches, never the whole suite\.$/m);
+  assert.match(section({}), /^- Run only the tests the task touches, never the whole suite\.$/m);
   const writableClaude = section({ agent: 'claude', permission: 'acceptEdits' });
   assert.match(writableClaude, /Scope: Change only what the task needs\./);
   assert.match(writableClaude, /^- Never commit, push, run git reset --hard/m);
@@ -1703,15 +1555,17 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   assert.ok(section({ small: true }).includes(codex));
 });
 
-test('a read-only Claude headless role disables writing tools and detects tracked and new writes without allow globs', async t => {
+test('a read-only Claude role is denied writing tools and has tracked and new writes detected without allow globs', async t => {
   const lines = [{ record: { type: 'system', subtype: 'init', session_id: 'read-only-session', model: 'claude-sonnet-5-5' } },
     { write: 'src/a.js', text: 'changed' }, { write: 'src/new.js', text: 'created' }];
-  const f = await fixture(t, lines, { agent: 'claude', isolated: true, hold: 0,
+  const f = await fixture(t, lines, { agent: 'claude', isolated: true,
     setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': 'original' }) });
   const result = await f.finished;
-  const { args } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
+  const { request } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
+  assert.equal(request.permission, 'dontAsk');
+  const { args, mode } = require('../electron/features/cli-adapters/workers.cjs').workerOf('claude').policy(true, undefined, 'role-mcp.json', { toolNames: expectedRoleTools });
   const value = flag => args[args.indexOf(flag) + 1];
-  assert.equal(value('--permission-mode'), 'dontAsk');
+  assert.equal(mode, 'dontAsk');
   const shell = process.platform === 'win32' ? ',PowerShell' : '';
   assert.equal(value('--tools'), 'Read,Glob,Grep,LS,Bash' + shell);
   assert.equal(value('--allowedTools'), ['Read,Glob,Grep,LS,Bash' + shell, ...expectedRoleTools.map(name => 'mcp__agentrix_role__' + name)].join(','));
@@ -1917,7 +1771,7 @@ test('stop control reason records stoppedBy on dispatch-end and dispatch.ended w
 });
 
 test('dispatch-start and dispatch.started include taskId when known and omit it otherwise', async t => {
-  // Project memory admits the task, and only a role outside the Lab opens it: Claude Code runs only in the Lab, so Codex.
+  // Project memory admits the task.
   const admitted = await fixture(t, codex, { hold: 0, extra: ['--events', 'jsonl'] });
   const admittedResult = await admitted.finished;
   assert.equal(admittedResult.code, 0, admittedResult.stdout);
@@ -1929,7 +1783,7 @@ test('dispatch-start and dispatch.started include taskId when known and omit it 
 
   const taskId = randomUUID();
   const explicit = await fixture(t, claude.map(record => ({ record })), {
-    agent: 'claude', hold: 0, lab: true, bootstrap: false, extra: ['--task-id', taskId, '--events', 'jsonl'],
+    agent: 'claude', memory: false, extra: ['--task-id', taskId, '--events', 'jsonl'],
   });
   const explicitResult = await explicit.finished;
   assert.equal(explicitResult.code, 0, explicitResult.stdout);
@@ -1940,7 +1794,7 @@ test('dispatch-start and dispatch.started include taskId when known and omit it 
   assert.equal(validDispatch(explicitSigned), true);
 
   const absent = await fixture(t, claude.map(record => ({ record })), {
-    agent: 'claude', hold: 0, lab: true, bootstrap: false, extra: ['--events', 'jsonl'],
+    agent: 'claude', memory: false, extra: ['--events', 'jsonl'],
   });
   const absentResult = await absent.finished;
   assert.equal(absentResult.code, 0, absentResult.stdout);

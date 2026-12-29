@@ -18,6 +18,8 @@ const receiptCache = new Map();
 const ROLE_NOTICE_TIMEOUT = 30000;
 // What a run's end says when its SSH channel went away: the words the server's helper records for the same end (integration/dispatch.cjs onHangup).
 const CONNECTION_GONE = 'SSH 连接已断开，角色已在远端结束。';
+// When this start of the app began: a role's failure that ended before it is no longer its member's state (agent-calls.cjs `earlier`).
+const APP_STARTED_AT = Date.now() - process.uptime() * 1000;
 const UUID_RE = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const needsRoomCheck = event => event?.needsDecision === true || event?.filesChangedCount > 0;
 const SSH_MAX_IMAGES = 4;
@@ -144,7 +146,7 @@ function createBrokerImageStash(now = Date.now) {
 function classifyUploadError(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
   const message = typeof error?.message === 'string' ? error.message : '';
-  if (code === 'ssh_worker_outdated') return Object.assign(codedError(code, '服务器上的 Agentrix 组件版本过旧，请重新连接 SSH 后再试。'), { cause: error });
+  if (code === 'ssh_worker_outdated') return Object.assign(codedError(code, '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。'), { cause: error });
   if (code === 'remote_image_quota_exceeded' || code === 'broker_quota_exceeded' || /暂存空间已满|暂存已达上限|quota/i.test(message)) {
     return Object.assign(codedError('remote_image_quota_exceeded', '远程图片暂存空间已满，请稍后再试。'), { cause: error });
   }
@@ -696,6 +698,7 @@ function createDispatchIntake(deps) {
     const calls = s.calls || AgentCalls.forTerminal(sessions, id, () => {
       const current = () => sessions.get(id);
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
+        appStartedAt: deps.appStartedAt ?? APP_STARTED_AT,
         readDispatchReceipt: (call, alive) => deps.readRoleReceipt?.(call.cwd, call.key, alive === false ? current()?.bootstrapFile : undefined),
         readDispatchWaiting: async call => {
           if (project.kind === 'ssh' || call?.done || call?.reviewed || !UUID_RE.test(call?.key)) return null;
@@ -729,6 +732,8 @@ function createDispatchIntake(deps) {
           try { if (project.kind !== 'ssh') receipt = await deps.readRoleReceipt?.(call.cwd, event.id); } catch { /* The signed outbox already had a chance to replay. */ }
           if (calls.byId(`dispatch:${event.id}`) !== call || call?.done) return false;
           const end = receipt?.ended;
+          // Found lost again at a later start, it still ended when its receipt says, not now.
+          if (Number.isFinite(receipt?.endedAt)) event = { ...event, endedAt: receipt.endedAt };
           if (end?.agent || end?.reason === 'restart-interrupted') {
             const { reason, exitCode, stoppedBy, detail } = end;
             event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at,

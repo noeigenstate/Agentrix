@@ -47,9 +47,9 @@ const ownerWrites = {
 const OWNER_REFUSALS = new Set(['memory.entry_not_verified', 'memory.entry_not_locked', 'memory.entry_locked', 'memory.entry_invalidated',
   'memory.stale_rule', 'memory.unknown_record']);
 const waitingWrites = new Set([...Object.keys(ownerWrites), 'git', 'ci']);
-const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
+const corruptWarning = '项目记录库已损坏。Kapelo 会尝试从备份恢复，请保留现有的记录和备份文件。';
 const recoveredNotice = '项目记录库已恢复，可以继续使用。';
-const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
+const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Kapelo 会稍后重试。`;
 const replayWarning = (pending, quarantine) => `有些待写的项目记录未能补上。请保留待写目录（${pending}）和隔离目录（${quarantine}）中的文件。`;
 const isMemoryConflict = code => code === 'memory.conflicting_record' || code === 'memory.run_already_finalized';
 const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
@@ -61,8 +61,8 @@ const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', 
 function writeWarning({ code, reason, errcode, syscall } = {}) {
   const sqlite = Number(errcode) & 255;
   const windowsRename = process.platform === 'win32' && syscall === 'rename';
-  if ((code ?? reason) === 'memory_db_self_guard') return '源码运行的 Agentrix 已保护此项目的记录库。请用安装版打开此项目。';
-  if ((code ?? reason) === 'memory_unsupported_schema_version') return '当前 Agentrix 无法读取较新版本的项目记录库。请升级 Agentrix。';
+  if ((code ?? reason) === 'memory_db_self_guard') return '源码运行的 Kapelo 已保护此项目的记录库。请用安装版打开此项目。';
+  if ((code ?? reason) === 'memory_unsupported_schema_version') return '当前 Kapelo 无法读取较新版本的项目记录库。请升级 Kapelo。';
   if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(code)) return '有些项目记录未能保存。记录路径不存在或类型不正确，请确认项目及记录目录可用。';
   if (['ENOSPC', 'EDQUOT'].includes(code) || sqlite === 13) return '有些项目记录未能保存。磁盘空间或配额不足，请腾出空间后重试。';
   if (code === 'EROFS') return '有些项目记录未能保存。磁盘为只读，请恢复写入后重试。';

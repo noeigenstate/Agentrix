@@ -1,10 +1,10 @@
-<h1 align="center">Agentrix</h1>
+<h1 align="center">Kapelo</h1>
 
 <p align="center">
-  <a href="https://github.com/noeigenstate/Agentrix/releases/latest"><img src="docs/images/hero.svg" alt="Agentrix：一张网格上并行工作的 AI 助手" width="100%" /></a>
+  <a href="https://github.com/noeigenstate/Agentrix/releases/latest"><img src="docs/images/hero.svg" alt="Kapelo：一张网格上并行工作的 AI 助手" width="100%" /></a>
 </p>
 
-<p align="center"><strong>多项目 AI 团队群聊工作台。</strong></p>
+<p align="center"><strong>Kapelo（原名 Agentrix）：多项目 AI 团队群聊工作台。</strong></p>
 <p align="center">一张网格同时掌管多个项目，支持 <strong>Claude Code</strong>、<strong>Codex</strong> 和 <strong>Antigravity</strong>。展开项目就进入同一个共享房间，和总指挥及你自定义的 AI 团队一起，从目标做到交付。</p>
 
 <p align="center">
@@ -25,13 +25,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.webp" alt="Agentrix 真实软件录屏：网格上的多个项目，展开一个项目进入总指挥与各角色的群聊" width="960" />
+  <img src="docs/images/demo.webp" alt="Kapelo 真实软件录屏：网格上的多个项目，展开一个项目进入总指挥与各角色的群聊" width="960" />
 </p>
 <p align="center"><sub>真实软件实机录制 · <a href="docs/images/demo.mp4">高清视频</a></sub></p>
 
 ## ✨ 一眼看懂
 
-Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件夹加进来，用大白话告诉每个项目要做什么，等它的卡片亮起再回来看。可以让一个助手独自完成，也可以把项目变成一支团队：一位负责规划的总指挥，加上前端、后端、审查、测试等角色，每个角色用你挑的模型。
+Kapelo 是一个替你运行 AI 编程助手的桌面应用。把项目文件夹加进来，用大白话告诉每个项目要做什么，等它的卡片亮起再回来看。可以让一个助手独自完成，也可以把项目变成一支团队：一位负责规划的总指挥，加上前端、后端、审查、测试等角色，每个角色用你挑的模型。
 
 在能拆成多个并行模块的任务上，**同一模型**组成的团队比单个助手**快 2.8×–4.3×**，**输出词元更少**，隐藏测试全部通过（见[实测对比](#-实测对比单兵-vs-指挥家团队)）。
 
@@ -44,7 +44,7 @@ Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件�
   <tr>
     <td valign="top"><h3>📖 一个干净的对话界面</h3>回答像文档一样排版，图片、网页、视频直接显示。长对话先打开最后两屏，秒开。</td>
     <td valign="top"><h3>✅ Git 逐块取舍</h3>按 Git 的方式看改动，每个代码块一键保留或还原。</td>
-    <td valign="top"><h3>📊 看清模型表现</h3>数据看板长期记录每个模型的表现；虚拟实验室用你自己过去的改动比较团队和单个模型。</td>
+    <td valign="top"><h3>📊 看清模型表现</h3>数据看板长期记录每个模型的表现，可以按项目和任务类型查看。</td>
   </tr>
 </table>
 
@@ -126,7 +126,7 @@ Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件�
 - **@ 谁都行，人数不限。** 在消息任意位置输入 `@`，选一位或多位角色直接对他们说话，本机和 SSH 远程项目都支持；角色正在干活、总指挥正在回复时也能发。粘贴的截图一起带过去，简单的问题由角色直接回答你。
 - **干净的交回卡片。** 角色的交回卡片只列关键结论、数据和待你决定的事，没有多余的折叠区。角色生成的图片直接显示在群聊里。
 - **批量派发，交回自动跑测。** 总指挥一次派出多个角色，小任务自己完成；写代码的角色交回后，项目测试自动跑一次并汇总结果。
-- **不再干等。** 总指挥派完活就去做下一件事，角色做完或卡住时由 Agentrix 叫醒它。
+- **不再干等。** 总指挥派完活就去做下一件事，角色做完或卡住时由 Kapelo 叫醒它。
 
 任务、结果和发现都记在每个项目自己的记录里，后来接手的角色知道哪些已经做过、查过。
 
@@ -157,12 +157,9 @@ Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件�
 
 在 Git 栏点开改动的文件，按 `git diff` 的方式查看。每一块单独决定：保留（加入暂存区）或还原；已暂存的可以取消，删掉的文件也能找回。
 
-### 📊 数据看板和虚拟实验室
+### 📊 数据看板
 
-两者都在左上角的 **Agentrix** 菜单里，各自在单独的窗口打开。
-
-- **数据看板**：按项目和最近 7 天或 30 天，看每个模型派出去的任务有多少测试通过、通过率怎么变化，以及每个模型在各类任务上的表现。记录只留在本机。
-- **虚拟实验室**（Windows 和 macOS）：拿项目过去带测试的改动重新跑一遍，比较团队协作和单个模型的通过率、评审问题、用时与花费，用图表显示。
+从左上角的 **Kapelo** 菜单打开，在单独的窗口里。可以按项目和最近 7 天或 30 天，看每个模型派出去的任务有多少测试通过、通过率怎么变化，以及每个模型在各类任务上的表现。记录只留在本机。
 
 ### 🎙️ 语音和项目技能
 
@@ -186,7 +183,7 @@ Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件�
 
 ## 📦 开始使用
 
-**需要：** Windows 10 / 11 x64、Apple 芯片的 Mac（macOS 12 或更高）或 64 位 Linux 桌面（x64 / arm64），并至少安装 [Claude Code](https://docs.anthropic.com/claude-code)、[Codex CLI](https://github.com/openai/codex) 或 Antigravity CLI（`agy`）中的一个。装有 Node.js 和 npm 时，Agentrix 可以帮你安装 Claude Code 或 Codex。
+**需要：** Windows 10 / 11 x64、Apple 芯片的 Mac（macOS 12 或更高）或 64 位 Linux 桌面（x64 / arm64），并至少安装 [Claude Code](https://docs.anthropic.com/claude-code)、[Codex CLI](https://github.com/openai/codex) 或 Antigravity CLI（`agy`）中的一个。装有 Node.js 和 npm 时，Kapelo 可以帮你安装 Claude Code 或 Codex。
 
 1. **安装**：从 [Releases](https://github.com/noeigenstate/Agentrix/releases/latest) 下载对应系统的版本。
 2. **添加项目**：按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> 选择一个或多个文件夹，或添加 SSH 远程项目。
@@ -194,6 +191,8 @@ Agentrix 是一个替你运行 AI 编程助手的桌面应用。把项目文件�
 4. **想要一支团队？** 在 Agent 页签打开**团队与模型**，挑好角色和模型，再打开**指挥家模式**。
 
 新安装默认使用英语，在 **Settings → Appearance → Language（设置 → 外观 → 语言）** 中选择「中文」即可切换。
+
+安装包文件、程序文件和 `agentrix` 命令仍沿用原来的名字。
 
 | 平台 | 下载 | 更新 |
 | --- | --- | --- |
@@ -231,14 +230,14 @@ macOS 安装命令会校验 SHA-256 后安装最新版本；在 `bash` 前加上
 <details>
 <summary><strong>我的代码和数据会被上传吗？</strong></summary>
 
-Agentrix 本身**不收集任何数据，没有统计上报**。它只通过 GitHub 检查更新，通过 Hugging Face 或其国内镜像下载离线语音模型，安装 CLI 时使用 npm。Claude Code、Codex 和 Antigravity 与各自服务的通信，和你在终端里使用时一样。数据看板的记录只留在本机；虚拟实验室只在你给了 API 密钥时才调用模型服务。
+Kapelo 本身**不收集任何数据，没有统计上报**。它只通过 GitHub 检查更新，通过 Hugging Face 或其国内镜像下载离线语音模型，安装 CLI 时使用 npm。Claude Code、Codex 和 Antigravity 与各自服务的通信，和你在终端里使用时一样。数据看板的记录只留在本机。
 
 </details>
 
 <details>
 <summary><strong>会改动我的 CLI 配置吗？</strong></summary>
 
-不会。Agentrix 需要的内容都在启动时临时传入，不写入你的配置文件；你自己的 hook、设置和指令照常生效。
+不会。Kapelo 需要的内容都在启动时临时传入，不写入你的配置文件；你自己的 hook、设置和指令照常生效。
 
 </details>
 

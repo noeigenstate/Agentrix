@@ -96,12 +96,13 @@ test('beta release bodies identify a Windows test build and include only Windows
 
 test('stable release bodies keep their original introduction and unpinned macOS command', () => {
   const body = releaseBody('1.3.27');
-  assert(body.startsWith('The Windows x64 installer of Agentrix, a macOS edition for Apple silicon, and Linux editions for x64 and arm64.\n'));
+  assert(body.startsWith('The Windows x64 installer of Kapelo, a macOS edition for Apple silicon, and Linux editions for x64 and arm64.\n'));
+  assert.match(body, /drag the app to Applications/);
   assert.doesNotMatch(body, /Test build:|prerelease|AGENTRIX_VERSION=/);
   const install = macVersionFromCommand(body);
   assert.equal(install.command, 'curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | bash');
   assert.equal(install.version, 'latest');
   // Entire rendered body from c0ae0f5, before Windows-only betas, with this fixture's exact inputs; only the Linux paragraph
-  // has since changed, for the AppImage names without "linux" and their AppImageUpdate support from 1.4.1 on.
-  assert.equal(createHash('sha256').update(body).digest('hex'), '83c914bd334f6c7006d9732016189b6e197c4055ba4bae327832a87c276a7580');
+  // has since changed, for the AppImage names without "linux" and their AppImageUpdate support from 1.4.1 on, and the app's name.
+  assert.equal(createHash('sha256').update(body.replaceAll('Kapelo', 'Agentrix')).digest('hex'), 'a84adc8f3e7201ad1d978cb384d78615204ec269095e2f936129af41a1417c48');
 });

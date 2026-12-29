@@ -1,4 +1,5 @@
 import type { ConversationEntry, GitChange } from '../../shared/types';
+import { cutOff, wentWrong } from './step-end.ts';
 
 // The steps that check work, by the phrase the activity text gives a command: what was run, and whether it passed.
 // Anything else the agent says about its checks is its own word, shown as such.
@@ -36,6 +37,8 @@ export const turnOpen = (entries: readonly ConversationEntry[]) => {
 // A step whose end its source could not confirm (a native session's "unknown": a lost frame, a "!" command of uncertain result) is neither done nor failed.
 // The flag is set only by that source; a failed step is a failure whatever else it says.
 export const unconfirmed = (tool?: ConversationEntry['tool']) => !!tool && !tool.failed && (tool as { unconfirmed?: boolean }).unconfirmed === true;
+// A check that was cut off proves as little.
+const unproved = (tool: ConversationEntry['tool']) => unconfirmed(tool) || cutOff(tool);
 export const writtenBy = (round: readonly ConversationEntry[]) => [...new Set(round.flatMap(entry => entry.tool?.done && !entry.tool.failed && !unconfirmed(entry.tool) ? entry.tool.written ?? [] : []))];
 // The steps of a round that check work, in the order they ran.
 const checksOf = (round: readonly ConversationEntry[]) => round.flatMap(({ id, tool }) =>
@@ -45,8 +48,8 @@ export type RoundCheck = { id: string; phrase: string; target: string; done: boo
 // whose last run is still going or could not be confirmed is neither passed nor failed. Never read from the agent's words.
 export type RoundFacts = { passed: number; failed: number; files: number; checks: readonly RoundCheck[] };
 export function roundFacts(steps: readonly ConversationEntry[]): RoundFacts {
-  const last = new Map(checksOf(steps).map(({ id, tool, phrase }) => [`${phrase}\n${tool.target.trim()}`, { id, phrase, target: tool.target, done: tool.done, failed: tool.failed,
-    ...(unconfirmed(tool) || !tool.done && !tool.failed ? { unconfirmed: true } : {}) }]));
+  const last = new Map(checksOf(steps).map(({ id, tool, phrase }) => [`${phrase}\n${tool.target.trim()}`, { id, phrase, target: tool.target, done: tool.done, failed: wentWrong(tool),
+    ...(unproved(tool) || !tool.done && !tool.failed ? { unconfirmed: true } : {}) }]));
   const checks: RoundCheck[] = [...last.values()], failed = checks.filter(check => check.failed).length;
   return { passed: checks.filter(check => !check.failed && !check.unconfirmed).length, failed, files: writtenBy(steps).length, checks };
 }
@@ -97,8 +100,8 @@ export type LatestResult = {
   picture: { path: string; prompt: string } | null;
   // What stopped a failed round: the step's target.
   failure: string;
-  // The step a failed round ended on, with the first line it printed: the conversation shows no step, so the result says it.
-  failedStep?: { target: string; reason: string };
+  // The step a failed round ended on, with its phrase and the first line it printed: the conversation shows no step, so the result names it (ResultLead).
+  failedStep?: { target: string; phrase?: string; reason: string };
   facts?: ResultFacts;
   // The round closed on its answer, whose tags open the checks (reply-lead.ts).
   answered?: true;
@@ -126,13 +129,15 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   const reply = replyOf(round);
   const base = {
     request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
-    checks: checksOf(round).map(({ id, tool, phrase }) => ({ id, phrase, target: tool.target, done: tool.done, failed: tool.failed,
-      ...(unconfirmed(tool) ? { unconfirmed: true } : {}) })),
+    checks: checksOf(round).map(({ id, tool, phrase }) => ({ id, phrase, target: tool.target, done: tool.done, failed: wentWrong(tool),
+      ...(unproved(tool) ? { unconfirmed: true } : {}) })),
     ...(facts ? { facts } : {}), ...(isAnswer(last) ? { answered: true as const } : {}),
   };
-  const failedStep = !stopped && last.tool?.failed ? { target: last.tool.target, reason: failureReason(last.tool.output || '') } : null;
+  const step = !stopped && wentWrong(last.tool) ? last.tool! : null;
+  const failedStep = step && { target: step.target, ...(step.phrase ? { phrase: step.phrase } : {}), reason: failureReason(step.output || '') };
   const failure = failedStep?.target ?? (stopped ? '' : reported);
-  if (interrupted || failure) return { ...base, kind: 'failed', anchor: last.id, picture: null, failure, ...(failedStep ? { failedStep } : {}) };
+  // A round that ended on a step cut off before it ended was cut off with it, whatever its source says or leaves out.
+  if (interrupted || failure || cutOff(last.tool)) return { ...base, kind: 'failed', anchor: last.id, picture: null, failure, ...(failedStep ? { failedStep } : {}) };
   const drawn = lastWhere(round, entry => entry.generated && entry.images?.[0]);
   if (drawn) return { ...base, kind: 'picture', anchor: drawn.id, picture: drawn.generated!, failure: '' };
   if (base.written.length) return { ...base, kind: 'code', anchor: last.id, picture: null, failure: '' };

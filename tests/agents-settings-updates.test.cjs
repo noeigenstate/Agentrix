@@ -37,7 +37,7 @@ function agentsPage(t, updates) {
   };
   return { tree, row, calls };
 }
-const AGY_REASON = 'Antigravity 不在 npm 上发布，Agentrix 无法检查它的新版本；可用下面的官方命令更新。';
+const AGY_REASON = 'Antigravity 不在 npm 上发布，Kapelo 无法检查它的新版本；可用下面的官方命令更新。';
 
 test('a newer release offers its version and an update button, with no model-switching caveat since both CLIs switch through their API', async t => {
   const updates = { current: { claude: entry({ latest: '2.1.400' }), codex: entry({ latest: '0.167.0' }), agy: entry({ check: 'unsupported', checkedAt: null }) } };
@@ -105,7 +105,7 @@ test('an install Agentrix cannot update itself asks the owner to use the tool it
   const winget = page.row('claude', { ...AGENTS, claude: { installed: true, version: '2.1.331', via: 'winget' } });
   assert.equal(winget.version, '可更新到 2.1.400 · 最低要求 2.1.317');
   assert.deepEqual(winget.buttons, []);
-  assert.ok(winget.hints.includes('Agentrix 不认识这种安装方式，请用当初安装它的工具更新。'));
+  assert.ok(winget.hints.includes('Kapelo 不认识这种安装方式，请用当初安装它的工具更新。'));
 });
 
 test('检查更新 asks main again, waits while a check runs, and nothing is shown before main answers', t => {

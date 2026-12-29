@@ -1,7 +1,7 @@
 export const UNSUPPORTED = Object.freeze({
-  screenReading: '此 CLI 不提供 Agentrix 能读取的终端画面。',
-  terminal: '此 CLI 在 Agentrix 中不提供交互式终端会话。',
-  native: '此 CLI 在 Agentrix 中不提供原生会话。',
+  screenReading: '此 CLI 不提供 Kapelo 能读取的终端画面。',
+  terminal: '此 CLI 在 Kapelo 中不提供交互式终端会话。',
+  native: '此 CLI 在 Kapelo 中不提供原生会话。',
   resume: '此 CLI 不支持续接会话。',
   roleTools: '此 CLI 不支持接入角色工具。',
   startupNote: '此 CLI 不支持注入启动说明。',
@@ -10,7 +10,7 @@ export const UNSUPPORTED = Object.freeze({
   liveEffort: '此 CLI 不支持在会话中切换深度。',
   fast: '此 CLI 不支持快速模式。',
   ultracode: '此 CLI 不支持 Ultracode。',
-  permissionChoice: '此 CLI 不支持通过 Agentrix 的 /permissions 切换会话权限。',
+  permissionChoice: '此 CLI 不支持通过 Kapelo 的 /permissions 切换会话权限。',
   approvals: '此 CLI 不支持处理确认请求。',
   transcript: '此 CLI 不提供可读的会话记录。',
   accountLimits: '此 CLI 不提供可读的账号额度。',
@@ -18,8 +18,8 @@ export const UNSUPPORTED = Object.freeze({
   subagents: '此 CLI 不提供子代理事件。',
   readOnlyRole: '此 CLI 不支持只读角色。',
   writableRole: '此 CLI 不支持可写角色。',
-  'ssh.terminal': '此 CLI 在 Agentrix 中不提供 SSH 交互式终端会话。',
-  'ssh.native': '此 CLI 在 Agentrix 中不提供 SSH 原生会话。',
+  'ssh.terminal': '此 CLI 在 Kapelo 中不提供 SSH 交互式终端会话。',
+  'ssh.native': '此 CLI 在 Kapelo 中不提供 SSH 原生会话。',
 });
 
 export const CAPABILITY_KEYS = Object.freeze(Object.keys(UNSUPPORTED));

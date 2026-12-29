@@ -78,7 +78,7 @@ function Told({ facts, preview, plan, source, label }: ToldProps) {
   const by = useId();
   return <div className="native-told" role="region" tabIndex={0} aria-label={label}>
     {facts.length > 0 && <>
-      <p id={by} className="native-by">{t('Agentrix 的说明')}</p>
+      <p id={by} className="native-by">{t('Kapelo 的说明')}</p>
       <div className="native-stated"><ul className="native-facts" aria-labelledby={by}>{facts.map((fact, index) => <li key={index}>{fact}</li>)}</ul></div>
       {preview && <p className="native-by">{t('它写的内容')}</p>}
     </>}

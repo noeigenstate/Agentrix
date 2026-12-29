@@ -10,12 +10,11 @@ const seats = readCss('src/features/agents/seats-dialog.css');
 const settings = readCss('src/features/settings/settings.css');
 const runtime = readCss('src/features/settings/agent-runtime-settings.css');
 const dashboard = readCss('src/features/dashboard/dashboard.css');
-const lab = readCss('src/features/lab/lab.css');
 const memory = readCss('src/features/team-memory/team-memory.css');
 const voice = readCss('src/features/voice/voice-overlay.css');
 const calls = readCss('src/features/agents/agent-calls.css');
 const directory = readCss('src/features/agents/team-directory.css');
-const sheets = { pane, member, seats, settings, runtime, dashboard, lab, memory, calls, directory };
+const sheets = { pane, member, seats, settings, runtime, dashboard, memory, calls, directory };
 const themes = readCss('src/shared/styles/themes.css');
 
 // ---- colours: a token's value, and the contrast of two colours ----
@@ -32,7 +31,6 @@ test('a usage bar is 3px high, and every figure keeps even-width digits', () => 
   const even = { 'font-variant-numeric': 'tabular-nums' };
   for (const name of ['.activity-metric > b', '.activity-metric > small', '.activity-metric-label b', '.api-row dd', '.activity-routing-setting']) assertRule(pane, name, even);
   assertRule(member, '.member-window-counts', even);
-  assertRule(lab, '.bar-row b', even);
 });
 
 test('a tag’s words read at 4.5:1 or more on its own fill', () => {
@@ -101,11 +99,11 @@ test('an explanation keeps to a line that reads: 480px beside a control, 640px o
   assert.equal(settings.rule('.about-page .release-notes')['max-width'], '640px');
 });
 
-test('a card has the panel’s corner and a control its own, in every panel and both windows', () => {
+test('a card has the panel’s corner and a control its own, in every panel and the dashboard window', () => {
   const cards = [[memory, '.tm-card'], [settings, '.about-product'], [settings, '.about-facts'], [settings, '.about-links'],
-    [runtime, '.runtime-test'], [member, '.member-window-report'], [dashboard, '.panel'], [lab, '.panel'], [lab, '.exp-card'], [lab, '.choice'], [lab, '.empty-state']];
+    [runtime, '.runtime-test'], [member, '.member-window-report'], [dashboard, '.panel']];
   for (const [css, name] of cards) assert.equal(css.rule(name)['border-radius'], 'var(--radius-panel)', name);
-  for (const [css, name] of [[seats, '.seats-team-card'], [seats, '.seats-library-row'], [memory, '.tm-proof'], [lab, '.input'], [lab, '.stepper'], [lab, 'details.data summary']])
+  for (const [css, name] of [[seats, '.seats-team-card'], [seats, '.seats-library-row'], [memory, '.tm-proof']])
     assert.equal(css.rule(name)['border-radius'], 'var(--radius-control)', name);
 });
 

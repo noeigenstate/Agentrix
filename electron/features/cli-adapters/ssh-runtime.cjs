@@ -1,4 +1,4 @@
-// The runtime modules carried beside the dispatch helper (integration/dispatch.cjs): packaging and the Lab take the whole map, an SSH
+// The runtime modules carried beside the dispatch helper (integration/dispatch.cjs): packaging takes the whole map, an SSH
 // host the shared modules alone. Only this computer builds the map, so no server receives this file.
 const fs = require('node:fs');
 const path = require('node:path');

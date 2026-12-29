@@ -311,7 +311,7 @@ test('a project waiting on the owner turns the tray to the alert icon on every s
     const shownIcon = tray.images.at(-1);
     assert.equal(shownIcon.file, path.join('/app', 'assets', 'icon-alert.png'), platform);
     assert.deepEqual(shownIcon.size, platform === 'darwin' ? { width: 18, height: 18 } : undefined, platform);
-    assert.equal(tray.tips.at(-1), 'Agentrix · 1 个项目待查看', platform);
+    assert.equal(tray.tips.at(-1), 'Kapelo · 1 个项目待查看', platform);
   }
 });
 

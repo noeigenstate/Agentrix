@@ -146,7 +146,7 @@ test('real agy role uses the dispatch broker and enforces its file scope', {
     assert.equal(fs.existsSync(path.join(f.cwd, 'blocked.txt')), false);
     const end = f.dispatch.all.find(event => event.type === 'dispatch.ended');
     const result = await readRoleResultFile(f.roleArtifacts.folder, end.id);
-    assert.match(result.warnings?.[0], /agy hooks and MCP servers.*approvals may have bypassed Agentrix/);
+    assert.match(result.warnings?.[0], /agy hooks and MCP servers.*approvals may have bypassed Kapelo/);
     child.diagnostic(result.warnings[0]);
   });
   await t.test('stop waits for the agy process and its children to exit', async child => {

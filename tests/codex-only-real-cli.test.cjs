@@ -176,7 +176,7 @@ test('real app-server starts and resumes the same thread despite legacy terminal
       assert.equal(fs.readFileSync(config, 'utf8'), blankWindows, 'dispatch did not write user configuration');
       await worker.close();
     }
-    // External helpers and the Lab have no GUI control socket. Both fresh and
+    // External helpers have no GUI control socket. Both fresh and
     // resumed invocations must use the same real app-server transport.
     const { run } = require('../integration/dispatch.cjs');
     const brief = path.join(root, 'helper-brief.md'); fs.writeFileSync(brief, 'OFFLINE_HELPER');

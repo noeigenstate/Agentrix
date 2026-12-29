@@ -33,7 +33,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes; a running conductor whose roles change (its mode unchanged) hears its new team with the owner's next message, once, local and SSH (test: `tests/mode-switch.test.cjs` › "local agy conductor hears roles enabled after its mode with the next owner message, once, without a turn of its own")
 - `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and project previews
 - `createWindowHost` (`electron/app/window-host.cjs`) — dark native theme, menus, indicators and completion notifications
-- `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading; `launchFolder` gives the folder an `agentrix [folder]` launch opens; `registerLaunchRequests` keeps second launches until the window requests its startup project, then opens later folders immediately
+- `openMainWindow` (`electron/app/window-startup.cjs`) — main and dashboard window setup; `launchFolder` gives the folder an `agentrix [folder]` launch opens; `registerLaunchRequests` keeps second launches until the window requests its startup project, then opens later folders immediately
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
@@ -47,7 +47,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability, and the CLIs' install commands for the process job)
 - `electron/project-svg.cjs` (project image ink normalization)
 - `electron/app/mac-menu.cjs` (native menu template)
-- `electron/i18n.cjs` (main-process translation)
+- `electron/i18n.cjs` and `electron/shared/app-name.cjs` (main-process translation and the app's shown name)
 - `electron/features/agents/handoff.cjs` and `electron/atomic-write.cjs` (startup notes and bounded, atomically published handoff files)
 - `electron/features/agents/project-memory.cjs` (legacy round archive)
 - `electron/features/agents/skill-privacy.cjs`, `electron/features/agents/lead-runs.cjs`, `electron/features/agents/interventions.cjs` and `electron/features/agents/owner-mention.mjs` (project skill scrubbing, pane role list, the stop of a closed pane's roles and owner-decision mention detection)

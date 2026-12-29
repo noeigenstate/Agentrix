@@ -11,8 +11,6 @@ const sshRuntime = require('../electron/features/cli-adapters/ssh-runtime.cjs');
 const { ROLE_ANSWER_RULE, reportRules } = require('../electron/features/agents/role-definition.cjs');
 const { LOCKED_CONTEXT } = require('../electron/features/agents/dispatch-memory.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
-const { copyHelper } = require('../electron/features/lab/session.cjs');
-const { memoryModules } = require('../electron/features/lab/executor.cjs');
 
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -165,22 +163,28 @@ test('SSH receives a module whole when a line of one of its template strings beg
   assert.equal(carried("// a ` note\nmodule.exports = `a${\n  // gone\n  1}`;\n"), "\nmodule.exports = `a${\n\n  1}`;\n");
 });
 
-// The Lab's private bundle runs purely from memory with nothing on disk, so every carried module must load via memoryModules.
-test("the lab's private helper bundle carries runtimeFiles() and loads every module from memory", async t => {
-  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-lab-bundle-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const modules = JSON.parse(fs.readFileSync(await copyHelper(path.join(root, 'integration/dispatch.cjs'), temp), 'utf8'));
-  const expected = ['dispatch.cjs', ...Object.keys(runtimeFiles()).map(file => 'electron/' + file)].sort();
-  assert.deepEqual(Object.keys(modules).sort(), expected);
-  const bundledDispatch = memoryModules(modules);
-  assert.equal(bundledDispatch.PLAIN_REPLIES, PLAIN_REPLIES);
-  for (const name of Object.keys(modules)) memoryModules(modules, name);
-  const ownerMention = memoryModules(modules, 'electron/features/agents/owner-mention.cjs');
+// The packaged app and a server have the helper beside its carried modules and nothing else, so each must load from such a folder.
+test('the helper and every module it carries load from a folder that holds nothing else', t => {
+  const modules = { 'dispatch.cjs': read('integration/dispatch.cjs') };
+  for (const [file, text] of Object.entries(runtimeFiles())) modules['electron/' + file] = text;
+  const install = files => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-helper-copy-')));
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), text);
+    }
+    return name => require(path.join(folder, name));
+  };
+  const load = install(modules);
+  assert.equal(load('dispatch.cjs').PLAIN_REPLIES, PLAIN_REPLIES);
+  for (const name of Object.keys(modules)) load(name);
+  const ownerMention = load('electron/features/agents/owner-mention.cjs');
   assert.equal(ownerMention.detectOwnerMention('@主人 请确认')?.token, '@主人');
   assert.equal(ownerMention.detectOwnerMention('@Owner please decide')?.token, '@Owner');
   const incomplete = { ...modules };
   delete incomplete['electron/features/agents/owner-mention.cjs'];
-  assert.throws(() => memoryModules(incomplete), /Missing trusted dispatch dependency/);
+  assert.throws(() => install(incomplete)('dispatch.cjs'), { code: 'MODULE_NOT_FOUND' });
 });
 
 // A test that runs the helper against the CLI installed on the machine passes or fails with that machine.
@@ -205,12 +209,11 @@ test('dispatch tests start workers only through an injected fake CLI', () => {
         const call = body.slice(match.index, end);
         runs++;
         assert.match(call, /\b(?:launch|resolveExecutable)\s*:/, `${name}: ${call.slice(0, 120)}… runs the helper without an injected CLI`);
-        // A launcher alone leaves the CLI search to the machine (a Codex in /usr/local/bin or /opt/homebrew/bin, a Claude Code in ~/.local/bin, is found whatever
-        // PATH says, and CI has neither): such a call names its `locate` for Codex and its `locateClaude` for Claude Code.
+        // A launcher alone leaves the CLI search to the machine (a Codex in /usr/local/bin or /opt/homebrew/bin is found whatever
+        // PATH says, and CI has none): such a call names its `locate`. A Claude role starts no CLI, so the helper searches for no Claude Code.
         // A launcher that only fails the test (help and stop never start a worker) needs none.
         if (!/\bresolveExecutable\s*:/.test(call) && !/\blaunch\s*:\s*\(\s*\)\s*=>\s*assert\.fail/.test(call)) {
           assert.match(call, /\blocate\s*:/, `${name}: ${call.slice(0, 120)}… injects a launcher but searches the machine for Codex`);
-          assert.match(call, /\blocateClaude\s*:/, `${name}: ${call.slice(0, 120)}… injects a launcher but searches the machine for Claude Code`);
         }
       }
       // Starting the helper's own entrypoint resolves the CLI from PATH, so that PATH must be the test's fake bin alone.

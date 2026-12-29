@@ -27,7 +27,7 @@ test('each statement of Agentrix is one item of a list of its own, above the age
   assert.deepEqual(nodes.filter(node => node.type === 'li').map(node => node.props.children), facts);
   assert.equal(nodes.find(node => node.type === 'pre').props.children, 'npm test\n工作文件夹：/fake');
   assert.ok(at('ul') < at('pre') && at('pre') < at('button'));
-  assert.deepEqual(nodes.filter(node => node.props.className === 'native-by').map(node => node.props.children), ['Agentrix 的说明', '它写的内容']);
+  assert.deepEqual(nodes.filter(node => node.props.className === 'native-by').map(node => node.props.children), ['Kapelo 的说明', '它写的内容']);
   assert.equal(list.props['aria-labelledby'], named(nodes, 'native-by').props.id);
   assertRule(readCss(CSS), '.native-request .native-facts', { 'white-space': 'break-spaces', 'overflow-wrap': 'anywhere', 'padding-left': '16px', 'list-style': 'disc' });
   assertRule(readCss(CSS), '.native-request .native-told > .reading-choice-context', { 'max-height': 'none' });

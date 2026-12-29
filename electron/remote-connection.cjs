@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { StringDecoder } = require('node:string_decoder');
 const { sshArguments, readSSHSettings } = require('./ssh-config.cjs');
+const { APP_NAME } = require('./shared/app-name.cjs');
 
 // One SSH connection to a host carries every terminal opened there: the first one starts the worker on the server
 // (integration/remote-worker.py) and each terminal is a channel of it, with its own folder, shell and requests. A
@@ -217,7 +218,7 @@ class RemoteConnection {
   }
   ackDispatch(ack) { this.send({ op: 'dispatch-ack', ack }); }
   // Agentrix's own line in the terminal view: shown to the owner, never sent to the server.
-  notice(text) { if (!this.closed) this.events.emit('data', `\r\n[Agentrix] ${text}\r\n`); }
+  notice(text) { if (!this.closed) this.events.emit('data', `\r\n[${APP_NAME}] ${text}\r\n`); }
   holdLink() { return this.link.hold(); }
   async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。', onLateSuccess } = {}) {
     try { await this.ready; } catch (error) { throw lostChannel(error); }

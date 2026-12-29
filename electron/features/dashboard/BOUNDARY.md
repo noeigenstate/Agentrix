@@ -8,7 +8,7 @@ Quota and model names use the registered provider and model IDs, including prefi
 Weights the owner adopted on earlier dashboards stay in their decision files and still reach model routing through `routingNote`; nothing records new ones.
 
 ## Owns
-- `electron/features/dashboard/**` — bounded records, the reliability summary, the adopted-weight reader, prices, window, IPC and dedicated preload
+- `electron/features/dashboard/**` — bounded records, the reliability summary, the adopted-weight reader, window, IPC and dedicated preload
 
 ## Interface
 - `DashboardRecords` (`electron/features/dashboard/records.cjs`) — asynchronous append and bounded read(kind, { since }); run, grade and quota hooks, subscribe(listener), busy and one capped waitForQuit()
@@ -16,8 +16,7 @@ Weights the owner adopted on earlier dashboards stay in their decision files and
 - `TASK_KINDS` (`electron/features/dashboard/records-routing.cjs`) — historical task categories, with `DISPATCH_TASK_KINDS` for new launches
 - `taskKind` (`electron/features/dashboard/records-routing.cjs`) — task kind from an explicit category or role default, including historical calls
 - `routingVerdict` (`electron/features/dashboard/records-routing.cjs`) — the shared declared-versus-reported routing decision
-- `estimateCost` (`electron/features/dashboard/cost.cjs`) — pure public-price equivalent with standard and Fast rows, used by the Virtual Lab
-- `models` (`electron/features/dashboard/prices.json`) — the public per-model price table, read by the Virtual Lab
+- `modelKey` (`electron/features/dashboard/cost.cjs`) — one key for the names a model goes by
 - `summarize` (`electron/features/dashboard/summary.cjs`) — pure DashboardSummary from bounded run records, projects, query and time: per-model outcomes, the trend and model × kind cells
 - `routingNote` (`electron/features/dashboard/decisions.cjs`) — synchronous English paragraph listing the model and task-kind weights adopted on earlier dashboards
 - `createDashboard` (`electron/features/dashboard/index.cjs`) — injected main-process composition; open, summary, sync and dispose
@@ -38,6 +37,7 @@ Weights the owner adopted on earlier dashboards stay in their decision files and
 - While open, the dashboard reads again at least once a minute and run record changes coalesce for one second; closing or disposing cancels every timer; a hidden window is told once it is seen again — the owner's numbers must stay current without a click — test: `tests/dashboard-live.test.cjs` › "an open dashboard refreshes on each minute, advances its range, and stops on close or dispose"
 
 ## Not ours
+- What the removed Virtual Lab left on a computer — its folder `lab/` in the app's data folder stays, its runs' worktrees inside each run folder and nothing in the owner's project; no code reads or deletes it
 - Authenticating worker events and extracting usage — Dispatch
 - Keeping dispatch start metadata and rejecting duplicate ends — Activity pane
 - Accepting and sending back deliveries in the interface — Home

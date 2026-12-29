@@ -69,7 +69,7 @@ function createUsage({ file, now = Date.now, warn = console.warn, timers, delayM
   const data = { version: 1, days: stored.days, sessions: stored.sessions, unknownDays: stored.unknownDays || [] };
   let sessionCount = Object.keys(data.sessions).length;
   const writer = batchedWrite(() => writeJson(file, data), { timers, delayMs,
-    warn: error => warn(`Agentrix: the API usage ledger could not be saved (${error?.code || 'error'}); it is saved with the next change.`) });
+    warn: error => warn(`Kapelo: the API usage ledger could not be saved (${error?.code || 'error'}); it is saved with the next change.`) });
   return {
     flush: writer.flush,
     record(sessionId, result, { replay = false, resume = false, rejected = false } = {}) {

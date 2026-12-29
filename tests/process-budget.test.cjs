@@ -84,9 +84,9 @@ test('a batch of eight passes only as far as its estimates fit', async t => {
 test('starts wait in order and a release lets the next one in', async t => {
   const f = fixture(t); f.free(GB + 250 * MB);
   const running = f.start(); await f.settled();
-  const large = f.start('lab'), small = f.start(); await f.settled();
+  const large = f.start('claude'), small = f.start(); await f.settled();
   assert.deepEqual([running.done, large.done, small.done], [true, false, false]);
-  f.free(GB + 800 * MB); running.release(); running.release(); await f.settled();
+  f.free(GB + 400 * MB); running.release(); running.release(); await f.settled();
   assert.deepEqual([large.done, small.done], [true, false], 'a small start does not overtake');
   large.release(); await f.settled(); assert.equal(small.done, true);
   assert.equal(f.budget.state().running, 1);
@@ -101,7 +101,7 @@ test('onWait comes once for each reason', async t => {
 
 test('an abort rejects a waiting start as interrupted and lets the next one be checked', async t => {
   const f = fixture(t); f.free(GB + 250 * MB);
-  const control = new AbortController(), large = f.start('lab', { signal: control.signal }), small = f.start(); await f.settled();
+  const control = new AbortController(), large = f.start('claude', { signal: control.signal }), small = f.start(); await f.settled();
   assert.equal(small.done, false);
   control.abort(); await f.settled();
   assert.equal(large.error.code, 'interrupted'); assert.equal(small.done, true);
@@ -194,7 +194,7 @@ test('background work that grows frees idle conversations and is reported', asyn
   f.budget.setFreeIdle(async () => { freed++; return 0; });
   await f.pass(WATCH_MS); assert.equal(freed, 0); assert.equal(f.budget.load(), null);
   f.free(GB - 1); await f.pass(WATCH_MS);
-  assert.equal(freed, 1); assert.deepEqual(f.loads, [{ reason: 'memory', freePercent: 10, waiting: { roles: 0, conversations: 0, lab: 0 } }]);
+  assert.equal(freed, 1); assert.deepEqual(f.loads, [{ reason: 'memory', freePercent: 10, waiting: { roles: 0, conversations: 0 } }]);
   f.free(0.9 * GB); await f.pass(WATCH_MS); f.free(0.7 * GB); await f.pass(WATCH_MS);
   assert.deepEqual(f.loads.map(load => load.freePercent), [10, 9], 'told again only at a whole step of five');
   assert.equal(f.budget.load().freePercent, 7); assert.equal(f.budget.state().running, 1, 'the running role goes on');
@@ -223,17 +223,17 @@ test('a processor busy with running work frees no idle conversation and is no ne
   f.machine.cpu = { free: 0.02, cores: 100 }; await f.pass(WATCH_MS * 3);
   assert.equal(f.budget.load(), null); assert.deepEqual(f.loads, []);
   f.start(); await f.settled();
-  assert.deepEqual(f.budget.load(), { reason: 'cpu', freePercent: 2, waiting: { roles: 1, conversations: 0, lab: 0 } });
+  assert.deepEqual(f.budget.load(), { reason: 'cpu', freePercent: 2, waiting: { roles: 1, conversations: 0 } });
   assert.equal(freed, 0);
 });
 
 test('the load counts what waits by whose it is', async t => {
   const f = fixture(t); f.free(GB);
-  f.start('claude'); f.start('codex'); f.start('lab'); f.start('claude', { owner: true }); f.start('probe', { owner: true }); await f.settled();
-  const load = { reason: 'memory', freePercent: 10, waiting: { roles: 2, conversations: 1, lab: 1 } };
+  f.start('claude'); f.start('codex'); f.start('claude', { owner: true }); f.start('probe', { owner: true }); await f.settled();
+  const load = { reason: 'memory', freePercent: 10, waiting: { roles: 2, conversations: 1 } };
   assert.deepEqual(f.budget.load(), load); assert.deepEqual(f.loads, [load]);
   await f.pass(6000); assert.equal(f.loads.length, 1, 'an equal reading tells nothing');
-  await f.pass(2000); assert.deepEqual(f.loads.at(-1).waiting, { roles: 2, conversations: 0, lab: 1 });
+  await f.pass(2000); assert.deepEqual(f.loads.at(-1).waiting, { roles: 2, conversations: 0 });
 });
 
 test('after pressure background starts go one at a time', async t => {

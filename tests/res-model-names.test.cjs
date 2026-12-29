@@ -10,7 +10,7 @@ const { cleanConfig, dispatchChoice } = require('../electron/features/routing/te
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
 const { parseSeatMap, writeSeatMap } = require('../electron/features/agents/call-seat.cjs');
 const { canonicalModelId } = require('../electron/features/cli-adapters/registry.mjs');
-const { priceOf } = require('../electron/features/dashboard/cost.cjs');
+const { modelKey } = require('../electron/features/dashboard/cost.cjs');
 const seatsLib = require('../src/features/agents/routing-seats.ts');
 
 const GUIDE_FILE = path.join(__dirname, '../resources/routing/model-routing.md');
@@ -56,7 +56,7 @@ test('capitals and outer spaces change no Antigravity or Claude model, in the wi
   }
   assert.equal(seatsLib.assignCustom({}, 'qa', 'AGY:Default', []).reason, 'not-a-model');
   assert.ok(seatsLib.sameModel([], 'Claude-Opus-5-6', 'claude-opus-5-6'));
-  assert.deepEqual(priceOf('AGY:Gemini-4-Neon', { models: { 'gemini-4-neon': { currency: 'USD' } } }), { currency: 'USD' });
+  assert.equal(modelKey('AGY:Gemini-4-Neon'), modelKey('gemini-4-neon'));
 });
 
 test('a Codex or unknown name keeps its capitals', () => {

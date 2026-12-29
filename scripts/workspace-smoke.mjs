@@ -398,7 +398,7 @@ try {
   console.log('PASS: shortcuts are recorded in settings, conflicts are refused, the new key works and defaults come back');
   // English mode: the window, settings, main-process messages and titles switch together, and back again.
   await page.evaluate(() => window.agentrix.settings({ language: 'en' }));
-  await page.locator('.titlebar').getByRole('button', { name: 'Agentrix', exact: true }).click();
+  await page.locator('.titlebar').getByRole('button', { name: 'Kapelo', exact: true }).click();
   for (const name of ['New project', 'Back to projects', 'Full screen', 'Settings']) await page.getByRole('menuitem', { name, exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
@@ -411,10 +411,10 @@ try {
   await page.screenshot({ path: path.join(output, 'settings-english.png') });
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   assert.equal((await page.evaluate(() => window.agentrix.addRecentProject('C:\\missing-folder'))).error, 'This project is not in the recent list. Choose the folder again.', 'main-process errors arrive in English');
-  assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'Agentrix');
+  assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()), 'Kapelo');
   await page.screenshot({ path: path.join(output, 'grid-english.png') });
   await page.evaluate(() => window.agentrix.settings({ language: 'zh' }));
-  await page.locator('.titlebar').getByRole('button', { name: 'Agentrix', exact: true }).click();
+  await page.locator('.titlebar').getByRole('button', { name: 'Kapelo', exact: true }).click();
   await page.getByRole('menuitem', { name: '新建项目', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.status-badge').first().innerText(), '尚未启动');

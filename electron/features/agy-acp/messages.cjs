@@ -14,7 +14,7 @@ const localMessages = {
   agy_cli_required: '未找到 Google Antigravity CLI（agy）。',
   agy_cli_outdated: 'Google Antigravity CLI（agy）版本过低，请升级后重试。',
   agy_auth_required: '请先登录 Google Antigravity CLI（agy）。',
-  agy_role_server_conflict: '项目的 MCP 配置已占用 Agentrix 的角色工具名称 agentrix_role。',
+  agy_role_server_conflict: '项目的 MCP 配置已占用 Kapelo 的角色工具名称 agentrix_role。',
   agy_session_in_use: '该 Antigravity 会话正在其他终端运行。',
   agy_session_not_found: 'Google Antigravity CLI（agy）确认找不到这条对话，已无法接回（原对话可能已被删除或清理）。',
   frame_limit: 'Google Antigravity CLI（agy）返回的单条内容过大，超出通信上限，暂时无法加载。',

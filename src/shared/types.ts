@@ -53,7 +53,7 @@ export type TokenRate = { outputTokens: number; activeMs: number; samples: numbe
 export type ResourceWait = { kind: 'resources'; reason: 'memory' | 'cpu'; freePercent: number | null };
 // The computer is short of memory or CPU: set while a start waits for room, or while background work runs and less than the reserve is free
 // (then every count may be 0). waiting: how many of each wait.
-export type SystemLoad = { reason: 'memory' | 'cpu'; freePercent: number; waiting: { roles: number; conversations: number; lab: number } };
+export type SystemLoad = { reason: 'memory' | 'cpu'; freePercent: number; waiting: { roles: number; conversations: number } };
 // done: a dispatched worker that ended cleanly — shown as 已完成 and removed 3 s later; a failure stays until the lead's next round.
 // modelUnconfirmed: the worker has not reported its model yet; model is then the one the lead asked for, or null.
 export type AgentCall = {
@@ -569,8 +569,7 @@ type Bridge = {
   getSSHAuth(): Promise<Result<SSHAuthPrompt[]>>;
   answerSSHAuth(id: string, answer: string | null): Promise<Result<void>>;
   onSSHAuth(callback: (prompts: SSHAuthPrompt[]) => void): () => void;
-  // ask: confirm even with no terminal running (a removal by shortcut).
-  removeProject(id: string, ask?: boolean): Promise<Result<boolean>>;
+  removeProject(id: string): Promise<Result<boolean>>;
   reorderProjects(ids: string[]): Promise<Result<void>>;
   setProjectImage(projectId: string, image: string, mode?: ProjectImageMode): Promise<Result<void>>;
   listProjectImageCandidates(projectId: string): Promise<Result<ProjectImageCandidates>>;
@@ -580,7 +579,6 @@ type Bridge = {
   gradeDelivery(grade: DeliveryGrade): Promise<Result<void>>;
   // Opens the model dashboard window, or focuses it when it is already open.
   openDashboard(): Promise<Result<void>>;
-  openLab(): Promise<Result<void>>;
   settings(patch: Partial<Settings>): Promise<Result<void>>;
   listDirectory(id: string, relativePath?: string, offset?: number): Promise<Result<DirectoryListing>>;
   findFiles(projectId: string, query: string): Promise<Result<MentionFile[]>>;

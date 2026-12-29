@@ -6,7 +6,7 @@ const PROBE = 'curl -I www.google.com';
 const SAY_LIMIT_MS = 10 * 60_000;
 const plain = text => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 200);
 
-const stays = (deps, why) => deps.t('{why}这里仍是终端，输入 agentrix 可进入 Agentrix 版面。', { why });
+const stays = (deps, why) => deps.t('{why}这里仍是终端，输入 agentrix 可进入 Kapelo 版面。', { why });
 const able = (deps, agent) => !!deps.adapterOf(agent) && deps.support(deps.adapterOf(agent).manifest, 'ssh.native').ok;
 
 // The orchestrator seat's own CLI, as the start screen reads it: the seat's model names it, whatever this computer has installed.
@@ -18,7 +18,7 @@ function seatAgent(deps, projectId) {
 // The CLI the view runs: the one the pane's saved conversation is on, else the orchestrator seat's. `refusal` says why there is none.
 function target(deps, id, allowContinue) {
   const { project, record } = deps.store.findTerminal(id), saved = record.restore, t = deps.t;
-  if (!deps.nativeSessions) return { refusal: stays(deps, t('原生会话暂不可用，请重启 Agentrix。')) };
+  if (!deps.nativeSessions) return { refusal: stays(deps, t('原生会话暂不可用，请重启 Kapelo。')) };
   const kept = saved?.threadId ? saved.agent || deps.legacyRestoreAgent : null;
   const agent = able(deps, kept) ? kept : seatAgent(deps, project.id);
   if (able(deps, agent)) return { agent, allowContinue: agent === kept && saved.interrupted === true ? allowContinue : undefined };
@@ -78,7 +78,7 @@ function createSshView(deps) {
   function back(id, s, error) {
     const message = typeof error?.message === 'string' ? error.message.trim() : '';
     const reason = message && !/^[a-z][a-z0-9_.-]*$/i.test(message) ? t(message) : t('没有启动成功。');
-    const text = t('Agentrix 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。', { reason: plain(reason) });
+    const text = t('Kapelo 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。', { reason: plain(reason) });
     if (live(id, s)) return say(id, s, text);
     const record = deps.store.findTerminal(id)?.record;
     if (deps.quitting || !record || record.primaryTerminalClosed || deps.sessions.has(id)) return;
@@ -146,7 +146,7 @@ function createSshView(deps) {
     if (!found) return;
     if (found.record.ownerShell) {
       if (deps.sessions.has(found.project.id) || !deps.store.promoteSoleSshTerminal(found.project)) {
-        return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
+        return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Kapelo 版面，请在项目的主窗格里输入 agentrix。'));
       }
       deps.store.saveRestore();
       deps.broadcast();

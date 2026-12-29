@@ -1,6 +1,6 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { readCss, assertRule, parseCss } = require('./helpers/css-rules.cjs');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { importsOf, usesWindowMember } = require('./helpers/source-structure.cjs');
@@ -360,10 +360,9 @@ const text = node => Array.isArray(node) ? node.map(text).join('') : typeof node
 
 test('the app menu puts 设置 last with or without an update and closes before opening 数据看板', async () => {
   const h = hooks({ 0: { left: 0, top: 0 } }), logged = [], previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'), original = console.error;
-  const opened = [], labOpened = [];
+  const opened = [];
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { agentrix: {
     openDashboard: () => { opened.push(h.slots[0]); return Promise.resolve(opened.length === 1 ? { ok: true, value: undefined } : { ok: false, error: 'no window' }); },
-    openLab: () => { labOpened.push(h.slots[0]); return Promise.resolve({ ok: true, value: undefined }); },
   } } });
   console.error = (...args) => logged.push(args.join(' '));
   try {
@@ -371,7 +370,7 @@ test('the app menu puts 设置 last with or without an update and closes before 
     loader('shared/i18n.ts').applyLanguage('zh');
     const props = { fullScreen: false, canReturn: true, updateReady: true, onAddProject() {}, onReturn() {}, onFullScreen() {}, onSettings() {}, onInstallUpdate() {} };
     const items = (updateReady = props.updateReady) => elements(h.render(() => AppMenu({ ...props, updateReady }))).filter(node => node.props.label !== undefined);
-    const labels = ['新建项目', '返回项目', '全屏', '虚拟实验室', '数据看板'];
+    const labels = ['新建项目', '返回项目', '全屏', '数据看板'];
     assert.deepEqual(items(false).map(node => node.props.label), [...labels, '设置']);
     assert.deepEqual(items().map(node => node.props.label), [...labels, '重启并安装更新', '设置']);
     const entry = () => items().find(node => node.props.label === '数据看板');
@@ -380,9 +379,6 @@ test('the app menu puts 设置 last with or without an update and closes before 
     assert.deepEqual(logged, [], 'opening succeeded: nothing to report');
     h.slots[0] = { left: 0, top: 0 }; entry().props.onSelect(); await settle();
     assert.deepEqual(logged, ['no window'], 'a failure only goes to the console');
-    h.slots[0] = { left: 0, top: 0 }; items().find(node => node.props.label === '虚拟实验室').props.onSelect(); await settle();
-    assert.deepEqual(labOpened, [null], 'the menu is also closed before the lab opens');
-    assert.deepEqual(logged, ['no window'], 'opening the lab succeeded');
   } finally {
     console.error = original;
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow); else delete globalThis.window;
@@ -396,7 +392,17 @@ test('the dashboard CSP allows its own assets and dev socket without external im
   const html = fs.readFileSync(path.join(root, 'dashboard.html'), 'utf8');
   assert.match(html, /<script type="module" src="\/src\/features\/dashboard\/main\.tsx"><\/script>/); assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/, 'no inline script');
   const config = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
-  assert.match(config, /input: \{ main: 'index\.html', dashboard: 'dashboard\.html', lab: 'lab\.html' \}/); assert.match(config, /entries: \['index\.html', 'dashboard\.html', 'lab\.html'\]/);
+  assert.match(config, /input: \{ main: 'index\.html', dashboard: 'dashboard\.html' \}/); assert.match(config, /entries: \['index\.html', 'dashboard\.html'\]/);
+});
+
+test('the page opens see-through with a spinner that leaves as the page draws and rests under reduced motion', () => {
+  const page = fs.readFileSync(path.join(root, 'dashboard.html'), 'utf8'), sheet = parseCss(/<style>([\s\S]*?)<\/style>/.exec(page)[1]);
+  assert.deepEqual(sheet.rule(':root'), { background: '#101010', 'color-scheme': 'dark' });
+  assert.deepEqual(sheet.rule('#root:not(:empty) + .opening'), { display: 'none' });
+  assert.deepEqual(sheet.rule('.opening', '@media (prefers-reduced-motion: reduce)'), { animation: 'none' });
+  assert.match(sheet.rule('.opening').width, /vmin$/, 'the same size on screen before and after the zoom arrives');
+  assert.equal(page.match(/id="root"/g).length, 1);
+  assert.match(page, /<div id="root"><\/div>\s*<svg class="opening" [^>]*aria-hidden="true">/);
 });
 
 test('the dashboard stylesheet keeps the product scale and takes every colour from the theme tokens but the model series', () => {

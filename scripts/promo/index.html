@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Agentrix · Promo</title>
+<title>Kapelo · Promo</title>
 <style>
   html, body { margin: 0; background: #000; overflow: hidden; }
   canvas { display: block; width: 100vw; height: auto; }
@@ -425,7 +425,7 @@ function sheen(t) {
 }
 function finale(t) {
   const word = smooth(seg(t, 25.4, 26.6)), line = smooth(seg(t, 26.4, 27.6));
-  text('Agentrix', W / 2, 668 + (1 - word) * 18, { size: 112, alpha: word, track: -2.5, blur: (1 - word) * 16, shade: true });
+  text('Kapelo', W / 2, 668 + (1 - word) * 18, { size: 112, alpha: word, track: -2.5, blur: (1 - word) * 16, shade: true });
   text('One room. Many agents. Effortless flow.', W / 2, 760 + (1 - line) * 12, { size: 32, weight: 400, alpha: line * .66, track: .4, blur: (1 - line) * 10 });
 }
 

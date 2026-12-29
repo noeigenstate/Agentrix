@@ -2,7 +2,7 @@
 
 > 历史设计记录：灰阶界面已移除壁纸与玻璃材质，以下保留旧版设计参数和验证方式。当前配色见 `src/shared/styles/themes.css`。
 
-Agentrix 参考 [Apple 的材质设计说明](https://developer.apple.com/design/human-interface-guidelines/materials)及 [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/) 的通透、透镜折射和轮廓高光方向，采用自有 CSS 与 SVG 实现。效果覆盖用户指定的顶栏、底栏、终端及其余应用外壳；这是 Electron 实现，非 Apple 原生材质引擎。
+Kapelo 参考 [Apple 的材质设计说明](https://developer.apple.com/design/human-interface-guidelines/materials)及 [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/) 的通透、透镜折射和轮廓高光方向，采用自有 CSS 与 SVG 实现。效果覆盖用户指定的顶栏、底栏、终端及其余应用外壳；这是 Electron 实现，非 Apple 原生材质引擎。
 
 视觉主线是清透的浮动玻璃表面：树影、蓝天、白云直接透过背景，弧面亮边和内侧暗边建立厚度。下面的数值是本项目调参，不是苹果官方 CSS 令牌。材质由代码绘制，没有引入第三方玻璃库或额外位图。
 

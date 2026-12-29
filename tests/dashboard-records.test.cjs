@@ -382,12 +382,11 @@ test('main quit cleanup runs once and a late dashboard append cannot prevent the
   await fs.mkdir(path.join(runtimeDir, 'dispatch-outbox', 'terminal'), { recursive: true });
   await fs.writeFile(path.join(runtimeDir, 'dispatch-outbox', 'terminal', 'frame.json'), '{}');
   await fs.writeFile(neighbour, 'synthetic neighbour');
-  let handler, cleanups = 0, quits = 0, prevented = 0, labDisposals = 0, labWaits = 0, inboxDisposals = 0, releaseLab, notifyQuit;
-  const labDrain = new Promise(resolve => { releaseLab = resolve; }), quit = new Promise(resolve => { notifyQuit = resolve; });
-  const labWindow = { dispose: () => labDisposals++, waitForQuit: () => labWaits++ === 0 ? labDrain : null };
+  let handler, cleanups = 0, quits = 0, prevented = 0, inboxDisposals = 0, notifyQuit;
+  const quit = new Promise(resolve => { notifyQuit = resolve; });
   registerQuit({
     app: { on: (_, listener) => { handler = listener; }, quit: () => { quits++; notifyQuit(); }, getPath: () => directory },
-    fs: syncFs, path, platform: 'win32', dashboard: records, labWindow,
+    fs: syncFs, path, platform: 'win32', dashboard: records,
     retryFileOperation: require('../electron/file-retry.cjs').retryFileOperation, report: error => assert.fail(error),
     clearTimeout, attentionTimer: null, voiceManager: null, fileOperations: null, routing: { close: () => cleanups++ },
     updateManager: null, projectAccounts: { close() {} }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} }, disposeClaudeAccounts() {},
@@ -398,17 +397,16 @@ test('main quit cleanup runs once and a late dashboard append cannot prevent the
   const first = records.append('runs', { index: 1 });
   handler({ preventDefault: () => prevented++ });
   const drain = records.quitDrain;
-  assert.equal(prevented, 1); assert.equal(cleanups, 2); assert.equal(labDisposals, 1); assert.equal(labWaits, 1);
+  assert.equal(quits, 0, 'the records are still being written');
+  assert.equal(prevented, 1); assert.equal(cleanups, 2);
   assert.equal(inboxDisposals, 1);
   assert.equal(syncFs.existsSync(runtimeDir), false);
   assert.equal(await fs.readFile(neighbour, 'utf8'), 'synthetic neighbour');
-  await drain; await first;
-  assert.equal(quits, 0, 'the lab still has a worker to stop');
-  releaseLab(); await quit;
+  await drain; await first; await quit;
   assert.equal(quits, 1);
   const late = records.append('grades', { index: 2 });
   handler({ preventDefault: () => prevented++ });
-  assert.equal(prevented, 1); assert.equal(cleanups, 2); assert.equal(labDisposals, 1); assert.equal(labWaits, 1);
+  assert.equal(prevented, 1); assert.equal(cleanups, 2);
   assert.equal(inboxDisposals, 1);
   await late;
 });

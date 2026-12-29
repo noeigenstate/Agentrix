@@ -8,6 +8,7 @@ Folds a role's provider-neutral item.upsert events into ordered steps and works 
 ## Interface
 - `foldEvent` (`electron/features/run-steps/run-steps.mjs`) — one step event into the fold, returning a new fold; also exports emptyFold, foldSteps, stepEvent (AgentEvent to step event), testCounts and PHASES.
 - `progressOf` (`electron/features/run-steps/run-steps.mjs`) — phases in first-seen order with their states, steps and visits, the current phase, the stretches, up to three counts and the latest step.
+- `cutAtEnd` (`electron/features/run-steps/run-steps.mjs`) — a step still running when its run ended, as interrupted at that end; `mergedStatus` is the one state of several merged steps. Memory uses both.
 - `stepsFromEntries` (`electron/features/run-steps/run-steps.mjs`) — an in-conversation sub-agent's reading-view entries as the same steps.
 - `stepRedactor` (`electron/features/run-steps/redact.cjs`) — the redact option for main and the helper, on the project scrubber.
 
@@ -23,6 +24,7 @@ Folds a role's provider-neutral item.upsert events into ordered steps and works 
 - Steps depend on the event kind and content alone; the three CLIs' own translators fold to the same steps — no per-CLI branches — test: `tests/run-steps.test.cjs` › "Claude, Codex and Antigravity samples from their own translators fold to the same steps"
 - Home folders, user names and keys never reach a step — steps are stored and shown — test: `tests/run-steps.test.cjs` › "home folders, user names and keys never reach a step"
 - Completed project memory calls keep only the redacted key, one-line summary and update flag (only the key for recall) — test: `tests/run-steps.test.cjs` › "memory tool steps carry only bounded, redacted metadata from completed calls"
+- A step cut off reads as `interrupted`, never as failed, finished or passed. A check cut off earlier counts as not passed; one the run's end cut off carries `check.atEnd` and counts as one with no result. A step's own end that arrives after the run's replaces it — test: `tests/cut-off-step.test.cjs` › "a step cut off is interrupted, one its run's end cut off too, and its own end wins whenever it arrives"
 
 ## Not ours
 - Sending steps from the helper and writing the ask steps — Dispatch (`integration/dispatch.cjs`, `electron/features/agents/dispatch-intake.cjs`)

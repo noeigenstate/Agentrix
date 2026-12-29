@@ -853,11 +853,10 @@ function runView(db, runId) {
   if (!run) return null;
   const kept = hasRunSteps(db), ended = run.ended_at != null;
   const raw = kept ? readRunSteps(db, runId) : [];
-  const steps = ended ? raw.map(step => step.status === 'running' ? { ...step, status: 'done', endedAt: Math.max(run.ended_at, step.at) } : step) : raw;
+  const { cutAtEnd, progressOf } = runSteps(), steps = ended ? raw.map(step => cutAtEnd(step, run.ended_at)) : raw;
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
   const openStep = ended && leftOpenStep(run), state = stateOf(db, run);
   const result = ended ? runResult(db, runId) : null;
-  const { progressOf } = runSteps();
   return {
     runId, seat: run.seat, title: run.title, agent: run.agent, model: run.observed_model === 'unreported' ? run.requested_model : run.observed_model,
     state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: run.end_detail } : null, ...(openStep && { openStep }), startedAt: run.started_at, endedAt: run.ended_at,

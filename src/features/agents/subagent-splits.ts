@@ -21,9 +21,10 @@ export const splitsOf = (open: readonly SubagentSplit[], terminalId: string) => 
 
 // ---- the project's Agent tab ------------------------------------------------------------------------------------------------
 // What the other lanes add to the records, read here as optional fields so this compiles before their types merge (D1: state 'starting' and notice;
-// the dispatcher: source 'intercepted' for a worker a script started by itself, and resumed for a continued worker). A record without them reads as before.
+// the dispatcher: source 'intercepted' for a worker a script started by itself, and resumed for a continued worker; main: earlier for a
+// failure that ended before this start of the app). A record without them reads as before.
 export type RowState = AgentCall['items'][number]['state'] | 'starting';
-export type RowItem = Omit<AgentCall['items'][number], 'state'> & { state: RowState; notice?: 'unconfirmed'; source?: string; resumed?: boolean };
+export type RowItem = Omit<AgentCall['items'][number], 'state'> & { state: RowState; notice?: 'unconfirmed'; source?: string; resumed?: boolean; earlier?: boolean };
 
 // A terminal of the project, named by its own title (终端 1, 终端 2…, as the decision inbox and the split labels say), else by its place there.
 export type CallSource = { id: string; number: number; title?: string; calls: readonly AgentCall[] };

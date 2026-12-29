@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { OPEN_DEADLINE } = require('./codex-rpc.cjs');
-const { itemPayload, settleReplayed } = require('./events.cjs');
+const { itemPayload, settleReplayed, turnCompletion } = require('./events.cjs');
 
 // A resumed conversation reads back this many of its newest generated pictures at once; older ones wait for the reader.
 const RECENT_PICTURES = 6;
@@ -144,7 +144,8 @@ function matchTurnOnPage(page, resumed, sawPrior, scanCtx, notLoaded = false) {
   return { found: false, sawPrior: passedPrior };
 }
 
-function createHistoryPages({ spec, events, render, translate, live, request, isAvailable, isClosed, isRpcClosed }) {
+// `failure`: why a turn failed, in the owner's words. `isWorking`: whether a turn of this process runs.
+function createHistoryPages({ spec, events, render, translate, live, request, isAvailable, isClosed, isRpcClosed, failure, isWorking = () => false }) {
   let historyCursor = null;
   const historyOffsets = new Map(), historyOffsetKeys = new Map();
   const deliveredIds = new Set(), deliveredDrops = new Set(), historyTurnIds = new Set();
@@ -277,12 +278,19 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     }
     return { found: false, exhausted: false, fallbackCursor: resumed.fallbackNextCursor };
   }
+  // How the conversation's newest turn ended, where its record says it did not complete: the items alone cannot tell a turn that was cut off from one
+  // that failed. One recorded as still running ran in an earlier process and ended with it, unless this process hears it at work.
+  function tellCutEnd(turn) {
+    if (!turn || typeof turn.status !== 'string' || turn.status === 'completed' || isWorking() || live.turnsById?.(turn.id)) return;
+    const ended = turn.status === 'failed' ? turn : { ...turn, status: 'interrupted', error: null };
+    events.publish('turn.completed', turnCompletion(ended, null, failure), { turnId: turn.id, replay: true });
+  }
   async function replayHistory() {
     const boundedInitial = Number.isSafeInteger(spec.initialReplayLimit) && spec.initialReplayLimit > 0;
     const targetItems = boundedInitial ? Math.min(spec.initialReplayLimit, HISTORY_MAX_ITEMS) : HISTORY_MAX_ITEMS;
     const maxPageLimit = boundedInitial ? Math.min(20, targetItems) : 50;
     const history = [], remembered = [], cursors = new Set();
-    let limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0;
+    let limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0, newest = null;
     historyCursor = null;
     while (history.length < targetItems && turns < 1000) {
       const before = history.length, beforeRemembered = remembered.length, beforePictures = pictures;
@@ -298,6 +306,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
           if (turns >= 1000) { stopTurn = ti; stopItem = 0; truncated = true; break; }
           ++turns;
           const turn = page.data[ti], items = [...(turn.items || [])].reverse();
+          newest ??= turn;
           if (typeof turn?.id === 'string' && turn.id) remembered.push({ turnId: turn.id });
           for (let ii = 0; ii < items.length; ii++) {
             // History comes newest first: its newest generated pictures are read back now, older ones when asked.
@@ -342,6 +351,8 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
         if (item.mode) events.settle(item.itemId, item.mode);
       }
     }
+    // Nothing of it to show: the round before it did not end so.
+    if (newest && history.some(item => item.turnId === newest.id)) tellCutEnd(newest);
     for (const entry of remembered) {
       if (entry.dropKey) rememberDropped(entry.dropKey);
       else if (entry.turnId) rememberHistoryTurn(entry.turnId);

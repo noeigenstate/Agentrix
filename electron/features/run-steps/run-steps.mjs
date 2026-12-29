@@ -163,9 +163,12 @@ function checkOf(phrase, command, output, settings) {
 
 function statusOf(act, status, exitCode, check, isCommand = false) {
   if (RUNNING.has(status)) return 'running';
-  if (act !== 'run' && act !== 'check' && !isCommand) return status === 'failed' || status === 'interrupted' ? 'failed' : 'done';
-  if (Number.isInteger(exitCode)) return exitCode === 0 && !(check?.failed > 0) ? 'ok' : 'failed';
-  if (status === 'failed' || status === 'interrupted' || check?.failed > 0) return 'failed';
+  if (act !== 'run' && act !== 'check' && !isCommand) return status === 'failed' || status === 'interrupted' ? status : 'done';
+  if (check?.failed > 0) return 'failed';
+  if (exitCode === 0) return 'ok';
+  // The exit code of a command cut off is that of the kill, not a result of its own.
+  if (status === 'interrupted') return 'interrupted';
+  if (Number.isInteger(exitCode) || status === 'failed') return 'failed';
   return status === 'completed' ? 'ok' : 'done';
 }
 
@@ -205,7 +208,7 @@ function itemOf(id, event, settings, current) {
     ...(command && { command: true }), ...(counts && { counts }), ...(memory && { memory }) };
 }
 
-// Fill an empty hidden item from an older/late content-bearing event while keeping the newer version and status.
+// Fill an empty hidden item from an older/late content-bearing event while keeping the newer version and status (failed and interrupted too).
 function fillHidden(current, filled) {
   const check = filled.act === 'check' && current.counts && filled.check.passed === null && filled.check.failed === null
     ? { ...filled.check, ...current.counts } : filled.check;
@@ -248,19 +251,29 @@ function upsert(fold, event, settings) {
   return { items: placed.items, index: Math.min(placed.index, current ? index : Infinity) };
 }
 
-// After the run ends, an unfinished item is no longer running, and with no finish_role call the last message is the report.
+// What still runs when its run ends was cut off there, an item here or a stored step. Its check says so (atEnd): it is counted as one with no
+// result, while a check cut off earlier counts as not passed.
+function cutAtEnd(step, ended) {
+  if (step.status !== 'running') return step;
+  return { ...step, status: 'interrupted', endedAt: Math.max(ended, step.at), ...(step.check && { check: { ...step.check, atEnd: true } }) };
+}
+
+// After the run ends, an unfinished item is cut off, and with no finish_role call the last message is the report. The fold's own items stay as
+// they were read, so an item whose end arrives after the run's shows that end.
 function shownItems(items, ended) {
   if (ended === null) return items;
   const report = items.some(item => item.act === 'report') ? -1 : items.findLastIndex(item => item.act === 'say');
   return items.map((item, index) => {
-    const settled = item.status === 'running' ? { ...item, status: 'done', endedAt: Math.max(ended, item.at) } : item;
+    const settled = cutAtEnd(item, ended);
     return index === report ? { ...settled, act: 'report' } : settled;
   });
 }
 
+// The one state of several small acts, the most telling first.
+const mergedStatus = parts => ['running', 'failed', 'interrupted'].find(status => parts.some(part => part.status === status)) ?? 'done';
+
 function stepOf(parts) {
-  const first = parts[0], statuses = parts.map(part => part.status);
-  const status = parts.length === 1 ? first.status : statuses.includes('running') ? 'running' : statuses.includes('failed') ? 'failed' : 'done';
+  const first = parts[0], status = parts.length === 1 ? first.status : mergedStatus(parts);
   const commandTimes = status === 'running' && first.act !== 'run' && first.act !== 'check'
     ? parts.filter(part => part.command && part.status === 'running').map(part => part.at) : [];
   return { id: first.id, at: first.at, endedAt: status === 'running' ? null : Math.max(...parts.map(part => part.endedAt ?? part.at)),
@@ -392,7 +405,7 @@ function stepsFromEntries(entries, options) {
     if (entry.role === 'assistant') return [{ ...base, kind: 'agent-message', status: 'completed', content: { text: entry.text } }];
     const tool = entry.role === 'tool' && entry.tool;
     if (!tool) return [];
-    const status = tool.failed ? 'failed' : tool.done ? 'completed' : 'in-progress';
+    const status = tool.interrupted ? 'interrupted' : tool.failed ? 'failed' : tool.done ? 'completed' : 'in-progress';
     if (tool.kind === 'command') return [{ ...base, kind: 'command', status, content: { command: tool.target, phrase: tool.phrase } }];
     if (tool.kind === 'edit') return [{ ...base, kind: 'file-change', status, content: { changes: (tool.written || []).map(path => ({ path })) } }];
     const parts = tool.kind === 'mcp' ? text(tool.target).split(' · ') : [];
@@ -410,7 +423,9 @@ function countsOf(steps, result) {
     const own = steps.filter(step => step.act === act);
     return new Set(own.flatMap(step => step.items)).size + own.filter(step => !step.items.length).reduce((total, step) => total + step.count, 0);
   };
-  const latest = new Map(steps.filter(step => step.check).map(step => [step.check.key, step.status === 'failed']));
+  // A check cut off proves nothing: it counts as one that did not pass, though it is never drawn as a failure. One the run's end cut off has no result.
+  const latest = new Map(steps.filter(step => step.check)
+    .map(step => [step.check.key, step.status === 'failed' || step.status === 'interrupted' && !step.check.atEnd]));
   // What was recorded for a finished run wins; where nothing was, the count its steps gave while it ran stays.
   const recorded = result ? result.checks.passed + result.checks.failed : 0;
   const checks = recorded ? [recorded, result.checks.failed] : [latest.size, [...latest.values()].filter(Boolean).length];
@@ -441,4 +456,4 @@ function progressOf(steps, { live, failed, result = null }) {
   return { phases, current, stretches, counts: countsOf(steps, result), latest: steps.at(-1)?.id ?? null };
 }
 
-export { PHASES, emptyFold, evictIndex, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf, memoryCallOf, memoryNoteOf };
+export { PHASES, cutAtEnd, emptyFold, evictIndex, mergedStatus, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf, memoryCallOf, memoryNoteOf };
