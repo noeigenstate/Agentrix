@@ -168,7 +168,7 @@ export type Settings = {
   voiceGpuMode: VoiceGpuMode;
   voiceCorrector: VoiceCorrectorId;
   updateChannel: 'stable' | 'beta';
-  // A downloaded update installs itself once the app is idle; only the installed Windows app does it.
+  // A downloaded update installs itself after a countdown once nothing holds it; only the installed Windows app does it.
   autoUpdate: boolean;
   betaAgreement: string | null;
   codexPermissions: CodexPermissions;
@@ -297,11 +297,14 @@ export type GitCommitFiles = { files: { path: string; status: string; originalPa
 export type FilePageRequest = number | { byteStart: number } | { byteEnd: number };
 type TextPage = { index: number; count: number; byteStart: number; byteEnd: number; encoding: string; bom: number; pageBytes: number };
 export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 'linux';
-// autoFailed: the automatic install of this version did not work, so the owner has to start it.
+// What the automatic install of a downloaded version does or waits for. installAt: only during the last 10 seconds, when it installs; 'idle': the 30 seconds before.
+export type AutoUpdateState = { installAt: number } | { waitingFor: 'idle' | 'work' | 'question' | 'unsaved' | 'dialog' | 'cancelled' } | { waitingFor: 'postponed'; until: number };
+// autoFailed: the automatic install of this version did not work, so the owner has to start it. checkedAt: when the last check got its answer.
+// restarting: the app is about to close for the update, so the window covers itself.
 export type AppUpdateState = {
   supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean;
   status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null;
-  autoFailed?: boolean;
+  autoFailed?: boolean; checkedAt: number | null; auto: AutoUpdateState | null; restarting: boolean;
 };
 // Worker seats follow accepted routing. The lead uses its launch seat.
 export type SeatId = string;
@@ -566,6 +569,11 @@ type Bridge = {
   checkForUpdates(): Promise<Result<AppUpdateState>>;
   setUpdateChannel(channel: 'stable' | 'beta', agreementVersion?: string): Promise<Result<AppUpdateState>>;
   installUpdate(): Promise<Result<boolean>>;
+  cancelAutoUpdate(): Promise<Result<void>>;
+  // 0 takes a delay or a cancel back.
+  postponeAutoUpdate(hours: 0 | 1 | 2 | 6 | 12): Promise<Result<void>>;
+  // Once per change of `restarting` to true, when the window is covered and all the owner did before is with main. Without it, no update starts.
+  confirmRestartCover(): Promise<Result<void>>;
   openDownloadPage(): Promise<Result<void>>;
   openProjectPage(page: 'releases' | 'docs' | 'license' | 'notices' | 'repository'): Promise<Result<void>>;
   onUpdateState(callback: (state: AppUpdateState) => void): () => void;

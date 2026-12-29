@@ -18,7 +18,8 @@ function setShortcutRecording(contents, active) {
   if (active) recording.add(contents); else recording.delete(contents);
 }
 
-function registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t, getActiveTerminal, getActiveFileTree, getShortcuts }) {
+function registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t, getActiveTerminal, getActiveFileTree, getShortcuts,
+  isRestarting = () => false }) {
   const contents = window.webContents;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // A picture copies as an image every program pastes (a chat, a document, a paint program): its own bytes, from
@@ -47,6 +48,8 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
   contents.on('before-input-event', (event, input) => {
     // The window gets no keys while the focus is inside a web page's frame. Its file popup closes on Escape, so it is told; the page has the key too.
     if (input.type === 'keyDown' && input.key === 'Escape' && contents.focusedFrame?.parent) contents.send('window:frame-escape');
+    // While an update restarts the app every key goes to the page, whose cover stops it: an edit made here would change the words beneath the cover.
+    if (isRestarting()) return;
     if (input.type !== 'keyDown' || recording.has(contents) || getActiveTerminal() || input.alt) return;
     // An app shortcut (Ctrl+Shift+N adds a project by default) reaches the window, which keeps the usual
     // editing meaning inside text boxes and runs the action elsewhere.

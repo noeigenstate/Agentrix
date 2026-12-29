@@ -56,22 +56,25 @@ async function start(t, directory, thread = 'thread', gates = {}) {
   host.typedDrafts = createTypedDrafts({ file: host.draftsFile, has: () => true, report() {} });
   app.turnHold = createTurnHold(host);
   let ipc, auto, now = 0, look = null;
+  const handlers = new Map();
   const updater = new NsisUpdater({ quit: () => { app.quits++; } });
   const manager = app.manager = new UpdateManager({ updater, version: '1.0.0', autoUpdate: true, startOutside: () => { app.asked = true; return app.launch.promise; },
-    onChange: state => { ipc?.onStateChange(state); auto?.stateChanged(); } });
+    onChange: state => { ipc?.onStateChange(state); auto?.stateChanged(); if (state.restarting) handlers.get('updates:restart-cover')(); } });
   t.after(() => manager.dispose());
-  ipc = registerUpdatesIpc({ handle() {}, updateManager: manager, updateSettings() {}, openExternal() {}, getWindow() {}, dialog: {}, t: text => text, allowEditorClose: async () => true,
+  ipc = registerUpdatesIpc({ handle: (name, fn) => handlers.set(name, fn), coverMs: 3000, updateManager: manager,
+    updateSettings() {}, openExternal() {}, getWindow() {}, dialog: {}, t: text => text, allowEditorClose: async () => true,
     liveTerminalCount: () => 0, setQuitting: value => { host.quitting = value; }, holdTurns: app.turnHold.hold });
   auto = app.auto = createAutoInstall({ app: new EventEmitter(), file: path.join(directory, 'auto-install.json'), argv: [], updateManager: manager, updatesIpc: ipc, enabled: () => app.on, inUse: () => false,
     blocker: () => restartBlocker(host), laterBlocker: () => laterRestartBlocker(host), windowPlace: () => null, report() {}, now: () => now, setTimer: run => { look = run; return {}; }, clearTimer() {} });
   app.install = ipc.installUpdate;
+  app.second = () => { const run = look; look = null; if (run) { now += 1000; run(); } };
   app.idle = () => { now += 10 * 60_000; look?.(); };
   app.write = (text, source = 'owner') => router.send('p', app.runtime, { clientMessageId: randomUUID(), text, images: [] }, source);
   app.kept = () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map(({ message }) => message.text) : [];
   app.deliver = () => held.start(() => router);
   return app;
 }
-const launching = async app => { app.manager.update({ status: 'ready', version: '1.1.0' }); app.idle(); await until(() => app.asked); };
+const launching = async app => { app.manager.update({ status: 'ready', version: '1.1.0' }); await until(() => { app.second(); return app.asked; }); };
 
 test('what is sent while the installer starts begins no turn, and goes out once after the reopen', async t => {
   const directory = folder(t), app = await start(t, directory);

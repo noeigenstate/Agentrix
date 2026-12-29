@@ -35,17 +35,15 @@ test('the interface mark and the icon script share one geometry and one pair of 
   assertRule(readCss('src/shared/styles/themes.css'), ':root', { '--brand-tile': hex(TILE), '--brand-mark': hex(MARK) });
 });
 
-test('the title bar draws one mark in the title’s colour, with a drawing on whole pixels at each scale', () => {
+test('the title bar draws the app icon in its own colours, with a drawing on whole pixels at each scale', () => {
   const html = markup(BrandMark);
-  assert.deepEqual([...html.matchAll(/viewBox="([^"]+)"/g)].map(match => match[1]), ['1 1 16 16', '2 2 20 20']);
-  assert.doesNotMatch(html, /fill=|<rect/);
-  // At 100% every straight edge is an odd number of pixels, so 150% puts them all on a half pixel and one half-pixel move sharpens them; at 125% they are whole in 20.
-  const edges = ({ x, y, outer, inner }, rim) => [x, y + outer, y + inner, y - inner].map(value => value - rim);
-  assert.ok(edges(MARKS[18], 1).every(value => value % 2 === 1), String(edges(MARKS[18], 1)));
-  assert.ok(edges(MARKS[24], 2).every(Number.isInteger), String(edges(MARKS[24], 2)));
-  const css = readCss('src/shared/styles/styles.css');
-  assertRule(css, '.brand-mark', { width: '16px', height: '16px' });
-  assertRule(css, '.brand-mark svg', { fill: 'currentColor' });
+  assert.deepEqual([...html.matchAll(/viewBox="([^"]+)"/g)].map(match => match[1]), ['0 0 18 18', '0 0 24 24']);
+  assert.deepEqual([...html.matchAll(/fill="([^"]+)"/g)].map(match => match[1]), ['var(--brand-tile)', 'var(--brand-mark)', 'var(--brand-tile)', 'var(--brand-mark)']);
+  // Every straight edge is an even number of pixels in 18, so it is whole at 150% too; at 125% the drawing is 24 screen pixels.
+  const edges = ({ grid, x, y, outer, inner }) => [grid, x, y + outer, y + inner, y - inner];
+  assert.ok(edges(MARKS[18]).every(value => value % 2 === 0), String(edges(MARKS[18])));
+  assert.ok(edges(MARKS[24]).every(Number.isInteger), String(edges(MARKS[24])));
+  assertRule(readCss('src/shared/styles/styles.css'), '.brand-mark', { width: '18px', height: '18px' });
 });
 
 test('the asset files are the script’s drawings: seven icon sizes, the macOS margin and an alert that stands apart', async () => {

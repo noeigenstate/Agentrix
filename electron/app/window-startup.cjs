@@ -46,7 +46,8 @@ function openMainWindow(host, shellIcon) {
     getProjects: () => store.projects, getSettings: () => store.settings, getMainWindow: () => window,
     getUiZoom: () => host.windowZoom?.percent ?? 100, backgroundColor: windowBackgroundColor });
   registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t,
-    getActiveTerminal: () => host.activeTerminal, getActiveFileTree: () => host.activeFileTree, getShortcuts: () => store.settings.shortcuts });
+    getActiveTerminal: () => host.activeTerminal, getActiveFileTree: () => host.activeFileTree, getShortcuts: () => store.settings.shortcuts,
+    isRestarting: () => host.updateManager.getState().restarting });
   registerWindowLifecycle({ window, openAs: host.openAs, putBehind: shown => putBehind(host.desktopCapturer, shown), getSettings: () => store.settings, isQuitting: () => host.quitting, hasTray: () => !!host.tray,
     requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer,
     onPreventUnload: () => { host.quitting = false; host.updatesIpc?.cancelInstall?.(); }, clearAttention: () => clearTimeout(host.attentionTimer) });

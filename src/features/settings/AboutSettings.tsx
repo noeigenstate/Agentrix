@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUpRight, ArrowsClockwise, CaretRight, DownloadSimple, Info, ListBullets } from '@phosphor-icons/react';
 import type { AppUpdateState, Distribution } from '../../shared/types';
 import { BrandTile } from '../../shared/BrandMark';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import { spread } from '../../shared/held-turns.ts';
 import { ReleaseNotes } from '../guide/ReleaseNotes';
+import { POSTPONE_HOURS } from '../updates/postpone.ts';
 import { BetaAgreementDialog } from './BetaAgreementDialog';
 import { BETA_AGREEMENT_VERSION } from './beta-agreement';
 
@@ -16,10 +17,29 @@ const distributionName = (distribution: Distribution) => ({
   development: t('开发版'), portable: t('便携版'), installed: t('已安装版本'), macos: t('macOS 版'), linux: t('Linux 版'),
 })[distribution];
 
-function readyLine({ version, autoFailed }: AppUpdateState, autoUpdate: boolean) {
+// A day and a clock time: a delay can end tomorrow, and the last look for a version can lie days back.
+const moment = (at: number) => new Date(at).toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN',
+  { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+// What a downloaded version waits for before it installs itself.
+function waitLine(auto: NonNullable<AppUpdateState['auto']>, values: { version: string }): string {
+  if ('installAt' in auto) return t('v{version} 马上自动安装，软件会重启。', values);
+  switch (auto.waitingFor) {
+    case 'idle': return t('v{version} 已下载，30 秒内会弹出倒计时，然后自动安装。', values);
+    case 'work': return t('v{version} 已下载，等正在进行的工作结束后自动安装。', values);
+    case 'question': return t('v{version} 已下载，等你回答完问题后自动安装。', values);
+    case 'unsaved': return t('v{version} 已下载，等没保存或没说完的内容处理好后自动安装。', values);
+    case 'dialog': return t('v{version} 已下载，等打开的系统窗口关闭后自动安装。', values);
+    case 'cancelled': return t('v{version} 的自动安装已取消。下次启动软件或有更新的版本时，会再自动安装。', values);
+    case 'postponed': return t('v{version} 已推迟到 {time}，之后自动安装。', { ...values, time: moment(auto.until) });
+  }
+}
+
+function readyLine({ version, autoFailed, auto }: AppUpdateState, autoUpdate: boolean) {
   const values = { version: version || '' };
   if (autoFailed) return t('v{version} 没能自动装上，请手动重启安装。', values);
-  return autoUpdate ? t('v{version} 已下载，软件空闲时会自动重启并安装。', values) : t('v{version} 已下载，可在方便时重启安装。', values);
+  if (!autoUpdate) return t('v{version} 已下载，可在方便时重启安装。', values);
+  return auto ? waitLine(auto, values) : t('v{version} 已下载，软件空闲时会自动重启并安装。', values);
 }
 
 // What the update block says and offers: one state, one line, the one action that fits it. A build that cannot update itself says why and
@@ -94,6 +114,47 @@ export function UpdateChannel({ updates, onChanged }: { updates: AppUpdateState;
   </div>;
 }
 
+// Puts the automatic install off, from now, or takes a delay or a cancel back.
+export function PostponeUpdate({ auto }: { auto: NonNullable<AppUpdateState['auto']> }) {
+  const [error, setError] = useState('');
+  const first = useRef<HTMLButtonElement>(null);
+  const held = 'waitingFor' in auto && (auto.waitingFor === 'postponed' || auto.waitingFor === 'cancelled') ? auto.waitingFor : null;
+  const postpone = async (hours: 0 | 1 | 2 | 6 | 12) => {
+    setError('');
+    try {
+      const result = await window.agentrix.postponeAutoUpdate(hours);
+      if (!result.ok) setError(result.error);
+      // The button that takes it back goes with the delay: the focus stays in the row.
+      else if (!hours) first.current?.focus();
+    } catch (reason) { setError(String(reason)); }
+  };
+  return <>
+    <div className="update-postpone" role="group" aria-label={t('推迟')}><span aria-hidden="true">{t('推迟')}</span>
+      {POSTPONE_HOURS.map((hours, index) => <button key={hours} ref={index ? undefined : first} type="button" className="button secondary"
+        aria-label={t('推迟 {n} 小时', { n: hours })} onClick={() => void postpone(hours)}>{t('{n} 小时', { n: hours })}</button>)}
+      {held && <button type="button" className="text-button" onClick={() => void postpone(0)}>{held === 'postponed' ? t('取消推迟') : t('恢复自动安装')}</button>}
+    </div>
+    {error && <p className="form-error" role="alert">{t(error)}</p>}
+  </>;
+}
+
+// Looks for a version as the page comes on screen, when the last look is older than this. The settings keep the page mounted while another one shows.
+const CHECK_AFTER_MS = 5 * 60_000;
+export function useCheckOnOpen(root: RefObject<HTMLElement | null>, updates: AppUpdateState | null, check: () => void) {
+  const latest = useRef({ updates, check });
+  latest.current = { updates, check };
+  const known = !!updates;
+  useEffect(() => {
+    if (!root.current || !known) return;
+    const observer = new IntersectionObserver(entries => {
+      const { updates, check } = latest.current;
+      if (entries.at(-1)?.isIntersecting && updates?.supported && Date.now() - (updates.checkedAt ?? 0) > CHECK_AFTER_MS) check();
+    });
+    observer.observe(root.current);
+    return () => observer.disconnect();
+  }, [root, known]);
+}
+
 // The release notes: as many as fill the page show at once and the others, below its edge, follow in the coming frames, so that no frame lays out all of them.
 const NOTES_AT_ONCE = 8, NOTE_LOAD = 30;
 export function Changelog() {
@@ -116,14 +177,15 @@ export function AboutSettings({ updates: broadcast, autoUpdate, onAutoUpdate, on
   // The state a channel change returned, shown until main broadcasts a newer one (the prop then no longer equals the one it was returned against).
   const [returned, setReturned] = useState<{ against: AppUpdateState | null; state: AppUpdateState } | null>(null);
   const updates = returned && returned.against === broadcast ? returned.state : broadcast;
-  const version = updates?.currentVersion;
+  const version = updates?.currentVersion, root = useRef<HTMLDivElement>(null);
+  useCheckOnOpen(root, updates, onCheck);
   const back = <button type="button" className="text-button" onClick={() => setPage(null)}><ArrowLeft size={16} />{t('返回更新与关于')}</button>;
-  if (page === 'changelog') return <div className="about-page">{back}
+  if (page === 'changelog') return <div ref={root} className="about-page">{back}
     <h3 className="about-heading">{t('更新日志')}{version && <span>v{version}</span>}</h3>
     <Changelog />
     <LinkRow title={t('在 GitHub 查看全部版本')} page="releases" />
   </div>;
-  if (page === 'info') return <div className="about-page">{back}
+  if (page === 'info') return <div ref={root} className="about-page">{back}
     <h3 className="about-heading">{t('关于 Kapelo')}</h3>
     <dl className="about-facts">
       <div><dt>{t('版本')}</dt><dd>{version ? `v${version}` : '—'}</dd></div>
@@ -137,7 +199,7 @@ export function AboutSettings({ updates: broadcast, autoUpdate, onAutoUpdate, on
     </div>
   </div>;
   const block = updates && updateBlock(updates, autoUpdate);
-  return <div className="about-page">
+  return <div ref={root} className="about-page">
     <section className="about-product" aria-label={t('产品与更新')}>
       <div className="about-product-head">
         <BrandTile className="about-tile" />
@@ -146,13 +208,15 @@ export function AboutSettings({ updates: broadcast, autoUpdate, onAutoUpdate, on
       </div>
       {block && updates && <section className="update-module" data-drawn-later aria-label={t('应用更新')}>
         <div className="update-module-title"><DownloadSimple size={16} /><b>{t('应用更新')}</b></div>
-        <p role="status">{block.line}</p>
+        <div className="update-status"><p role="status">{block.line}</p>
+          {updates.status === 'current' && updates.checkedAt && <small>{t('上次检查：{time}', { time: moment(updates.checkedAt) })}</small>}</div>
         {block.progress && <progress aria-label={t('更新下载进度')} max={100} value={updates.percent} />}
         {block.download && <button className="button primary" onClick={onDownloadPage}>{block.download}<ArrowUpRight size={16} /></button>}
         {block.install && <button className="button primary" onClick={onInstall}>{block.install}</button>}
+        {block.install && autoUpdate && !updates.autoFailed && updates.auto && <PostponeUpdate auto={updates.auto} />}
         {block.check && <button className="button secondary" onClick={onCheck}>{block.check}</button>}
         {updates.supported && <label className="setting-row"><span><ArrowsClockwise size={19} /><span><b>{t('自动安装更新')}</b>
-          <small>{t('下载好新版本后，等软件空闲时自动重启并安装：没有任务在跑，没有未保存的内容，并且 5 分钟没有操作。')}</small></span></span>
+          <small>{t('下载好后，没有任务在跑、没有未保存的内容时，等 30 秒，再倒计时 10 秒，然后自动重启安装。倒计时里可以取消或推迟。')}</small></span></span>
           <input type="checkbox" checked={autoUpdate} onChange={event => onAutoUpdate(event.target.checked)} /></label>}
       </section>}
       {updates && <UpdateChannel updates={updates} onChanged={state => setReturned({ against: broadcast, state })} />}

@@ -226,6 +226,10 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .update-module-title svg { color: var(--text-2); }
 .update-module p { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; line-height: 20px; color: var(--text-2); }
 .update-module .button svg { flex: none; }
+.update-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.update-status small { font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: var(--text-3); }
+.update-postpone { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.update-postpone > span { color: var(--text-2); }
 /* The update channel sits under the update card; its row, like the card's own, is a settings row without the divider, and the notes and the agreement button stack below it. */
 .about-channel { display: flex; flex-direction: column; gap: 12px; }
 :is(.about-channel, .update-module) > .setting-row { align-self: stretch; padding: 0; }

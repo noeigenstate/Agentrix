@@ -137,7 +137,7 @@
 @container (max-width: 300px) { .status-badge > span:not(.status-dot) { display: none; } .panel-index { display: none; } }
 /* An expanded project's number and name are already at the top of the sidebar beside it, so its header drops them and keeps only the
    status and the buttons at the right. With the sidebar collapsed to its rail the name stays. The "finished N min ago" text goes in focus
-   in both states: the right cluster sits on the activity pane, and that text can push it past the pane's 356px edge. */
+   in both states: the right cluster sits on the activity pane, and that text can push it past the pane's 364px edge. */
 .app-shell.has-sidebar .project-panel .panel-header { justify-content: flex-end; }
 .app-shell.has-sidebar .project-panel .panel-header :is(.panel-index, .panel-name) { display: none; }
 .focus-mode .panel-header .panel-meta { display: none; }
@@ -154,9 +154,9 @@
 /* The activity pane is docked to the panel's right edge and bottom, from where the output starts, and scrolls only inside its own box. The panel's ::before is the same
    column above it, up to the title bar (same colour, same divider, ending exactly where the pane starts), so the header's right cluster sits on the pane's background in one
    unbroken column. The header stays in flow above both (z-index 2, transparent): nothing paints over the output, and only the output narrows, to the divider. */
-/* The pane is 356px wide, and narrower with the window down to 276px (34% of the slot and 16px), so a 1024px window keeps a usable conversation.
-   Its words have 20px free at each side (activity-pane.css). */
-.project-panel { --activity-width: clamp(276px, 34cqi + 16px, 356px); }
+/* The pane is 364px wide, and narrower with the window down to 284px (34% of the slot and 24px), so a 1024px window keeps a usable conversation.
+   Its words have 24px free at each side (activity-pane.css). */
+.project-panel { --activity-width: clamp(284px, 34cqi + 24px, 364px); }
 .project-panel.has-activity .panel-terminal-area { margin-right: calc(var(--activity-width) - var(--panel-pad)); }
 .activity-pane, .project-panel.has-activity::before { position: absolute; right: 0; z-index: 1; box-sizing: border-box; width: var(--activity-width); border-left: 1px solid var(--divider);
   background: linear-gradient(to right, var(--bg-titlebar), transparent) left / var(--space-2) 100% no-repeat var(--bg-aside); }
@@ -171,12 +171,12 @@
   .focus-mode .project-panel.has-activity .panel-header { margin: -4px 0 4px; padding-right: 0; pointer-events: none; }
   .focus-mode .project-panel.has-activity .panel-header > * { pointer-events: auto; }
   .focus-mode .project-panel.has-activity .panel-header > .status-badge { display: none; }
-  .focus-mode .project-panel.has-activity .panel-menu-anchor { margin-right: calc(10.6px - var(--panel-pad)); }
+  .focus-mode .project-panel.has-activity .panel-menu-anchor { margin-right: calc(14.6px - var(--panel-pad)); }
   .focus-mode .project-panel.has-activity .panel-name { flex: 0 1 auto; max-width: calc(100% - var(--activity-width) + 8px); margin-right: auto; }
   .focus-mode .project-panel.has-activity .activity-pane { top: var(--panel-pad); padding-top: 6px; --activity-head-end: 36px; }
   .focus-mode .project-panel.has-activity::before { height: var(--panel-pad); }
 }
-/* Between the explorer and the pane a 1024px window leaves the conversation 484px: its side margins (37px each) give way there, so its words and code get 50px more. */
+/* Between the explorer and the pane a 1024px window leaves the conversation 460px: its side margins (37px each) give way there, so its words and code get 50px more. */
 @media (min-width: 1001px) {
   @container project-slot (max-width: 820px) { .focus-mode .project-panel.has-activity .reading-view { --reading-left: 12px; --reading-right: 12px; } }
 }

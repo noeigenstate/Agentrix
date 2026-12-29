@@ -62,7 +62,8 @@ class UpdateManager {
     this.intervalMs = autoUpdate ? AUTO_CHECK_INTERVAL_MS : intervalMs;
     // The version whose automatic install did not work (features/updates/auto-install.cjs).
     this.autoFailedVersion = null;
-    this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0, error: null };
+    this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0,
+      error: null, checkedAt: null, auto: null, restarting: false };
     this.request = null;
     this.pending = Promise.resolve();
     this.revision = 0;
@@ -126,6 +127,12 @@ class UpdateManager {
     this.autoFailedVersion = version;
     if (this.autoFailed()) this.update({});
   }
+  // What the automatic install does or waits for (features/updates/auto-install.cjs).
+  setAuto(auto) { if (JSON.stringify(auto) !== JSON.stringify(this.state.auto)) this.update({ auto }); }
+  // From just before the last look until the app has closed or stays after all (features/updates/ipc.cjs): the window covers itself.
+  setRestarting(restarting) { if (restarting !== this.state.restarting) this.update({ restarting }); }
+  // A downloaded version that is not about to install itself: left to the owner, cancelled or put off.
+  setAside() { return this.state.status === 'ready' && (this.autoFailed() || ['cancelled', 'postponed'].includes(this.state.auto?.waitingFor)); }
   setAutoUpdate(on) {
     const intervalMs = on ? AUTO_CHECK_INTERVAL_MS : this.calmIntervalMs;
     if (intervalMs === this.intervalMs) return;
@@ -135,7 +142,12 @@ class UpdateManager {
   update(patch) {
     if (this.disposed) return;
     this.state = { ...this.state, ...patch };
-    this.onChange(this.getState());
+    if (this.state.status !== 'ready') this.state.auto = null;
+    // A listener may change the state again: the changes are told one after the other, so nobody hears an older state last.
+    this.untold = true;
+    if (this.telling) return;
+    this.telling = true;
+    try { while (this.untold) { this.untold = false; this.onChange(this.getState()); } } finally { this.telling = false; }
   }
 
   clearTimers() { clearTimeout(this.initialTimer); clearTimeout(this.interval); this.initialTimer = this.interval = undefined; }
@@ -145,7 +157,7 @@ class UpdateManager {
     this.clearTimers();
     this[key] = setTimeout(() => {
       this[key] = undefined;
-      void (this.state.status === 'ready' && this.autoFailed() ? this.checkPastFailed() : this.check()).finally(() => { if (!this.request && !this.initialTimer && !this.interval) this.schedule(this.intervalMs, 'interval'); });
+      void this.check().finally(() => { if (!this.request && !this.initialTimer && !this.interval) this.schedule(this.intervalMs, 'interval'); });
     }, delay);
     this[key].unref?.();
   }
@@ -157,6 +169,7 @@ class UpdateManager {
   }
 
   check() {
+    if (this.updater && !this.disposed && this.setAside()) return this.checkPast().then(() => this.getState());
     if (!this.updater || this.disposed || ['downloading', 'ready'].includes(this.state.status)) return Promise.resolve(this.getState());
     if (this.request) return this.request;
     this.clearTimers();
@@ -177,12 +190,13 @@ class UpdateManager {
     return request;
   }
 
-  // A version left to the owner stays ready, and does not keep a newer one from being found and tried.
-  checkPastFailed() {
+  // A version set aside stays ready, and does not keep a newer one from being found and tried.
+  checkPast() {
     const { revision } = this, { version } = this.state;
     const look = this.pending.then(() => this.updater.checkForUpdates()).then(result => {
       const found = result?.isUpdateAvailable ? result.updateInfo?.version : null;
-      return revision === this.revision && !this.disposed && !this.installing && this.state.status === 'ready' && this.allows(found) && semver.gt(found, version);
+      if (revision === this.revision) this.update({ checkedAt: Date.now() });
+      return revision === this.revision && !this.disposed && !this.installing && !this.state.restarting && this.state.status === 'ready' && this.allows(found) && semver.gt(found, version);
     }).catch(() => false);
     this.pending = look;
     return look.then(newer => {
@@ -197,12 +211,13 @@ class UpdateManager {
       const result = await this.updater.checkForUpdates();
       operation.cancellationToken = result?.cancellationToken;
       if (!this.current(operation)) { operation.cancellationToken?.cancel(); return; }
+      const checkedAt = Date.now();
       if (!result?.isUpdateAvailable || !this.allows(result.updateInfo?.version)) {
-        this.update({ status: 'current', version: null, percent: 0, error: null });
+        this.update({ checkedAt, status: 'current', version: null, percent: 0, error: null });
         return;
       }
       operation.version = result.updateInfo.version;
-      this.update({ status: 'downloading', version: operation.version, percent: 0, error: null });
+      this.update({ checkedAt, status: 'downloading', version: operation.version, percent: 0, error: null });
       operation.download = Promise.resolve(this.updater.downloadUpdate(operation.cancellationToken)).catch(() => {
         if (this.current(operation) && this.state.status === 'downloading') this.update({ status: 'error', error: '更新下载失败，请检查网络后重试。' });
       });
@@ -283,7 +298,7 @@ class UpdateManager {
     };
     const completeQuit = () => {
       if (settled) return;
-      settled = true; detach(); beforeQuit?.();
+      settled = true; detach(); beforeQuit?.(true);
       try { hook.orig.call(hook.app); resolve({ ok: true }); }
       catch (error) { updater.quitAndInstallCalled = false; resolve({ ok: false, error: this.failInstall(error) }); }
     };
@@ -325,6 +340,7 @@ class UpdateManager {
     return promise;
   }
 
+  // beforeQuit is told whether the installer runs already: only Windows starts it before the app quits.
   install(beforeQuit) {
     this.assertCanInstall();
     if (isWindowsUpdater(this.updater)) return this.installWindows(beforeQuit);

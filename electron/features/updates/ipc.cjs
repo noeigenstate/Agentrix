@@ -1,4 +1,5 @@
 const { BETA_AGREEMENT_VERSION, assertUpdateChannel } = require('../../updates.cjs');
+const { GIVEN_UP_MS } = require('./auto-install.cjs');
 
 // The interruption in the owner's words: how many roles and answering assistants stop, and in which projects.
 function interruptionText(work, notes, t) {
@@ -13,18 +14,50 @@ function interruptionText(work, notes, t) {
   ].filter(Boolean).join('\n');
 }
 
+const workCount = work => work.reduce((sum, { roles, answering }) => sum + roles + answering, 0);
+
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [],
-  endingNotes = () => [], setQuitting, holdTurns = () => () => {} }) {
+  endingNotes = () => [], setQuitting, holdTurns = () => () => {}, coverMs = 0, unsettled = () => false }) {
   let installingUpdate = false, markedQuitting = false, installEpoch = 0, releaseTurns = null;
+  // The lock. restarting: the window was told to cover itself, covered: it has. starting: the installer was asked to start, launched: it runs.
+  let restarting = false, covered = false, starting = false, launched = false, answerCover = null, givenUp = null, toldWork = 0;
   // From the last look on no turn begins, until the app has closed or the install is given up: a launched installer cannot be called back.
   function hold() { releaseTurns ??= holdTurns(); return true; }
+  // Covers the window for the last look; coverMs is how long it may take, 0 for no window to cover. True once all the owner did before is with main.
+  async function cover() {
+    if (!coverMs || covered) return true;
+    const { promise, resolve } = Promise.withResolvers(), timer = setTimeout(resolve, coverMs, false);
+    answerCover = resolve; restarting = true;
+    updateManager.setRestarting(true);
+    covered = await promise;
+    clearTimeout(timer);
+    return covered;
+  }
+  function uncover() {
+    clearTimeout(givenUp);
+    restarting = covered = false;
+    answerCover(false);
+    updateManager.setRestarting(false);
+  }
   function clearInstall() {
     installingUpdate = false;
+    // The installer runs and will end the app: only giveUp lets the window and the turns go.
+    if (launched) return;
     if (markedQuitting) { markedQuitting = false; setQuitting?.(false); }
     const release = releaseTurns;
     releaseTurns = null; release?.();
+    if (restarting) uncover();
+  }
+  // The app is still here long after its installer was asked to start.
+  function giveUp() {
+    starting = launched = false;
+    installEpoch++;
+    updateManager.cancelInstall?.();
+    clearInstall();
   }
   function resetInstall() {
+    // An installer asked to start may run at any moment, so its own answer decides.
+    if (starting) return;
     updateManager.cancelInstall?.();
     if (!installingUpdate) return;
     installEpoch++;
@@ -34,6 +67,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   handle('updates:check', () => updateManager.check());
   handle('updates:set-channel', async (channel, agreementVersion) => {
     assertUpdateChannel(channel);
+    if (restarting) throw new Error('已经开始安装更新，现在不能切换更新通道。');
     if (channel === 'beta' && agreementVersion !== BETA_AGREEMENT_VERSION) throw new Error('请先阅读并同意测试协议。');
     const previousAgreement = updateManager.betaAgreement;
     updateSettings({ updateChannel: channel, ...(channel === 'beta' ? { betaAgreement: agreementVersion } : {}) });
@@ -53,6 +87,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
       throw error;
     }
   });
+  handle('updates:restart-cover', () => { answerCover?.(true); });
   handle('updates:download-page', () => openExternal('https://github.com/noeigenstate/Agentrix/releases/latest'));
   // The About page's links: the renderer names a page, never a URL.
   const pages = { releases: 'releases', docs: '#readme', license: 'blob/main/LICENSE', notices: 'blob/main/assets/THIRD-PARTY-NOTICES.txt', repository: '' };
@@ -64,6 +99,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   // default. With none, open terminals get the terminal question as before. `endingNotes` adds what else ends with the app.
   async function confirmRestart() {
     const notes = await endingNotes(), work = runningWork();
+    toldWork = workCount(work);
     const count = work.length ? 0 : liveTerminalCount();
     if (!work.length && !count && !notes.length) return true;
     const result = await dialog.showMessageBox(getWindow(), !count ? {
@@ -76,33 +112,61 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     });
     return result.response === 1;
   }
-  // The one way to install. `agree` says whether it may go ahead: the owner's button asks, the automatic install looks (auto-install.cjs) and holds the turns in the same step.
+  // The owner said yes to what they were told of: only what came after it, work included, stops the install.
+  async function agreeAsked(current, holdNow, coverNow) {
+    if (!await allowEditorClose() || !current() || !await confirmRestart() || !current()) return false;
+    const stands = await coverNow();
+    if (!current()) return false;
+    if (!stands) throw new Error('窗口没有及时响应，这次没有安装更新，请再试一次。');
+    if (unsettled() || workCount(runningWork()) > toldWork)
+      throw new Error('刚刚有新的任务、未保存的文件或打开的对话框，这次没有安装更新。处理好后请再点更新。');
+    return holdNow();
+  }
+  function startInstaller() {
+    if (covered) {
+      starting = true;
+      clearTimeout(givenUp); givenUp = setTimeout(giveUp, GIVEN_UP_MS); givenUp.unref?.();
+    }
+    return updateManager.install(runs => {
+      starting = false; launched ||= covered && runs === true;
+      markedQuitting = true; setQuitting?.(true);
+    });
+  }
+  // The one way to install. `agree` says whether it may go ahead: the owner's button asks, the automatic install looks (auto-install.cjs). Either covers the window,
+  // looks a last time and holds the turns in the same step.
   async function install(agree) {
     if (installingUpdate) return false;
     updateManager.assertCanInstall();
     installingUpdate = true;
     const epoch = ++installEpoch;
     try {
-      if (!await agree(() => epoch === installEpoch, hold) || epoch !== installEpoch) {
+      if (!await agree(() => epoch === installEpoch, hold, cover) || epoch !== installEpoch) {
         if (epoch === installEpoch) clearInstall();
         return false;
       }
-      hold();
-      const outcome = await updateManager.install(() => { markedQuitting = true; setQuitting?.(true); });
+      const outcome = await startInstaller();
+      starting = false;
       if (outcome?.error) throw outcome.error;
       if (outcome?.ok === false) { if (epoch === installEpoch) clearInstall(); return false; }
       return true;
     } catch (error) {
+      starting = false;
       if (epoch === installEpoch) clearInstall();
       throw error;
     }
   }
-  const installUpdate = () => install(async current => await allowEditorClose() && current() && await confirmRestart());
+  const installUpdate = () => install(agreeAsked);
+  // The automatic install gives up by itself, at its own time.
+  async function installUnasked(agree) {
+    const started = await install(agree);
+    if (started) clearTimeout(givenUp);
+    return started;
+  }
   handle('updates:install', installUpdate);
   function onStateChange(state) {
     if (installingUpdate && state?.status !== 'ready') resetInstall();
   }
-  return { installUpdate, installUnasked: install, onStateChange, cancelInstall: resetInstall };
+  return { installUpdate, installUnasked, onStateChange, cancelInstall: resetInstall, giveUp };
 }
 
 module.exports = { registerUpdatesIpc };

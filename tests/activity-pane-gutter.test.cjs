@@ -1,10 +1,10 @@
-// The side panel's words stand 20px from both of its edges, with a scroll bar or without, and its menu button ends on their right line.
+// The side panel's words stand 24px from both of its edges, with a scroll bar or without, and its menu button ends on their right line.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
 
 const pane = readCss('src/features/agents/activity-pane.css'), workspace = readCss('src/features/workspace/workspace.css');
-const GUTTER = 20, BAR = parseFloat(readCss('src/shared/styles/styles.css').rule('::-webkit-scrollbar').width);
+const GUTTER = 24, BAR = parseFloat(readCss('src/shared/styles/styles.css').rule('::-webkit-scrollbar').width);
 const px = value => value.split(' ').map(parseFloat);
 
 test('both sides of the panel have the same gap, and a scroll bar stands inside it', () => {

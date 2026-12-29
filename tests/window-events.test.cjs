@@ -20,6 +20,18 @@ function renderer(t) {
   return { window, actions, crash };
 }
 
+test('while an update restarts the app no edit key changes the words under its cover; afterwards they work again', () => {
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } }), done = [];
+  let restarting = true;
+  for (const action of ['undo', 'redo', 'cut', 'paste']) contents[action] = () => done.push(action);
+  registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => null, getActiveFileTree: () => null, getShortcuts: () => ({}), isRestarting: () => restarting });
+  const press = key => contents.emit('before-input-event', { preventDefault() {} }, { type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: true, meta: process.platform === 'darwin' });
+  const all = () => ['z', 'y', 'x', 'v'].forEach(press);
+  all(); assert.deepEqual(done, []);
+  restarting = false;
+  all(); assert.deepEqual(done, ['undo', 'redo', 'cut', 'paste']);
+});
+
 test('a failed update restores the renderer even when quitting outlasts the reload delay', t => {
   const { window, actions, crash } = renderer(t);
   window.quitting = true;

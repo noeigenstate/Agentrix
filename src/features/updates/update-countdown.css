@@ -1,0 +1,33 @@
+/* The pop-up before an update installs itself. It stands where every message does (.notice-toast in styles.css): above the message box, never over it, and above a message that
+   shows at the same time. The browser's own look of a popover (margin, padding, colours, the hidden overflow that would cut the shadow) is set back here. */
+.update-countdown {
+  inset: auto; margin: 0; overflow: visible; box-sizing: border-box; width: min(420px, calc(100vw - 24px)); padding: var(--space-4);
+  right: max(12px, anchor(--chat-input right, 22px));
+  bottom: clamp(16px, max(calc(anchor(--conversation-end bottom, 0px) + 56px), calc(anchor(--notice top, 0px) + 12px)), calc(100vh - 280px));
+  border: 1px solid var(--hairline); border-radius: var(--radius-panel); font-size: var(--fs-ui); line-height: 20px; text-align: left; color: var(--text-1); background: var(--bg-menu);
+  anchor-name: --raised; anchor-scope: --raised; animation: notice-toast-in var(--motion-enter) var(--ease-out); }
+.update-countdown:popover-open, .update-countdown-choices { display: flex; flex-direction: column; gap: var(--space-3); }
+/* Its shadow, a ring over its edge as every floating box has (styles.css). */
+.update-countdown::after { content: ''; position: fixed; z-index: 1; inset: anchor(--raised top) anchor(--raised right) anchor(--raised bottom) anchor(--raised left);
+  border-radius: inherit; box-shadow: var(--shadow-pop); pointer-events: none; animation: raised-shadow-in var(--motion-fast) var(--ease-out) var(--motion-enter) backwards; }
+/* In the settings: the dialog's own corner, as a message there. */
+.settings-dialog > .update-countdown { right: calc(max(20px, (100vw - 1120px) / 2) + var(--space-4));
+  bottom: max(calc(max(20px, (100vh - 760px) / 2) + var(--space-4)), calc(anchor(--notice top, 0px) + 12px)); }
+.update-countdown p { margin: 0; }
+.update-countdown-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.update-countdown-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
+.update-countdown-head > span:first-child { min-width: 0; }
+.update-countdown-head :is(b, small) { display: block; overflow-wrap: anywhere; }
+.update-countdown-head > span:first-child b { font-size: 14px; font-weight: var(--fw-strong); }
+.update-countdown-head small { margin-top: 2px; font-size: var(--fs-ui); color: var(--text-2); }
+.update-countdown-left { flex: none; display: flex; align-items: baseline; gap: 4px; color: var(--text-2); }
+.update-countdown-left b { min-width: 2ch; font-size: 28px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; color: var(--text-1); }
+.update-countdown-line { display: block; height: 3px; border-radius: var(--radius-pill); overflow: hidden; background: var(--bg-selected); }
+.update-countdown-line > i { display: block; height: 100%; border-radius: inherit; background: var(--text-2); transform-origin: left; animation: update-countdown-line linear forwards; }
+@keyframes update-countdown-line { from { transform: scaleX(var(--from)); } to { transform: scaleX(0); } }
+.update-countdown-delays { display: flex; align-items: center; gap: var(--space-2); }
+.update-countdown-delays > span { flex: none; color: var(--text-2); }
+.update-countdown-delays .button { flex: 1; padding: 0 var(--space-1); }
+.update-countdown .button { height: 36px; }
+.update-countdown-chosen { display: flex; align-items: center; gap: var(--space-2); }
+.update-countdown-chosen svg { flex: none; color: var(--success); }

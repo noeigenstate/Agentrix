@@ -1,0 +1,10 @@
+/* The cover over the whole window while an update restarts the app, in the title bar's colour, with the window's own buttons where the bar has them. It comes at once,
+   without a motion. The browser's own look of a popover is set back here. */
+.update-cover { inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: var(--space-4); box-sizing: border-box; border: 0; outline: none;
+  overflow: hidden; color: var(--text-1); background: var(--bg-titlebar); cursor: default; user-select: none; touch-action: none; }
+.update-cover:popover-open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); }
+/* The window can still be moved by its top. */
+.update-cover::before { content: ''; position: absolute; inset: 0 0 auto; height: 40px; -webkit-app-region: drag; }
+.update-cover .window-actions { position: absolute; top: 0; right: 0; height: 40px; -webkit-app-region: no-drag; }
+.update-cover-icon { flex: none; width: 48px; height: 48px; }
+.update-cover p { margin: 0; font-size: 14px; line-height: 22px; text-align: center; overflow-wrap: anywhere; }

@@ -3,10 +3,13 @@
    joins it to the project, rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
    colour. Selection is a fill; the active tab's bar is the secondary text colour. */
-.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0;
+.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 300px; width: 300px; min-height: 0;
   border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
-@media (max-width: 1100px) { .focus-sidebar { width: 248px; flex-basis: 248px; } }
-.explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+@media (max-width: 1100px) { .focus-sidebar { width: 264px; flex-basis: 264px; } }
+/* Words, round marks and what stands at a row's right end keep 24px from both edges of the sidebar, in all three tabs: 8px here, 8px of a row's own margin and
+   8px inside its fill. What scrolls or draws a line reaches back over these 8px, and a scroller always has
+   its 6px scroll bar inside the gap (overflow-y: scroll; its track is not drawn), so the bar moves nothing. A reserved gutter would do the same but take no colour of its own. */
+.explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0 var(--space-2); }
 /* The sidebar's first line, "Project: name" and the folder button: no well of its own, one 32px control line 12px under the panel's top, its words on the member
    list's group line. The label is grey and regular, the name strong in the main ink; the line is cut with an ellipsis, the full name and place
    are the tooltip. */
@@ -21,7 +24,7 @@
    where the tree starts, 8px under the tabs; the actions' own 2px upper padding centres them there and, being theirs, leaves no gap under the bar for a pointer to fall out of (the tree's 4px padding, less the 2px a 32px action stands over a 28px row),
    and the tabs have a 2px upper margin, so both are level where they share a row.
    Agent / 文件 / Git: 32px controls in the regular UI size. The open one is in the main ink with a 2px bar inside its foot, under its words, drawn over the box
-   so nothing moves; the hover grey is the pointer's alone. The first word starts on the 16px line of the title above and the content below. The counts are plain meta-grey numbers. */
+   so nothing moves; the hover grey is the pointer's alone. The first word starts on the 24px line of the title above and the content below. The counts are plain meta-grey numbers. */
 .explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: 6px var(--space-2) 0; }
 .explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; margin: 2px 0 var(--space-2); }
 .explorer-tabs button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
@@ -56,14 +59,15 @@
 .explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools,
 .explorer-tools:focus-within { --stay: 0ms; opacity: 1; pointer-events: auto; }
 @media (hover: none) { .explorer-tools { margin-bottom: 0; opacity: 1; pointer-events: auto; } }
-/* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
+/* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside. */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }
 /* From 150% scale Chromium composites every scroller, and words on a layer without an opaque background of their own lose their sub-pixel edges: so each
    scroller of words paints its surface's colour. Plain, never "local": Chromium then paints it with the content and under the scrollbar alike, where "local"
    leaves a strip of what lies behind. The tree and the Git panel reach the sidebar's rounded bottom-left corner (the sidebar clips nothing), so their colour keeps that corner, inside the sidebar's 1px edge. */
-.file-tree { min-height: 0; flex: 1; overflow: auto; padding: 4px 8px 20px; user-select: none; background: var(--bg-sidebar);
+.file-tree { min-height: 0; flex: 1; overflow: auto scroll; margin: 0 calc(-1 * var(--space-2));
+  padding: 4px 10px 20px var(--space-4); user-select: none; background: var(--bg-sidebar);
   border-bottom-left-radius: calc(var(--radius-panel) - 1px); isolation: isolate; }
-.tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
+.tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 var(--space-2) 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
   color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
 .tree-row:active { background: var(--bg-selected); transition-duration: 0s; }
@@ -102,6 +106,8 @@
 /* The project's first read: one row's height, a small turning mark and the words. */
 .tree-loading .loading-spinner { margin: 0 var(--space-2) 0 0; vertical-align: -1px; color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: var(--fs-meta); line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
+/* Why the folder button did not open the folder: on the title's line. */
+.explorer-content > .tree-error { margin-inline: var(--space-4); }
 .tree-load-more { display: block; min-height: var(--h-control); margin-top: 4px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: var(--radius-control);
   background: var(--bg-input); color: var(--text-1);
   font-size: var(--fs-meta); }
@@ -116,9 +122,11 @@
 .tree-node .tree-node > .tree-children::before { content: ''; position: absolute; top: 0; bottom: 0; left: var(--tree-guide); z-index: 1;
   width: 1px; background: var(--hairline); pointer-events: none; }
 .file-name-label { display: block; margin-top: 24px; font-size: 12px; }
-.explorer-file-status { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--divider); font-size: var(--fs-meta); line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
+.explorer-file-status { display: flex; gap: 8px; align-items: center; margin: 0 calc(-1 * var(--space-2)); padding: 8px var(--space-6);
+  border-top: 1px solid var(--divider); font-size: var(--fs-meta); line-height: 1.5; overflow-wrap: anywhere; color: var(--text-2); }
 .explorer-file-status span { min-width: 0; flex: 1; }
-.explorer-file-status .icon-button { flex-shrink: 0; width: 32px; height: 32px; }
+/* Its 12px icon, not its box, ends on the line of the words above. */
+.explorer-file-status .icon-button { flex-shrink: 0; width: 32px; height: 32px; margin-right: -10px; }
 /* An SSH project's remote files (RemoteFilesDialog.tsx): the place and its actions, a scrolling list, a status line. */
 /* Both classes: the shared .settings-dialog width (settings.css) is loaded later and won over one, so the names were cut and the tools wrapped. */
 .settings-dialog.remote-files-dialog { width: min(760px, calc(100vw - 40px)); }

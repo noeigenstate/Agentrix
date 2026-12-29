@@ -243,7 +243,7 @@ function mainStubs(env) {
       registerQuit: h => { env.quitHost = h; return registerQuit(h); },
       cleanStaleRuntimeFolders: noop, startNativeWithWarnings: asyncNoop,
     },
-    './app/window-events.cjs': { registerWindowContents: noop, registerWindowLifecycle, setShortcutRecording: noop },
+    './app/window-events.cjs': { registerWindowContents: options => { env.contents = options; }, registerWindowLifecycle, setShortcutRecording: noop },
     './app/terminal-lifecycle.cjs': {
       createCloseGuards, createStartupRestores: () => ({ pending: () => null }), restoreTerminals: () => env.ready.resolve(),
       createTerminalLifecycle: () => ({ firstLooksSettled: asyncNoop, remoteFor: noop, localShell: noop, restoreTerminal: noop, startTerminal: noop, disposeTerminal: noop }),
@@ -335,7 +335,13 @@ async function mainWiringFixture(t) {
       super();
       contentsUntilClosed(this, Object.assign(new EventEmitter(), {
         mainFrame: { url: 'agentrix://app/index.html' },
-        setBackgroundThrottling() {}, setWindowOpenHandler() {}, send() {},
+        setBackgroundThrottling() {}, setWindowOpenHandler() {},
+        // The page's part of an install: its cover stands.
+        send(name, state) {
+          if (name !== 'updates:changed' || !state.restarting) return;
+          env.keysHeld = env.contents.isRestarting();
+          queueMicrotask(() => handlers.get('updates:restart-cover')({ sender: win.webContents, senderFrame: win.webContents.mainFrame }));
+        },
       }), () => destroyed);
       win = this;
     }
@@ -384,6 +390,7 @@ test('main.cjs wiring resets quitting, updatesIpc and UpdateManager.installing a
   const f = await mainWiringFixture(t);
   // 1) beforeunload vetoes the update install: both windowStartup and registerQuit cancel installation and reset quitting.
   assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
+  assert.equal(f.env.keysHeld, true, 'the window leaves the edit keys to the cover');
   await until(() => !f.env.quitHost.quitting);
   assert.equal(f.env.quitHost.quitting, false);
   assert.equal(f.env.quitHost.updateManager.installing, false, 'UpdateManager.installing resets on veto');

@@ -5,6 +5,9 @@ const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
 
+// How long the window may take to cover itself before an update.
+const COVER_MS = 3000;
+
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, registerRoutingIpc, routing, dialog, store,
     registerAgentsIpc, agents, shell, openOutside, sessions, findProject, dashboard, interventions,
@@ -18,15 +21,7 @@ function registerApplicationIpc(host) {
     clear: (terminalId, { withLead = true } = {}) => decisions?.clear(terminalId, { rolesOnly: !withLead }),
   });
   const adapter = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report }), { listen } = adapter;
-  // What the window asked for and still waits for: a message on its way, a file being copied, a question of the system.
-  let requests = 0;
-  const handle = (channel, fn) => adapter.handle(channel, (...args) => {
-    const answer = fn(...args);
-    if (typeof answer?.then !== 'function') return answer;
-    const done = () => { requests--; };
-    requests++; answer.then(done, done);
-    return answer;
-  });
+  const { handle, waiting } = countRequests(adapter.handle);
   host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });
   if (host.rooms) handle('room:history', host.rooms.history);
   if (host.roomHost) {
@@ -53,7 +48,7 @@ function registerApplicationIpc(host) {
   host.updatesIpc = registerUpdatesIpc({ handle, updateManager, updateSettings: patch => { updateStoreSettings(patch); broadcast(); },
     openExternal: openOutside, getWindow: () => host.window, dialog, t,
     allowEditorClose, liveTerminalCount, endingNotes, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; },
-    holdTurns: host.holdTurns });
+    holdTurns: host.holdTurns, coverMs: COVER_MS, unsettled: () => host.dialog.anyOpen() || !!host.getEditorFile() });
   registerAppWorkspace(host, handle);
   host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, openOutside,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
@@ -66,12 +61,45 @@ function registerApplicationIpc(host) {
   registerNativeIpc({ handle });
   if (host.typedDrafts) {
     handle('drafts:typed', host.typedDrafts.all);
-    listen('drafts:keep', host.typedDrafts.keep);
+    const { keep, next } = watchKeeps(host.typedDrafts.keep);
+    listen('drafts:keep', keep);
+    host.nextKeep = next;
   }
   registerAppTerminal(host, { handle, listen });
   registerClipboardIpc({ handle, clipboardWrites, clipboard });
   registerWindowIpc({ handle, listen, getWindow: () => host.window, requestQuit });
-  return { blocker: () => requests ? 'request' : restartBlocker(host), laterBlocker: () => laterRestartBlocker(host) };
+  return { blocker: () => restartBlocker(host) ?? waiting(), laterBlocker: () => laterRestartBlocker(host) };
+}
+
+// What the window asked for and still waits for: a message on its way, a file being copied, a question of the system. One asked just now is 'passing':
+// the window asks for something all the time, so only one that lasts holds a restart up, but none is cut off.
+const LASTING_MS = 2000;
+function countRequests(handle, now = () => performance.now()) {
+  const asked = new Set();
+  return {
+    handle: (channel, fn) => handle(channel, (...args) => {
+      const answer = fn(...args);
+      if (typeof answer?.then !== 'function') return answer;
+      const request = { at: now() }, done = () => { asked.delete(request); };
+      asked.add(request); answer.then(done, done);
+      return answer;
+    }),
+    // The first is the oldest.
+    waiting() { const [oldest] = asked; return !oldest ? null : now() - oldest.at >= LASTING_MS ? 'request' : 'passing'; },
+  };
+}
+
+// next: true once the page says unsent words again, false when it does not. It says them as typing pauses, and at least every 2 seconds while it goes on (draft-keep.ts).
+const NEXT_KEEP_MS = 2500;
+function watchKeeps(keep, wait = NEXT_KEEP_MS) {
+  let told = Promise.withResolvers();
+  return {
+    keep(...args) { try { keep(...args); } finally { told.resolve(true); told = Promise.withResolvers(); } },
+    async next() {
+      let timer;
+      try { return await Promise.race([told.promise, new Promise(resolve => { timer = setTimeout(resolve, wait, false); })]); } finally { clearTimeout(timer); }
+    },
+  };
 }
 
 // Electron allows one handler per channel. Keep the sender check in place while the native service recovers.
@@ -226,17 +254,21 @@ function restartBlocker(host) {
   if (host.getEditorFile()) return 'editor';
   if (ciWatch.list().length) return 'ci';
   if (store.projects.some(project => decisions.hasForProject(project))) return 'question';
+  for (const s of sessions.values()) if (s.nativeStructured && s.status !== 'exited' && paneWaiting(s)) return 'question';
   if (store.projects.flatMap(projectTerminalIds).some(id => nativeSessions?.atWork(id) || rolesAt(host, id) || roomHost.hasWaitingMail(id))) return 'work';
   for (const s of sessions.values()) if (s.nativeStructured ? conversationHolds(host, s) : shellBusy(s)) return s.nativeStructured ? 'conversation' : 'terminal';
   return null;
 }
 
-// The file editor's text is known by its unsaved mark, and a terminal's hidden field holds none of the owner's words.
+// The file editor's text is known by its unsaved mark, and a terminal's hidden field holds none of the owner's words. The Settings window (.settings-paned) is no
+// open dialog. fields: the text fields that are no message box, of the settings and of a memory form; a key typed in one never leaves the page.
 const PAGE_LOOK = `(() => ({
-  open: !!document.querySelector('dialog[open], .tour-layer')
+  open: !!document.querySelector('dialog[open]:not(.settings-paned), .tour-layer')
     || [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some(node => node.getClientRects().length > 0),
   dictating: !!document.querySelector('.voice-overlay'),
-  words: [...document.querySelectorAll('textarea:not(.xterm-helper-textarea, .file-text-editor)')].map(box => box.value).filter(Boolean),
+  words: [...document.querySelectorAll('textarea:not(.xterm-helper-textarea, .file-text-editor, .settings-paned *)')].map(box => box.value).filter(Boolean),
+  fields: [...document.querySelectorAll('.settings-paned :is(textarea, input:not([type]), input[type="text"], input[type="password"]), .tm-form input')]
+    .map(box => box.type === 'password' && box.value ? '\\0' : box.value).filter(Boolean),
 }))()`;
 const PAGE_LOOK_MS = 5000;
 
@@ -254,14 +286,27 @@ function draftsKept({ typedDrafts, draftsFile, nativeSessions, report }, words) 
     && !drafts.some(({ missing }) => missing) && (nativeSessions?.draftPanes() ?? []).every(id => saved.has(id)) && words.every(text => texts.has(text));
 }
 
-// The same for what takes a moment to find out: the programs and roles that would end, and what the page has open.
+// Whether a text field of the settings holds something else than what is saved: it is saved only as the field is left.
+function unsavedField({ settings }, fields) {
+  const saved = new Set(Object.values(settings).filter(value => typeof value === 'string').map(value => value.trim()));
+  return fields.some(text => text.trim() && !saved.has(text.trim()));
+}
+
+// The same for what takes a moment to find out: the programs and roles that would end, and what the page has open. Words typed just now are on the disk a moment
+// later, so the page is looked at again once it has said them.
+const DRAFT_LOOKS = 4;
 async function laterRestartBlocker(host) {
   if ((await host.endingNotes()).length) return 'programs';
   if (await host.openRoles(host.store.projects.flatMap(projectTerminalIds))) return 'roles';
-  const { open, dictating, words } = await lookAtPage(host.window);
-  if (open) return 'dialog';
-  if (dictating) return 'dictation';
-  return draftsKept(host, words) ? null : 'draft';
+  for (let look = 1, more = !!host.nextKeep; ; look++) {
+    const { open, dictating, words, fields = [] } = await lookAtPage(host.window);
+    if (open) return 'dialog';
+    if (dictating) return 'dictation';
+    if (unsavedField(host.store, fields)) return 'field';
+    if (draftsKept(host, words)) return null;
+    if (!more || look === DRAFT_LOOKS) return 'draft';
+    more = await host.nextKeep();
+  }
 }
 
 // A restart interrupts the roles at work under the panes it restarts: the owner confirms once, told how many. With none it
@@ -295,5 +340,5 @@ function registerAppTerminal(host, { handle, listen }) {
 }
 
 module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
-  registerAppTerminal, registerAppWorkspace, removeProject, runningWork, restartBlocker, laterRestartBlocker, createTurnHold, createTypedDrafts, createHeldMessages,
+  registerAppTerminal, registerAppWorkspace, removeProject, runningWork, restartBlocker, laterRestartBlocker, createTurnHold, createTypedDrafts, createHeldMessages, countRequests, watchKeeps,
   createCarryOn };

@@ -48,12 +48,11 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .titlebar-brand { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); height: var(--h-control); margin-left: 8px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
   font-size: var(--fs-ui); font-weight: var(--fw-strong); color: var(--text-1); background: none; }
 .titlebar-brand:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); }
-/* The app's mark in the title's own colour. Its edges fall on whole pixels at 100% and 200%, and at 150% once moved half a screen pixel; 125% has a drawing of its own. */
-.brand-mark { width: 16px; height: 16px; }
-.brand-mark svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+/* The app icon, small. Its edges fall on whole pixels at 100%, 150% and 200%; 125% has a drawing of its own, 24 screen pixels wide. */
+.brand-mark { width: 18px; height: 18px; }
+.brand-mark svg { display: block; width: 100%; height: 100%; }
 .brand-mark .is-125 { display: none; }
-@media (min-resolution: 1.2dppx) and (max-resolution: 1.3dppx) { .brand-mark svg { display: none; } .brand-mark .is-125 { display: block; } }
-@media (min-resolution: 1.45dppx) and (max-resolution: 1.55dppx) { .brand-mark svg { transform: translate(calc(1px / 3), calc(1px / 3)); } }
+@media (min-resolution: 1.2dppx) and (max-resolution: 1.3dppx) { .brand-mark { width: 19.2px; height: 19.2px; } .brand-mark svg { display: none; } .brand-mark .is-125 { display: block; } }
 /* One of the app's other windows is on its way (AppMenu.tsx): the mark dims at once and breathes until the window shows. */
 .titlebar-brand[aria-busy="true"] .brand-mark { opacity: .45; animation: brand-waits .9s ease-in-out infinite alternate; }
 @keyframes brand-waits { to { opacity: 1; } }
@@ -208,6 +207,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
   font-size: var(--fs-ui); color: var(--text-1); background: var(--bg-menu); animation: notice-toast-in var(--motion-enter) var(--ease-out);
 }
 @keyframes notice-toast-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
+/* The pop-up before an update stands above a message that shows (update-countdown.css). */
+.notice-toast { anchor-name: --raised, --notice; }
 .notice-toast > svg { flex-shrink: 0; color: var(--text-2); }
 .error-toast > svg { color: var(--danger); }
 /* In the settings it waits out the dialog's opening: a scaled dialog holds its fixed children, so it would first be placed by the dialog, not the window. */

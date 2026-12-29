@@ -19,18 +19,14 @@ function Halves({ shape }: { shape: Shape }) {
   return <><path d={path} /><path d={path} transform={`rotate(180 ${middle} ${middle})`} /></>;
 }
 
-// The mark alone, 16 pixels in the colour of the text beside it. Two drawings, each without its tile's rim: styles.css shows the one that falls on whole pixels
-// at the window's scale.
-export function BrandMark() {
-  return <span className="brand-mark" aria-hidden="true">
-    <svg viewBox="1 1 16 16"><Halves shape={MARKS[18]} /></svg>
-    <svg className="is-125" viewBox="2 2 20 20"><Halves shape={MARKS[24]} /></svg>
-  </span>;
+// The app icon: the mark on its coloured tile, as large as `className` makes it.
+export function BrandTile({ className, shape = MARKS[128] }: { className?: string; shape?: Shape }) {
+  const { grid, corner } = shape;
+  return <svg className={className} viewBox={`0 0 ${grid} ${grid}`} aria-hidden="true">
+    <rect width={grid} height={grid} rx={corner} fill="var(--brand-tile)" /><g fill="var(--brand-mark)"><Halves shape={shape} /></g></svg>;
 }
 
-// The app icon: the mark on its coloured tile, as large as `className` makes it.
-export function BrandTile({ className }: { className: string }) {
-  const { grid, corner } = MARKS[128];
-  return <svg className={className} viewBox={`0 0 ${grid} ${grid}`} aria-hidden="true">
-    <rect width={grid} height={grid} rx={corner} fill="var(--brand-tile)" /><g fill="var(--brand-mark)"><Halves shape={MARKS[128]} /></g></svg>;
+// The icon small, beside the title. Two drawings: styles.css shows the one that falls on whole pixels at the window's scale.
+export function BrandMark() {
+  return <span className="brand-mark" aria-hidden="true"><BrandTile shape={MARKS[18]} /><BrandTile className="is-125" shape={MARKS[24]} /></span>;
 }

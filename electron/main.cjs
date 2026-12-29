@@ -79,7 +79,7 @@ const { createEditorGuard } = require('./features/files/editor-guard.cjs');
 const { createGitRuntime } = require('./features/git/runtime.cjs');
 const { registerGitIpc } = require('./features/git/ipc.cjs');
 const { registerUpdatesIpc } = require('./features/updates/ipc.cjs');
-const { createAutoInstall, countDialogs } = require('./features/updates/auto-install.cjs');
+const { createAutoInstall, registerAutoInstallIpc, countDialogs } = require('./features/updates/auto-install.cjs');
 const dialog = countDialogs(systemDialog);
 const { createCliUpdates, registerCliUpdatesIpc } = require('./features/updates/cli-updates.cjs');
 const { registerAgentsIpc } = require('./features/agents/ipc.cjs');
@@ -667,10 +667,13 @@ app.whenReady()
       get activeFileTree() { return activeFileTree; }, set activeFileTree(value) { activeFileTree = value; },
     });
     // As with the update check itself, a test profile installs nothing by itself.
-    autoInstall = createAutoInstall({ app, file: path.join(app.getPath('userData'), 'auto-install.json'), updateManager, updatesIpc, ...restart,
-      enabled: () => store.settings.autoUpdate && !process.env.AGENTRIX_DATA_DIR, inUse: () => !!BrowserWindow.getFocusedWindow(), windowPlace: () => windowPlace(window) });
+    autoInstall = createAutoInstall({ file: path.join(app.getPath('userData'), 'auto-install.json'), updateManager, updatesIpc, ...restart,
+      enabled: () => store.settings.autoUpdate && !process.env.AGENTRIX_DATA_DIR,
+      windowPlace: () => { const stood = windowPlace(window); return stood && { ...stood, front: window.isFocused() }; } });
+    registerAutoInstallIpc({ handle, autoInstall });
     const windowStartup = {
-      openAs: autoInstall.openAs, desktopCapturer,
+      // One the owner had in front comes back there, without the focus: with no windows listed it is put behind none.
+      openAs: autoInstall.openAs, desktopCapturer: autoInstall.openAs?.front ? { getSources: async () => [] } : desktopCapturer,
       store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
@@ -678,7 +681,7 @@ app.whenReady()
       resetRenderer: page => { detachTerminalViews(sessions, page); setActiveTerminal(null); activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
       showRendererFailure: () => dialog.showErrorBox(t('Kapelo 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Kapelo。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
-      get window() { return window; }, set window(value) { window = value; },
+      get updateManager() { return updateManager; }, get window() { return window; }, set window(value) { window = value; },
       set macTitlebar(value) { macTitlebar = value; },
       get windowZoom() { return windowZoom; }, set windowZoom(value) { windowZoom = value; },
       set dashboardWindow(value) { dashboardWindow = value; },
