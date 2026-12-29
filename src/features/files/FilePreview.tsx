@@ -1,4 +1,4 @@
-import { commandShortcut } from '../../shared/platform';
+import { commandShortcut, isWindows } from '../../shared/platform';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
@@ -8,6 +8,7 @@ import {
 import type { FilePageRequest, FilePreview as Preview, GitDiff, Result } from '../../shared/types';
 import { CodeEditor, findConflicts, resolveConflict, type Conflict } from './CodeEditor';
 import { runEditorKey } from './editor-commands';
+import { fileChange } from './file-change.ts';
 import { checkInFront, followFile, releasePreview } from './file-follow.ts';
 import { rowOf, textLines } from './find-lines.ts';
 import { t } from '../../shared/i18n';
@@ -102,9 +103,10 @@ const editorText = (preview: Preview | null) => preview && 'content' in preview 
 // Every text put into a box that takes input is drawn at once (flushSync), so a key always falls on the draft. The one exception is held: while an input
 // method composes, its box is left alone and draft stays without the unchosen letters; base is the text it began on, and ended resolves when it is over.
 // turn counts the saves: one whose turn is over ends by itself, and its answer changes nothing here.
+// givenUp: the text was given up for a rename or delete of this file still under way; until that is over nothing here changes, as it may come back.
 type Session = {
   live: boolean; preview: Preview | null; draft: string; held: { base: string; ended: Promise<void>; end: () => void } | null;
-  task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; closing: boolean; resources: Set<string>;
+  task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; closing: boolean; givenUp: boolean; resources: Set<string>;
 };
 const unsaved = ({ preview, draft }: Session) => { const saved = editorText(preview); return saved !== null && draft !== saved; };
 
@@ -140,7 +142,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const editor = useRef<HTMLTextAreaElement>(null);
   // A save owns its file/page and revision until it finishes, independently of React rendering.
   const session = useMemo<Session>(() => ({
-    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, closing: false, resources: new Set(),
+    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, closing: false, givenUp: false, resources: new Set(),
   }), [key, request]);
   const sessionRef = useRef(session); sessionRef.current = session;
   // A new text put into the open editor sends the caret to its end, so its place is noted before and set again once the text is in.
@@ -186,7 +188,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const conflicts = useMemo(() => editing ? findConflicts(draft) : [], [editing, draft]), conflictCount = conflicts.length;
 
   // No text is taken while the file is read again or the window goes.
-  const locked = () => loading || session.closing || !session.preview;
+  const locked = () => loading || session.closing || session.givenUp || !session.preview;
   // At once, before React draws anything. A word being composed is not cut off: its box stays open, and the word counts as unsaved.
   const lock = () => { if (sessionRef.current.held) return; sessionRef.current.closing = true; if (editor.current) editor.current.readOnly = true; };
   const unlock = () => { if (!session.closing) return; session.closing = false; if (editor.current) editor.current.readOnly = loading; };
@@ -285,6 +287,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   }, [autoSave, dirty]);
   // Every wait below lets the owner type on, so leaving is allowed only by a look at the text with no wait after it.
   guard.current = async () => {
+    const change = fileChange(projectId, filePath, isWindows);
     while (currentSession()) {
       if (session.held) { await session.held.ended; continue; }
       if (session.task) { if (!await session.task) return false; continue; }
@@ -296,10 +299,17 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       if (!currentSession() || !result.ok || result.value === 'cancel') return false;
       if (result.value === 'save') { if (!await saveRef.current()) return false; }
       else if (session.draft === asked) {
+        // An answer that comes after main stopped waiting for it gives nothing up.
+        if (change?.failed) return false;
         // Leaves at once and writes nothing more, even while a write the question's own window blur started still runs.
         const kept = editorText(session.preview) ?? '';
         session.turn++; session.task = null; session.flush = false;
-        flushSync(() => { setSaving(false); setWriting(false); setSaveMessage(''); if (session.held) session.draft = kept; else replaceDraft(kept); });
+        const put = (next: string) => { if (session.held) session.draft = next; else replaceDraft(next); };
+        flushSync(() => { setSaving(false); setWriting(false); setSaveMessage(''); put(kept); });
+        if (change && !change.ended) {
+          session.givenUp = true;
+          change.settled = failed => { session.givenUp = false; if (failed && currentSession()) put(rebaseDraft(kept, session.draft, asked) ?? asked); };
+        }
         window.agentrix.editorDirty(false); return true;
       }
     }
@@ -394,7 +404,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   // The file changed by a role or another program is shown as it is now, without a refresh.
   const blank = useRef<{ revision?: string }>({});
   const follow = () => followFile(projectId, filePath, {
-    held: () => currentSession() && !session.task && !session.held ? session.preview : null,
+    held: () => currentSession() && !session.task && !session.held && !session.givenUp ? session.preview : null,
     unsaved: () => unsaved(session), take: result => flushSync(() => take(result, true)), tell: setOnDisk, blank: blank.current,
   });
   const followRef = useRef(follow); followRef.current = follow;

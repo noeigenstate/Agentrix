@@ -227,18 +227,20 @@ async function configure(peer, session, spec, hooks = {}) {
   const model = spec.model && localModel(spec.model);
   const previousModel = config(options, 'model')?.currentValue;
   if (model && model !== 'default') await applyChoice('model', model, 'model');
-  const effort = config(options, 'thought_level'), depth = depthName(spec.effort);
-  if (effort?.options?.length && depth) {
-    if (depth !== 'default' || choiceAvailable(effort, 'default')) await applyChoice('thought_level', depth, 'effort');
-    // With only concrete levels, selecting the model supplies its default. A change of model already did that.
-    else if ((resumed || applied) && !refused && previousModel && (!model || model === previousModel))
+  const effort = config(options, 'thought_level'), depth = depthName(spec.effort), listed = !!effort?.options?.length;
+  if (depth === 'default' && !(listed && choiceAvailable(effort, 'default'))) {
+    // Without a default among the levels, selecting the model supplies it. A change of model already did that.
+    // Where no levels are named, only a live change takes back a depth in use.
+    if ((applied ? listed || chosen(effort?.currentValue) : resumed && listed) && !refused && previousModel && (!model || model === previousModel))
       await select('model', previousModel);
-  } else if (!applied && chosen(depth) && effort?.currentValue !== depth
-    && !config(options, 'model')?.currentValue?.toLowerCase().endsWith('-' + depth)) {
-    // No depths were named: the program itself takes the chosen one, or it is told as not applied.
+  } else if (listed && depth) await applyChoice('thought_level', depth, 'effort');
+  else if (depth && effort?.currentValue !== depth && !config(options, 'model')?.currentValue?.toLowerCase().endsWith('-' + depth)) {
+    // No depths were named: the program itself takes the chosen one, or it is told as not applied. A live change is refused with
+    // the code that keeps the session open on the settings in use.
     try { await select('thought_level', depth); }
     catch (error) {
       if (!isConfigRejection(error)) throw error;
+      if (applied) throw Object.assign(errorWithCode('agy_invalid_effort'), { cause: error });
       onFallback?.('effort');
     }
   }
@@ -250,9 +252,11 @@ async function configure(peer, session, spec, hooks = {}) {
   return options;
 }
 
+// A program that names no levels still says the depth it is on; its bare 'default' names none.
 function effectiveOptions(options) {
-  const appliedEffort = config(options, 'thought_level');
-  return { model: modelKey(config(options, 'model')?.currentValue), effort: appliedEffort?.options?.length ? appliedEffort.currentValue : null, fast: false };
+  const thinking = config(options, 'thought_level');
+  const effort = thinking?.options?.length ? thinking.currentValue : chosen(thinking?.currentValue);
+  return { model: modelKey(config(options, 'model')?.currentValue), effort, fast: false };
 }
 
 module.exports = {

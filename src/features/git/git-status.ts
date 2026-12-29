@@ -1,5 +1,11 @@
 import type { GitChange, GitCommit, GitStatus } from '../../shared/types';
 
+// totalCut: the list was too long to be read whole, so its total is only what was read.
+export type ReadTotal = { total: number; totalCut?: boolean };
+export const totalText = ({ total, totalCut }: ReadTotal) => totalCut ? `${total}+` : String(total);
+// Git lists what lies in another repository as one folder, the only entry whose name ends with a slash.
+export const isNestedRepository = (filePath: string) => filePath.endsWith('/');
+
 const marks: Record<string, [string, string, string]> = {
   M: ['M', '已修改', 'modified'], A: ['A', '已新增', 'added'], '?': ['U', '未跟踪', 'added'],
   D: ['D', '已删除', 'deleted'], R: ['R', '已重命名', 'renamed'], C: ['C', '已复制', 'added'],

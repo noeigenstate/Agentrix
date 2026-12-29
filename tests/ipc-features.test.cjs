@@ -70,6 +70,18 @@ test('git registrar preserves detached labels, option coercion and editor cancel
   assert.equal(calls.length, count);
 });
 
+test('the question before a revert says when it deletes the file, and Cancel is its default', async () => {
+  const h = handlers(), asked = [];
+  require('../electron/features/git/ipc.cjs').registerGitIpc({ ...h, findProject: id => ({ id }), projectGit: {}, affectsEditor: () => false,
+    getWindow: () => null, dialog: { showMessageBox: async (_window, box) => { asked.push(box); return { response: asked.length - 1 }; } }, t: (text, values) => text.replace('{name}', values?.name) });
+  const ask = h.handles.get('project:git-confirm-revert');
+  assert.deepEqual([await ask('p', 'src/a.ts', 1, true), await ask('p', 'src/a.ts', 1, true)], [false, true]);
+  assert.equal(asked[0].message, '还原会从磁盘删除“src/a.ts”，要删除吗？');
+  assert.deepEqual([asked[0].buttons, asked[0].defaultId, asked[0].cancelId], [['取消', '删除这个文件'], 0, 0]);
+  await ask('p', 'src/a.ts', 1, false);
+  assert.equal(asked[2].message, '还原“src/a.ts”的这处更改？');
+});
+
 test('git runtime shares branch labels and broadcasts only actual label changes', () => {
   const calls = []; let broadcasts = 0;
   const runtime = require('../electron/features/git/runtime.cjs').createGitRuntime({ getProjects: () => [{ id: 'p' }],

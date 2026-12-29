@@ -11,6 +11,9 @@ const MAX_DELIVERED_IDS = 8192;
 const MAX_DELIVERED_DROPS = 1024;
 const MAX_HISTORY_TURNS = 8192;
 const MAX_PAGE_REQUESTS = 32;
+// A cursor for the turns before what the shared stream still holds: HELD finds where those begin, PAST goes on from there, where the
+// turns this process ran are older history like any other.
+const HELD = 'held:', PAST = 'past:', HELD_TURNS = 20, HELD_ITEMS = 50;
 
 const isVisiblePayload = payload => {
   if (!payload) return false;
@@ -144,6 +147,20 @@ function matchTurnOnPage(page, resumed, sawPrior, scanCtx, notLoaded = false) {
   return { found: false, sawPrior: passedPrior };
 }
 
+// Where the oldest turn the stream still holds goes on before its oldest held item. `held.seen`: a newer held turn was passed.
+function matchHeldOnPage(page, held) {
+  const turns = page.data || [];
+  for (let ti = 0; ti < turns.length; ti++) {
+    const turn = turns[ti], items = [...(turn?.items || [])].reverse(), ids = new Set(validIds(items));
+    const oldest = held.items.find(id => ids.has(id));
+    if (oldest) return { found: true, startTurn: ti, startItem: items.findIndex(item => item?.id === oldest) + 1, dropAnchor: false };
+    if (turn?.id === held.turns[0]) return { found: true, startTurn: ti + 1, startItem: 0, dropAnchor: true };
+    if (held.turns.includes(turn?.id)) held.seen = true;
+    else if (held.seen) return { found: true, startTurn: ti, startItem: 0, dropAnchor: true };
+  }
+  return { found: false };
+}
+
 // `failure`: why a turn failed, in the owner's words. `isWorking`: whether a turn of this process runs.
 function createHistoryPages({ spec, events, render, translate, live, request, isAvailable, isClosed, isRpcClosed, failure, isWorking = () => false }) {
   let historyCursor = null;
@@ -242,7 +259,27 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       }
     }
   }
-  async function locateResumedPage(resumed, maxPageLimit, budget) {
+  function cursorBefore({ items }) {
+    const turns = [...new Set(items.map(item => item.turnId).filter(Boolean))].slice(0, HELD_TURNS);
+    if (!turns.length) return historyCursor;
+    const inOldest = items.filter(item => item.turnId === turns[0]).map(item => item.itemId).slice(0, HELD_ITEMS);
+    return HELD + JSON.stringify({ turns, items: inOldest, seen: false, cursor: null, limit: null });
+  }
+  async function locateHeldPage(held, maxPageLimit, budget) {
+    const visited = new Set(held.cursor ? [held.cursor] : []);
+    let { cursor } = held, limit = held.limit ?? maxPageLimit;
+    while (true) {
+      const fetched = await requestTurnsPage(cursor, limit, maxPageLimit, budget);
+      if (isClosed()) throw new Error('session_closed');
+      if (fetched.exhausted) return { found: false, exhausted: true, resumeCursor: HELD + JSON.stringify({ ...held, cursor, limit: fetched.resumeLimit }) };
+      const match = matchHeldOnPage(fetched.page, held);
+      if (match.found) return { exhausted: false, cursor, fetched, visited, ...match };
+      const next = fetched.page.nextCursor;
+      if (!next || visited.has(next)) return { found: false, exhausted: false };
+      visited.add(next); cursor = next; limit = fetched.nextLimit;
+    }
+  }
+  async function locateResumedPage(resumed, maxPageLimit, budget, live) {
     let seekCursor = resumed.rpcCursor, limit = resumed.limit, sawPrior = Boolean(resumed.sawPrior);
     const scanCtx = {
       isHeadPage: false, inLivePrefix: resumed.inLivePrefix ?? seekCursor === null,
@@ -361,7 +398,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
   }
   function recordDroppedTurn(page, cursor, droppedBytes, emitDrop, recovery, liveScan, state) {
     if (droppedBytes === null || !emitDrop) return;
-    const turns = page.data || [];
+    const turns = page.data || [], { live } = liveScan;
     if (turns.length > 0) {
       let allLive = true;
       for (let ti = 0; ti < turns.length; ti++) {
@@ -385,7 +422,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     ++state.visible;
   }
   function collectPageItems(page, { cursor, startTurn, startItem, recovery, liveScan }, state) {
-    const turns = page.data || [];
+    const turns = page.data || [], { live } = liveScan;
     for (let ti = startTurn; ti < turns.length; ti++) {
       const turn = turns[ti];
       if (isLiveTurn(turn, { isHead: cursor === null && ti === 0, inLivePrefix: liveScan.inLivePrefix, usedLive: liveScan.usedLive }, live, historyTurnIds)) continue;
@@ -437,7 +474,10 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     const targetVisible = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, 100) : 20;
     const maxRaw = targetVisible * 4, maxPageLimit = Math.min(20, targetVisible);
     const budget = { remaining: MAX_PAGE_REQUESTS };
-    const resumed = historyOffsets.get(startCursor) || null;
+    const held = startCursor.startsWith(HELD) ? JSON.parse(startCursor.slice(HELD.length)) : null, past = !!held || startCursor.startsWith(PAST);
+    if (past && !held) startCursor = startCursor.slice(PAST.length);
+    const liveTurns = past ? null : live, onward = next => past && next && !next.startsWith(HELD) ? PAST + next : next;
+    const resumed = held || historyOffsets.get(startCursor) || null;
     const stalePage = startCursor.startsWith('page:') && !resumed;
     const recovery = resumed?.recover ? { phase: resumed.phase }
       : stalePage ? { phase: deliveredIds.size ? 'seek' : 'fallback' } : null;
@@ -448,9 +488,11 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     if (resumed?.recover) {
       touchOffset(startCursor, resumed);
     } else if (resumed) {
-      touchOffset(startCursor, resumed);
-      const located = await locateResumedPage(resumed, maxPageLimit, budget);
-      if (located.exhausted) return { events: [], nextCursor: located.resumeCursor };
+      if (!held) touchOffset(startCursor, resumed);
+      const located = held ? await locateHeldPage(held, maxPageLimit, budget) : await locateResumedPage(resumed, maxPageLimit, budget, liveTurns);
+      if (located.exhausted) return { events: [], nextCursor: onward(located.resumeCursor) };
+      // The record has none of what is held: what lies before the first replay is older all the same.
+      if (held && !located.found) return historyCursor ? loadOlderHistory({ cursor: historyCursor, limit: requested }) : { events: [], nextCursor: null };
       if (!located.found) {
         if (!located.fallbackCursor) return { events: [], nextCursor: null };
         cursor = located.fallbackCursor;
@@ -458,12 +500,12 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       } else {
         cursor = located.cursor; cursors = located.visited; prefetched = located.fetched;
         startTurn = located.startTurn; startItem = located.startItem; dropAnchor = located.dropAnchor;
-        pageMax = Math.max(maxPageLimit, resumed.limit);
+        pageMax = Math.max(maxPageLimit, resumed.limit ?? 0);
       }
     }
     const state = { collected: [], delivered: [], bytes: 0, visible: 0 };
     const liveScan = {
-      inLivePrefix: !prefetched && (resumed?.recover ? resumed.inLivePrefix === true : cursor === null),
+      live: liveTurns, inLivePrefix: !prefetched && (resumed?.recover ? resumed.inLivePrefix === true : cursor === null),
       usedLive: new Set(resumed?.recover ? resumed.usedLive || [] : []),
     };
     const checkpointCursor = resumeLimit => recovery ? saveRecovery(cursor, resumeLimit, recovery.phase, liveScan.inLivePrefix, liveScan.usedLive) : cursor;
@@ -504,13 +546,13 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       if (entry.dropKey) rememberDropped(entry.dropKey);
       else { rememberDelivered(entry.itemId); rememberHistoryTurn(entry.turnId); }
     }
-    return { events: state.collected.reverse(), nextCursor };
+    return { events: state.collected.reverse(), nextCursor: onward(nextCursor) };
   }
 
   return {
     replayHistory,
     loadOlderHistory,
-    cursor: () => historyCursor,
+    cursor: held => held?.evicted ? cursorBefore(held) : historyCursor,
     clear() { historyOffsets.clear(); historyOffsetKeys.clear(); deliveredIds.clear(); deliveredDrops.clear(); historyTurnIds.clear(); },
   };
 }

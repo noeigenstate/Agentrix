@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowClockwise, CaretDown, CaretRight, GitBranch, SpinnerGap } from '@phosphor-icons/react';
 import type { GitChange, GitCommit, GitCommitFiles, GitHistory, GitStatus, Result } from '../../shared/types';
-import { commitGraph, gitMark } from './git-status';
+import { commitGraph, gitMark, isNestedRepository, totalText, type ReadTotal } from './git-status';
 import './git.css';
 import { currentLanguage, t } from '../../shared/i18n';
 
@@ -24,9 +24,10 @@ function ChangeGroup({ title, files, staged, onOpen }: { title: string; files: G
   return <details className="git-change-group" open><summary>{title}<span>{files.length}</span></summary>
     {files.slice(0, limit).map(file => {
       const code = file.conflict ? 'U' : file.untracked ? '?' : staged ? file.index : file.worktree;
-      const mark = gitMark(code), deleted = code === 'D' || !file.conflict && file.worktree === 'D' || file.index + file.worktree === 'DD';
+      const word = t(file.untracked && isNestedRepository(file.path) ? '单独的 Git 仓库' : gitMark(code).title), deleted = code === 'D' || !file.conflict && file.worktree === 'D' || file.index + file.worktree === 'DD';
       return <button type="button" className={`git-file ${deleted ? 'git-file-deleted' : ''}`} key={`${file.path}:${file.index}:${file.worktree}`}
-        title={`${file.path} · ${t(mark.title)}${file.originalPath ? `\n${file.originalPath} → ${file.path}` : ''}`} aria-label={`${t(mark.title)} ${file.path}`} onClick={() => onOpen(file.path, file.conflict ? 'file' : staged ? 'staged' : file.untracked ? 'untracked' : 'worktree')}>
+        title={`${file.path} · ${word}${file.originalPath ? `\n${file.originalPath} → ${file.path}` : ''}`}
+        aria-label={`${word} ${file.path}`} onClick={() => onOpen(file.path, file.conflict ? 'file' : staged ? 'staged' : file.untracked ? 'untracked' : 'worktree')}>
         <FilePath path={file.path} /><GitBadge code={code} />
       </button>;
     })}
@@ -34,7 +35,7 @@ function ChangeGroup({ title, files, staged, onOpen }: { title: string; files: G
   </details>;
 }
 function CommitDetails({ projectId, commit }: { projectId: string; commit: GitCommit }) {
-  const [data, setData] = useState<GitCommitFiles | null>(null), [error, setError] = useState('');
+  const [data, setData] = useState<(GitCommitFiles & ReadTotal) | null>(null), [error, setError] = useState('');
   const [limit, setLimit] = useState(100);
   useEffect(() => {
     let active = true;
@@ -48,7 +49,7 @@ function CommitDetails({ projectId, commit }: { projectId: string; commit: GitCo
     <div className="git-commit-hash" title={commit.hash}>{commit.hash}</div>
     {commit.parents.length > 1 && <p>{t('合并提交 · 相对第一父提交')}</p>}
     {error ? <p className="git-error" role="status">{error}</p> : !data ? <p>{t('正在读取文件…')}</p> : <>
-      <p>{t('{count} 个已提交文件', { count: data.total })}{data.truncated ? t(' · 仅显示前 5000 项') : ''}</p>
+      <p>{t('{count} 个已提交文件', { count: totalText(data) })}{data.truncated ? t(' · 仅显示前 {count} 项', { count: data.files.length }) : ''}</p>
       {data.files.slice(0, limit).map((file, index) => <div className="git-file" key={`${file.path}:${index}`} role="group" aria-label={`${t(gitMark(file.status).title)} ${file.path}`}
         title={file.originalPath ? `${file.originalPath} → ${file.path}` : file.path}><FilePath path={file.path} /><GitBadge code={file.status} /></div>)}
       {data.files.length > limit && <button className="tree-load-more" onClick={() => setLimit(value => value + 100)}>{t('加载更多文件')}</button>}
@@ -113,7 +114,8 @@ function History({ projectId, hidden, status, revision }: { projectId: string; h
 }
 // hidden: another tab shows. The panel stays as it is, its history, its open commit and its place with it.
 export function GitPanel({ projectId, hidden, status, error, loading, revision, onRefresh, onOpen }: {
-  projectId: string; hidden?: boolean; status: GitStatus | null; error: string; loading: boolean; revision: number; onRefresh: () => void; onOpen: (path: string, mode: GitOpenMode) => void;
+  projectId: string; hidden?: boolean; status: (GitStatus & ReadTotal) | null; error: string; loading: boolean;
+  revision: number; onRefresh: () => void; onOpen: (path: string, mode: GitOpenMode) => void;
 }) {
   return <div className="git-panel" hidden={hidden} aria-label={t('Git 历史与更改')}>
     <div className="git-toolbar"><span>{t('源代码管理')}</span>
@@ -123,9 +125,9 @@ export function GitPanel({ projectId, hidden, status, error, loading, revision, 
       <div className="git-branch" title={status.upstream ? t('上游：{branch}', { branch: status.upstream }) : t('未设置上游分支')}>
         <GitBranch size={16} /><strong>{status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch}</strong>
         {status.ahead !== null && <span>↑{status.ahead} ↓{status.behind}</span>}</div>
-      <section className="git-working" aria-label={t('未提交更改')}><h3>{t('未提交更改')}<span>{status.total}</span></h3>
+      <section className="git-working" aria-label={t('未提交更改')}><h3>{t('未提交更改')}<span>{totalText(status)}</span></h3>
         {!status.total && <p className="git-empty">{t('工作区干净，没有未提交更改')}</p>}
-        {status.truncated && <p className="git-empty">{t('变更较多，仅显示前 5000 项。')}</p>}
+        {status.truncated && <p className="git-empty">{t('变更较多，仅显示前 {count} 项。', { count: status.files.length })}</p>}
         <ChangeGroup title={t('合并冲突')} files={status.files.filter(file => file.conflict)} onOpen={onOpen} />
         <ChangeGroup title={t('已暂存')} files={status.files.filter(file => !file.conflict && !file.untracked && file.index !== '.')} staged onOpen={onOpen} />
         <ChangeGroup title={t('工作区更改')} files={status.files.filter(file => !file.conflict && (file.untracked || file.worktree !== '.'))} onOpen={onOpen} />

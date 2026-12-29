@@ -153,7 +153,7 @@ function createEventStream(spec, emit, now = Date.now) {
   let sequence = 0, providerSessionId = spec.providerSessionId || null, turnId = null, state = 'starting';
   const entries = new Map(), seenNotices = routerManaged ? new Map() : null, epoch = randomUUID();
   const storedEvents = () => Array.from(entries.values(), entry => entry.event);
-  let bytes = 0;
+  let bytes = 0, evicted = false;
   function remove(key) {
     bytes -= entries.get(key)?.bytes || 0;
     entries.delete(key);
@@ -184,6 +184,7 @@ function createEventStream(spec, emit, now = Date.now) {
       const keys = [...entries.keys()];
       const removable = keys.find(key => key.startsWith('item:') || key.startsWith('notice:')) || keys.find(key => entries.get(key).event.type !== 'request.opened');
       if (!removable) break;
+      evicted ||= removable.startsWith('item:');
       remove(removable);
     }
     if (!silent) emit(event);
@@ -198,8 +199,11 @@ function createEventStream(spec, emit, now = Date.now) {
     if (options == null) return { ...facts, events: ordered.map(event => ({ ...event, replay: true })) };
     return { ...facts, ...collectTailSnapshot(ordered, positive(options.tailVisible, 20), positive(options.tailRaw, 80), event => entries.get(`item:${event.itemId}`)?.updated) };
   }
+  // The items still held, oldest first, and whether older ones were dropped: a provider's own older pages end where these begin.
+  const held = () => ({ evicted, items: storedEvents().filter(event => event.type === 'item.upsert' && !isUnsentUser(event))
+    .map(({ itemId, turnId }) => ({ itemId, turnId })) });
   return {
-    runtimeSessionId: spec.runtimeSessionId, publish, historyEvent,
+    runtimeSessionId: spec.runtimeSessionId, publish, historyEvent, held,
     provider(id) { providerSessionId = id; }, turn(id) { turnId = id; },
     snapshot, historyPage: options => selectHistoryPage(storedEvents(), spec.runtimeSessionId, options),
   };

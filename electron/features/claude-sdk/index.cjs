@@ -6,6 +6,8 @@ const { createConnectionTest, probeBillingIdentity, netRequest, listModels } = r
 const { createUsage, batchedWrite } = require('./usage.cjs');
 const { CREDITS_LOW } = require('./identity.cjs');
 const { createClaudeSession } = require('./session.cjs');
+const { listSavedSessions } = require('./history.cjs');
+const { remoteSessions } = require('./remote.cjs');
 const { readJson, writeJson } = require('../native-session/storage.cjs');
 const { rememberClaudeSource } = require('../../prompt-queue.cjs');
 const { createResolver } = require('../claude-runtime/resolver.cjs');
@@ -93,6 +95,9 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       const { path: route, reason, message } = decide(apiFacts(projectId, card), { owner, trial });
       return route === 'api' ? { status: 'ready' } : { status: nameOf(reason), ...(message ? { reason: message } : {}) };
     },
+    // The folder's saved conversations, whoever began them: { sessions: [{ id, title, at }], nextCursor }, newest first.
+    listHistory: async (spec, options) => spec.kind === 'ssh' ? remoteSessions(spec, launchRemote, options)
+      : listSavedSessions(await loadSdk(), spec, options),
     create(spec, emit) {
       // An SSH session runs the server's Claude Code on the server's own sign-in: this computer's key, its refusals and its
       // limits neither steer it nor learn from it, and its conversations are no source of this computer's records.

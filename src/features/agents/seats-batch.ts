@@ -110,12 +110,13 @@ const sameField = (field: Field, a: RoleConfig, b: RoleConfig) => field === 'fas
 const some = <T extends Field>(fields: readonly T[], from: RoleConfig, take: (field: T) => boolean): RoleConfig =>
   Object.fromEntries(fields.filter(field => take(field) && from[field] !== undefined).map(field => [field, from[field]]));
 
-// A depth or speed is kept only beside a model: once one of the four was set after the batch, the others go back to what the role ran with, all written on it.
+// A depth or speed belongs to the model it was set for. Once one of the four was set after the batch, the others go back to what the role ran with only
+// while that is still its model; on another one everything stays as it is now, since the two models' settings need not fit together.
 function undoneSeat(now: RoleConfig, before: RoleConfig, after: RoleConfig, seat?: Seat): RoleConfig {
   const same = (a: RoleConfig, b: RoleConfig) => SEAT_FIELDS.every(field => sameField(field, a, b));
   if (same(now, after)) return some(SEAT_FIELDS, before, () => true);
-  if (same(before, after) || !now.model || !seat) return some(SEAT_FIELDS, now, () => true);
   const later = (field: Field) => !sameField(field, now, after);
+  if (same(before, after) || !seat || later('model') || now.model !== seat.model) return some(SEAT_FIELDS, now, () => true);
   return { ...some(SEAT_FIELDS, seat, field => !later(field)), ...some(SEAT_FIELDS, now, later) };
 }
 function undoneRole(id: SeatId, now: RoleConfig | undefined, { before: { [id]: was }, after: { [id]: made }, seats }: Batch): RoleConfig | undefined {
@@ -158,10 +159,14 @@ export const undoLosses = ({ roles }: RoutingConfig, { before, after }: Batch): 
   return fields.length ? [{ name: now.name ?? id, fields }] : [];
 });
 
-// working: a call of the role runs now; open: it has only calls held or waiting for the owner, not handed back yet.
+// A save stops the turn of a lead's conversation Agentrix runs, also one that waits for the owner's answer.
+const inTurn = ({ cliActive, nativeMode, needsInput, mainTurn, codexActivity }: ProjectTerminal) =>
+  cliActive && !!nativeMode && (needsInput != null || (mainTurn?.state ?? codexActivity) === 'working');
+// working: a call of the role runs now, or the lead is in a turn; open: it has only calls held or waiting for the owner, not handed back yet.
 export type BusyRoles = Record<SeatId, 'working' | 'open'>;
 export function busyRoles(terminals: readonly ProjectTerminal[], ids: readonly SeatId[]): BusyRoles {
-  const busy: BusyRoles = {};
+  const busy: BusyRoles = {}, lead = 'orchestrator';
+  if (ids.includes(lead) && terminals.some(inTurn)) busy[lead] = 'working';
   for (const { calls } of callSources(terminals)) for (const { items } of calls) for (const item of items as RowItem[]) {
     if (!item.seat || item.state === 'done' || item.endedAt != null) continue;
     const id = resolveSeatId(item.seat, ids, item.baseSeat);

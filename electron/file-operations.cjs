@@ -13,6 +13,7 @@ const CHUNK_BYTES = 256 * 1024;
 const TOO_MANY = '待传输的文件数量超过上限。';
 const UNSUPPORTED = '无法传输符号链接或非常规文件。';
 const BAD_LISTING = '远程目录列表异常，已停止下载。';
+const NOT_FOUND = '未找到此路径。';
 const BUSY = '正在处理文件，请稍后再试。';
 
 function inside(root, filename) { const relative = path.relative(root, filename); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
@@ -172,11 +173,53 @@ async function unusedName(directory, name) {
 // Written into a remote download as its files go on the clipboard; a download without it was never committed.
 const COMMITTED = '.agentrix-committed';
 
+const remoteParent = relative => relative.slice(0, Math.max(0, relative.lastIndexOf('/')));
+
+async function localRename(project, relative, name) {
+  const source = await entryPath(project, relative);
+  const target = path.join(path.dirname(source), name);
+  const original = await fs.lstat(source, { bigint: true });
+  let caseOnly = false;
+  try {
+    const existing = await fs.lstat(target, { bigint: true });
+    // Case-insensitive filesystems (Windows NTFS, macOS APFS) resolve target to source; readdir rules out hard links.
+    caseOnly = existing.ino === original.ino && existing.dev === original.dev
+      && source.toLowerCase() === target.toLowerCase()
+      && !(await fs.readdir(path.dirname(source))).includes(name);
+    if (!caseOnly) throw new Error('已存在同名文件。');
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return { source, target, caseOnly };
+}
+async function checkRemoteRename(remote, relative, name) {
+  const directory = remoteParent(relative), old = path.posix.basename(relative);
+  const found = new Set((await remote.request('exists', { path: directory, names: [old, name] })).map(entry => entry.name));
+  if (!found.has(old)) throw new Error(NOT_FOUND);
+  if (!found.has(name)) return;
+  // On a server that ignores capitals the new name finds the file itself: the server has the last word on that.
+  const revision = file => remote.request('stat', { path: file }).then(stat => stat.revision, () => null);
+  if (old.toLowerCase() !== name.toLowerCase() || await revision(relative) !== await revision(path.posix.join(directory, name))) throw new Error('已存在同名文件。');
+}
+async function checkPresent(project, remote, paths) {
+  if (project.kind !== 'ssh') {
+    for (const relative of paths) {
+      try { await fs.lstat(await entryPath(project, relative)); }
+      catch (error) { throw error.code === 'ENOENT' ? new Error(NOT_FOUND) : error; }
+    }
+    return;
+  }
+  for (const [directory, group] of Map.groupBy(paths, remoteParent)) {
+    const found = await remote().request('exists', { path: directory, names: group.map(relative => path.posix.basename(relative)) });
+    if (found.length < group.length) throw new Error(NOT_FOUND);
+  }
+}
+
 class FileOperations {
   constructor({ integrationDir, cacheRoot, remote, trash, confirmDelete, progress = () => {}, clipboard, clipboardWrites = new ClipboardWrites() }) {
     Object.assign(this, { integrationDir, cacheRoot, remote, trash, confirmDelete, progress, clipboardWrites });
     this.clipboard = clipboard || ((action, paths) => fileClipboard(integrationDir, action, paths));
     this.move = (source, target) => process.platform === 'win32' ? fileClipboard(integrationDir, 'move', [source, target]) : fs.rename(source, target);
+    // On Windows a file written to take another's place has the folder's permissions: it is given those of the other.
+    this.keepAccess = async (source, target) => { if (process.platform === 'win32') await fileClipboard(integrationDir, 'access', [source, target]); };
     // Downloads left by an earlier run (one that ended without cleaning up) go at startup, before any new download starts.
     this.cleaning = Promise.resolve();
     this.startup = this.cleanupCache().catch(() => {});
@@ -222,23 +265,18 @@ class FileOperations {
     } catch (error) { throw error.code === 'EEXIST' ? new Error('已存在同名文件。') : error; }
     return { path: path.posix.join(normalized, name), kind };
   }
-  async rename(project, relative, name) {
-    const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
-    const normalized = validate(relative); cleanName(name);
-    if (project.kind === 'ssh') return this.remote(project.id).request('rename', { path: normalized, name });
-    const source = await entryPath(project, normalized);
-    const target = path.join(path.dirname(source), name);
-    if (source === target) return { path: normalized };
-    const original = await fs.lstat(source, { bigint: true });
-    let caseOnly = false;
-    try {
-      const existing = await fs.lstat(target, { bigint: true });
-      // Case-insensitive filesystems (Windows NTFS, macOS APFS) resolve target to source; readdir rules out hard links.
-      caseOnly = existing.ino === original.ino && existing.dev === original.dev
-        && source.toLowerCase() === target.toLowerCase()
-        && !(await fs.readdir(path.dirname(source))).includes(name);
-      if (!caseOnly) throw new Error('已存在同名文件。');
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // beforeRename asks about text the rename would lose, once nothing known stands in its way.
+  async rename(project, relative, name, beforeRename) {
+    const ssh = project.kind === 'ssh';
+    const normalized = (ssh ? remotePath : cleanRelative)(relative); cleanName(name);
+    if (path.posix.basename(normalized) === name) return { path: normalized };
+    if (beforeRename) {
+      await (ssh ? checkRemoteRename(this.remote(project.id), normalized, name) : localRename(project, normalized, name));
+      if (!await beforeRename()) throw new Error('已取消重命名。');
+    }
+    if (ssh) return this.remote(project.id).request('rename', { path: normalized, name });
+    // Looked at again after the question: a save made for it replaced the file, and others had time to take the name.
+    const { source, target, caseOnly } = await localRename(project, normalized, name);
     // The non-overwriting Windows move refuses a folder whose name changes only in case; here the target is the source itself.
     await (caseOnly ? fs.rename : this.move)(source, target);
     return { path: path.posix.join(path.posix.dirname(normalized), name) };
@@ -250,7 +288,10 @@ class FileOperations {
     try {
       if (!await this.confirmDelete(project, chosen)) return { deleted: [] };
       if (this.busy) throw new Error(BUSY);
-      if (beforeDelete && !await beforeDelete(chosen)) return { deleted: [] };
+      if (beforeDelete) {
+        await checkPresent(project, () => this.remote(project.id), chosen);
+        if (!await beforeDelete(chosen)) return { deleted: [] };
+      }
     } finally {
       this.confirming = false;
     }

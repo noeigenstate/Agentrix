@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { parsePatchPaths } = require('../../project-git.cjs');
+const { isRenamePatch, parsePatchPaths } = require('../../project-git.cjs');
 const { gitRefsSignature, gitShallowSignature } = require('./runtime.cjs');
 
 const SHA_RE = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
@@ -83,7 +83,7 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
     const editorMayAffect = typeof getEditorFile !== 'function' || getEditorFile()?.id === project.id;
     const targets = !editorMayAffect
       ? []
-      : relative
+      : relative && !isRenamePatch(patch)
         ? [relative]
         : typeof projectGit.patchTarget === 'function'
           ? await projectGit.patchTarget(project, patch)
@@ -99,9 +99,15 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
       for (const { running } of statusReads.values()) if (running) running.stale = true;
     }
   });
-  handle('project:git-confirm-revert', async (id, relative, count) => {
+  handle('project:git-confirm-revert', async (id, relative, count, deletes) => {
     findProject(id);
     const name = String(relative).slice(0, 500);
+    // Reverting a file Git holds no earlier version of takes it off the disk.
+    if (deletes === true) {
+      const answer = await dialog.showMessageBox(getWindow(), { type: 'warning', title: t('还原更改'), message: t('还原会从磁盘删除“{name}”，要删除吗？', { name }),
+        detail: t('Git 里没有这个文件以前的版本，删除后无法找回。'), buttons: [t('取消'), t('删除这个文件')], defaultId: 0, cancelId: 0 });
+      return answer.response === 1;
+    }
     const result = await dialog.showMessageBox(getWindow(), { type: 'question', title: t('还原更改'), message: count > 1 ? t('还原“{name}”的 {count} 处更改？', { name, count }) : t('还原“{name}”的这处更改？', { name }),
       detail: t('工作区里的这些修改会被丢弃，无法撤销。'), buttons: [t('取消'), t('还原')], defaultId: 0, cancelId: 0 });
     return result.response === 1;

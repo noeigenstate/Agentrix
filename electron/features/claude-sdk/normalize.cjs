@@ -1,10 +1,13 @@
 const { createHash } = require('node:crypto');
-const { claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
+const { MAX_TEXT, TEXT_OMITTED, claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
 const { claudeToolInterrupted, commandPhrase } = require('../../agent-actions.cjs');
 const { DISPLAY, savedNote, readSaved } = require('./saved-output.cjs');
 const { turnResult } = require('./result.cjs');
 const { savedTurnEnds } = require('./turn-end.cjs');
 const LIMIT = 2000, PREVIEW = 65536, MARKER = '<secret>', MARKER_MASK = '\0'.repeat(MARKER.length), PENDING_PLAIN_LIMIT = 4, TRUNCATED = '\n[输出已截断]';
+// The line that closes a text with more to it, and what a message or an answer shows, in characters (PREVIEW is a tool's): with its line
+// it is the 262144 the events, their stream and a sent message all allow.
+const LEFT_OUT = `\n${TEXT_OMITTED}`, MESSAGE = 262144 - LEFT_OUT.length;
 // A slice can keep an oversized provider frame alive; copy when clipping.
 const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
 // The tools that run a command line and state its exit status, and those that change the file they name.
@@ -126,30 +129,34 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
     }
     return copyPrefix(cleaned, end);
   }
-  const preview = value => {
-    const raw = String(value ?? '');
-    return clipCleaned(raw, clean(raw), PREVIEW);
-  };
+  // `shown` is what fits; `text` closes it with the line where something is left out.
+  function clip(value, limit) {
+    const raw = String(value ?? ''), cleaned = clean(raw), shown = clipCleaned(raw, cleaned, limit);
+    return { cleaned, shown, text: shown.length < cleaned.length ? shown + LEFT_OUT : shown };
+  }
+  const preview = value => clip(value, PREVIEW).shown;
   const cleanObject = value => typeof clean.value === 'function' ? clean.value(value) : value;
-  const cleanUserContent = value => typeof value === 'string' ? clean(value)
-    : Array.isArray(value) ? value.map(block => block && typeof block.text === 'string' ? { ...block, text: clean(block.text) } : block) : value;
+  function outputText(masked) {
+    const whole = conversationClean(masked, Infinity);
+    return whole.length > MAX_TEXT ? copyPrefix(whole, MAX_TEXT).trimEnd() + LEFT_OUT : whole;
+  }
   // `shown`: how many of the pictures travel with the item. A mark stands where one does not.
   const output = (value, shown = 0) => {
-    if (typeof value === 'string') return preview(conversationClean(clean(value)));
+    if (typeof value === 'string') return preview(outputText(clean(value)));
     if (Array.isArray(value)) {
       const left = value.filter(block => block.type === 'image').length - shown;
       const joined = [...value.map(block => block.type === 'text' ? block.text : ''), ...Array(left).fill('[Image result]')].filter(Boolean).join('\n');
-      return preview(conversationClean(clean(joined)));
+      return preview(outputText(clean(joined)));
     }
     if (value == null) return '';
     const serialized = typeof clean.value === 'function' ? JSON.stringify(clean.value(value)) : clean(JSON.stringify(value));
-    return copyPrefix(conversationClean(serialized), PREVIEW);
+    return outputText(serialized);
   };
   // The whole output Claude Code saved to a file, up to the display limit. The end of a cut read may hold half a secret: `split` keeps that back.
   function savedOutput({ text, cut, rest }) {
     const cleaned = cut && typeof clean.split === 'function' ? clean.split(text).ready : clean(text);
     const after = output(rest);
-    return preview(conversationClean(cleaned) + (cut || cleaned.trim().length > DISPLAY ? TRUNCATED : '') + (after && `\n${after}`));
+    return clip(conversationClean(cleaned) + (cut || cleaned.trim().length > DISPLAY ? TRUNCATED : '') + (after && `\n${after}`), PREVIEW).text;
   }
   // The pictures of a tool's result beside its text. What a replay holds was chosen when it was read (history.cjs).
   function toolPictures(previous, block, replay) {
@@ -193,7 +200,7 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
   }
   function appendBlock(block, rawChunk, { mode = 'stream', capture = null, itemId = null } = {}) {
     const trackCapture = block.type === 'text' && !!capture;
-    if (block.capped && !trackCapture) return '';
+    if (block.capped && !trackCapture) { block.cut = true; return ''; }
     const raw = block.pending + rawChunk;
     block.pending = '';
     if (!raw) return '';
@@ -203,32 +210,33 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
     else ready = clean(raw);
     if (trackCapture && ready) capture(itemId, { text: ready });
     if (block.capped) {
+      block.cut ||= ready !== '';
       block.pending = pending;
       return '';
     }
     const readyRaw = pending ? raw.slice(0, -pending.length) : raw;
-    const remaining = PREVIEW - block.text.length;
+    const remaining = MESSAGE - block.text.length;
     if (ready.length <= remaining) {
       block.text += ready;
-      block.capped = block.text.length >= PREVIEW;
+      block.capped = block.text.length >= MESSAGE;
+      block.cut = block.capped && !trackCapture && pending !== '';
       block.pending = block.capped && !trackCapture ? '' : pending;
       return ready;
     }
     const added = forcedMarker ? '' : clipCleaned(readyRaw, ready, remaining);
     block.text += added;
-    block.capped = true;
+    block.capped = block.cut = true;
     block.pending = trackCapture ? pending : '';
     return added;
   }
   function emitBlock(block, index, itemId, added, publish) {
     const channel = block.type === 'thinking' ? 'reasoning-summary' : 'text';
-    if (!block.emitted) {
-      if (!block.text.trim()) return;
-      block.emitted = true;
-      publish('item.delta', { channel, text: block.text, index }, { itemId });
-      return;
-    }
-    if (added) publish('item.delta', { channel, text: added, index }, { itemId });
+    if (!block.emitted && !block.text.trim()) return;
+    // The line goes out once and never into block.text, which the final block is matched by.
+    const text = (block.emitted ? added : block.text) + (block.cut && !block.closed ? LEFT_OUT : '');
+    block.emitted = true;
+    block.closed = block.cut;
+    if (text) publish('item.delta', { channel, text, index }, { itemId });
   }
   function flushBlock(block, index, publish, capture, mode = 'stop') {
     if (!block || block.matched || block.type === 'tool_use' || !block.pending) return;
@@ -292,9 +300,9 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
     let state = messages.get(id);
     if (!state) { state = { id, slots: new Map(), finals: new Map(), next: 0 }; remember(messages, id, state); }
     const slotText = candidate => candidate.capped || !candidate.pending ? candidate.text
-      : candidate.text + clipCleaned(candidate.pending, clean(candidate.pending), Math.max(0, PREVIEW - candidate.text.length));
+      : candidate.text + clipCleaned(candidate.pending, clean(candidate.pending), Math.max(0, MESSAGE - candidate.text.length));
     for (const block of blocks) {
-      const body = textOf(block), shown = preview(body), key = digest(`${block.type}|${block.id || ''}|${shown}`);
+      const body = textOf(block), { cleaned, shown, text: closed } = clip(body, MESSAGE), key = digest(`${block.type}|${block.id || ''}|${shown}`);
       const slot = [...state.slots].find(([, candidate]) => {
         if (candidate.matched || candidate.type !== block.type) return false;
         if (block.type === 'tool_use') return candidate.id === block.id;
@@ -303,7 +311,7 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
       });
       if (!slot && state.finals.has(key)) {
         // Two full replies can have the same clipped preview.
-        if (block.type === 'text') capture?.(`${id}:${state.finals.get(key)}`, { text: clean(body), alternate: true });
+        if (block.type === 'text') capture?.(`${id}:${state.finals.get(key)}`, { text: cleaned, alternate: true });
         continue;
       }
       const index = slot ? slot[0] : state.next++;
@@ -311,8 +319,8 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
       if (slot || block.type === 'tool_use') state.finals.set(key, index);
       if (['text', 'thinking'].includes(block.type)) {
         const itemId = `${id}:${index}`;
-        if (block.type === 'text' && typeof body === 'string') capture?.(itemId, { text: clean(body), final: true });
-        const text = !body && block.type === 'thinking' ? (slot ? slotText(slot[1]) : '') : shown;
+        if (block.type === 'text' && typeof body === 'string') capture?.(itemId, { text: cleaned, final: true });
+        const text = !body && block.type === 'thinking' ? (slot ? slotText(slot[1]) + (slot[1].cut ? LEFT_OUT : '') : '') : closed;
         // A matched slot is never read again: the streamed text it held goes with the final.
         if (slot) { slot[1].text = ''; slot[1].pending = ''; }
         if (text.trim()) publish('item.upsert', { kind: block.type === 'thinking' ? 'reasoning-summary' : 'agent-message', status: 'completed', content: { text } }, { itemId });
@@ -399,12 +407,10 @@ function createNormalizer(emit, clean = value => value, captureReply, savedHere 
           if (whole && turn === endedTurns) publish('item.upsert', { ...payload, content: { ...payload.content, output: savedOutput(whole) } }, { itemId: block.tool_use_id });
         });
       }
-      const rawText = claudeText(message);
-      if (rawText === null) return;
-      const totalLen = typeof content === 'string' ? content.length
-        : Array.isArray(content) ? content.reduce((sum, block) => sum + (typeof block?.text === 'string' ? block.text.length : 0), 0) : 0;
-      const text = totalLen > 60000 ? claudeText({ ...message, message: { ...message.message, content: cleanUserContent(content) } }) ?? rawText : rawText;
-      const clientMessageId = message.uuid || id, said = withPictures({ text: preview(text), clientMessageId }, blocks);
+      // Uncut here: the secrets are masked in the whole text before clip() cuts it.
+      const text = claudeText(message, Infinity);
+      if (text === null) return;
+      const clientMessageId = message.uuid || id, said = withPictures({ text: clip(text, MESSAGE).text, clientMessageId }, blocks);
       if (!text && !said.images) return;
       if (message.isReplay) taskList.endTurn();
       publish('item.upsert', { kind: 'user-message', status: 'completed', content: said }, { itemId: clientMessageId });

@@ -876,16 +876,16 @@ test('normalizer caps streaming deltas to head preview, skips empty deltas, and 
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '' } });
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '  ' } });
-  for (let i = 0; i < 80; i++) stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: i === 1 ? '   ' : String(i % 10).repeat(1000) } });
-  const fullBody = '  ' + Array.from({ length: 80 }, (_, i) => i === 1 ? '   ' : String(i % 10).repeat(1000)).join('');
+  for (let i = 0; i < 410; i++) stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: i === 1 ? '   ' : String(i % 10).repeat(1000) } });
+  const fullBody = '  ' + Array.from({ length: 410 }, (_, i) => i === 1 ? '   ' : String(i % 10).repeat(1000)).join('');
   normalize({ type: 'assistant', uuid: 'a-cap', message: { id: 'm-cap', content: [{ type: 'text', text: fullBody }] } });
   const deltas = events.filter(event => event.type === 'item.delta');
   assert.ok(deltas.every(event => event.payload.text.length > 0), 'no empty deltas');
   assert.equal(deltas[1].payload.text, '   ', 'whitespace delta after emitted=true passes directly');
-  assert.equal(deltas.length, 67, 'stops emitting deltas once 65536 head cap is reached');
+  assert.equal(deltas.length, 264, 'stops emitting deltas once message head cap is reached');
   const streamedText = deltas.map(event => event.payload.text).join('');
   const finalUpsert = events.findLast(event => event.type === 'item.upsert' && event.itemId === 'm-cap:0');
-  assert.equal(streamedText.length, 65536);
+  assert.equal(streamedText.length, 262144);
   assert.equal(streamedText, finalUpsert.payload.content.text, 'streamed head matches final upsert without snap-back');
   assert.equal(captured.filter(([, u]) => !u.final).map(([, u]) => u.text).join(''), fullBody);
 
@@ -1020,35 +1020,35 @@ test('remoteShell streaming deltas equal final combined output across the (29992
   assert.equal(exact.streamed, exact.result.combined, 'untruncated tail in (29992, 30000] flushes on exit');
 });
 
-test('normalizer keeps one item with matching head across secret redaction at 65536 and never leaks secret fragments', async t => {
+test('normalizer keeps one item with matching head across secret redaction at the message limit and never leaks secret fragments', async t => {
   const secret = 'sk-ant-api03-test-secret-0123456789';
   const clean = value => value.replaceAll(secret, '<secret>');
   const events = [], normalize = createNormalizer((type, payload, extra) => events.push({ type, payload, ...extra }), clean);
   const stream = event => normalize({ type: 'stream_event', event });
   stream({ type: 'message_start', message: { id: 'm-sec' } });
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(65530) } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(262123) } });
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: secret + 'tail' } });
-  normalize({ type: 'assistant', uuid: 'a-sec', message: { id: 'm-sec', content: [{ type: 'text', text: 'a'.repeat(65530) + secret + 'tail' }] } });
+  normalize({ type: 'assistant', uuid: 'a-sec', message: { id: 'm-sec', content: [{ type: 'text', text: 'a'.repeat(262123) + secret + 'tail' }] } });
   const secDeltas = events.filter(event => event.type === 'item.delta');
   const secUpserts = events.filter(event => event.type === 'item.upsert');
   assert.deepEqual(secUpserts.map(event => event.itemId), ['m-sec:0'], 'slot matches without creating a second item');
   assert.equal(secDeltas.map(event => event.payload.text).join(''), secUpserts[0].payload.content.text);
-  assert.ok(!secUpserts[0].payload.content.text.endsWith('<secre'), 'no half-redacted marker at 65536 boundary');
+  assert.ok(!secUpserts[0].payload.content.text.endsWith('<secre'), 'no half-redacted marker at the limit');
   assert.ok(secDeltas.every(event => !event.payload.text.includes('sk-ant')), 'no secret prefix leaks in deltas');
 
-  // Redaction earlier in the message shortens text so cleaned length reaches 65536 across chunks.
+  // Redaction earlier in the message shortens text so cleaned length reaches the limit across chunks.
   const shortEvents = [], normShort = createNormalizer((type, payload, extra) => shortEvents.push({ type, payload, ...extra }), clean);
   const emitShort = event => normShort({ type: 'stream_event', event });
   emitShort({ type: 'message_start', message: { id: 'm-short' } });
   emitShort({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-  emitShort({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: secret + 'a'.repeat(65510) } });
+  emitShort({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: secret + 'a'.repeat(262103) } });
   emitShort({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'b'.repeat(40) } });
-  normShort({ type: 'assistant', uuid: 'a-short', message: { id: 'm-short', content: [{ type: 'text', text: secret + 'a'.repeat(65510) + 'b'.repeat(40) }] } });
+  normShort({ type: 'assistant', uuid: 'a-short', message: { id: 'm-short', content: [{ type: 'text', text: secret + 'a'.repeat(262103) + 'b'.repeat(40) }] } });
   const shortUpserts = shortEvents.filter(event => event.type === 'item.upsert');
   assert.deepEqual(shortUpserts.map(event => event.itemId), ['m-short:0']);
   assert.equal(shortEvents.filter(event => event.type === 'item.delta').map(event => event.payload.text).join(''), shortUpserts[0].payload.content.text);
-  assert.equal(shortUpserts[0].payload.content.text, '<secret>' + 'a'.repeat(65510) + 'b'.repeat(18));
+  assert.equal(shortUpserts[0].payload.content.text, '<secret>' + 'a'.repeat(262103) + 'b'.repeat(18) + '\n（内容过大，其余部分已省略）');
 
   // A session key split across streaming chunks must not leak any fragment in item.delta.
   const f = sessionFixture(t, { auto: false });
@@ -1064,10 +1064,10 @@ test('normalizer keeps one item with matching head across secret redaction at 65
     message: { id: 'm-split', model: 'fake-model', content: [{ type: 'text', text: 'key=' + key + ' ok' }] } });
   f.fake.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm-edge' } } });
   f.fake.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
-  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(65530) + key.slice(0, 10) } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(262123) + key.slice(0, 10) } } });
   f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: key.slice(10) + 'tail' } } });
   f.fake.emit({ type: 'assistant', uuid: 'a-edge', user_message_uuid: 'split-key',
-    message: { id: 'm-edge', model: 'fake-model', content: [{ type: 'text', text: 'a'.repeat(65530) + key + 'tail' }] } });
+    message: { id: 'm-edge', model: 'fake-model', content: [{ type: 'text', text: 'a'.repeat(262123) + key + 'tail' }] } });
   f.fake.emit({ type: 'result', uuid: 'r-split', user_message_uuid: 'split-key', subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0.01 });
   await until(() => f.events.some(event => event.type === 'turn.completed'));
   const splitDeltas = f.events.filter(event => event.type === 'item.delta' && event.itemId === 'm-split:0');
@@ -1078,7 +1078,7 @@ test('normalizer keeps one item with matching head across secret redaction at 65
   const edgeDeltas = f.events.filter(event => event.type === 'item.delta' && event.itemId === 'm-edge:0');
   const edgeUpserts = f.events.filter(event => event.type === 'item.upsert' && event.itemId?.startsWith('m-edge:'));
   assert.deepEqual(edgeUpserts.map(event => event.itemId), ['m-edge:0']);
-  assert.equal(edgeDeltas.map(event => event.payload.text).join(''), 'a'.repeat(65530));
-  assert.equal(edgeUpserts[0].payload.content.text, 'a'.repeat(65530));
+  assert.equal(edgeDeltas.map(event => event.payload.text).join(''), 'a'.repeat(262123) + '\n（内容过大，其余部分已省略）');
+  assert.equal(edgeUpserts[0].payload.content.text, 'a'.repeat(262123) + '\n（内容过大，其余部分已省略）');
   assert.ok([...splitDeltas, ...edgeDeltas].every(event => !event.payload.text.includes('sk-ant') && !event.payload.text.includes('fake-test-value')));
 });

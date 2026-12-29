@@ -2,6 +2,8 @@ const { claudeOwnRecord } = require('./agent-actions.cjs');
 const { messageText, promptText, promptCommand } = require('./prompt-queue.cjs');
 // Keep terminal history and SDK replay on one provenance and wrapper rule.
 const MAX_TEXT = 60000;
+// The line a text cut for size ends with, the one oversized-record.cjs writes; the feed says it in the reader's language.
+const TEXT_OMITTED = '（内容过大，其余部分已省略）';
 const WRAPPER_TAG = 'system-reminder|environment_context|user_instructions|command-name|command-message|command-args'
   + '|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|user-prompt-submit-hook';
 // An attribute never holds '<': reading on past it would make a long run of unclosed tags take seconds.
@@ -73,11 +75,11 @@ function stripWrappers(source) {
   return out.join('');
 }
 
-const clean = text => stripWrappers(String(text || ''))
+const clean = (text, limit = MAX_TEXT) => stripWrappers(String(text || ''))
   .replace(PASTED, '')
   .replace(/\[Image #\d+\]\s?/g, '')
   .trim()
-  .slice(0, MAX_TEXT)
+  .slice(0, limit)
   .trim();
 const claudeApiError = record => record?.type === 'assistant' && (record.isApiErrorMessage === true || typeof record.error === 'string');
 const BILLING_REJECTION = '服务端拒绝了这次请求：余额不足。如果你确认有余额，请核对这个 key 所属的组织。';
@@ -111,12 +113,12 @@ function apiErrorText(record) {
   if (/prompt.{0,12}too long|context.{0,12}(?:long|limit)/i.test(text)) return '输入超过上下文长度，本轮未能完成。';
   return API_ERROR_WORDS[apiErrorKind(record)] ?? 'API 请求失败，本轮未能完成。';
 }
-function claudeText(record) {
+function claudeText(record, limit) {
   if (!record || record.isSidechain || record.parent_tool_use_id || record.isMeta || record.is_meta || claudeOwnRecord(record) || claudeApiError(record)) return null;
   if (record.type === 'user') {
     const original = promptText(record.message?.content, record);
-    return original === null ? null : promptCommand(original) || clean(original);
+    return original === null ? null : promptCommand(original) || clean(original, limit);
   }
-  return record.type === 'assistant' ? clean(messageText(record.message?.content)) : null;
+  return record.type === 'assistant' ? clean(messageText(record.message?.content), limit) : null;
 }
-module.exports = { clean, claudeText, claudeApiError, apiErrorText, apiErrorKind, API_ERROR_WORDS, BILLING_REJECTION };
+module.exports = { MAX_TEXT, TEXT_OMITTED, clean, claudeText, claudeApiError, apiErrorText, apiErrorKind, API_ERROR_WORDS, BILLING_REJECTION };

@@ -632,7 +632,8 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (snapshots) parts.push(snapshots);
   }
   if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
-  if (options.role === roles.get('review')) parts.push('# Checking\n\nKeep a script you write for the check to about a minute. '
+  if (options.role === roles.get('review')) parts.push('# Checking\n\nOthers may still change these files: where they are few, check a temp copy. Never sleep or wait for another role. '
+    + 'Keep each script you write to about 10 seconds. '
     + 'Blocking: what breaks the task\'s own words or loses data; all else is a suggestion. '
     + 'After about 10 minutes, hand back what you have and say what is open.');
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,

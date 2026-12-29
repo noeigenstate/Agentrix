@@ -73,3 +73,16 @@
 
 /* A file dragged over the view: the box says it takes it. */
 .reading-view[data-native-session].is-dropping .reading-composer { border-color: var(--focus-ring); }
+
+/* The list of earlier conversations, in the result window's frame (NativePanel.tsx): one line each, the title and when it was last used. */
+.earlier-list { margin: 0; padding: 0 0 6px; list-style: none; }
+.earlier-row { display: flex; align-items: baseline; gap: 12px; width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: var(--radius-control);
+  background: none; color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
+.earlier-row:is(:hover, :focus-visible) { background: var(--bg-selected); }
+.earlier-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.earlier-row > time { flex: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* A row's words stand under the title, its ground and focus ring reach out of them. */
+dialog > .earlier-body { padding: 3px 8px 6px; }
+.earlier-body > :is(p, div) { margin: 4px 10px 14px; }
+.earlier-note { color: var(--text-2); }
+.earlier-more { margin: 0 0 8px 10px; }

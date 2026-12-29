@@ -86,7 +86,7 @@ const parentOf = (path: string) => path.split('/').slice(0, -1).join('/');
 type NodeProps = {
   projectId: string; entry: FileEntry; depth: number; expanded: Set<string>;
   revision: number; enabled: boolean; selectedFile: string | null; hideNoise: boolean;
-  onToggle: (path: string) => void; onSelect: (path: string) => void;
+  onToggle: (path: string) => void; onSelect: (path: string) => void; onOpenLink: (path: string) => void;
   selected: Set<string>; choose: (entry: FileEntry, event: MouseEvent) => boolean; contextMenu: (entry: FileEntry, event: MouseEvent) => void;
   decorations: Map<string, GitDecoration>;
   reveal: Reveal | null; onRevealed: () => void;
@@ -160,11 +160,12 @@ function useListing({ projectId, entry, revision, enabled, onListingChanged }: N
 
 // What a row with nothing open below it draws. While all of it stays the same the row keeps its element, and React skips it: in a folder of a
 // thousand files a poll, an arrow key or a click redraws the rows it changes and not every one.
-function rowLook({ projectId, entry, depth, place, count, decorations, selected, selectedFile, reveal, tabStop, setTabStop, first, onToggle, onSelect, choose, contextMenu, onRevealed }: NodeProps) {
+function rowLook({ projectId, entry, depth, place, count, decorations, selected, selectedFile, reveal, tabStop, setTabStop, first,
+  onToggle, onSelect, onOpenLink, choose, contextMenu, onRevealed }: NodeProps) {
   const decoration = decorations.get(entry.path);
   return [projectId, entry.name, entry.kind, depth, place, count, decoration?.code, decoration && gitTitle(decoration.title), selected.has(entry.path),
     !selected.size && selectedFile === entry.path, reveal?.path === entry.path && reveal, tabStop === entry.path || first && tabStop === null,
-    setTabStop, onToggle, onSelect, choose, contextMenu, onRevealed];
+    setTabStop, onToggle, onSelect, onOpenLink, choose, contextMenu, onRevealed];
 }
 // The rows stand in blocks of this many, drawn or not together (useFarRows). A block may go undrawn (can-rest) unless a folder is open in it, whose height
 // it does not know, or it holds the Tab stop or the row being shown. A row stays in its block for as long as it is listed, as
@@ -223,7 +224,7 @@ function useFarRows(tree: RefObject<HTMLElement | null> | undefined) {
 }
 
 export function TreeNode(props: NodeProps) {
-  const { entry, depth, expanded, selectedFile, hideNoise, onToggle, onSelect, selected, choose, contextMenu, reveal } = props;
+  const { entry, depth, expanded, selectedFile, hideNoise, onToggle, onSelect, onOpenLink, selected, choose, contextMenu, reveal } = props;
   const isDirectory = entry.kind === 'directory';
   const root = depth < 0;
   const open = isDirectory && (root || expanded.has(entry.path));
@@ -256,7 +257,7 @@ export function TreeNode(props: NodeProps) {
       aria-level={depth + 1} aria-posinset={props.place} aria-setsize={props.count}
       aria-label={entry.name} title={`${entry.path || entry.name}${decoration ? ` · ${gitTitle(decoration.title)}` : ''}`} data-node-path={entry.path} data-node-kind={entry.kind} data-git-tone={decoration ? gitMark(decoration.code).tone : undefined}
       style={{ paddingLeft: indent(depth) }} tabIndex={holdsStop || props.first && props.tabStop === null ? 0 : -1} onFocus={() => props.setTabStop(entry.path)}
-      onClick={event => { if (choose(entry, event)) return; if (isDirectory) onToggle(entry.path); else onSelect(entry.path); }}
+      onClick={event => { if (choose(entry, event)) return; if (isDirectory) onToggle(entry.path); else if (entry.kind === 'link') onOpenLink(entry.path); else onSelect(entry.path); }}
       onContextMenu={event => contextMenu(entry, event)}
       onKeyDown={event => navigateTree(event, open, isDirectory, () => onToggle(entry.path), props.setTabStop)}>
       <span className="tree-chevron">{isDirectory && (open ? <CaretDown size={12} /> : <CaretRight size={12} />)}</span>
@@ -338,7 +339,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     // An open folder stays open under its new name, and so do the folders open in it.
     opened.current = opened.current.map(path => path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path);
     onExpandedChange(opened.current);
-  });
+  }, path => showPath(path, true));
   useFarRows(files.tree);
   useEffect(() => { if (changeRevision) { reread(); setGitRevision(value => value + 1); } }, [changeRevision]);
   // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.
@@ -352,15 +353,16 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     document.addEventListener('pointerdown', dismiss); document.addEventListener('keydown', keys);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keys); };
   }, [moreOpen]);
-  // A path shown from elsewhere (a link in a reply): the Files tab, its folders opened and read again; the row is lit
+  // A path shown from elsewhere (a link in a reply) or by a link's own row: the Files tab, its folders opened and read again; the row is lit
   // for a moment once found, and a path not found clears after a while. A folder a link names is opened too; no file is opened and nothing is selected.
-  useTreeReveal(project.id, (path, open) => {
+  const showPath = (path: string, open: boolean) => {
     const parts = path.split('/').filter(Boolean);
     expand(['', ...parts.slice(0, open ? parts.length : -1).map((_, index) => parts.slice(0, index + 1).join('/'))]);
     setTab('files');
     // A listing read from this revision on judges the request; the read it starts may come later still.
     setRevision(value => value + 1); setReveal({ path: parts.join('/'), found: false, revision: revision + 1 });
-  });
+  };
+  useTreeReveal(project.id, showPath);
   useEffect(() => {
     if (!reveal) return;
     const timer = setTimeout(() => setReveal(null), reveal.found ? 2600 : 10_000);
@@ -372,6 +374,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   const latest = useRef({ toggle, onSelectFile, files }); latest.current = { toggle, onSelectFile, files };
   const rowActions = useMemo(() => ({
     onToggle: (path: string) => latest.current.toggle(path), onSelect: (path: string) => latest.current.onSelectFile(path),
+    onOpenLink: (path: string) => void latest.current.files.openLink(path),
     choose: (entry: FileEntry, event: MouseEvent) => latest.current.files.choose(entry, event),
     contextMenu: (entry: FileEntry, event: MouseEvent) => latest.current.files.contextMenu(entry, event),
     onRevealed: () => setReveal(value => value && { ...value, found: true }),

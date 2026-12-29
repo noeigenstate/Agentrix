@@ -331,7 +331,8 @@ async function lockedRange(project, relativePath, revision) {
   } finally { await handle.close(); }
 }
 
-async function saveProjectFile(project, relativePath, pageIndex, revision, content) {
+// keepAccess(from, to) gives the new file the permissions of the one it replaces, where creating it with the same mode does not.
+async function saveProjectFile(project, relativePath, pageIndex, revision, content, keepAccess = async () => {}) {
   if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
   checkPageNumber(pageIndex);
@@ -359,7 +360,11 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     if (encoding === 'utf-16be') bytes.swap16();
     // The BOM of the file as written: text saved at the start of the file can add or remove one.
     bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
-    destination = await fs.open(temporary, 'wx', stat.mode);
+    // Windows' own copy brings the attributes (hidden, system) that a new file lacks; emptied, it takes the text as a new one does.
+    if (process.platform === 'win32') {
+      await fs.copyFile(resolved, temporary, fs.constants.COPYFILE_EXCL);
+      destination = await fs.open(temporary, 'r+'); await destination.truncate();
+    } else destination = await fs.open(temporary, 'wx', stat.mode);
     const copyRange = async (start, end) => {
       const buffer = Buffer.alloc(65536);
       for (let offset = start; offset < end;) {
@@ -375,6 +380,8 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length };
     await destination.close(); destination = null;
     await source.close(); source = null;
+    // A disk or share that takes no permissions still takes the text.
+    await keepAccess(resolved, temporary).catch(() => {});
     // On Windows a scanner or indexer can hold the file for a moment and refuse the replacement (EPERM/EACCES/EBUSY).
     // Try again a few times within about 2.6 s, checking each time that nobody else has changed the file meanwhile.
     for (let attempt = 0; ; attempt++) {

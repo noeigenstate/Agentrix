@@ -3,12 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "自动更新", text: "在「更新与关于」里打开后，新版本会在软件空闲时自动装好并重新打开，最后在工作的对话会接着做。默认关闭。", highlight: true },
-  { title: "新名字", text: "软件改名为 Kapelo，原名 Agentrix。项目、对话和设置都会保留，终端里的 agentrix 命令照常使用。" },
-  { title: "不再丢字", text: "对话还在启动时打的字会留在输入框里；项目列表一时读不出来时，草稿和团队设置也不会再被清掉。" },
-  { title: "重开更清爽", text: "重新打开后，成员不再显示以前的出错；关软件时被打断的任务显示为“已中断”，长命令保持收起。" },
-  { title: "团队更好上手", text: "加入第一个成员就会打开指挥家模式；保存按钮统一叫「保存」，关闭时可以直接保存。" },
-  { title: "界面更舒展", text: "右侧面板两边留白更宽；项目卡片可以从菜单里前移、后移；清除 API 密钥前会先确认。" },
-  { title: "删得干净", text: "移除项目时，它的 Antigravity 对话会一起永久删除；有这样的对话时会先问你。" },
-  { title: "移除实验室", text: "虚拟实验室已移除。以前的实验结果留在数据文件夹的 lab 子文件夹里，不需要时可以自己删除。" },
+  { title: "找回以前的对话", text: "新开对话之后，也能从列表里打开这个项目以前的对话，接着往下说。Claude、Codex 和 Antigravity 都支持。", highlight: true },
+  { title: "长对话不再缺一截", text: "Claude 和 Codex 的对话重启后往上翻，能一直看到第一条消息；很长的消息也会完整保留，复制不会少内容。" },
+  { title: "从头读起", text: "还没读过的长回答会停在第一行；自动更新后，对话里会有一行说明已更新并接着做。" },
+  { title: "Git 更可靠", text: "改名的文件显示为一项更改；路径很长、更改很多时也能查看；旧位置被占用时，还原会先停下，不会丢文件。" },
+  { title: "文件更放心", text: "改名或删除没成功时，没保存的文字会回到编辑框；保存后，隐藏属性和访问权限保持不变。" },
+  { title: "批量设置更准", text: "撤销批量修改不会再动你后来选的模型；保存会停下总指挥现在的回复时，窗口会先提醒。" },
 ];

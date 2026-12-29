@@ -36,7 +36,7 @@ import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, requestImages, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
-import { composerAction, type ListLine } from './native-composer.ts';
+import { composerAction, withEarlier, type ListLine } from './native-composer.ts';
 import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
@@ -60,6 +60,8 @@ import './native-session.css';
 // Both are skipped while their props stay the same: typing in the box or the session's own news redraws neither.
 const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: memo(module.RoomHistory) })));
 const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: memo(module.RoomLiveSource) })));
+// So does the list of earlier conversations: it is seldom opened.
+const EarlierConversations = lazy(() => import('./EarlierConversations').then(module => ({ default: module.EarlierConversations })));
 
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 // A line and the same line cut ever shorter at an ellipsis, down to its first character, for a box that may not leave it out (useFittingHint).
@@ -389,12 +391,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: takeCommand,
     restore: (words, here, reason) => {
       if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
-    }, onError: setError });
+    }, talked: () => drawn.current.entries.length > 0, onError: setError });
   // The session's error, but for an automatic denial, which has a line of its own (useDenial).
   const trouble = DENIALS.has(model.error?.code ?? null) ? null : model.error;
   const routingNote = useRoutingNote(sessionId, model, paused || !!actions.panel || !!actions.told);
   const { failure: startFailure, retried } = useStartFailure({ turn: model.turn, session: model.session, error: trouble });
-  const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
+  const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing && !actions.reopening, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
   // While the session moves to another CLI a message goes to main, which holds it for the CLI and access the line at the box names (move.to).
   const move = locked && !actions.renewing ? moveTarget(change) : null, sendable = open || !!move?.to, moveId = `native-move-${terminalId}`;
   const working = !over && (isWorking(model) || model.compacting || !!waitingFor), waiting = model.session?.state === 'waiting';
@@ -422,7 +424,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const denial = useDenial(model.error, lastAsked(model, entries, pending));
   const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   // A switch under way says at the box what it does (stopping the session, then where it goes).
-  const shownHints = open ? hints() : endedShort(locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint);
+  const shownHints = open || actions.reopening && writable && !locked ? hints()
+    : endedShort(locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint);
   // An open box too narrow for every hint shows none, never a word cut in two; why a shut one is shut is always there, as much of it as fits.
   const hint = useFittingHint(input, shownHints) || (open ? '' : shownHints[0]), hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
@@ -437,7 +440,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     setDraft: value => { setWalked(recall.recalled() ? value : null); }, input, onRecall: () => actions.forget() });
   // Model routing owns /model, /effort and /fast in a native session, so its list never offers them.
   const listed = useNativeCommands(terminalId, sessionId, open && text.startsWith('/'), model.session?.state);
-  const commands: readonly ListLine[] = useMemo(() => listed.filter(command => !isRoutingCommand(command.name)), [listed]);
+  const commands: readonly ListLine[] = useMemo(() => {
+    const offered = listed.filter(command => !isRoutingCommand(command.name));
+    return nativeBridge()?.openHistory ? withEarlier(offered) : offered;
+  }, [listed, currentLanguage()]);
   const palette = useCommandPalette({ id: terminalId, commands, draft: text, blocked: !open, recalled: recall.recalled, showEmpty: false, menu: actions.menu,
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
@@ -887,7 +893,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     return { id: messageId, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, speaker.lead, speaker.members), about: aboutUnsent({ ...draft, targets: lead }, unsentWords),
       waiting: t('等切换到 {agent} 后自动发送。', { agent: adapterOf(to!.agent)?.manifest.label ?? to!.agent }), why: '', take: () => void takeMoved(sending) };
   }));
-  const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing}
+  const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing || actions.reopening}
     onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}${mentions.open ? ' is-listing' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
@@ -904,10 +910,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
           onClick={toBottom}><ArrowDown size={16} /></button>
       </div>}
       <div className="reading-ring" aria-hidden="true" />
-      {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
+      {actions.earlier ? <Suspense fallback={null}><EarlierConversations agent={kind} terminalId={terminalId} sessionId={sessionId}
+        onOpen={id => { void actions.openEarlier(id); input.current?.focus(); }} onClose={refocus => { actions.closeEarlier(); if (refocus) input.current?.focus(); }} /></Suspense>
+        : actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote.short && <NativeToast text={routingNote.short} />}
     </div>
     {routingNote.standing && <NativeToast standing text={routingNote.standing.text} onDismiss={routingNote.standing.dismiss} />}
+    {actions.reopening && <div className="reading-attachments" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</div>}
     {error && !toldAtEnd(error) && <p className="form-error native-error" role="alert">{error}</p>}
     {box.unread && <p className="form-error native-error" role="alert">{box.unread}</p>}
     {(box.nobody || box.gone) && <p className="form-error native-error" role="alert">{whomLost(box, t)}</p>}

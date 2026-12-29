@@ -8,7 +8,6 @@ const { createRequests, cleanText } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel } = require('./models.cjs');
 const { createConnection, projectExtensions, initialize, openSession, configure, setConfig, effectiveOptions, routeGap, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
 const { observationCommands, startupMessage, loadFailureWords } = require('./messages.cjs');
-const { listHistory } = require('./history.cjs');
 const { agyProfileDir } = require('./profile.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { TurnQueue, turnOutcome, UNREADABLE } = require('./turns.cjs');
@@ -22,6 +21,7 @@ const lockKey = (profile, sessionId) => `${process.platform === 'win32' ? profil
 const localLogs = () => require(path.join(__dirname, 'wal.cjs'));
 const loadCatalog = () => require(path.join(__dirname, 'catalog.cjs'));
 const loadReplay = () => require(path.join(__dirname, 'replay-transcript.cjs'));
+const loadHistoryList = () => require(path.join(__dirname, 'history-list.cjs'));
 const TASK_LOG_READ_LIMIT = 4 * 1024 * 1024;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
 const STARTED_OVER = '原 Antigravity 对话不在本项目的资料目录中，无法接回，已开始新对话。';
@@ -415,10 +415,11 @@ class AgySession {
 
   // A conversation is kept in the profile that made it. One this profile does not hold was made before each project had
   // its own profile (in the owner's ~/.gemini or the retired shared role profile), so it starts over with Agentrix's
-  // startup context and handoff instead of failing to load.
+  // startup context and handoff instead of failing to load. One the owner picked opens as that one or not at all.
   async startsOver(spec) {
     if (!this.profile) return false;
     const recorded = await this.recorded(spec.providerSessionId);
+    if (!recorded && spec.allowFreshResume === false) throw errorWithCode('agy_session_not_found');
     if (!recorded) spec.providerSessionId = null;
     return !recorded;
   }
@@ -666,10 +667,12 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = glo
   const connect = createConnection(processOptions), limited = new Set();
   // Only the app itself sweeps, never a role's process or a test.
   if (process.type === 'browser') require(path.join(__dirname, 'log-sweep.cjs')).startAppSweep({ dataDir, occupied, lockKey });
+  const readHistory = (spec, { signal } = {}) => loadHistoryList().listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
+    : { ...spec, geminiDir: agyProfileDir({ dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null }) }, { signal, clientVersion });
   return {
     create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext, limited, translate }),
-    history: (spec, { signal } = {}) => listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
-      : { ...spec, geminiDir: agyProfileDir({ dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null }) }, { signal, clientVersion }),
+    history: async (spec, options) => (await readHistory(spec, options)).slice(0, 100),
+    listHistory: async (spec, options) => loadHistoryList().historyPage(await readHistory(spec, options), options?.cursor),
     // The catalog probe runs in a throwaway profile beside the neutral one.
     models: (spec, { signal } = {}) => {
       const { cwd, env = process.env, rpcTimeoutMs } = spec;

@@ -2,6 +2,8 @@
 import type { GitDiff, GitHunk, GitStatus } from '../../shared/types';
 
 export type GitDiffMode = 'worktree' | 'staged' | 'untracked';
+// truncated: too long to be read whole, so the last hunk lacks its end. originalPath: the name a renamed file had.
+export type FileDiff = GitDiff & { truncated?: boolean; originalPath?: string };
 
 // A file opened as new is new only while git lists it as untracked. Once in the index it is a staged change that can
 // only be unstaged: reverting it as new would delete it from disk and leave the staged copy behind.
@@ -17,14 +19,19 @@ export function newFileModes({ files, truncated }: Pick<GitStatus, 'files' | 'tr
 }
 
 const ESCAPES: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
-// The name in "diff --git a/x b/x": one name twice, so the second half is whole even when it holds spaces.
 // Git quotes a name with special characters and writes its UTF-8 bytes in octal.
-function sectionName(section: string) {
-  const names = /^diff --git ([^\n]*)/.exec(section)?.[1] || '', name = names.slice((names.length + 1) / 2);
+function unquoted(name: string) {
   if (!name.startsWith('"')) return name;
   return name.slice(1, -1).replace(/((?:\\[0-7]{3})+)|\\(.)/g, (_, octal, char) => octal
     ? new TextDecoder().decode(Uint8Array.from(octal.slice(1).split('\\'), (code: string) => parseInt(code, 8)))
     : ESCAPES[char] || char);
+}
+// The name in "diff --git a/x b/x": one name twice, so the second half is whole even when it holds spaces. A rename says both of its names.
+function sectionNames(section: string) {
+  const renamed = /\nrename from ([^\n]*)\nrename to ([^\n]*)\n/.exec(section);
+  if (renamed) return { name: `b/${unquoted(renamed[2])}`, from: unquoted(renamed[1]) };
+  const names = /^diff --git ([^\n]*)/.exec(section)?.[1] || '';
+  return { name: unquoted(names.slice((names.length + 1) / 2)), from: '' };
 }
 
 // A change without lines (an empty file added or deleted, a file mode) is decided as a whole; git's own line names it.
@@ -33,10 +40,11 @@ function wholeFile(section: string): GitHunk {
 }
 
 // Git's output cut down to this file. Every patch the view applies comes from here, so none can reach another file.
-export function fileDiff(diff: GitDiff, filePath: string): GitDiff {
-  const sections = diff.patch.split(/(?<=\n)(?=diff --git )/).map(text => ({ text, name: sectionName(text) }));
+export function fileDiff(diff: GitDiff, filePath: string): FileDiff {
+  const sections = diff.patch.split(/(?<=\n)(?=diff --git )/).map(text => ({ text, ...sectionNames(text) }));
   // Names start at the repository's top, above the project: they end with the project's path, this file's being the shortest.
   const own = sections.map(section => section.name).filter(name => `/${name}`.endsWith(`/${filePath}`)).sort((a, b) => a.length - b.length)[0];
+  const from = sections.find(section => section.name === own)?.from;
   let read = 0;
   const hunks = sections.flatMap(({ text, name }) => {
     const [header, ...bodies] = text.split(/(?<=\n)(?=@@ )/);
@@ -47,5 +55,7 @@ export function fileDiff(diff: GitDiff, filePath: string): GitDiff {
     return found.map((hunk, at) => ({ ...hunk, patch: header + bodies[at] }));
   });
   const count = (type: string) => hunks.reduce((sum, hunk) => sum + hunk.lines.filter(line => line.type === type).length, 0);
-  return { ...diff, hunks, added: count('+'), removed: count('-'), patch: sections.filter(({ name }) => name === own).map(({ text }) => text).join('') };
+  // The names of a rename start at the repository's top too, after the "b/" of its own.
+  const originalPath = from && own ? { originalPath: from.slice(own.length - filePath.length - 2) } : {};
+  return { ...diff, ...originalPath, hunks, added: count('+'), removed: count('-'), patch: sections.filter(({ name }) => name === own).map(({ text }) => text).join('') };
 }

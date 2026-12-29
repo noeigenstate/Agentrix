@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 // Pending reads outlive explorer mounts so remounts and FilePopup share the same IPC request.
 const pendingDirectoryReads = new Map();
+// Main answers a refused earlier conversation as a value, so that its code reaches the page.
+const historyResult = result => result.ok && result.value?.ok === false ? result.value : result;
 // One ipcRenderer listener per channel, added with its first callback and removed with its last. Main sends every terminal's packets on one
 // channel; a callback that names its terminal (only: { id, sessionId }) is indexed by target in O(1) so a packet wakes only its own pane
 // without scanning other panes. Callbacks still hear every packet in the exact order they subscribed.
@@ -222,7 +224,9 @@ contextBridge.exposeInMainWorld('agentrix', {
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
     openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),
-    history: (terminalId, agent) => ipcRenderer.invoke('native:history', terminalId, agent),
+    history: (terminalId, agent, options) => options === undefined ? ipcRenderer.invoke('native:history', terminalId, agent)
+      : ipcRenderer.invoke('native:history', terminalId, agent, options).then(historyResult),
+    openHistory: (terminalId, runtimeSessionId, id) => ipcRenderer.invoke('native:open-history', terminalId, runtimeSessionId, id).then(historyResult),
     remoteModels: (terminalId, agent) => ipcRenderer.invoke('native:remote-models', terminalId, agent),
     // shown: the CLI and access the owner was shown for a message sent during a move to another CLI; main compares it and never acts on it.
     send: (terminalId, runtimeSessionId, clientMessageId, text, images, shown) =>
@@ -303,7 +307,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   gitFiles: (id, hash) => ipcRenderer.invoke('project:git-files', id, hash),
   gitDiff: (id, path, options) => ipcRenderer.invoke('project:git-diff', id, path, options),
   gitApply: (id, patch, options) => ipcRenderer.invoke('project:git-apply', id, patch, options),
-  confirmGitRevert: (id, path, count) => ipcRenderer.invoke('project:git-confirm-revert', id, path, count),
+  confirmGitRevert: (id, path, count, deletes) => ipcRenderer.invoke('project:git-confirm-revert', id, path, count, deletes),
   createEntry: (id, directory, name, kind) => ipcRenderer.invoke('project:create-entry', id, directory, name, kind),
   renameEntry: (id, relative, name) => ipcRenderer.invoke('project:rename-entry', id, relative, name),
   deleteEntries: (id, paths) => ipcRenderer.invoke('project:delete-entries', id, paths),

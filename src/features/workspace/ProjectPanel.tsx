@@ -1,10 +1,12 @@
 import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
+import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree,
+  ClockCounterClockwise } from '@phosphor-icons/react';
 import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
+import { askEarlier, nativeBridge } from '../native-session/native-bridge.ts';
 import { nativeShown, nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
-import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
+import { leadInUse, terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
 import { setActiveTerminal, useActiveTerminal } from '../terminal/active-terminal';
 import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
@@ -240,6 +242,9 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // Not only while `focused`: an open file covers the conversation, which keeps its place under it.
   const reading = useNativeValue(all => project.terminals.some(({ id, sessionId, ownerShell }) =>
     !sessionId && (!ownerShell || all.has(id) && nativeShown(all.get(id)))));
+  // The lead's pane, where it shows a session and main can go back to an earlier conversation: the menu opens the list of them in it.
+  const lead = leadInUse(project.terminals, activeTerminalId);
+  const talking = useNativeValue(all => { const native = lead && !lead.sessionId ? all.get(lead.id) : undefined; return !!native && nativeShown(native); });
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
@@ -275,6 +280,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
           {/* While it records, the microphone over the card shows it; choosing this again inserts what was said. */}
           {currentTerminal && <button role="menuitem" onClick={() => action(() => void toggleDictation(currentTerminal.id, currentTerminal.sessionId, onError, project.name))}><Microphone size={16} />{recording ? t('结束录音并插入') : t('语音输入')}<span className="menu-shortcut" aria-hidden="true">{shortcut('voice')}</span></button>}
+          {talking && nativeBridge()?.openHistory && <button role="menuitem" onClick={() => action(() => askEarlier(lead.id))}><ClockCounterClockwise size={16} />{t('以前的对话')}</button>}
           <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
           <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>

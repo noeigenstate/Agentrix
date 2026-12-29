@@ -43,21 +43,13 @@ function registerFilesIpc(deps) {
   }));
   handle('project:findFiles', (projectId, query) => findFiles(findProject(projectId), query));
   handle('project:create-entry', (id, directory, name, kind) => fileOperations.create(findProject(id), directory, name, kind));
-  handle('project:rename-entry', async (id, relative, name) => {
+  // Whether unsaved text in what a rename or delete takes away may go; the project may have gone while that was asked.
+  async function leaveEditor(id, paths) {
     const project = findProject(id);
-    if (affectsEditor(project.id, [relative], project.kind !== 'ssh') && !await allowEditorClose()) throw new Error('已取消重命名。');
-    return fileOperations.rename(findProject(id), relative, name);
-  });
-  handle('project:delete-entries', (id, paths) => {
-    const project = findProject(id);
-    return fileOperations.remove(project, paths, async chosen => {
-      const current = findProject(id);
-      if (!affectsEditor(current.id, chosen, current.kind !== 'ssh')) return true;
-      if (!await allowEditorClose()) return false;
-      findProject(id);
-      return true;
-    });
-  });
+    return !affectsEditor(project.id, paths, project.kind !== 'ssh') || await allowEditorClose() && !!findProject(id);
+  }
+  handle('project:rename-entry', (id, relative, name) => fileOperations.rename(findProject(id), relative, name, () => leaveEditor(id, [relative])));
+  handle('project:delete-entries', (id, paths) => fileOperations.remove(findProject(id), paths, chosen => leaveEditor(id, chosen)));
   handle('project:copy-entries', (id, paths) => fileOperations.copy(findProject(id), paths));
   handle('project:copy-paths', async (id, paths, format) => {
     const project = findProject(id);
@@ -94,7 +86,7 @@ async function saveRemoteFile(remote, path, page, revision, content) {
   return { ...preview, content: crlf ? text.replace(/\r?\n/g, '\r\n') : text };
 }
 
-function registerFilePreviews({ handle, findProject, remoteFor, previewResources }) {
+function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, previewResources }) {
   const fileSaves = new Set();
   async function locate(id, relativePath) {
     const project = findProject(id);
@@ -139,7 +131,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, previewResources
     try {
       const preview = project.kind === 'ssh'
         ? await saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
-        : await saveProjectFile(project, relativePath, pageIndex, revision, content);
+        : await saveProjectFile(project, relativePath, pageIndex, revision, content, fileOperations?.keepAccess);
       if (['html', 'markdown'].includes(preview.kind)) return { ...preview, ...previewResources.open(project, relativePath, preview.kind) };
       return preview;
     } finally { fileSaves.delete(key); }

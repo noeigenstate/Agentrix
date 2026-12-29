@@ -9,7 +9,7 @@ const combine = (a, b) => ({ ...b, id: a.id, conversation: a.conversation, histo
   providerSessionId: b.providerSessionId ?? a.providerSessionId, startedAt: a.startedAt ?? b.startedAt,
   seatId: a.seatId ?? b.seatId, seatName: a.seatName ?? b.seatName, seatNames: { ...b.seatNames, ...a.seatNames }, model: b.model ?? a.model });
 
-function apply(room, { from, to, at, reason, recovering, clearHistory }) {
+function apply(room, { from, to, at, reason, recovering, clearHistory, selected }) {
   const active = room.active;
   if (recovering && sameSegment(active, from) && sameSegment(room.segments.at(-2), to)) {
     room.segments.pop();
@@ -31,11 +31,11 @@ function apply(room, { from, to, at, reason, recovering, clearHistory }) {
     } else if (active) room.segments.pop();
     room.segments.push({ ...retired, conversation, historyStart, endedAt: at, reason, nextId: to.id });
   }
-  if (clearHistory && !from) {
-    const index = room.segments.findLastIndex(segment => sameProvider(segment, to));
+  if (clearHistory && (!from || selected)) {
+    const index = room.segments.findLastIndex(segment => sameProvider(segment, to) || selected && segment.id === to.id);
     if (index >= 0) {
-      const [selected] = room.segments.splice(index, 1);
-      room.segments.push(combine(selected, to));
+      const [earlier] = room.segments.splice(index, 1);
+      room.segments.push(combine(earlier, to));
       return;
     }
   }

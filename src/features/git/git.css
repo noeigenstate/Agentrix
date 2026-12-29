@@ -88,6 +88,7 @@ button.git-file:active { background: var(--bg-selected); --text-3: var(--text-2)
 :is(.git-hunk-action, .git-history-pages button):active:not(:disabled) { scale: .97; transition-duration: 0s; }
 /* The button whose step is on its way keeps its full ink while the others wait. */
 :is(.git-hunk-action, .git-diff-view .preview-option)[aria-busy="true"]:disabled { opacity: 1; }
+.git-hunk > .git-diff-note { margin: 0; }
 .git-hunk-lines { container-type: inline-size; overflow-x: auto; background: var(--bg-card); }
 /* A block of lines (GitDiffView.tsx, --rows): away from the view the browser neither styles, lays out nor paints it, and it keeps its height. A block cuts what is wider
    than itself, so it grows with its longest line while a line stays as wide as the hunk (100cqw). The hunk's own longest line, never drawn, keeps the way sideways as

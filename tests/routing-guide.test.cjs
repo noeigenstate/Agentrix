@@ -43,7 +43,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Do not report to the owner in the third person that you launched a role, and do not repeat model\s+names, effort, or fast settings\./);
     assert.match(rendered, /Do not repeat a role's model name,\s+effort, or fast setting when you launch it/);
     assert.doesNotMatch(rendered, /tell the owner what you launched|state them when you launch it/i);
-    assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
+    assert.match(rendered, /Agentrix notifies you when a role ends or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
     assert.match(rendered, /Ask implementation roles for targeted tests of their part's rules, errors and invalid states \(not whole-repo sweeps\)\. When every role has handed back/);
     assert.match(rendered, /The risks: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
@@ -110,7 +110,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /When several parts register in one file \(a\s+registry, index or router\), that file belongs to one role, or you edit it yourself as you integrate; write the\s+agreed export names in `shared`, and the other roles change only their own files\./);
     assert.match(rendered, /`depends_on` naming a role that is still running is refused at once, not queued/);
     assert.match(rendered, /When the roles' end wakes you, run that command first: no\s+commands to look up docs or usage before it, and no end-to-end script written on the spot\./);
-    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles\. Each role instance runs only one task at a time\./);
+    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles\.[^.]+\. Each role instance runs only one task at a time\./);
     assert.match(rendered, /in `shared` on the turn's first\s+`start_role`; later starts in that turn without `shared` reuse it, and every role started in the turn receives\s+it\./);
     assert.match(rendered, /When parts share an existing test file, give each\s+role a test file of its own in `allow`\./);
     assert.match(rendered, /returns its run id at once, without waiting for the launch; a start that fails shows in your wake-up and in `role_result`\./);
@@ -182,7 +182,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
     assert.match(note, /In the shared group chat, after any other start, give each assigned role a line opening with @ and its name \(@前端, @Frontend\)/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
-    assert.match(note, /Start parts with written interfaces and separate files together, dependencies included/);
+    assert.match(note, /Start parts with written interfaces and separate files together, without depends_on/);
     assert.match(note, /share (?:once in shared|in their briefs)\. Explore before dispatching only if the split needs it\./);
     assert.match(note, /Once every role has handed back with tests passing, run at most one command /);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\), no lookups before it and no other check, then report\./);
@@ -191,7 +191,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
     assert.match(note, /payment; concurrency, locks, atomic writes or crash recovery no test covers;/);
     assert.doesNotMatch(note, /cross-module|clearly larger/, 'a written interface alone calls for no independent check');
-    assert.match(note, /End only processes you started, by their noted process id, never by program name, /);
+    assert.match(note, /End only processes you started, by noted process id, never by program name, /);
     assert.match(note, /never by program name, even a final check's server\./);
     assert.doesNotMatch(note, /run the tests at most once/);
     assert.doesNotMatch(note, /message unchanged as brief/);
@@ -199,13 +199,13 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /no changed files, retold handbacks, launches or model settings;/);
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate long investigations and commands; /);
-    assert.match(note, /never wait or poll to keep a turn open\./);
+    assert.match(note, /never wait or poll in a turn\./);
     assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
     assert.match(note, /Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
-    assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
+    assert.match(note, /Agentrix notifies you when a role ends or waits for input\./);
     assert.match(note, /start_role alone gets a helper\./);
     assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone/, 'a terminal lead starts each role with start_role');
   }

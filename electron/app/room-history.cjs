@@ -242,19 +242,38 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       return { project, session, terminalId, segmentId: active?.id, segmentIds, cwd: active?.cwd ?? session?.agentCwd ?? project.path,
         lead: active ? publicSegment(active).speaker : null, closedAtStartup: closedAtStartup.has(terminalId) };
     },
+    // The last segment of each earlier conversation this pane's lead had with that CLI, as { id, cwd }. A run's own conversation is never one,
+    // so a record that cannot say which those are gives no list.
+    async earlier(projectId, terminalId, agent) {
+      const { project, room, active } = historyScope(projectId, terminalId), last = new Map();
+      const chainOf = segment => segment?.conversation ?? segment?.id;
+      for (const segment of room.segments) last.set(chainOf(segment), segment);
+      last.delete(chainOf(active));
+      const here = [active, ...room.segments.filter(segment => chainOf(segment) === chainOf(active))];
+      const segments = [...last.values()].filter(segment => segment.agent === agent && segment.providerSessionId
+        && !here.some(current => sameProvider(current, segment)));
+      if (!segments.length) return [];
+      const members = await memory.openProjectMemory(project, 'worker-sessions', { agent }, active?.cwd ?? project.path);
+      if (members?.available !== true || !Array.isArray(members.sessions)) throw new Error('没能读取以前的对话。');
+      return segments.filter(segment => !members.sessions.includes(segment.providerSessionId))
+        .map(({ providerSessionId, cwd }) => ({ id: providerSessionId, cwd }));
+    },
     observe(spec, at, details) {
       if (spec.owner === 'gui' && agents.has(spec.agent)) journal.observe(spec.projectId, spec.terminalId, segmentOf(spec, at, details), at ?? Date.now(), details?.selected);
     },
-    commit(source, target, at, { snapshot, sourceRoles, targetRoles, targetHost, targetModel, recovering, runIds, newConversation }) {
+    commit(source, target, at, { snapshot, sourceRoles, targetRoles, targetHost, targetModel, recovering, runIds, newConversation, selected }) {
       const from = segmentOf(source.spec, source.record?.roomStartedAt ?? source.identity?.activitySince, {
         host: source.identity, model: snapshot?.model, roles: sourceRoles, runIds,
       });
       const to = segmentOf(target, at, { host: targetHost, roles: targetRoles, model: targetModel });
       journal.switched(target.projectId, target.terminalId, { from, to, at, recovering,
-        reason: newConversation ? 'new-conversation' : 'lead-switch', ...(newConversation ? { clearHistory: true } : {}) },
+        reason: newConversation ? 'new-conversation' : 'lead-switch', ...(newConversation ? { clearHistory: true } : {}), ...(selected && { selected }) },
         snapshot?.entries ?? []);
       // Every open pane drops the old conversation's live entries; a lead switch keeps them.
-      if (newConversation) publish({ projectId: target.projectId, terminalId: target.terminalId, conversation: to.id, entries: [], replace: true });
+      // One the owner went back to keeps its own name, under which the pane asks for its records again.
+      if (!newConversation) return;
+      const { conversation } = journal.room(target.projectId, target.terminalId).active;
+      publish({ projectId: target.projectId, terminalId: target.terminalId, conversation, entries: [], replace: true });
     },
   };
 }

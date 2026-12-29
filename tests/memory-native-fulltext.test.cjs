@@ -21,7 +21,7 @@ const READ_BUDGET = 4 * 1024 * 1024;
 const LONG = '开头🙂\n' + '汉🙂\\\n'.repeat(500000) + '全文结束🙂';
 const PARTS = ['开头🙂', '汉'.repeat(200000), '字'.repeat(200000), '全文结束🙂'];
 const SURVIVING = '这段收到过。';
-const SAME_PREVIEW = '字'.repeat(65536);
+const SAME_PREVIEW = '字'.repeat(262144);
 const SYNTHETIC_KEY = 'sk-ant-test-native-memory';
 const AGY_ID = '670f1895-da18-4944-b596-4e80e0c3c387';
 
@@ -186,7 +186,7 @@ async function nativeFixture(t, agent) {
 }
 
 for (const agent of ['codex', 'claude', 'agy']) test(`${agent} saves replies before the public preview is clipped and marks a lost frame`, { timeout: 30000 }, async t => {
-  const run = await nativeFixture(t, agent), preview = agent === 'claude' ? 65536 : 262144;
+  const run = await nativeFixture(t, agent), preview = 262144;
   assert.ok(Buffer.byteLength(LONG) > READ_BUDGET && Buffer.byteLength(LONG) < MAX_FRAME);
   const streamed = await run('delta');
   assert.equal(streamed.body, agent === 'claude' ? '  ' + LONG : LONG);

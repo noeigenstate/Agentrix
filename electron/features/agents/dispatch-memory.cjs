@@ -11,7 +11,7 @@ const { isReadOnly } = require('../cli-adapters/workers.cjs');
 const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
 const MEMORY_ADMISSION_FAILURES = new Map([
   ['memory.task_already_running', 'This task already has a running role.'],
-  ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet.'],
+  ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet. Start this role when that one hands back.'],
   ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
   ['memory.dependency_check_locked', 'The project records stayed locked, so depends_on could not be checked. Start the role again in a moment.'],
   ['memory.dependency_check_unavailable', 'The project records could not be read, so depends_on could not be checked.'],
@@ -68,6 +68,7 @@ function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, 
   return { available: !reason, reason, db, ...location,
     reader: reason ? null : modules.createMemoryReader(db),
     writer: readOnly ? null : modules.createMemoryWriter(db, { spoolDir: location.dir }),
+    startBlockers: (taskId, dependsOn) => reason ? null : modules.startBlockers(db, taskId, dependsOn),
     latestCiChecks: sha => modules.latestCiChecks(db, sha),
     deferWrites: () => modules.createMemoryWriter(null, { spoolDir: location.dir }),
     pendingRunWrites: id => queuedRunWrites(location.dir, 'pending-writes', id),

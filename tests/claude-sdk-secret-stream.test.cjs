@@ -96,7 +96,7 @@ test('split fake secret never leaks >4-char fragments across UI or team-record c
     assert.deepEqual(caps.filter(c => c.final).map(c => c.text), [expected]);
     assertNoLongFragment([...deltas, ...upserts.map(u => u.payload.content.text), ...caps.map(c => c.text)], secret);
   }
-  const startEv = f.events.length, startCap = f.captured.length, pad = 'x'.repeat(65540);
+  const startEv = f.events.length, startCap = f.captured.length, pad = 'x'.repeat(262133);
   const completed = f.wait(e => e.type === 'turn.completed');
   f.fake.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm-long' } } });
   f.fake.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
@@ -109,7 +109,7 @@ test('split fake secret never leaks >4-char fragments across UI or team-record c
   const longStream = f.captured.slice(startCap).filter(c => c.itemId === 'm-long:0' && !c.final).map(c => c.text);
   assert.equal(longStream.join(''), pad + '<secret>!');
   assertNoLongFragment(longStream, secret);
-  assert.deepEqual(f.events.slice(startEv).filter(e => e.type === 'item.upsert' && e.itemId?.startsWith('m-long:')).map(e => [e.itemId, e.payload.content.text.length]), [['m-long:0', 65536]]);
+  assert.deepEqual(f.events.slice(startEv).filter(e => e.type === 'item.upsert' && e.itemId?.startsWith('m-long:')).map(e => [e.itemId, e.payload.content.text.length]), [['m-long:0', 262144]]);
 });
 
 test('!command output redacts split fake secrets across 50ms flushes and matches final output', async t => {

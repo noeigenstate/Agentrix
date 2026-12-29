@@ -5,6 +5,7 @@ import { Copy, Clipboard, FilePlus, FolderOpen, FolderPlus, PencilSimple, Trash,
 import type { FileEntry, FileProgress, Project, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { showModalHeld } from '../../shared/held-turns.ts';
+import { changeFile } from './file-change.ts';
 
 type Edit = { kind: 'file' | 'directory' | 'rename'; directory: string; entry?: FileEntry };
 const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
@@ -48,7 +49,8 @@ export function EditDialog({ edit, save, close, failedLater }: { edit: Edit; sav
   </form></dialog>;
 }
 
-export function useExplorerFileActions(project: Project, changed: (directory?: string) => void, select: (path: string) => void, removed: (paths: string[]) => void, renamed: (oldPath: string, newPath: string) => void) {
+export function useExplorerFileActions(project: Project, changed: (directory?: string) => void, select: (path: string) => void,
+  removed: (paths: string[]) => void, renamed: (oldPath: string, newPath: string) => void, showFolder: (path: string) => void) {
   const tree = useRef<HTMLDivElement>(null), menuElement = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const anchor = useRef<string>('');
@@ -128,8 +130,20 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     setSelected(result.pasted); anchor.current = result.pasted[0] || directory;
     changed(directory); setMessage(t('已粘贴 {count} 项到{place}', { count: result.pasted.length, place: directory || t('项目根目录') }));
   });
-  const remove = (paths: string[]) => run(async () => { const result = await unwrap(window.agentrix.deleteEntries(project.id, paths)); removed(result.deleted); setSelected([]); });
+  const touching = (paths: string[]) => ({ projectId: project.id, paths, local: project.kind !== 'ssh' });
+  const remove = (paths: string[]) => run(async () => {
+    const { deleted } = await changeFile(touching(paths), () => unwrap(window.agentrix.deleteEntries(project.id, paths)), result => !!result.deleted.length);
+    removed(deleted); setSelected([]);
+  });
+  // A link's row opens what it names, as the popup does: a folder in its own place in the tree. Main refuses one that leaves the project.
+  const linkAsked = useRef(0);
+  const openLink = (path: string) => run(async () => {
+    const asked = ++linkAsked.current, link = await unwrap(window.agentrix.openLink(project.id, `./${path}`));
+    if (asked !== linkAsked.current) return;
+    if (link.kind === 'directory') showFolder(link.path); else if (link.kind === 'file') select(path);
+  }, false);
   const choose = (entry: FileEntry, event: MouseEvent) => {
+    linkAsked.current++;
     if (event.shiftKey) {
       const paths = rows().map(row => row.dataset.nodePath!); const from = paths.indexOf(anchor.current), to = paths.indexOf(entry.path);
       setSelected(from < 0 || to < 0 ? [entry.path] : paths.slice(Math.min(from, to), Math.max(from, to) + 1)); return true;
@@ -164,9 +178,9 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
   const openCreate = (kind: 'file' | 'directory', entry = focused()) => { closeMenu(); setEdit({ kind, directory: folder(entry) }); };
   const save = async (name: string) => {
     if (!edit) return;
-    const result = await unwrap(edit.kind === 'rename'
-      ? window.agentrix.renameEntry(project.id, edit.entry!.path, name)
-      : window.agentrix.createEntry(project.id, edit.directory, name, edit.kind));
+    const result = await (edit.kind === 'rename'
+      ? changeFile(touching([edit.entry!.path]), () => unwrap(window.agentrix.renameEntry(project.id, edit.entry!.path, name)))
+      : unwrap(window.agentrix.createEntry(project.id, edit.directory, name, edit.kind)));
     if (edit.kind === 'rename') renamed(edit.entry!.path, result.path);
     setSelected([result.path]); anchor.current = result.path;
     if (edit.kind === 'file') select(result.path);
@@ -191,5 +205,6 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
   </div>, document.body)}{edit && <EditDialog edit={edit} save={save} close={() => setEdit(null)} failedLater={setMessage} />}</>;
   const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={12} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={12} /></button></div>
     : message ? <div className="explorer-file-status" role="status">{message}</div> : null;
-  return { tree, selected: new Set(selected), choose, contextMenu, onKeyDown, openCreate, onBackgroundClick, onBackgroundContextMenu, pasteHere: () => void paste(folder(focused())), overlays, status };
+  return { tree, selected: new Set(selected), choose, openLink, contextMenu, onKeyDown, openCreate, onBackgroundClick, onBackgroundContextMenu,
+    pasteHere: () => void paste(folder(focused())), overlays, status };
 }

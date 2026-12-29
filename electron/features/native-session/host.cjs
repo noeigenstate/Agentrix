@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { readJson, writeJson } = require('./storage.cjs');
+const { sameDirectory } = require('../../session-files.cjs');
 const { roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof, forgetRemoteScope } = require('./host-inputs.cjs');
 const { registerIpc } = require('./ipc.cjs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
@@ -1258,7 +1259,7 @@ function createNativeStartup(deps) {
     has: no, isParked: no, isUnused: no, isOwnerStopped: no, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no, takesKept: no, keptFor: no,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
     register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,
-    applyRouting: done, reconcile: done, reconcileLead: done, reconcileRestored: done, continueInterrupted: done, settled: done,
+    applyRouting: done, reconcile: done, reconcileLead: done, reconcileRestored: done, continueInterrupted: done, settled: done, earlierHistory: refuse, openHistory: refuse,
     send: refuse, sendKept: refuse, shell: refuse, interrupt: refuse, answer: refuse, stop: refuse, newConversation: refuse, runOptions: refuse, commands: refuse, usage: refuse,
     history: refuse, historyPage: refuse, openPrevious: refuse, testConnection: refuse, keySave: refuse, keyClear: refuse, remoteModels: unavailable, remoteCheck: unavailable,
     start, forget, warm: () => Promise.resolve(false), focusChanged: nothing,
@@ -1702,11 +1703,26 @@ function readFailure(message, { code, stage, method, category, exitCode, signal 
   return Object.assign(new Error(message), { code, stage, ...(method && { method }), category, exitCode, signal, uncertain: false });
 }
 
+// Whether another pane would go on with this conversation. A closed first pane keeps its record, but no hold on it.
+function savedElsewhere({ store, legacyRestoreAgent }, terminalId, agent, threadId) {
+  return (store?.projects ?? []).some(project => [project, ...project.terminals ?? []].some(pane => pane.id !== terminalId
+    && !(pane === project && project.primaryTerminalClosed) && pane.restore?.threadId === threadId && (pane.restore.agent || legacyRestoreAgent) === agent));
+}
+
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush, fallbackClose) {
   const flush = id => (deps.flushRoleEnds ?? fallbackFlush)?.(id);
   const { identify, bindRouting, claimRoomNote, forgetProject, clear: clearRoutingHistory } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
   const boundSessions = new WeakMap(), lowered = createLoweredNotes(deps);
+  // Records a history read that failed, and gives it the CLI's own words.
+  function historyFailure(error, { agent, project, terminalId, nativePolicy }) {
+    diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId,
+      code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message), stderr: timeoutDetail(error),
+      exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null });
+    const message = project.kind === 'ssh' && nativePolicy.remoteHistoryError?.(error);
+    const detail = message || nativePolicy.startupMessage?.(error, { kind: project.kind });
+    return detail ? readFailure(deps.t(detail), error) : error;
+  }
   const batch = createEventBatcher({ send: (channel, payload) => deps.send(channel, payload), now: deps.now });
   const emit = Object.assign(event => { lowered.tell(event); batch(event); }, { flush: batch.flush, close: batch.close });
   let sdkLoader;
@@ -1888,18 +1904,29 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const bound = project.kind === 'ssh' || spec?.agent === agent ? spec : null;
       const history = await provider.history({ agent, kind: project.kind, owner: 'gui', projectId: project.id, terminalId: id,
         cwd: bound?.cwd || saved?.cwd || project.path, env: env ?? bound?.env, geminiDir: bound?.geminiDir,
-        sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal }).catch(error => {
-        diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId: id,
-          code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message), stderr: timeoutDetail(error),
-          exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null });
-        const message = project.kind === 'ssh' && nativePolicy.remoteHistoryError?.(error);
-        const detail = message || nativePolicy.startupMessage?.(error, { kind: project.kind });
-        if (detail) throw readFailure(deps.t(detail), error);
-        throw error;
-      });
+        sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal })
+        .catch(error => { throw historyFailure(error, { agent, project, terminalId: id, nativePolicy }); });
       if (deps.findProject(id) !== project) throw new Error('项目已变化，请重试。');
       if (nativePolicy.historyList) return list ? history : { [agent]: history[0] ?? null };
       return { [agent]: history, [deps.defaultNativeAgent ?? 'claude']: null };
+    },
+    // The conversations this pane's lead had before, by the project's own record: none of a member, of another folder or saved for another pane.
+    earlierConversations: async ({ projectId, terminalId, agent, cwd }) => {
+      const remote = deps.findProject(terminalId)?.kind === 'ssh';
+      const isHere = folder => typeof folder === 'string' && (remote ? path.posix.resolve('/', folder) === path.posix.resolve('/', cwd) : sameDirectory(folder, cwd));
+      return (await deps.rooms.earlier(projectId, terminalId, agent)).filter(row => isHere(row.cwd) && !savedElsewhere(deps, terminalId, agent, row.id))
+        .map(row => row.id);
+    },
+    // One page of what the CLI itself has for the folder, whoever began it.
+    listEarlier: async ({ agent, terminalId, cwd, env, geminiDir }, { cursor, signal }) => {
+      const project = deps.findProject(terminalId), { nativePolicy } = deps.adapterOf(agent);
+      const provider = { claude: deps.claudeRuntime, ...catalogProviders }[agent];
+      if (!provider?.listHistory) throw new Error('此会话不提供历史列表。');
+      const page = await Promise.resolve().then(() => provider.listHistory({ agent, kind: project.kind, owner: 'gui', projectId: project.id, terminalId,
+        cwd, env, geminiDir, sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal, cursor }))
+        .catch(error => { throw historyFailure(error, { agent, project, terminalId, nativePolicy }); });
+      if (deps.findProject(terminalId) !== project) throw new Error('项目已变化，请重试。');
+      return page;
     },
     remoteModels: async (id, agent) => {
       const project = deps.findProject(id), { nativePolicy, manifest } = deps.adapterOf(agent) || {};

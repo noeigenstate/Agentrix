@@ -1,7 +1,7 @@
 // The renderer's one view of the main process's native sessions: window.agentrix.nativeSession (contract-addendum 4). The bridge itself
 // and its preload wiring belong to the main side; this file is the consumer-side shape of it, so the rest of the module never reaches
 // into window. Every call returns a Result; a build or a test without the bridge reads as "no native sessions" (null).
-import type { AgentCommand, ConnectionTest, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
+import type { AgentCommand, ConnectionTest, NativeHistorySession, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
 import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSettings, NativeSnapshot, ShownTarget } from '../../shared/agent-events';
 export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, ShownTarget, SwitchState,
   ModeChange } from '../../shared/agent-events';
@@ -38,6 +38,9 @@ export type NativeUsage = {
 // Main's refusal of a new conversation while members of this one work: nothing was done, and the owner may ask again with stopMembers.
 export type MembersWorking = { ok: false; code: 'members-working'; count: number; error: string };
 
+// One page of the project's earlier conversations, newest first. Its cursor asks for the next page of the same session; null is the end.
+export type EarlierPage = { sessions: NativeHistorySession[]; nextCursor: string | null };
+
 export interface NativeBridge {
   // What main hears of a card's message box (composer-state.ts); an older main keeps no process for it.
   composer?: SessionApi['composer'];
@@ -47,7 +50,9 @@ export interface NativeBridge {
   onDraftsClosed?: SessionApi['onDraftsClosed'];
   start(terminalId: string, options: { agent: NativeAgent; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
   resume?: SessionApi['resume'];
-  history?: SessionApi['history'];
+  history?(terminalId: string, agent: NativeAgent, options: { runtimeSessionId: string; cursor?: string }): Promise<Result<EarlierPage>>;
+  // Goes back to one of them; the session that runs stays until that one is ready. An older main has none, and the page then offers no list.
+  openHistory?(terminalId: string, runtimeSessionId: string, id: string): Promise<Result<{ runtimeSessionId: string }>>;
   remoteModels?: SessionApi['remoteModels'];
   // shown: the CLI and access the box showed, for a message sent while the session moves to another CLI.
   send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[], shown?: ShownTarget): Promise<Result<unknown>>;
@@ -82,6 +87,10 @@ export interface NativeBridge {
 
 // The one place that reads the bridge off window (Bridge's own type is the main side's).
 export const nativeBridge = (): NativeBridge | null => (typeof window === 'undefined' ? null : (window.agentrix as unknown as { nativeSession?: NativeBridge } | undefined)?.nativeSession ?? null);
+
+// The card's ··· menu asks the view of a terminal's session to open its list of earlier conversations (useComposerActions.ts).
+export const EARLIER_ASKED = 'agentrix:earlier-conversations';
+export const askEarlier = (terminalId: string) => window.dispatchEvent(new CustomEvent(EARLIER_ASKED, { detail: { terminalId } }));
 
 // Wakes a session whose process main released, as the owner turns to its card; any other is left as it is.
 export const warmSession = (terminalId: string) => (typeof window === 'undefined' ? undefined : window.agentrix?.native?.warm(terminalId));

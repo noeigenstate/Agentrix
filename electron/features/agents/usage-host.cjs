@@ -197,15 +197,24 @@ function createModelProbes(host) {
   const { app, path, fs, seatModelRuntimes, agents, adapters } = host;
   const probeDirectory = path.join(app.getPath('userData'), 'model-probe');
   fs.mkdirSync(probeDirectory, { recursive: true });
+  // Whether a live session answered. One that tells its provider's rows as they came gives them in `rows`, for the catalog to merge;
+  // the catalog hears any other's while they are read.
   const liveModels = async family => {
-    for (const runtime of seatModelRuntimes[family] ?? []) {
-      try { await runtime.models(); return true; } catch { /* A closing runtime is not a catalog source. */ }
+    const runtimes = seatModelRuntimes[family] ?? new Set();
+    for (const runtime of runtimes) {
+      try {
+        if (!runtime.reportedModels) { await runtime.models(); return { rows: null }; }
+        const rows = await runtime.reportedModels();
+        if (rows.length && runtimes.has(runtime)) return { rows };
+      } catch { /* A closing runtime is not a catalog source. */ }
     }
-    return false;
+    return null;
   };
   return Object.fromEntries(adapters().map(({ manifest: { id, install }, modelProbe }) => [id, async () => {
     const installed = () => agents.getState()[id]?.installed === true;
-    if (!modelProbe || install.commands && !installed() || await liveModels(id)) return null;
+    if (!modelProbe || install.commands && !installed()) return null;
+    const live = await liveModels(id);
+    if (live) return live.rows;
     const gate = seatModelRuntimes[id]?.probeGate;
     if (!gate) return modelProbe(host, probeDirectory, installed);
     const slot = gate.enter({ agent: id, cwd: probeDirectory, env: (host.process ?? process).env });
@@ -213,7 +222,8 @@ function createModelProbes(host) {
       if (slot.wait) {
         await slot.wait;
         // A pane may now be able to answer, without another process or a new probe deadline.
-        if (gate.closed || await liveModels(id)) return null;
+        const answered = gate.closed ? { rows: null } : await liveModels(id);
+        if (answered) return answered.rows;
       }
       return gate.closed ? null : await modelProbe(host, probeDirectory, installed);
     } finally { slot.release(); }

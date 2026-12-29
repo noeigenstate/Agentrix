@@ -86,15 +86,19 @@ function putAppend(db, table, row, excluded) {
   return 0;
 }
 
+const UPSTREAM_CYCLE = 'WITH RECURSIVE upstream(id) AS (SELECT ? UNION SELECT d.depends_on_task_id FROM task_deps d JOIN upstream u ON d.task_id=u.id)'
+  + ' SELECT 1 AS cycle FROM upstream WHERE id=?';
+const UNMET = "(t.status NOT IN ('handed_back','verified','accepted') OR EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL))";
+
+// A dependency is named by its task or by a run of it.
+const dependencyTask = (db, id) => getRow(db, 'tasks', id) || getRow(db, 'tasks', getRow(db, 'runs', id)?.task_id ?? id);
+
 function dependsOn(db, taskId, dependencies, at) {
-  const cycle = db.prepare(
-    'WITH RECURSIVE upstream(id) AS (SELECT ? UNION SELECT d.depends_on_task_id FROM task_deps d JOIN upstream u ON d.task_id=u.id)'
-    + ' SELECT 1 AS cycle FROM upstream WHERE id=?',
-  );
+  const cycle = db.prepare(UPSTREAM_CYCLE);
   for (const item of array(dependencies)) {
-    const id = typeof item === 'string' ? item : item.depends_on_task_id ?? item.task_id ?? item.id;
-    if (cycle.get(text(id, 'Dependency'), taskId)) fail('task_dependency_cycle', 'The dependency would create a cycle');
-    hadRecord(db, 'tasks', id);
+    const given = typeof item === 'string' ? item : item.depends_on_task_id ?? item.task_id ?? item.id;
+    const { id } = dependencyTask(db, text(given, 'Dependency')) || fail('unknown_record', 'Unknown tasks record');
+    if (cycle.get(id, taskId)) fail('task_dependency_cycle', 'The dependency would create a cycle');
     insertRow(db, 'task_deps', { task_id: taskId, depends_on_task_id: id, kind: item.kind ?? 'blocks', created_at: at }, { duplicate: true });
   }
 }
@@ -145,11 +149,25 @@ function latestRun(db, taskId) {
 function checkBlockingDependencies(db, taskId) {
   const unmet = db.prepare(`
     SELECT t.id FROM task_deps d JOIN tasks t ON t.id=d.depends_on_task_id
-    WHERE d.task_id=? AND d.kind='blocks' AND (t.status NOT IN ('handed_back','verified','accepted')
-      OR EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL))
+    WHERE d.task_id=? AND d.kind='blocks' AND ${UNMET}
     ORDER BY t.id LIMIT 1
   `).get(taskId);
   if (unmet) fail('unmet_dependency', 'A blocking dependency has not been handed back: ' + unmet.id);
+}
+
+// What createRun would refuse a start for, read before it: each unknown id, circle and unmet task among the given
+// dependencies and those its task was planned with.
+function startBlockers(db, taskId, dependencies) {
+  const planned = db.prepare("SELECT depends_on_task_id AS id FROM task_deps WHERE task_id=? AND kind='blocks'").all(taskId ?? null);
+  const cycle = db.prepare(UPSTREAM_CYCLE), unmet = db.prepare('SELECT 1 FROM tasks t WHERE t.id=? AND ' + UNMET), found = new Map();
+  for (const given of [...planned.map(row => row.id), ...dependencies]) {
+    const task = dependencyTask(db, given);
+    if (!task) { found.set(given, { id: given }); continue; }
+    const { id, title, status } = task;
+    if (taskId && cycle.get(id, taskId)) found.set(id, { id, title, cycle: true });
+    else if (unmet.get(id)) found.set(id, { id, title, status, running: !!activeRun(db, id) });
+  }
+  return [...found.values()];
 }
 
 function createRun(db, context, input) {
@@ -1639,6 +1657,6 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning,
 }
 
 module.exports = {
-  createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
+  createMemoryWriter, startBlockers, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
   repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes, gateFactTypes, appendRunSteps, readRunSteps, runSteps,
 };

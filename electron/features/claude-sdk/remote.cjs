@@ -1,4 +1,5 @@
 const { REQUIRED } = require('../claude-runtime/locator.cjs');
+const { historyTitle } = require('./history.cjs');
 
 // What an SSH project's session says when the server's own Claude Code cannot run it; any other failure says its own words.
 const FAILURES = {
@@ -36,8 +37,8 @@ async function checkRemote(connection, signal) {
   catch (error) { throw remoteFailure(error); }
 }
 
-// The server's transcript of one saved conversation, as its JSONL entries; null when the server has none. The worker hands it over a
-// page at a time and reads only its newest part, whose first line may be cut and is left out.
+// The server's transcript of one saved conversation: its JSONL `entries`; null when the server has none. The worker hands it over a
+// page at a time and reads only its newest part, whose first line may be cut and is left out; `skipped` counts the bytes before it.
 async function remoteTranscript(connection, sessionId, signal) {
   const pages = [];
   let offset = 0, page;
@@ -53,7 +54,20 @@ async function remoteTranscript(connection, sessionId, signal) {
     throw error;
   }
   const lines = Buffer.concat(pages).toString('utf8').split('\n').slice(page.skipped ? 1 : 0);
-  return lines.flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+  return { entries: lines.flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }), skipped: page.skipped || 0 };
+}
+
+// A page of the server's saved conversations of the project folder, newest first, over a read-only channel of its own.
+async function remoteSessions(spec, launchRemote, { signal, cursor = null } = {}) {
+  let connection;
+  try {
+    ({ connection } = await openRemote({ ...spec }, (target, options) => launchRemote(target, { ...options, readOnly: true }), signal));
+    const page = await connection.request('claude-history', { cursor }, { signal, timeout: 30000,
+      timeoutMessage: '读取远端 Claude Code 对话记录超时，请重试。' });
+    return { sessions: page.sessions.map(({ id, title, at }) => ({ id, title: historyTitle(title), at })), nextCursor: page.nextCursor };
+  } catch (error) {
+    throw signal?.aborted ? Object.assign(new Error('session_closed'), { code: 'session_closed' }) : remoteFailure(error);
+  } finally { try { await connection?.close(); } catch { } }
 }
 
 // An SSH project's Claude plan usage: what the server's own Claude Code reads for the account signed in there (the Agent SDK's
@@ -129,4 +143,4 @@ function remoteFailure(error) {
   return failure;
 }
 
-module.exports = { openRemote, checkRemote, remoteTranscript, remoteFailure, remoteClaudeLimits };
+module.exports = { openRemote, checkRemote, remoteTranscript, remoteSessions, remoteFailure, remoteClaudeLimits };

@@ -26,6 +26,7 @@ PAGE_BYTES = 256 * 1024
 LOCKED_BYTES = 4 * 1024 * 1024
 FILE_CHANGED = "文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。"
 DOWNLOAD_CHANGED = "远程文件已变化，请重试。"
+OLD_NAME_TAKEN = "原来的位置已被占用，无法恢复原文件；没有改动任何内容。"
 MAX_READ = 256 * 1024
 DOCUMENT_BYTES = 2 * 1024 * 1024
 # Incoming non-open requests (claude-lead carries a 4 MiB guide + 15 KiB seat map, leaving a quarter for escaping/envelope).
@@ -642,11 +643,51 @@ CLAUDE_CREDENTIAL = re.compile(r"CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCES
 CLAUDE_SESSION = re.compile(r"[\w-]{1,100}")
 CLAUDE_TRANSCRIPT_LIMIT = 32 * 1024 * 1024
 CLAUDE_TRANSCRIPT_PAGE = 1024 * 1024
+# A page of the folder's saved conversations: its rows, the files looked at for it, and how much of each file's start and end is read.
+CLAUDE_SAVED = re.compile(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl", re.I)
+CLAUDE_HISTORY_ROWS, CLAUDE_HISTORY_FILES = 30, 100
+CLAUDE_HISTORY_HEAD, CLAUDE_HISTORY_TITLE = 4 * 1024 * 1024, 256 * 1024
 # What an owner's `!` command does not get from the environment, as on the desktop (electron/features/claude-sdk/shell.cjs).
 SHELL_SECRET = re.compile(r"^(?:ANTHROPIC_|OPENAI_|CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(?:OAUTH|API_KEY|AUTH)"
     r"|CODEX_(?:API_KEY|AUTH|ACCESS_TOKEN)|AWS_(?:ACCESS_KEY_ID$|ACCESS_KEY$|SECRET_ACCESS_KEY$|SESSION_TOKEN$|SECURITY_TOKEN$"
     r"|WEB_IDENTITY_TOKEN_FILE$|CONTAINER_AUTHORIZATION_TOKEN(?:_FILE)?$|BEARER_TOKEN_BEDROCK$)|AZURE_|GOOGLE_APPLICATION_CREDENTIALS$)"
     r"|(?:^|_)(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN|SECRET_ACCESS_KEY)$", re.I)
+
+def claude_entries(data):
+    for line in data.split(b"\n"):
+        try: entry = json.loads(line)
+        except (ValueError, RecursionError): continue
+        if isinstance(entry, dict): yield entry
+
+def claude_prompt(entry):
+    """The words of an owner's prompt, "" for any other entry: a tool's result, a command's record or what the CLI adds itself."""
+    message = entry.get("message")
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isCompactSummary") or not isinstance(message, dict): return ""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = " ".join(part["text"] for part in content if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
+    content = content.strip() if isinstance(content, str) else ""
+    return "" if re.match(r"<[a-z][\w-]*>|\[?Caveat:", content) else content
+
+def claude_saved(handle, size):
+    """(folder, title) of a saved conversation: the folder it recorded first, None when its start names none, and the title Claude
+    Code shows for it: the owner's name for it, its own, its summary or the first prompt."""
+    folder, prompt, names, read = None, "", {}, 0
+    def note(entry):
+        for kind, field in (("custom-title", "customTitle"), ("ai-title", "aiTitle"), ("summary", "summary")):
+            if entry.get("type") == kind and isinstance(entry.get(field), str): names[kind] = entry[field]
+    while read < CLAUDE_HISTORY_HEAD and (folder is None or read < CLAUDE_HISTORY_TITLE):
+        line = handle.readline(CLAUDE_HISTORY_HEAD - read)
+        if not line: break
+        read += len(line)
+        for entry in claude_entries(line):
+            if folder is None and isinstance(entry.get("cwd"), str) and entry["cwd"]: folder = entry["cwd"]
+            prompt = prompt or claude_prompt(entry)
+            note(entry)
+    if folder is not None and size > read:
+        handle.seek(max(read, size - CLAUDE_HISTORY_TITLE))
+        for entry in claude_entries(handle.read(CLAUDE_HISTORY_TITLE)): note(entry)
+    return folder, next((names[kind] for kind in ("custom-title", "ai-title", "summary") if names.get(kind, "").strip()), prompt)
 
 def network_probe(env):
     """Whether this host reaches the outside network, asked in its login shell so the owner's proxy settings apply:
@@ -977,6 +1018,49 @@ class Worker:
         self.claude_launch = (file, env)
         return {"version": version, "release": release, "root": os.geteuid() == 0}
 
+    def claude_folder(self):
+        """Where the checked Claude Code keeps this project folder's conversations; None when that leads elsewhere."""
+        env = self.claude_launch[1]
+        home = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
+        projects = os.path.realpath(os.path.join(home, "projects"))
+        folder = os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(self.coding_root)))
+        return folder if os.path.dirname(os.path.realpath(folder)) == projects else None
+
+    def claude_history(self, cursor):
+        """A page of this project folder's saved conversations, newest first: {"sessions": [{"id", "title", "at"}], "nextCursor"}.
+        Read-only. Different folders can share one transcript folder, so only a conversation whose own first folder is this one
+        is told; `cursor` is the last file looked at, as time:id."""
+        if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
+        after = None
+        if cursor is not None:
+            found = re.fullmatch(r"(\d{1,16}):([\w-]{36})", cursor) if isinstance(cursor, str) else None
+            if not found: raise ValueError("Invalid remote Claude Code history request.")
+            after = (-int(found.group(1)), found.group(2))
+        folder, files = self.claude_folder(), []
+        try:
+            with os.scandir(folder or "") as entries:
+                for entry in entries:
+                    saved = CLAUDE_SAVED.fullmatch(entry.name)
+                    try:
+                        if saved and entry.is_file(follow_symlinks=False):
+                            files.append((-(entry.stat(follow_symlinks=False).st_mtime_ns // 1000000), saved.group(1)))
+                    except OSError: pass
+        except FileNotFoundError: pass
+        files = [item for item in sorted(files) if after is None or item > after]
+        project, sessions, seen = os.path.realpath(self.coding_root), [], 0
+        while seen < min(len(files), CLAUDE_HISTORY_FILES) and len(sessions) < CLAUDE_HISTORY_ROWS and not self.stopping:
+            at, identity = files[seen]
+            seen += 1
+            try:
+                descriptor = os.open(os.path.join(folder, identity + ".jsonl"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(descriptor, "rb") as handle:
+                    status = os.fstat(handle.fileno())
+                    recorded, title = claude_saved(handle, status.st_size) if stat.S_ISREG(status.st_mode) else (None, "")
+                if not recorded or not os.path.isabs(recorded) or os.path.realpath(recorded) != project: continue
+            except (OSError, ValueError): continue
+            sessions.append({"id": identity, "title": title[:2000] or None, "at": -at})
+        return {"sessions": sessions, "nextCursor": "%d:%s" % (-files[seen - 1][0], files[seen - 1][1]) if 0 < seen < len(files) else None}
+
     def claude_transcript(self, session_id, offset):
         """A page of one saved conversation's transcript, from where the checked Claude Code keeps this project folder's
         (CLAUDE_CONFIG_DIR or ~/.claude, projects/<folder with each other character as ->/<id>.jsonl). Only its newest
@@ -984,12 +1068,9 @@ class Worker:
         if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
         if not isinstance(session_id, str) or not CLAUDE_SESSION.fullmatch(session_id) or type(offset) is not int or offset < 0:
             raise ValueError("Invalid remote Claude Code transcript request.")
-        env = self.claude_launch[1]
-        home = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
-        projects = os.path.realpath(os.path.join(home, "projects"))
-        folder = os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(self.coding_root)))
+        folder = self.claude_folder()
         missing = cli_error("claude_transcript_missing", "Remote Claude Code has no transcript of this conversation.")
-        if os.path.dirname(os.path.realpath(folder)) != projects: raise missing
+        if folder is None: raise missing
         try: descriptor = os.open(os.path.join(folder, session_id + ".jsonl"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         except OSError: raise missing
         with os.fdopen(descriptor, "rb") as transcript:
@@ -1198,24 +1279,92 @@ class Worker:
         if not isinstance(path, str) or not path or len(path) > 4096 or re.search(r"^[a-zA-Z]:|^/|[\0\\]", path) or ".." in path.split("/"):
             raise ValueError("无效的文件路径。")
 
-    def git_diff(self, run, prefix, path, staged=False, untracked=False):
+    @staticmethod
+    def shorten_git(action, data, room):
+        """The first whole records of data (whole lines of a diff) that take at most room bytes of JSON."""
+        low, high = 0, len(data)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(json.dumps(data[:middle], ensure_ascii=True)) <= room: low = middle
+            else: high = middle - 1
+        if action == "diff": return data[:data.rfind("\n", 0, low) + 1]
+        # A renamed file has its old path as a field of its own, and a commit's list has the letter before the path.
+        start = 0
+        while True:
+            if action == "status": fields = 2 if data.startswith("2 ", start) else 1
+            else: fields = 3 if data.startswith(("R", "C"), start) else 2
+            end = start
+            for _ in range(fields):
+                end = data.find("\0", end, low) + 1
+                if not end: return data[:start]
+            start = end
+
+    def rename_source(self, run, prefix, path, staged):
+        """The name a file had before, where the change list shows it as renamed. Asked of git status, so the two never disagree."""
+        listed = run(["status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=all", "--", "."], shorten=True)
+        # A list that was cut can end inside a name; only whole fields count.
+        fields = listed[:listed.rfind("\0") + 1].split("\0")
+        for at, field in enumerate(fields):
+            record = re.fullmatch(r"2 (.)(.) (?:\S+ ){7}(.*)", field, re.DOTALL)
+            if record and record.group(1 if staged else 2) == "R" and record.group(3) == prefix + path:
+                source = fields[at + 1]
+                return source[len(prefix):] if source.startswith(prefix) else ""
+        return ""
+
+    def git_diff(self, run, prefix, path, staged=False, untracked=False, shorten=False):
         options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
                    "-U3", "--raw", "-z", "-p"] + self.no_relative()
+        names = [path]
         if untracked:
             # Only a file still outside the index and not ignored can be compared with /dev/null.
             others = run(["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", path])
             if others != path + "\0": return ""
             top = re.sub(r"\r?\n$", "", run(["rev-parse", "--show-toplevel"]))
-            output = run(["diff", "--no-index"] + options + ["--", "/dev/null", prefix + path], ok=(0, 1), cwd=top)
+            output = run(["diff", "--no-index"] + options + ["--", "/dev/null", prefix + path], ok=(0, 1), cwd=top, shorten=shorten)
         else:
             args = ["--literal-pathspecs", "diff"] + (["--cached"] if staged else [])
-            output = run(args + options + ["--", path])
+            output = run(args + options + ["--", path], shorten=shorten)
+            # A renamed file reads as new on its own. It is compared under both names, so a patch of it moves both together.
+            truncated, run.truncated = run.truncated, False
+            source = self.rename_source(run, prefix, path, staged) if output.startswith(":000000 ") else ""
+            # The rename can stand in the part of a change list that was cut.
+            run.maybe_renamed = run.truncated and not source
+            run.truncated = truncated and not source
+            if source:
+                names = [source, path]
+                output = run(args + ["-M" if option == "--no-renames" else option for option in options] + ["--"] + names, shorten=shorten)
         if not output: return ""
-        # A literal directory still selects its children. Require one raw record for this exact path.
+        # A literal directory still selects its children. Require one raw record for this exact path, or for both names of a rename.
         body = output.partition("\0")[2]
-        name = prefix + path + "\0\0"
-        if not body.startswith(name): raise ValueError("无效的文件路径。")
-        return body[len(name):]
+        record = "".join(prefix + name + "\0" for name in names) + "\0"
+        if not body.startswith(record): raise ValueError("无效的文件路径。")
+        return body[len(record):]
+
+    def revert_rename(self, run, prefix, path, patch):
+        """Undoes a rename in the working tree. git apply -R removes the new name first and can succeed without writing the old
+        file, so the old file is written and compared here before the new one goes."""
+        source = run(["apply", "-R", "--numstat", "-z", "-"], text=patch).split("\t", 2)[2][len(prefix):-1]
+        parts = source.split("/")
+        old, new = os.path.join(self.root, *parts), os.path.join(self.root, path)
+        parents = [os.path.join(self.root, *parts[:count]) for count in range(1, len(parts))]
+        if os.path.lexists(old) or any(os.path.lexists(name) and (os.path.islink(name) or not os.path.isdir(name)) for name in parents):
+            raise ValueError(OLD_NAME_TAKEN)
+        revision = self.file_revision(os.lstat(new))
+        run(["apply", "-R", "--check", "-"], text=patch)
+        run(["checkout-index", "--", source])
+        # A line ending that the repository's own settings rewrite is no difference.
+        differs = run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-space-at-eol", "--", source])
+        if differs or not os.path.lexists(old) or self.file_revision(os.lstat(new)) != revision: raise ValueError(DOWNLOAD_CHANGED)
+        run(["--literal-pathspecs", "rm", "-f", "-q", "--", path])
+
+    def tracked_in_other_case(self, run, path):
+        """Whether the disk reads path and another tracked name as one file, which git with core.ignorecase=false calls new."""
+        # Git folds ASCII letters only. Every match is compared on the disk, so a wildcard may match too much.
+        pattern = "".join("*" if char in "*?[" or char > "\x7f" and char.lower() != char.upper() else char for char in path)
+        names = run(["--icase-pathspecs", "ls-files", "-z", "--", "./" + pattern]).split("\0")[:-1]
+        info = os.lstat(os.path.join(self.root, path))
+        others = [os.path.join(self.root, name) for name in names if name != path]
+        return any(os.path.lexists(name) and os.path.samestat(os.lstat(name), info) for name in others)
 
     def git_apply(self, run, prefix, value):
         patch = value["patch"]
@@ -1232,19 +1381,30 @@ class Worker:
         cached, reverse = value.get("cached") is True, value.get("reverse") is True
         staged = cached and reverse
         # An intent-to-add entry can have a new-file patch in the worktree diff.
-        current = self.git_diff(run, prefix, path, staged=staged)
+        current = self.git_diff(run, prefix, path, staged=staged, shorten=True)
         if not staged and not current:
-            current = self.git_diff(run, prefix, path, untracked=True)
+            current = self.git_diff(run, prefix, path, untracked=True, shorten=True)
+        # The last hunk of a comparison that was cut lacks its end, and only a hunk of it can be told to be whole.
+        whole = not run.truncated
+        if not whole: current = current[:current.rfind("\n@@ ") + 1]
         # The window sends the whole file, one section or one hunk with its header. Git can omit the space on empty context lines.
         wanted, actual = (re.sub(r"(?<=\n)(?=\r?\n)", " ", text) for text in (patch, current))
-        if wanted != actual:
+        # A patch's content lines start with a space, + or -, so only a header can match.
+        renamed = re.search(r"^rename from ", actual, re.MULTILINE)
+        if not whole or wanted != actual:
+            # A part of a rename would leave one of the two names behind.
+            if renamed: raise ValueError("无效的补丁。")
             sections = re.split(r"^diff --git ", actual, flags=re.MULTILINE)[1:]
             for at, section in enumerate(sections):
                 header, *hunks = re.split(r"^@@ ", "diff --git " + section, flags=re.MULTILINE)
-                if wanted == "diff --git " + section or wanted in [header + "@@ " + hunk for hunk in hunks]: break
+                if whole and wanted == "diff --git " + section or wanted in [header + "@@ " + hunk for hunk in hunks]: break
             else: raise ValueError("无效的补丁。")
             # Each half of a type change needs the path free: the addition after the deletion, and the other way round in reverse.
             if at != (len(sections) - 1 if reverse else 0): raise ValueError("文件类型已改变，这一处不能单独处理，请对整个文件一起操作。")
+        if reverse and not cached:
+            if renamed: return self.revert_rename(run, prefix, path, patch)
+            if run.maybe_renamed: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+            if re.match(r".*\nnew file mode ", current) and self.tracked_in_other_case(run, path): raise ValueError(OLD_NAME_TAKEN)
         args = ["apply"] + (["-R"] if reverse else []) + (["--cached"] if cached else [])
         run(args + ["--whitespace=nowarn", "-"], text=patch)
 
@@ -1267,7 +1427,8 @@ class Worker:
         env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
         # text: a patch for git's standard input. ok: exit codes whose output is still wanted.
         # cwd: the folder git runs in (given this way, not as -C, which CentOS 7's git 1.8.3 does not know).
-        def run(args, text=None, ok=(0,), cwd=None):
+        # shorten: an output above the limit is read up to it instead of refused, and run.truncated says so.
+        def run(args, text=None, ok=(0,), cwd=None, shorten=False):
             # Spool subprocess output to temporary files so a large worktree does
             # not build an unbounded Python/JSON buffer. Both files close on error.
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error:
@@ -1275,15 +1436,18 @@ class Worker:
                     result = subprocess.run(["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "i18n.logOutputEncoding=UTF-8"] + args, cwd=cwd or self.root, stdout=output, stderr=error, env=env, timeout=8, input=None if text is None else text.encode("utf-8"))
                 except FileNotFoundError: raise ValueError("远程主机未找到 Git。")
                 except subprocess.TimeoutExpired: raise ValueError("远程 Git 读取超时，请稍后重试。")
-                if output.tell() > 1024 * 1024: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+                if output.tell() > 1024 * 1024:
+                    if not shorten: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+                    run.truncated = True
                 if result.returncode not in ok:
                     error.seek(0)
                     raise ValueError(error.read(2400).decode("utf-8", "replace").strip()[:600])
                 output.seek(0)
                 return output.read(1024 * 1024).decode("utf-8", "replace")
+        run.truncated = run.maybe_renamed = False
         try:
             prefix = re.sub(r"\r?\n$", "", run(["rev-parse", "--show-prefix"]))
-            if action == "status": data = run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none", "--", "."])
+            if action == "status": data = run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none", "--", "."], shorten=True)
             elif action == "history":
                 try: data = run(["log", "--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s", "--max-count=41", "--skip=" + str(value)] + (["--full-history", "--", "."] if prefix else ["--"]))
                 except ValueError as error:
@@ -1291,16 +1455,20 @@ class Worker:
                     if "does not have any commits yet" in str(error) or "bad default revision" in str(error): data = ""
                     else: raise
             elif action == "diff":
-                data = self.git_diff(run, prefix, value["path"], staged=value.get("staged") is True, untracked=value.get("untracked") is True)
+                data = self.git_diff(run, prefix, value["path"], staged=value.get("staged") is True, untracked=value.get("untracked") is True, shorten=True)
             elif action == "apply":
                 self.git_apply(run, prefix, value)
                 data = ""
             else:
                 parents = run(["show", "-s", "--format=%P", value + "^{commit}", "--"]).strip().split()
                 args = ["diff"] + self.no_relative() + ["--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M", parents[0], value, "--", "."] if parents else ["diff-tree", "--root"] + self.no_relative() + ["--no-commit-id", "-r", "--name-status", "-z", "--no-ext-diff", "--no-textconv", value, "--", "."]
-                data = run(args)
-            value = {"repository": True, "prefix": prefix, "output": data}
-            if len(json.dumps(value, ensure_ascii=True)) > MAX_REPLY_MESSAGE - 256: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+                data = run(args, shorten=True)
+            value, limit = {"repository": True, "prefix": prefix, "output": data}, MAX_REPLY_MESSAGE - 256
+            if run.truncated or len(json.dumps(value, ensure_ascii=True)) > limit:
+                if action == "history": raise ValueError("Git 结果过大，请缩小项目范围后重试。")
+                # Marked only when shortened: an app that does not know the mark still reads whole entries.
+                value.update(output="", truncated=True)
+                value["output"] = self.shorten_git(action, data, limit - len(json.dumps(value, ensure_ascii=True)))
             return value
         except ValueError as error:
             if "not a git repository" in str(error).lower() or "must be run in a work tree" in str(error).lower(): return {"repository": False, "prefix": "", "output": ""}
@@ -1353,8 +1521,13 @@ class Worker:
         source = self.entry_path(relative)
         target = os.path.join(os.path.dirname(source), self.name(name))
         if source != target:
-            if os.path.lexists(target): raise ValueError("已存在同名文件。")
-            if os.path.islink(source) or not os.path.isdir(source):
+            case_only = False
+            if os.path.lexists(target):
+                # A disk that ignores case finds the source under the new name; the folder's own list rules out a hard link.
+                case_only = (os.path.samestat(os.lstat(source), os.lstat(target)) and source.lower() == target.lower()
+                             and os.path.basename(target) not in os.listdir(os.path.dirname(source)))
+                if not case_only: raise ValueError("已存在同名文件。")
+            if not case_only and (os.path.islink(source) or not os.path.isdir(source)):
                 os.link(source, target, follow_symlinks=False)
                 os.unlink(source)
             else: os.rename(source, target)
@@ -3297,6 +3470,7 @@ class Channel:
             elif op == "shell-open": value = worker.shell_open(message.get("processId"), message.get("command"))
             elif op == "shell-close": value = worker.codex_close(message.get("processId"), "shell")
             elif op == "real-paths": value = worker.real_paths(message.get("paths"))
+            elif op == "claude-history": value = worker.claude_history(message.get("cursor"))
             elif op == "claude-transcript": value = worker.claude_transcript(message.get("sessionId"), message.get("offset"))
             elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))

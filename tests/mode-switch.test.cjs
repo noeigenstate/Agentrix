@@ -45,7 +45,7 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /\(@前端, @Frontend\) with its task in one or two sentences, then end the turn at once\. Elsewhere, no @ on names\./);
   assert.match(conductor, /no changed files, retold handbacks, launches or model settings;/);
   assert.doesNotMatch(conductor, /tell the owner what you launched/);
-  assert.match(conductor, /Agentrix notifies you when a role finishes or waits for input\./);
+  assert.match(conductor, /Agentrix notifies you when a role ends or waits for input\./);
   assert.doesNotMatch(modeNote(true, '/remote/guide.md', true), /local Claude Code terminal/);
   assert.match(native, /in native mode/);
   assert.doesNotMatch(native, /model-routing|start_role/);
@@ -59,7 +59,7 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions or undelegated product decisions/);
     assert.match(text, /, once, with options and a recommendation\./);
     assert.match(text, /You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files\./);
-    assert.match(text, /End only processes you started, by their noted process id, never by program name/);
+    assert.match(text, /End only processes you started, by noted process id, never by program name/);
     assert.match(text, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back /);
     assert.match(text, /Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items\. A test of the finding proves its repair: waive_check\. In role_result/);
     assert.match(text, /do a needsApproval yourself if allowed, else ask the owner once and restart the role wider if approved/);

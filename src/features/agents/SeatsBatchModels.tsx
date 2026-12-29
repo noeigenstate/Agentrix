@@ -195,7 +195,9 @@ export function BatchModels(props: BatchModelsProps) {
         <Settings team={team} targets={targets} choices={choices} set={set} plan={plan} />
         {lead && <label className="seats-batch-lead"><input type="checkbox" data-batch-lead checked={withLead} onChange={event => setWithLead(event.target.checked)} />
           <span>{t('总指挥也一起改')}{withLead && live && <small data-batch-lead-note>
-            {t('会影响这个对话：保存后，同一款 CLI 直接换模型；换成另一款 CLI，会在这一轮结束后带着交接搬过去。')}</small>}</span></label>}
+            {t('会影响这个对话：保存后，同一款 CLI 直接换模型；换成另一款 CLI，会带着交接搬过去。')}</small>}</span></label>}
+        {withLead && live && lead && busy[lead.id] && <div className="seats-banner is-warn" role="status" data-batch-lead-stop><Warning size={16} aria-hidden="true" />
+          <span>{t('总指挥正在工作：保存对它的改动后，它现在的回复会立即停下。')}</span></div>}
       </div>
       <div className="seats-batch-plan" data-batch-plan role="region" aria-label={t('会改什么')} tabIndex={0}>
         <Changes plan={plan} team={team} label={label} idle={idle} accept={accept} /></div>

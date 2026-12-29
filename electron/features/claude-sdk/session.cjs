@@ -20,7 +20,7 @@ const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
 const { claudeCommands, repositoryCommands } = require('./commands.cjs');
 const { runShell, remoteShell } = require('./shell.cjs');
-const { sessionHistory } = require('./history.cjs');
+const { sessionHistory, savedItems, createOlderPages, replayStart } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
@@ -1436,15 +1436,22 @@ function createClaudeSession(spec, emit, dependencies) {
     }
   }
   // The saved conversation's messages, read where its CLI keeps them (an SSH session's on the server).
-  const savedHistory = id => sessionHistory(sdk, spec, id, saved => remoteTranscript(remote.connection, saved, remoteAbort.signal));
+  let serverSkipped = 0, savedEarlier = false;
+  async function serverEntries(id) {
+    const transcript = await remoteTranscript(remote.connection, id, remoteAbort.signal);
+    serverSkipped = transcript?.skipped ?? 0;
+    return transcript && transcript.entries;
+  }
+  const savedHistory = id => sessionHistory(sdk, spec, id, serverEntries);
+  const olderPages = createOlderPages(async () => ({ items: await savedItems(sdk, spec, providerId, { remoteEntries: serverEntries, clean }), skipped: serverSkipped }), timers);
   async function resumableHistory(allowFresh) {
     if (!started || closed || stopping || !providerId && !allowFresh) throw new Error('resume_unavailable');
     let history = providerId ? await savedHistory(providerId) : [];
     if (closed || stopping) throw new Error('会话已停止。');
     const unusable = !history || !history.length || history.some(message => message.session_id !== providerId);
     // An SSH conversation the server no longer has (deleted, or another account's) is said once, and the session goes on in a new
-    // one; the router then forgets the saved one.
-    if (remote && providerId && unusable) {
+    // one; the router then forgets the saved one. A conversation the owner picked opens as that one or not at all.
+    if (remote && providerId && unusable && spec.allowFreshResume !== false) {
       history = [];
       providerId = null; stream.provider(null);
       publish('session.notice', { code: 'conversation_missing' });
@@ -1457,7 +1464,9 @@ function createClaudeSession(spec, emit, dependencies) {
     const previous = replaying;
     replaying = silent === true;
     try {
-      for (const message of history.slice(-1000)) normalize({ ...message, isReplay: true });
+      const start = replayStart(history);
+      savedEarlier = start > 0 || serverSkipped > 0 || history.some(message => message.isCompactSummary);
+      for (const message of history.slice(start)) normalize({ ...message, isReplay: true });
       normalize.settleReplay();
     } finally { replaying = previous; }
     publishSeatRouting(replayedModel(history));
@@ -1898,6 +1907,7 @@ function createClaudeSession(spec, emit, dependencies) {
       let failure;
       if (!lost) { try { await stopBackground(); } catch (error) { failure = error; } }
       closed = true;
+      olderPages.clear();
       if (run) cancelQuery(run, 'stop');
       endRested();
       normalize.settleTools('interrupted');
@@ -2270,12 +2280,17 @@ function createClaudeSession(spec, emit, dependencies) {
   // left is all there is to know. A close is done before a slow exit: whoever starts the conversation again waits for `whenExited`.
   const exited = () => cli ? cli.exited() : unended ? unended.ended() : null;
   const whenExited = () => cli ? cli.ended : unended ? unended.ending : Promise.resolve();
+  // The provider's rows as it gave them, for the model catalog to merge: no row for the running model, which the CLI may have dropped.
+  async function reportedModels() {
+    await models();
+    return clean.value(cachedModels ?? []);
+  }
   return { start, resume: start, send, close, exited, whenExited, stopBackground, answer: requests.answer, snapshot: stream.snapshot,
     get parked() { return parked; }, parkable, park, wake: () => wake(),
     // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs launchRemote).
     bindHost: () => remote?.bindHost?.(),
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
-    runOptions, applyRouting, applyMode, models, planUsage, accountScope, shell,
+    runOptions, applyRouting, applyMode, models, reportedModels, planUsage, accountScope, shell,
     async commands(fallback = []) {
       const listed = await listCommands(fallback);
       knownCommands = [...fallback, ...listed];
@@ -2294,6 +2309,13 @@ function createClaudeSession(spec, emit, dependencies) {
       const left = keyRefused;
       keyRefused = false;
       return left;
+    },
+    // Where the saved conversation goes on before what the window's stream (`held`) keeps of it; null when that is all of it.
+    historyCursor: (held = stream.held()) => providerId && (savedEarlier || held.evicted || stream.held().evicted) ? olderPages.cursor(held.items) : null,
+    async loadOlderHistory(options) {
+      if (!sdk || stopping || spec.kind === 'ssh' && !remote) throw new Error('session_unavailable');
+      syncSecret(true);
+      try { return await olderPages.page(options); } catch (error) { throw cleanError(error); }
     },
     // The saved conversation drawn from its transcript alone, so the owner reads it without waiting for a CLI to start.
     async replayHistory({ silent = spec.silentReplay === true } = {}) {

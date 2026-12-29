@@ -27,6 +27,7 @@ const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your me
   + 'preambles or progress commentary: start with your tools, and report once, when you hand back.';
 let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
+const loadHistoryList = () => require(path.join(__dirname, 'history-list.cjs'));
 const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 const loadParkState = () => require(path.join(__dirname, 'park-state.cjs'));
 const loadFailureWords = () => require(path.join(__dirname, 'failure-words.cjs'));
@@ -341,31 +342,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
   return {
     limits: scope => scopes.get(scope) || null,
     models: (spec, options) => readOnly(spec, options, 'models', listModelRows),
-    history: (spec, options) => readOnly(spec, options, 'history', async (rpc, check, cwd, remote) => {
-      const rows = new Map();
-      // Retain threads recorded under the caller's old alias as well as new
-      // threads created with the physical cwd. SSH paths stay remote-only.
-      for (const directory of new Set(remote ? [cwd] : [cwd, spec.cwd, physicalDirectory(spec.cwd)])) {
-        const page = await rpc.request('thread/list', { cwd: directory, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', archived: false, sourceKinds: ['cli', 'vscode'] },
-          OPEN_DEADLINE);
-        if (!Array.isArray(page.data)) throw new Error('invalid_history');
-        for (const row of page.data) {
-          if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)
-            || (remote ? row.cwd !== cwd : !sameDirectory(row.cwd, cwd))) continue;
-          if (!rows.has(row.id) || row.updatedAt > rows.get(row.id).updatedAt) rows.set(row.id, row);
-        }
-      }
-      const ordered = [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      let thread = ordered.find(thread => thread.id === spec.providerSessionId) || ordered[0];
-      if (spec.providerSessionId && thread?.id !== spec.providerSessionId) {
-        try { thread = (await rpc.request('thread/read', { threadId: spec.providerSessionId, includeTurns: false }, OPEN_DEADLINE)).thread; }
-        catch (error) { if (!error.missingThread) throw error; }
-      }
-      if (!thread || typeof thread.id !== 'string' || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)
-        || (remote ? thread.cwd !== cwd : !sameDirectory(thread.cwd, cwd))) return null;
-      check();
-      return { id: thread.id, title: String(thread.name || thread.preview || '').slice(0, 200), at: Number.isSafeInteger(thread.updatedAt) ? thread.updatedAt * 1000 : null };
-    }),
+    history: (spec, options) => readOnly(spec, options, 'history', (...lookup) => loadHistoryList().findThread(spec, ...lookup)),
+    listHistory: (spec, options) => readOnly(spec, options, 'history', (...lookup) => loadHistoryList().historyPage(spec, options, ...lookup)),
     create(initialSpec, emit) {
       const spec = { ...initialSpec, runtimeSessionId: initialSpec.runtimeSessionId || randomUUID() };
       const render = (item, mode) => renderImage?.(item, spec, mode);
@@ -1772,7 +1750,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         readUsage: () => reading(async () => connected().request('account/usage/read', {})),
         history: cursor => reading(async () => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50,
           sortDirection: 'desc', itemsView: 'full' }, OPEN_DEADLINE)),
-        historyCursor: () => historyPages?.cursor() ?? null,
+        historyCursor: held => (held?.evicted && events.binding.providerSessionId ? getHistoryPages() : historyPages)?.cursor(held) ?? null,
         loadOlderHistory: options => reading(async () => {
           if (closed || !events.binding.providerSessionId) throw new Error('session_unavailable');
           await awake(arrival());

@@ -154,7 +154,7 @@ const START_FIELDS = {
   from: text('The worktree\'s base branch or commit. Default: HEAD of cwd, else of the last role, else of the project.'),
   task_id: text('Existing task UUID'),
   parent_task_id: text('Parent of a new task'),
-  depends_on: strings,
+  depends_on: { ...strings, description: 'Task or run ids of work that has handed back. Unfinished work refuses the start.' },
 };
 // start_role, always loaded beside start_roles, describes the fields both take; here only their types are told again.
 const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = Object.fromEntries(Object.entries(START_FIELDS)
@@ -937,6 +937,22 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     claimingSeats.add(claim);
     return { seat: claim.seat, ...(replica > 1 && { baseSeat, replica }) };
   }
+  // Refuses a start whose dependencies have not handed back, before anything is written or launched. The admission in the helper checks
+  // again, and alone when the records cannot be read here. An open run no record tells of yet (it just started, or SSH) counts as running.
+  async function refuseUnmet(taskId, dependsOn = [], folder = cwd) {
+    if (!taskId && !dependsOn.length) return;
+    if (localLead) await loadRuns();
+    const openRun = id => openRuns().find(run => run.id === id || run.taskId === id);
+    await refresh([...new Set(dependsOn.map(openRun).filter(Boolean))]);
+    let memory, blockers;
+    try {
+      memory = openMemory(folder, { env, readOnly: true, waitForLock: false });
+      blockers = memory?.startBlockers?.(taskId, dependsOn);
+    } catch { /* The admission decides. */ }
+    finally { memory?.close?.(); }
+    blockers ??= [...new Set(dependsOn)].filter(openRun).map(id => ({ id }));
+    if (blockers.length) throw dependencyRefusal(blockers.map(row => row.title ? row : { ...row, title: openRun(row.id)?.title, running: true }));
+  }
   function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
     requireType('boolean', { ownerMessage, wakeAlone });
     requireType('string', { shared });
@@ -1097,7 +1113,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const claim = { seat, title, readOnly, allow, taskId, cwd: worktree === undefined ? folder || cwd : null };
     let release = () => {}, checkout, trackedId;
     try {
-      const slot = await withSeatReservation(() => claimSeat(claim, enabled));
+      const slot = await withSeatReservation(async () => {
+        await refuseUnmet(taskId, dependsOn, folder || cwd);
+        return claimSeat(claim, enabled);
+      });
       const { warning } = claim, extra = { ...(warning && { warning }), ...(permissionNotice && { readOnly, permissionNotice }),
         ...(choice.lowered?.fast && { lowered: loweredText(choice.lowered.fast) }) };
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
@@ -1293,10 +1312,21 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   return { tools, list: () => ssh ? TOOLS.filter(tool => tool.name !== WAIVE.name) : TOOLS };
 }
 
+function dependencyRefusal(blockers) {
+  const [{ title, cycle }] = blockers;
+  const words = blockers.map(({ id, title, status, running, cycle }) => !title
+    ? `${id} is no task or run of this project. Pass the id start_role returned or its task_id.`
+    : `"${title}" (${id}) ` + (cycle ? 'itself depends on this task. Leave it out of depends_on.'
+      : running ? 'is still running. Start this role when that one hands back.'
+        : `has not handed back (${status}). Start that work first, and this role when it hands back.`));
+  return Object.assign(new Error('Not started: ' + words.join(' ')),
+    { code: 'memory.' + (!title ? 'unknown_record' : cycle ? 'task_dependency_cycle' : 'unmet_dependency') });
+}
+
 function taskArguments(taskId, parentTaskId, dependsOn) {
   if ([taskId, parentTaskId].some(id => id !== undefined && !runId(id))) throw new Error('Expected a task UUID');
   if (taskId && parentTaskId) throw new Error('parent_task_id is only used when creating a task');
-  if (dependsOn !== undefined && (!Array.isArray(dependsOn) || dependsOn.length > 100 || !dependsOn.every(runId))) throw new Error('Expected dependency task UUIDs');
+  if (dependsOn !== undefined && (!Array.isArray(dependsOn) || dependsOn.length > 100 || !dependsOn.every(runId))) throw new Error('Expected dependency task or run UUIDs');
   return [...(taskId ? ['--task-id', taskId] : []), ...(parentTaskId ? ['--parent-task-id', parentTaskId] : []),
     ...(dependsOn?.length ? ['--depends-on', [...new Set(dependsOn)].join(',')] : [])];
 }

@@ -73,6 +73,19 @@ function ownReason(error, { nativePolicy, spec }, fallback) {
   if (sentence) return sentence.trim().slice(0, REASON_LIMIT);
   return [code, message, nativePolicy.startupCode].find(known => TOLD_CODES.has(known)) ?? fallback;
 }
+// A page of earlier conversations, and how many pages of the provider one request looks through for it.
+const EARLIER_ROWS = 30, EARLIER_READS = 20, EARLIER_CURSORS = 32;
+const HISTORY_BUSY = '请等当前工作结束后再切换对话。', HISTORY_KEPT = '无法打开这段对话，当前对话已保留。', HISTORY_UNREAD = '没能读取以前的对话。';
+const HISTORY_REFUSALS = new Set(['history_busy', 'history_gone', 'history_failed']);
+const MISSING_HISTORY = new Set(['resume_unavailable', 'resume_history_unavailable', 'agy_session_not_found']);
+const historyRefusal = (code, message) => Object.assign(new Error(message), { code });
+// Every refusal of the earlier conversations has one of these codes, and words for the owner where the failure has any.
+function asHistoryRefusal(error, record, message) {
+  if (HISTORY_REFUSALS.has(error?.code)) return error;
+  const gone = MISSING_HISTORY.has(error?.code) || MISSING_HISTORY.has(error?.message) || !!record?.nativePolicy.invalidateResume?.(error);
+  const told = gone ? message : record?.nativePolicy.startupMessage?.(error, record.spec) || error?.message || message;
+  return Object.assign(historyRefusal(gone ? 'history_gone' : 'history_failed', BARE_CODE.test(told) ? message : told), { cause: error });
+}
 // How much a permission setting lets a session do without asking.
 const PERMISSION_RANK = { ask: 0, risky: 1, config: 1, full: 2 };
 // A message that waits with main instead of going out or coming back.
@@ -190,8 +203,9 @@ function registerExternalCursor(record, providerCursor) {
   byValue.set(providerCursor, token);
   return token;
 }
+// The provider's pages go on from what this stream still holds, so that nothing it dropped is skipped.
 function providerHistoryCursor(record) {
-  const cursor = record.runtime?.historyCursor?.();
+  const cursor = record.runtime?.historyCursor?.(record.stream.held());
   return typeof cursor === 'string' && cursor ? cursor : null;
 }
 function settleHistoryEvent(event) {
@@ -294,7 +308,11 @@ function waitReconnectDelay(ms, signal) {
 const ABORTED = Symbol('aborted');
 // The step's outcome, or ABORTED once the signal aborts: a provider step that ignores close() never holds a reconnect's cancel.
 function untilAborted(step, signal) {
-  if (signal.aborted) return Promise.resolve(ABORTED);
+  if (signal.aborted) {
+    // The step can have ended the wait itself: its own failure is then nobody's to hear.
+    Promise.resolve(step).catch(() => {});
+    return Promise.resolve(ABORTED);
+  }
   return new Promise((resolve, reject) => {
     const onAbort = () => resolve(ABORTED);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -411,12 +429,14 @@ function createCoalescedStream(spec, onEvent, now, scheduler) {
     turn(id) { turnId = id; if (!pending) stream.turn(id); },
     snapshot(options) { flush(); return stream.snapshot(options); },
     historyPage(options) { flush(); return stream.historyPage(options); },
+    held() { flush(); return stream.held(); },
   };
 }
 
 function createRouter({
   settings, resolveSpec, emit, changed = () => {}, now = Date.now,
   saveSession = () => {}, saveModelOptions = () => {}, invalidateSession = () => {}, saveInterrupted = () => {}, readHistory = async (_, { agent }) => ({ [agent]: null }),
+  earlierConversations = async () => [], listEarlier = async () => ({ sessions: [], nextCursor: null }),
   readCommands = async () => [],
   activateNative = () => {}, routingApplied, bindRouting,
   prepareConversation = () => {}, conversationChanged, refreshHandoff, rememberNativeInput, observeNativeMemory,
@@ -449,6 +469,7 @@ function createRouter({
   const leaving = new Set();
   const startingPane = id => starting.has(id) || busy.has(id) || redirecting.has(id) || leaving.has(id);
   const reconnectingPane = id => reconnecting.has(id) || finishingReconnect.has(id);
+  const changingPane = id => startingPane(id) || reconnectingPane(id) || closing.has(id) || conversations.has(id);
   function isOwnerStopped(id, runtimeSessionId) {
     const record = sessions.get(id);
     return !!(record && (!runtimeSessionId || record.spec.runtimeSessionId === runtimeSessionId)
@@ -730,15 +751,76 @@ function createRouter({
   const deltaScheduler = createDeltaScheduler(DELTA_COALESCE_MS);
   const eventStream = spec => createCoalescedStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now, deltaScheduler);
   function lookupHistory(id, agent, list, env) {
+    return readOnce(id, [agent, list], signal => readHistory(id, { signal, agent, list, env }));
+  }
+  // A read of the provider's history, shared while it is on its way. Closing the pane ends it.
+  function readOnce(id, about, read) {
     if (closed) return Promise.reject(new Error('session_closed'));
-    const key = JSON.stringify([id, agent, list]);
+    const key = JSON.stringify([id, ...about]);
     if (historyReads.has(key)) return historyReads.get(key).task;
     const entry = { terminalId: id, abort: new AbortController() };
     entry.task = Promise.resolve().then(() => {
       if (entry.abort.signal.aborted) throw new Error('session_closed');
-      return readHistory(id, { signal: entry.abort.signal, agent, list, env });
+      return read(entry.abort.signal);
     }).finally(() => { if (historyReads.get(key) === entry) historyReads.delete(key); });
     historyReads.set(key, entry); return entry.task;
+  }
+  // The conversations before this one that are this pane's lead's own and that no session has open.
+  async function ownEarlier({ spec }) {
+    const ids = await earlierConversations(spec);
+    return new Set(ids.filter(id => !occupied.has(`${spec.agent}:${id}`)));
+  }
+  // The provider's pages from `cursor` on. One it gave before ends them.
+  async function* providerPages(record, signal, cursor) {
+    const { runtimeSessionId, terminalId } = record.spec, visited = new Set();
+    for (let reads = 0; reads < EARLIER_READS; reads++) {
+      const page = await listEarlier(record.spec, { signal, ...(cursor && { cursor }) });
+      signal.throwIfAborted();
+      if (current(terminalId, runtimeSessionId) !== record) throw new Error(CHANGED);
+      visited.add(cursor);
+      const next = page?.nextCursor && !visited.has(page.nextCursor) ? page.nextCursor : null;
+      yield { from: cursor, next, sessions: Array.isArray(page?.sessions) ? page.sessions : [] };
+      if (!next) return;
+      cursor = next;
+    }
+  }
+  const earlierRow = ({ id, title, at }) => ({ id, title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 240) : null,
+    at: Number.isSafeInteger(at) && at >= 0 ? at : null });
+  // One page for the window. Its cursors belong to this session alone, and one asked for again gives the same page.
+  async function earlierPage(record, token, signal) {
+    const pages = record.earlierPages ??= new Map(), begin = token ? pages.get(token) : { rows: [], listed: [], more: true };
+    if (!begin) throw historyRefusal('history_failed', CHANGED);
+    const owned = await ownEarlier(record), listed = new Set(begin.listed), rows = begin.rows.filter(({ id }) => owned.has(id));
+    const unseen = () => [...owned].some(id => !listed.has(id));
+    let { more, next } = begin;
+    if (more && rows.length < EARLIER_ROWS && unseen()) for await (const page of providerPages(record, signal, next)) {
+      for (const session of page.sessions) {
+        if (!owned.has(session?.id) || listed.has(session.id)) continue;
+        listed.add(session.id);
+        boundMap(record.earlierFrom ??= new Map(), session.id, page.from);
+        rows.push(earlierRow(session));
+      }
+      more = !!page.next; next = page.next;
+      if (rows.length >= EARLIER_ROWS || !unseen()) break;
+    }
+    more &&= unseen();
+    const left = rows.splice(EARLIER_ROWS);
+    if (!more && !left.length) return { sessions: rows, nextCursor: null };
+    const nextCursor = randomUUID();
+    if (pages.size >= EARLIER_CURSORS) pages.delete(pages.keys().next().value);
+    pages.set(nextCursor, { rows: left, listed: [...listed], more, next });
+    return { sessions: rows, nextCursor };
+  }
+  // The chosen conversation as its provider has it now: looked for where it was listed, then from the newest on.
+  async function findEarlier(record, id, signal) {
+    if (!(await ownEarlier(record)).has(id)) throw historyRefusal('history_gone', HISTORY_KEPT);
+    for (const cursor of new Set([record.earlierFrom?.get(id), undefined])) {
+      for await (const { sessions } of providerPages(record, signal, cursor)) {
+        const found = sessions.find(session => session?.id === id);
+        if (found) return earlierRow(found);
+      }
+    }
+    throw historyRefusal('history_gone', HISTORY_KEPT);
   }
   // A running session's path.
   function selection(spec) {
@@ -1403,6 +1485,7 @@ function createRouter({
     record.notices?.clear();
     record.historyCursors?.clear();
     record.historyCursorByValue?.clear();
+    record.earlierPages?.clear();
     record.stream.discard();
   }
   async function closeRecord(record, forReuse = false) {
@@ -1774,6 +1857,105 @@ function createRouter({
     }
     return renewed;
   }
+  // Whether the end or the replacement of this pane's session now would cut something off, or lose a message it does not have yet.
+  function working(id) {
+    const record = sessions.get(id), pane = panes.get(id);
+    if (pane?.underWay.size || pane?.flushing || holding(id)) return true;
+    if (!settledPhase(id) || pendingRoute(id) || hasPendingMode(id) || record?.stopping) return true;
+    if (!record) return false;
+    const { state, requests } = runtimeStatus(record), work = record.runtime.activity?.();
+    if (ended.has(state)) return false;
+    return state !== 'idle' || !!record.turnActive || !!requests?.length || record.openRequests?.size > 0 || work?.known === false || work?.count > 0
+      || record.ownerSends > 0 || record.queuedCount > 0 || record.activeSends > 0 || !!modeChanges.state(record) || !!record.modeFlight || !!record.routing;
+  }
+  // The pane goes on in `next`, a session started beside the one it has. Until that one starts closing, the pane can still be given back.
+  function takePane(next, previous, captured, transition) {
+    const { spec } = next, id = spec.terminalId, selected = wirePath(next.nativePolicy.path);
+    sessions.set(id, next);
+    if (!transition.reroute) switches.forget(id);
+    onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
+    commitRoom(captured, spec, transition, next);
+    next.staged = false;
+    next.roomReady = true;
+    next.restoredUntouched = false;
+    if (!next.turnActive && next.idleSince == null) next.idleSince = now();
+    flushBuffered(next);
+    observeRoom(next);
+    bindHost(next, !transition.selected);
+    publishPath(next, { previous: selected, selected, reason: null });
+  }
+  // Only an idle conversation is left for an earlier one: nothing of it runs, asks or waits, no member works, and no update holds the turns.
+  async function requireLeavable(record) {
+    const { terminalId: id, runtimeSessionId } = record.spec, members = await membersWorking(id);
+    if (current(id, runtimeSessionId) !== record || record.stopping || record.disposed) throw new Error(CHANGED);
+    if (ended.has(record.lastState) || ended.has(runtimeStatus(record).state)) throw historyRefusal('history_failed', HISTORY_KEPT);
+    if (pause || members || hasOpenDispatch(id) || hasWaitingRoomMail(id) || [...commands].some(item => item.id === id) || working(id)
+      || record.waking || record.retiring || record.releasing || isolated(record) || switches.recovering(id)) throw historyRefusal('history_busy', HISTORY_BUSY);
+  }
+  // The conversation the pane has stays until the chosen one is open, and nothing began meanwhile. A failure closes the chosen one's session alone.
+  async function reopenEarlier(previous, { id: threadId, at }) {
+    const { terminalId: id } = previous.spec, version = revision(id), transition = { newConversation: true, selected: true };
+    if (changingPane(id)) throw historyRefusal('history_busy', HISTORY_BUSY);
+    const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: threadId, threadId: null, leadScope: randomUUID(),
+      allowFreshResume: false, historyAt: at ?? undefined, handoffFile: undefined, takeover: undefined, ...initialReplayPatch(previous.spec, previous.nativePolicy) };
+    let next, finishPreparation, bound = false;
+    busy.set(id, version);
+    try {
+      finishPreparation = prepareConversation(spec, transition);
+      if (refreshHandoff) await refreshHandoff(spec);
+      if (version !== revision(id) || current(id, previous.spec.runtimeSessionId) !== previous || previous.stopping) throw new Error('session_changed');
+      next = makeRecord(spec, true);
+      const { signal } = next.abort = new AbortController();
+      conversations.set(id, next);
+      if (await untilAborted(startStagedNative(next, { signal, restoreId: threadId }), signal) === ABORTED) throw new Error('session_changed');
+      await requireLeavable(previous);
+      const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
+      next.committed = bound = true;
+      await activateNative(spec, null, transition);
+      const failure = previous.stopping || sessions.get(id) !== previous || next.releasing ? new Error('session_changed') : nativeStageFailure(next);
+      if (failure) throw failure;
+      next.savedId = threadId;
+      // It is open as itself: a later reconnect goes by the rules of any other conversation.
+      delete spec.allowFreshResume;
+      // A turn cut off in either conversation is not gone on with by itself at the next start of the app.
+      saveSession(id, { agent: spec.agent, providerSessionId: threadId, cwd: spec.cwd, interrupted: false });
+      takePane(next, previous, captured, transition);
+    } catch (error) {
+      if (next && sessions.get(id) === next && !previous.releasing) {
+        commitRoom(captureRoom({ spec, record: next }, transition), { ...previous.spec, providerSessionId: historyId(previous) }, transition, previous);
+        sessions.set(id, previous);
+      }
+      if (bound && sessions.get(id) === previous) {
+        saveSession(id, { agent: previous.spec.agent, providerSessionId: historyId(previous), cwd: previous.spec.cwd });
+        try { await activateNative(previous.spec, null, transition); } catch (failure) { roomError(failure); }
+      }
+      // One that does not stop isolates the pane as after a failed /new; the reason told stays the first.
+      if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next, true).catch(() => {});
+      throw error;
+    } finally {
+      if (conversations.get(id) === next) conversations.delete(id);
+      finishPreparation?.(!!next && sessions.get(id) === next);
+      busy.delete(id);
+      settleConversationStart(id, false, version);
+    }
+    return next;
+  }
+  // The pane is in the chosen conversation. The process of the one before can be slow to go: the next message asks again.
+  async function leaveEarlier(next, previous) {
+    await closeBeforeReuse(next, previous, true).catch(error => {
+      if (!previous.unstopped) throw error;
+      return regain(next);
+    }).catch(error => recordDiagnostic('close_failed', previous, { error }));
+    releaseRecord(previous);
+    parker.sync();
+  }
+  // A seat saved while the pane changed goes to the conversation it ended up in.
+  async function applySavedRoute(id, version) {
+    const record = sessions.get(id);
+    if (!record || version === revision(id) || !routes.has(id)) return;
+    const { target } = routes.get(id);
+    if (target) await applyRouting(id, target); else await reconcileLead(record.spec.projectId, new Set([id]));
+  }
   async function retireForSwitch(record) {
     if (record.stopError) await regain(record);
     record.retiring = true;
@@ -2076,7 +2258,7 @@ function createRouter({
       const targetSpec = record ? { ...spec, runtimeSessionId: roomSegmentIdOf(record) } : spec;
       rooms.commit(source, targetSpec, at, { snapshot, sourceRoles, targetRoles: roomRoles(spec, host), targetHost: host,
         targetModel: routing ? modelOf(routing) : null, recovering: transition.recovering,
-        runIds: transition.roomRunIds?.(), newConversation: transition.newConversation });
+        runIds: transition.roomRunIds?.(), newConversation: transition.newConversation, selected: transition.selected });
     } catch (error) { roomError(error); }
   }
   async function startStagedNative(record, transition) {
@@ -3095,14 +3277,7 @@ function createRouter({
     // Whether the app's end now would cut something off in this pane: a start or a change on its way, a turn, a question, background work, or a
     // message its session does not have yet.
     atWork(id) {
-      const record = sessions.get(id), pane = panes.get(id);
-      if (startingPane(id) || reconnectingPane(id) || closing.has(id) || conversations.has(id) || pane?.underWay.size || pane?.flushing || holding(id)) return true;
-      if (!settledPhase(id) || pendingRoute(id) || hasPendingMode(id) || record?.stopping) return true;
-      if (!record) return false;
-      const { state, requests } = runtimeStatus(record), work = record.runtime.activity?.();
-      if (ended.has(state)) return false;
-      return state !== 'idle' || !!record.turnActive || !!requests?.length || record.openRequests?.size > 0 || work?.known === false || work?.count > 0
-        || record.ownerSends > 0 || record.queuedCount > 0 || record.activeSends > 0 || !!modeChanges.state(record) || !!record.modeFlight || !!record.routing;
+      return changingPane(id) || working(id);
     },
     // Nobody wrote in this conversation and its CLI has no number for it: there is nothing to open again.
     isUnused(id) {
@@ -3140,6 +3315,39 @@ function createRouter({
     // The panes whose message box holds something, as the page told.
     draftPanes: () => [...draftPanes],
     history(id, { agent, list = false } = {}) { return lookupHistory(id, agent, list); },
+    // The pane's earlier conversations, a page at a time (native:history with its options). Read only, also while the session works.
+    async earlierHistory(id, agent, { runtimeSessionId, cursor }) {
+      let record;
+      try {
+        record = current(id, runtimeSessionId);
+        if (record.spec.agent !== agent) throw new Error(CHANGED);
+        const page = await readOnce(id, ['earlier', runtimeSessionId, cursor ?? null], signal => earlierPage(record, cursor, signal));
+        if (current(id, runtimeSessionId) !== record) throw new Error(CHANGED);
+        return page;
+      } catch (error) { throw asHistoryRefusal(error, record, HISTORY_UNREAD); }
+    },
+    async openHistory(id, runtimeSessionId, threadId) {
+      let previous;
+      try {
+        previous = current(id, runtimeSessionId);
+        if (changingPane(id)) throw historyRefusal('history_busy', HISTORY_BUSY);
+        if (previous.parking) await previous.parking.catch(() => {});
+        await requireLeavable(previous);
+        const row = await readOnce(id, ['find', runtimeSessionId, threadId], signal => findEarlier(previous, threadId, signal));
+        await requireLeavable(previous);
+        const version = revision(id);
+        let next;
+        try { next = await reopenEarlier(previous, row); }
+        catch (error) {
+          recordDiagnostic('history_open_failed', previous, { error });
+          void applySavedRoute(id, version).catch(roomError);
+          throw error;
+        }
+        await leaveEarlier(next, previous);
+        await applySavedRoute(id, version).catch(roomError);
+        return { runtimeSessionId: sessions.get(id)?.spec.runtimeSessionId ?? next.spec.runtimeSessionId };
+      } catch (error) { throw asHistoryRefusal(error, previous, HISTORY_KEPT); }
+    },
     async openPrevious(id, changeId) {
       const unavailable = () => new Error('这次切换的原对话已无法打开。');
       const past = switches.previousHistory(id, changeId);
@@ -3231,7 +3439,7 @@ function createRouter({
         if (reroute) { await retireForSwitch(previous); live(); }
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
           handoffFile: undefined, takeover: undefined };
-        const { newConversationIdentity, path } = previous.nativePolicy, transition = { newConversation: true };
+        const { newConversationIdentity } = previous.nativePolicy, transition = { newConversation: true, reroute: !!reroute };
         finishPreparation = prepareConversation(spec, transition);
         if (refreshHandoff) { await refreshHandoff(spec); live(); }
         if (version !== revision(id)) throw new Error('session_changed');
@@ -3252,19 +3460,7 @@ function createRouter({
           saveSession(id, { agent: spec.agent, providerSessionId: newConversationIdentity ? spec.providerSessionId : null });
           next.savedId = spec.providerSessionId;
         }
-        sessions.set(id, next);
-        if (!reroute) switches.forget(id);
-        onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
-        commitRoom(captured, spec, transition, next);
-        next.staged = false;
-        next.roomReady = true;
-        next.restoredUntouched = false;
-        if (!next.turnActive && next.idleSince == null) next.idleSince = now();
-        flushBuffered(next);
-        observeRoom(next);
-        bindHost(next, true);
-        const selected = wirePath(path);
-        publishPath(next, { previous: selected, selected, reason: null });
+        takePane(next, previous, captured, transition);
         if (!reroute) await closeBeforeReuse(next, previous, true).catch(error => {
           // Its close can fail for a background task alone, with the process gone: asked again, it says so.
           if (!previous.unstopped) throw error;
@@ -3440,7 +3636,7 @@ function createRouter({
         let event = record.stream.historyEvent(item.type, item.payload, {
           itemId: item.itemId ?? null, turnId: item.turnId ?? null, providerSessionId, occurredAtMs: item.occurredAtMs ?? null,
         });
-        event = settleHistoryEvent(markOwnerMentionItem(markInternalItem(record, event)));
+        event = settleHistoryEvent(markOwnerMentionItem(markInternalItem(record, ownName(record, event))));
         if (validEvent(event)) events.push(event);
       }
       const nextToken = registerExternalCursor(record, loaded?.nextCursor);

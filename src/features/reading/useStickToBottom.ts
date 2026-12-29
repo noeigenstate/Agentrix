@@ -1,5 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { MESSAGE_JUMP } from '../../shared/message-jump.ts';
+import { isSeen } from '../../shared/seen.ts';
+import { opened } from './card-turns.ts';
 
 type ScrollMetrics = { scrollTop: number; scrollHeight: number; clientHeight: number };
 type FollowState = { stuck: boolean; unseen: number };
@@ -85,10 +87,46 @@ export function scrollToLatest(node: HTMLElement) {
   node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
 }
 
+// Where an unread answer's first line stands: under the fade of the view's top edge (reading.css .reading-scroll-area).
+const FIRST_LINE = 24;
+// The answer last seen in each terminal's opened project, by its record and its last words: a session that begins anew reads its records back under other ids.
+const readAnswers = new Map<string, { id: string; words: string }>();
+const wordsOf = (answer: Element) => [...answer.querySelectorAll('.reading-markdown')].at(-1)?.textContent?.slice(-400) ?? '';
+
+// Whether the answer is taller than the view. While a card moves the parts of it out of sight stand at the height they had in the small card (held-turns.ts),
+// which is more: near the limit they are laid out first.
+function outgrows(node: HTMLElement, answer: HTMLElement) {
+  const view = node.getBoundingClientRect().height, tall = answer.getBoundingClientRect().height;
+  if (tall <= view || tall > 4 * view) return !!view && tall > view;
+  for (const part of answer.querySelectorAll<HTMLElement>('.reading-markdown > *')) part.dataset.turnSettled = '';
+  return answer.getBoundingClientRect().height > view;
+}
+
+// Puts the answer's first line at the view's top and keeps it there while what is above it changes its height (a picture, a drawing, the room's history),
+// until the returned function is called. atEnd: what is left under it fits the view.
+function standAt(node: HTMLElement, answer: HTMLElement, atEnd: () => void) {
+  let frame = 0, held = true;
+  const hold = () => {
+    if (!held || !node.clientHeight || !answer.isConnected) return;
+    // An opening card is drawn scaled, its scroll is not.
+    const view = node.getBoundingClientRect(), off = (answer.getBoundingClientRect().top - view.top) / (view.height / node.offsetHeight) - FIRST_LINE;
+    if (Math.abs(off) > 1) node.scrollTo({ top: node.scrollTop + off, behavior: 'instant' });
+    if (bottomDistance(metrics(node)) <= 1) atEnd();
+  };
+  // Once more in the next frame, where the room's history adds its own height to the scroll (RoomHistory keepPlace).
+  const observer = new ResizeObserver(() => { hold(); frame ||= requestAnimationFrame(() => { frame = 0; hold(); }); });
+  for (const part of [node, ...node.children]) observer.observe(part);
+  hold();
+  return () => { held = false; observer.disconnect(); cancelAnimationFrame(frame); };
+}
+
 // What is known of the view's scroll, new for each conversation. frame: our own write is in it; looking: the frame that reads the view after a scroll or a
 // fold; fold: what the reader folds or unfolds in it, as it stood. selecting: the button is down on the content; moved: a scroll has not ended yet.
+// answer: the ended answer last seen here, null before the first look; away: nobody has seen the conversation in an opened project since; opening: its records were still being read then;
+// stand: ends the stand at an answer's first line.
 const newMotion = () => ({ frame: 0, looking: 0, fold: null as { button: Element; top: number; height: number } | null, userUntil: 0, dragging: false,
-  selecting: false, moved: false, touchY: null as number | null, previous: null as Drawn | null });
+  selecting: false, moved: false, touchY: null as number | null, previous: null as Drawn | null,
+  answer: null as string | null, away: true, opening: false, stand: null as (() => void) | null });
 
 export function useStickToBottom(container: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, entries: readonly { id: string }[], conversation: unknown) {
   const [state, setState] = useState<FollowState>({ stuck: true, unseen: 0 });
@@ -112,18 +150,42 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     // Where the jump ends, known from the reading before it: the layout is not read back after the write. The browser may stop a fraction short of it.
     scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight - 1 };
   }, [container]);
-  const toBottom = useCallback(() => { update({ stuck: true, unseen: 0 }); pin(); }, [pin, update]);
+  const leave = useCallback(() => { motion.current.stand?.(); motion.current.stand = null; }, []);
+  const toBottom = useCallback(() => { leave(); update({ stuck: true, unseen: 0 }); pin(); }, [leave, pin, update]);
   // Whether the end is followed right now, also before the view is drawn again.
   const following = useCallback(() => current.current.stuck, []);
   const holdPosition = useCallback(() => {
     const scroll = motion.current;
+    leave();
     if (scroll.frame) cancelAnimationFrame(scroll.frame);
     scroll.frame = requestAnimationFrame(() => { scroll.frame = 0; });
     // Only what the reader does from here on takes the view back to the end.
     if (scroll.looking) cancelAnimationFrame(scroll.looking);
     scroll.looking = 0; scroll.fold = null;
     update({ stuck: false, unseen: current.current.unseen });
-  }, [update]);
+  }, [leave, update]);
+  // Looks at the answer the conversation ended on (ConversationFeed's data-answer). One that ended while nobody saw it in an opened project is stood at by its
+  // first line; one that ended in view, or that was read before, and a reader who is not at the end are left as they are.
+  const meet = useCallback(() => {
+    const node = container.current, body = content.current, scroll = motion.current, id = body?.dataset?.answer;
+    if (!node || !body || id === undefined || !opened(node) || !isSeen()) { scroll.away = true; return; }
+    const { away } = scroll, opening = body.dataset.opening !== undefined, changed = id !== scroll.answer;
+    // Records being read back: more of them may come under the answer stood at, the only time a stand is given up for another, and their ids may be new.
+    const reading = opening || scroll.opening || scroll.answer === null, following = current.current.stuck || reading && !!scroll.stand;
+    scroll.away = scroll.opening = opening;
+    if (!away && !changed) return;
+    scroll.answer = id;
+    const answer = id ? [...body.querySelectorAll<HTMLElement>('[data-reading-entry]')].find(entry => entry.dataset.readingEntry === id) : undefined;
+    const pane = node.closest<HTMLElement>('[data-terminal-id]')?.dataset.terminalId ?? '', words = answer ? wordsOf(answer) : '', read = readAnswers.get(pane);
+    if (answer && !opening) readAnswers.set(pane, { id, words });
+    if (!away || !changed || !following) return;
+    if (answer && read?.id !== id && !(reading && read?.words === words) && outgrows(node, answer)) {
+      holdPosition(); update({ stuck: false, unseen: 0 });
+      // Not yet as it is put there: an opening card may have more to lay out under it.
+      scroll.stand = standAt(node, answer, () => { if (scroll.stand) toBottom(); });
+      scroll.previous = drawn(metrics(node), body);
+    } else if (scroll.stand) toBottom();
+  }, [container, content, holdPosition, toBottom, update]);
 
   useLayoutEffect(() => {
     const node = container.current, body = content.current;
@@ -139,7 +201,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
 
     const recent = () => { scroll.userUntil = performance.now() + 1000; };
     const userInput = (up: boolean) => {
-      recent();
+      recent(); leave();
       scroll.selecting = false;
       // After holdPosition any gesture is the reader's next move, also one back down in the same frame.
       if (scroll.frame && (up || !current.current.stuck)) { cancelAnimationFrame(scroll.frame); scroll.frame = 0; }
@@ -181,6 +243,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       if (!user && !scroll.selecting && scroll.frame && current.current.stuck) return;
       scroll.moved = true;
       if (user) recent(); // Touchpad/touch inertia is still user scrolling.
+      if (scroll.stand) return;
       if (!current.current.stuck) { if (!scroll.frame) lookSoon(); return; }
       const next = metrics(node), previous = scroll.previous || next;
       // Selecting upward scrolls a few pixels a frame and tells no gesture: the first of them lets go, or each would be taken back to the end.
@@ -191,6 +254,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     const onWheel = (event: WheelEvent) => { if (event.deltaY) userInput(event.deltaY < 0); };
     const onKey = (event: KeyboardEvent) => { const key = scrollKey(event); if (key) userInput(key === 'up'); };
     const onPointer = (event: PointerEvent) => {
+      leave();
       if (onScrollbar(node, event)) { scroll.dragging = true; userInput(true); } else scroll.selecting = !event.button && event.pointerType !== 'touch';
     };
     const endPointer = () => {
@@ -205,6 +269,8 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     };
     const endTouch = () => { recent(); scroll.touchY = null; };
     const onJump = () => userInput(true);
+    // In the frame that shows the window again, after what came meanwhile is drawn.
+    const onSeen = () => { if (isSeen()) requestAnimationFrame(meet); else scroll.away = true; };
     // Our own pin ends in this event too, in every frame of a reply being written: it is at the end already, and reading that lays the page out.
     const onScrollEnd = () => {
       const { moved } = scroll;
@@ -218,14 +284,17 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     node.addEventListener('click', onClick);
     node.addEventListener(MESSAGE_JUMP, onJump);
     node.addEventListener('pointerdown', onPointer);
+    node.addEventListener('focusin', leave);
     node.addEventListener('touchstart', onTouchStart, { passive: true });
     node.addEventListener('touchmove', onTouchMove, { passive: true });
     node.addEventListener('touchend', endTouch);
     node.addEventListener('touchcancel', endTouch);
     window.addEventListener('pointerup', endPointer);
     window.addEventListener('pointercancel', endPointer);
+    const page = globalThis.document;
+    page?.addEventListener?.('visibilitychange', onSeen);
     return () => {
-      observer.disconnect();
+      observer.disconnect(); leave();
       for (const id of [scroll.frame, scroll.looking]) if (id) cancelAnimationFrame(id);
       Object.assign(scroll, newMotion());
       node.removeEventListener('scroll', onScroll);
@@ -235,14 +304,16 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       node.removeEventListener('click', onClick);
       node.removeEventListener(MESSAGE_JUMP, onJump);
       node.removeEventListener('pointerdown', onPointer);
+      node.removeEventListener('focusin', leave);
       node.removeEventListener('touchstart', onTouchStart);
       node.removeEventListener('touchmove', onTouchMove);
       node.removeEventListener('touchend', endTouch);
       node.removeEventListener('touchcancel', endTouch);
       window.removeEventListener('pointerup', endPointer);
       window.removeEventListener('pointercancel', endPointer);
+      page?.removeEventListener?.('visibilitychange', onSeen);
     };
-  }, [container, content, conversation, pin, update]);
+  }, [container, content, conversation, leave, meet, pin, update]);
 
   // What grows after the first layout is pinned by the ResizeObserver before paint; only the first layout of a conversation's entries pins here,
   // before it is revealed, so a change to the list never forces a layout of its own.
@@ -254,6 +325,8 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     if (entries.length) setReadyFor(() => conversation);
     else setReadyFor(null);
   }, [entries, conversation, pin, update]);
+  // After each commit, so also the one that opens the project, ends the answer or has read the records: before it is painted.
+  useLayoutEffect(meet);
 
   return { ...(owner.current === conversation ? state : { stuck: true, unseen: 0 }), ready: readyFor === conversation, toBottom, holdPosition, following };
 }

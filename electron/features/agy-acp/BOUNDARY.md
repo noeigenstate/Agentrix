@@ -7,6 +7,7 @@ Runs local Antigravity owner and role sessions through ACP, the Agent Client Pro
 
 ## Interface
 - `createAgyRuntime` (`electron/features/agy-acp/index.cjs`) — creates owner and role sessions, lists project history, reads the model catalog, and accepts an injected CLI launcher and process tree stop.
+- `listHistory` (`electron/features/agy-acp/index.cjs`) — `createAgyRuntime().listHistory(spec, { signal, cursor })`: a page of the folder's saved conversations, `{ sessions: [{ id, title, at }], nextCursor }`, newest first, at most 30. Each call reads agy's whole list, at most 20 of its pages, because agy promises no order. The listing (`history-list.cjs`) loads on demand and stays out of the SSH dispatch bundle — test: `tests/provider-history-list.test.cjs` › "an SSH server is sent none of the listing code: only the app lists conversations". `spec.allowFreshResume: false` makes a resume open that conversation or fail with `agy_session_not_found` — test: `tests/provider-history-list.test.cjs` › "Antigravity pages everything of the folder newest first, past the 100 rows of the startup lookup"
 - `readActualModel` (`electron/features/agy-acp/index.cjs`) — reads the last model recorded for an ACP session in its profile.
 - `createInstall` (`electron/features/agy-acp/adapter.cjs`) — detects the executable and its version.
 - `native` (`electron/features/agy-acp/adapter.cjs`) — loads the runtime factory on demand.

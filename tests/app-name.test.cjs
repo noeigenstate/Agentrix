@@ -13,8 +13,6 @@ const OLD_NAME = /(?<![A-Za-z])Agentrix(?![A-Za-z])/;
 const KEPT = [
   // The mark of an owner's message to a role: roles and saved conversations recognise it.
   'electron/app/room-send.cjs: [Agentrix] 主人 @你（message_id=',
-  // The news of the new name says what the app was called.
-  'src/features/guide/guide.ts: 软件改名为 Kapelo，原名 Agentrix。项目、对话和设置都会保留，终端里的 agentrix 命令照常使用。',
 ];
 
 test('no English entry and no key of one names the app by its former name', () => {

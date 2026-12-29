@@ -110,7 +110,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.doesNotMatch(launch.note, /read and follow|Before any task/);
   assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
-  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, dependencies included/, /Explore before dispatching only if/, /You hold commits, pushes, releases and secrets/,
+  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, without depends_on/, /Explore before dispatching only if/, /You hold commits, pushes, releases and secrets/,
     /start_role alone gets a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
     /Ask the owner only about irreversible or outward-facing actions/, /no changed files, retold handbacks/]) assert.match(launch.note, rule);
 });
@@ -200,7 +200,7 @@ test('a conductor with roles does a small safe task itself first and gives parts
     assert.equal(note.match(/atomic writes/g).length, 1, name);
     assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, per risky part once it is back, several side by side; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
-    assert.match(note, /End only processes you started, by their noted process id, never by program name, even a final check's server\./, name);
+    assert.match(note, /End only processes you started, by noted process id, never by program name, even a final check's server\./, name);
   }
   assert.match(notes.ssh, /frontend = 前端 \(scoped writes\): Implement scoped UI/, 'a small SSH team keeps its duties');
   const solo = launchNote({ conductor: true, roles: [] });
@@ -215,8 +215,8 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
   for (const [name, note] of Object.entries(notes)) {
     assert.match(note, /^[^.]*\. Answer owner questions yourself\. /, name);
     assert.ok(note.length <= limit[name], `${name}: ${note.length} characters`);
-    assert.match(note, /together, dependencies included and faked briefly in each part's tests; /, name);
-    assert.match(note, /split batches only when a brief needs earlier results\. /, name);
+    assert.match(note, /together, without depends_on, each faking the others in its tests; /, name);
+    assert.match(note, /split batches or write a base first only when a brief needs earlier results\. /, name);
     assert.match(note, /Give each shared registry, index or router one owner \(you or a role\); put its export names and what else roles share (once in shared|in their briefs)\. /, name);
     assert.equal(/once in shared/.test(note), name === 'native', name);
     assert.match(note, /then report\. Send one independent check/, name);
@@ -227,7 +227,7 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.ok(note.endsWith(OWNER_CHAT_RULE.replaceAll('\n', ' ')), name);
     assert.doesNotMatch(note, /what was done, by whom|short flat lines|spare bold/, name);
     assert.match(note, /Roles never confer\. Decide designs, fill missing interfaces or scope and return work beyond the brief\. /, name);
-    for (const kept of [/End only processes you started, by their noted process id, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
+    for (const kept of [/End only processes you started, by noted process id, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
       /\(3\) no risk: auth, permissions, security;/]) assert.match(note, kept, name);
   }
 });

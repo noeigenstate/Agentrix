@@ -172,7 +172,9 @@ export function Message(props: Omit<Parameters<typeof MessageCard>[0], 'quote'>)
 // and the feed says them in the reader's language, which 复制 and 引用 then take as shown.
 const OMITTED = '（内容过大，其余部分已省略）';
 const OMITTED_WORDS = '（内容太长，为避免界面卡顿只显示了开头；完整内容仍保存在对话记录里）';
-const readable = (text: string) => text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
+// What stands in place of the messages a server did not send (claude-sdk/history.cjs).
+const EARLIER_LEFT_OUT = '（更早的消息没有读取；完整内容仍保存在服务器的对话记录里）';
+const readable = (text: string) => text === EARLIER_LEFT_OUT ? t(EARLIER_LEFT_OUT) : text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
 
 // The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
 const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [], NO_ASKS: readonly RoundAsk[] = [];
@@ -656,8 +658,13 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
     if (turns[index].kind === 'user') { latestUser = index; break; }
     if (turns[index].kind === 'agent' && latestAgent < 0) latestAgent = index;
   }
+  // For the scroll of the reader's conversation (useStickToBottom): the answer it ended on, '' while it works or where it ended on none; out of sight it says nothing.
+  // opening: its records are still being read, so the last words may yet be followed by others.
+  const opening = !!decorations?.restoring, ended = opening || idle && !decorations?.unfinished;
+  const answer = !leads || !decorations?.frame || paused ? undefined : ended && newest?.role === 'assistant' && newest.text ? newest.id : '';
   // Every rail node, including pending messages, stays in one content container for spacing and scroll anchoring.
-  return <div className="reading-content conversation-feed" data-agent={kind} style={decorations?.frame?.style} {...pathLinks} onClick={event => {
+  return <div className="reading-content conversation-feed" data-agent={kind} data-answer={answer} data-opening={opening ? '' : undefined}
+    style={decorations?.frame?.style} {...pathLinks} onClick={event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-copy-code]');
     const toggle = (event.target as Element).closest<HTMLButtonElement>('[data-code-source]');
     if (toggle) { const source = toggle.closest('.reading-code')!.classList.toggle('is-source'); toggle.textContent = t(source ? '预览' : '源码'); return; }

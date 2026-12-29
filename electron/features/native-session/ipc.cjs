@@ -27,9 +27,21 @@ function registerIpc({ handle, listen, router, settings, claude, remoteModels })
         && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(options.sessionId)));
     return router.start(terminalId, { ...options, resume: true, ...(options.sessionId === undefined && { join: true }) });
   });
-  handle('native:history', (terminalId, agent) => {
-    assert(id(terminalId) && adapterOf(agent)?.nativePolicy.historyList);
-    return router.history(terminalId, { agent, list: true });
+  // A refusal of the earlier conversations keeps its code: preload unwraps it, as it does the one of native:run-options.
+  const historyAnswer = answer => answer.catch(error => ({ ok: false, code: error.code ?? 'history_failed', error: error.message }));
+  // options: none for the folder's own list, or the session the earlier conversations of the pane are asked for, with the cursor of a page before.
+  handle('native:history', (terminalId, agent, options) => {
+    if (options === undefined) {
+      assert(id(terminalId) && adapterOf(agent)?.nativePolicy.historyList);
+      return router.history(terminalId, { agent, list: true });
+    }
+    assert(exact(options, ['runtimeSessionId', 'cursor']) && (options.cursor === undefined || id(options.cursor)) && canLead(adapterOf(agent)?.manifest));
+    binding(terminalId, options.runtimeSessionId);
+    return historyAnswer(router.earlierHistory(terminalId, agent, options));
+  });
+  handle('native:open-history', (terminalId, runtimeSessionId, threadId) => {
+    binding(terminalId, runtimeSessionId); assert(id(threadId));
+    return historyAnswer(router.openHistory(terminalId, runtimeSessionId, threadId));
   });
   handle('native:open-previous', (terminalId, changeId) => {
     assert(id(terminalId) && Number.isSafeInteger(changeId) && changeId > 0);

@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { t } from '../../shared/i18n';
 import { conversationIn } from '../../shared/room-types.ts';
 import { openSeats, readRoutingCommand } from '../../shared/routing-command.ts';
 import type { Result } from '../../shared/types';
 import { showingOf } from '../../shared/workspace-gone.ts';
 import { leaveConversation } from './draft-handoff.ts';
-import { nativeBridge, type MembersWorking } from './native-bridge.ts';
+import { EARLIER_ASKED, nativeBridge, type MembersWorking } from './native-bridge.ts';
 import { optionPatch, optionTold, optionUsage, permissionChoices, type Choice, type ComposerAction } from './native-composer.ts';
 import { nativeItem, refreshNativeSession } from './native-store.ts';
 import { readPanel } from './panel-read.ts';
 import type { PanelAgent, PanelCommand, PanelState } from './native-panel.ts';
-import { errorWords } from './native-words';
+import { errorWords, reasonWords } from './native-words';
 
 // An unavailable or failed main-process call reads as a refusal with its reason. Whatever it says for a terminal closed meanwhile is nobody's, taken or
 // refused and also when the same id shows again: null.
@@ -21,13 +21,29 @@ async function ask<T>(terminalId: string, call: Promise<Result<T>> | undefined):
   return showingOf(terminalId) === showing ? result : null;
 }
 
+// Why main listed or opened no earlier conversation: the codes it refuses with, else its own sentence, else `failed`.
+export function earlierRefusal(refusal: { error: string; code?: string }, failed: string, gone = failed) {
+  const code = refusal.code ?? refusal.error;
+  if (code === 'history_busy') return t('请等当前工作结束后再切换对话。');
+  return code === 'history_gone' ? gone : reasonWords(refusal.error) ?? failed;
+}
+
+// The session each terminal left for a new conversation, until the new one's view has said where the old one stays: that view can be drawn before or
+// after main's answer reaches the old one.
+const leftFor = new Map<string, string>(), leftReaders = new Set<() => void>();
+const watchLeft = (reader: () => void) => { leftReaders.add(reader); return () => { leftReaders.delete(reader); }; };
+function tellLeft(terminalId: string, sessionId: string | null) {
+  if (sessionId) leftFor.set(terminalId, sessionId); else leftFor.delete(terminalId);
+  leftReaders.forEach(reader => reader());
+}
+
 // The native controls of both providers: the main-process calls, shared choice menus,
 // and the line that says what was set. `clear` empties the box when the words are taken, `restore` puts them back if main refuses them (here: still in the
 // conversation they were typed in, and why; into the box only then, and unless something new was typed meanwhile), `onError` shows a refusal. A new conversation
-// shuts the box until the card shows the new session: the view of this one goes with it.
-export function useComposerActions({ projectId, terminalId, sessionId, agent, clear, restore, onError }: {
+// shuts the box until the card shows the new session: the view of this one goes with it. `talked`: whether this conversation has anything to go back to.
+export function useComposerActions({ projectId, terminalId, sessionId, agent, clear, restore, talked, onError }: {
   projectId: string; terminalId: string; sessionId: string; agent: PanelAgent; clear: () => void;
-  restore: (words: string, here: boolean, reason: string) => void; onError: (message: string | null) => void;
+  restore: (words: string, here: boolean, reason: string) => void; talked: () => boolean; onError: (message: string | null) => void;
 }) {
   const [menu, setMenu] = useState<Choice[] | null>(null), [told, setTold] = useState<{ text: string } | null>(null), [renewing, setRenewing] = useState(false);
   const [panel, setPanel] = useState<PanelState | null>(null), asked = useRef(0);
@@ -43,6 +59,12 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     const timer = setTimeout(() => setTold(null), 2000);
     return () => clearTimeout(timer);
   }, [told]);
+  const readLeft = () => leftFor.get(terminalId) ?? null, left = useSyncExternalStore(watchLeft, readLeft, readLeft), began = !!left && left !== sessionId;
+  useEffect(() => {
+    if (!began) return;
+    const timer = setTimeout(() => tellLeft(terminalId, null), 2000);
+    return () => clearTimeout(timer);
+  }, [began, left]);
   // What a refusal of these words does, made as they go out: a command is for the conversation it was typed in, so in another one it never waits in the box.
   // A pick from the menu has no words: its refusal is only told, and leaves the box and what was asked since alone.
   const refusalOf = (words: string) => {
@@ -67,14 +89,18 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // once the window knows of the new conversation already (leaveConversation): what the room and the owner said since is the new one's and stays, and the
   // owner's bubbles of the old one go by where each was sent. While members work main does nothing at first and the owner is asked: the box is open
   // again meanwhile, and the command does not come back into it.
+  const arrive = (answered: (begun: boolean) => boolean) => {
+    if (answered(true)) window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId, terminalId } }));
+    return refreshNativeSession(terminalId);
+  };
   const renew = async (words: string, take: () => void, stopMembers = false) => {
     const answered = leaveConversation(terminalId, sessionId), refuse = refusalOf(words);
     setMembersAsk(null); setRenewing(true); take();
     const result = await ask(terminalId, nativeBridge()?.newConversation?.(terminalId, sessionId, ...(stopMembers ? [{ stopMembers }] as const : [])));
     if (!result) return;
     if (result.ok) {
-      if (answered(true)) window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId, terminalId } }));
-      refreshNativeSession(terminalId); return;
+      if (nativeBridge()?.openHistory && talked()) tellLeft(terminalId, sessionId);
+      void arrive(answered); return;
     }
     answered(false); setRenewing(false);
     const { code, count } = result as Partial<MembersWorking>;
@@ -86,6 +112,35 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     setMembersAsk(null);
     if (stop) { onError(null); void renew('', () => {}, true); }
   };
+
+  // The list of earlier conversations (EarlierConversations.tsx), and going back to one of them. The list closes at the click, so this conversation can be read
+  // and the box written in until main has the other one ready; nothing is sent meanwhile. The drafts are the terminal's and stay. A refusal changes nothing.
+  const [earlier, setEarlier] = useState(false), [reopening, setReopening] = useState(false), reopened = useRef(false);
+  const showEarlier = () => {
+    if (renewing || reopened.current) return;
+    closePanel(); setMenu(null); setTold(null); setMembersAsk(null); onError(null); setEarlier(true);
+  };
+  const openEarlier = async (id: string) => {
+    if (renewing || reopened.current) return;
+    reopened.current = true;
+    const answered = leaveConversation(terminalId, sessionId);
+    setEarlier(false); setReopening(true); onError(null);
+    const result = await ask(terminalId, nativeBridge()?.openHistory?.(terminalId, sessionId, id));
+    if (!result) return;
+    if (result.ok) await arrive(answered);
+    else {
+      answered(false);
+      onError(earlierRefusal(result, t('无法打开这段对话，当前对话已保留。'), t('这段对话已经找不到了，当前对话已保留。')));
+    }
+    reopened.current = false; setReopening(false);
+  };
+  const asking = useRef(showEarlier);
+  asking.current = showEarlier;
+  useEffect(() => {
+    const page = window, asks = (event: Event) => { if ((event as CustomEvent<{ terminalId: string }>).detail.terminalId === terminalId) asking.current(); };
+    page.addEventListener?.(EARLIER_ASKED, asks);
+    return () => page.removeEventListener?.(EARLIER_ASKED, asks);
+  }, [terminalId]);
 
   // /status, /usage, /context and /cost: the window opens at once on its loading state and fills with what main read. The query is no message of the
   // conversation — it leaves no bubble and takes no turn — so the box is emptied for good, and the window shows a failure itself. Closing the window drops
@@ -106,7 +161,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // false) leave the box alone when taken, and a refusal brings them into it; the box's own words are only told why, since they are still there.
   const run = async (action: ComposerAction, words: string, fromBox = true) => {
     opening.current++;
-    setTold(null); onError(null);
+    setTold(null); setEarlier(false); onError(null);
     const take = () => { if (fromBox) clear(); }, refuse = refusalOf(words), decline = (message: string) => (fromBox ? onError(message) : refuse(message));
     if (action.kind === 'unsupported') return decline(t(action.reason));
     if (action.kind === 'routing') {
@@ -121,6 +176,10 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
       return;
     }
     if (action.kind === 'new') return renew(words, take);
+    if (action.kind === 'earlier') {
+      if (!nativeBridge()?.openHistory) return decline(t('当前版本还不支持这个命令'));
+      take(); showEarlier(); return;
+    }
     if (action.kind === 'panel') return query(action.command, fromBox);
     if (action.kind === 'shell') {
       if (!action.command) return;
@@ -144,5 +203,6 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   };
   const forget = () => { opening.current++; setMenu(null); setTold(null); };
 
-  return { menu, told: told?.text ?? null, renewing, membersAsk, answerMembers, panel, closePanel, refresh, run, choose, close: () => setMenu(null), forget };
+  return { menu, told: told?.text ?? (began ? t('上一段对话保留在“以前的对话”里') : null), renewing, reopening, earlier, closeEarlier: () => setEarlier(false), openEarlier,
+    membersAsk, answerMembers, panel, closePanel, refresh, run, choose, close: () => setMenu(null), forget };
 }

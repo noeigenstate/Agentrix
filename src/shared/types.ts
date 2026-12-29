@@ -503,6 +503,10 @@ export type NativeRunOptionsPatch = {
 };
 export type NativeRunOptions = { model: string | null; effort: string | null; fast: FastMode; permissions?: Settings['codexPermissions'] };
 export type NativeHistorySession = { id: string; title: string | null; at: number | null };
+// A page of the pane's earlier conversations, newest first; nextCursor asks the same session for the next one.
+export type NativeHistoryList = { sessions: NativeHistorySession[]; nextCursor: string | null };
+// busy: something of the conversation runs or waits. gone: the chosen one is no longer there, or not this pane's. The pane stays as it was.
+export type NativeHistoryRefusal = { ok: false; code: 'history_busy' | 'history_gone' | 'history_failed'; error: string };
 export type BillingConnection = { kind: 'api' | 'subscription' | 'none' | 'unknown'; active?: boolean; source: string | null; observedAt: number | null };
 type ConnectedUsage = Omit<NativeUsage, 'agents'> & { apiRecords: boolean; agents: Record<AgentProvider, NativeUsage['agents'][AgentProvider] & {
   connection: BillingConnection; next: { path: 'api' | 'native' | null; reason: string | null };
@@ -522,6 +526,9 @@ type Bridge = {
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
     openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;
     history(terminalId: string, agent: AgentProvider): Promise<Result<NativeHistorySession[]>>;
+    history(terminalId: string, agent: AgentProvider, options: { runtimeSessionId: string; cursor?: string }): Promise<Result<NativeHistoryList> | NativeHistoryRefusal>;
+    // Goes back to an earlier conversation. The one the pane has stays until the chosen one is ready.
+    openHistory(terminalId: string, runtimeSessionId: string, id: string): Promise<Result<{ runtimeSessionId: string }> | NativeHistoryRefusal>;
     remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'ultrafast' | 'isDefault'>[]>>;
     send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[], shown?: ShownTarget): Promise<Result<unknown>>;
     // keepQueue: stop only the reply in hand and let the queued messages go on (a queued card's 立刻发); without it the queue is cleared too.
@@ -594,7 +601,8 @@ type Bridge = {
   gitFiles(id: string, hash: string): Promise<Result<GitCommitFiles>>;
   gitDiff(id: string, path: string, options?: { staged?: boolean; untracked?: boolean }): Promise<Result<GitDiff>>;
   gitApply(id: string, patch: string, options?: { path?: string; reverse?: boolean; cached?: boolean }): Promise<Result<{ applied: boolean }>>;
-  confirmGitRevert(id: string, path: string, count: number): Promise<Result<boolean>>;
+  // deletes: the file is new to Git, so reverting takes it off the disk.
+  confirmGitRevert(id: string, path: string, count: number, deletes: boolean): Promise<Result<boolean>>;
   createEntry(id: string, directory: string, name: string, kind: 'file' | 'directory'): Promise<Result<{ path: string; kind: string }>>;
   renameEntry(id: string, relative: string, name: string): Promise<Result<{ path: string }>>;
   deleteEntries(id: string, paths: string[]): Promise<Result<{ deleted: string[] }>>;

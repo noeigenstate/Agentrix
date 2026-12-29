@@ -390,6 +390,14 @@
     "tests/remote-worker-live-pids.test.cjs": [
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
+    ],
+    "tests/remote-large-changes.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/remote-renamed-files.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
     ]
   },
   "helpers": {
@@ -602,14 +610,14 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "7cf2f699db5951064b219f7501ca7af5cb1c788b019a6a37458483177d87ae61"
+      "digest": "17ec78c06ce0750d32b1fe1997aa9d91c38c1917504bb80a49fc0cfc6fd1d9b0"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "16dbf6a69ce40fddcc1d14717be57c481c09f1bc8c79dfe9c9e0eef229ed12c7"
+      "digest": "359e92122e6d96ac5f0080e852a3be83f39b0bd1e02c24a8cd27f386e8595301"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -662,7 +670,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "74b4f442b362a32d0388bfe40cfa5e3233e9db7c27cc2a27ea3e1d6d100dbd99",
+      "digest": "1a265172179d65b37ba3e2cdc4ef3f0ca8555fa432c0f9b3ded84b0ecb3e4481",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -769,7 +777,7 @@
         "electron/features/ssh/codex-process.cjs"
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
-      "digest": "9b3109a561dc3b3ce1f1e0b412632df4f3b4f939bad682bd17382d0721ac03c4"
+      "digest": "19bdb8ecdd408e387aa26f28611e1919b80560c81d45da6d999f4599e53ab846"
     },
     "electron/features/agy-acp/usage-reader.cjs": {
       "targets": [
@@ -783,7 +791,7 @@
         "electron/features/agents/own-processes.cjs"
       ],
       "reason": "Loads the end of an agy's own programs only where the app starts agy itself, keeping it out of the SSH dispatch runtime.",
-      "digest": "c5412775998015bcd19469edc6710af965f742dfc7bb630b128313920f713974"
+      "digest": "29dbccf5484311d0eaee2c76c534b8b2762ee2744caca0d76ff31ea304555c88"
     },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
@@ -793,18 +801,20 @@
         "electron/features/codex-app-server/live-turns.cjs",
         "electron/features/codex-app-server/held-inputs.cjs",
         "electron/features/agents/refused-commands.cjs",
-        "electron/features/agents/own-processes.cjs"
+        "electron/features/agents/own-processes.cjs",
+        "electron/features/codex-app-server/history-list.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "5b2bbba68d0cb03f13fb4e302e3e591097125ff81344fff5511c3ff055366e50"
+      "digest": "06e1b8729685998464f65d721ff25cde4f20bc84e3542cbe5e947c44d25c88d5"
     },
     "electron/features/agy-acp/index.cjs": {
-      "digest": "20ab12cb05d3ef3ce94bc616f628d1a771886c424f0723afcf41377790f463fe",
+      "digest": "4b5d2ca137e856de95e038b43fb2a9e9a79f73040cca6811b08d8bc99ab8f623",
       "targets": [
         "electron/features/agy-acp/catalog.cjs",
         "electron/features/agy-acp/replay-transcript.cjs",
         "electron/features/agy-acp/wal.cjs",
-        "electron/features/agy-acp/log-sweep.cjs"
+        "electron/features/agy-acp/log-sweep.cjs",
+        "electron/features/agy-acp/history-list.cjs"
       ],
       "reason": "Loads the emptying of database logs only where agy runs in a generated profile, and the pass over old logs only in the app, keeping both out of the SSH dispatch runtime."
     }

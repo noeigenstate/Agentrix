@@ -37,7 +37,7 @@ async function view(t, mode, repo, read = true) {
       if (repo.unreadable) return { ok: false, error: repo.unreadable };
       return { ok: true, value: parseDiff({ repository: true, output: repo.output(options) }) };
     },
-    confirmGitRevert: async () => ({ ok: true, value: repo.confirm !== false }),
+    confirmGitRevert: async (...asked) => { calls.asked = asked; return { ok: true, value: repo.confirm !== false }; },
     gitApply: async (_id, patch, options) => { calls.apply.push({ patch, ...options }); return repo.apply?.() || { ok: true, value: { applied: true } }; },
   } } });
   const icons = new Proxy({}, { get: () => () => null });
@@ -224,4 +224,14 @@ test('a new file opens with one read; the status is asked only when git no longe
   assert.equal(v.calls.status, 1);
   const staged = await view(t, 'untracked', { files: [entry('A', '.')], output: options => options.staged ? raw.added : '' });
   assert.deepEqual([staged.calls.status, staged.count('git-keep'), staged.count('git-revert')], [1, 1, 0]);
+});
+
+test('a revert that deletes the file is asked as one, also where Git was only told of the new file', async t => {
+  for (const [output, deletes] of [[raw.added, true], [raw.emptyAdded, true], [raw.edited, false], [raw.edited.replace('+new', '+new file mode 100644'), false]]) {
+    const v = await view(t, 'worktree', { output: () => output, confirm: false });
+    await v.named('git-revert').onClick();
+    assert.deepEqual(v.calls.asked, ['p', 'src/a.ts', v.calls.asked[2], deletes]);
+    assert.equal(v.named('git-revert').title.includes('从磁盘删除'), deletes);
+    assert.deepEqual(v.calls.apply, []);
+  }
 });

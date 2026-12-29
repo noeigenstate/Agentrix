@@ -499,7 +499,7 @@ test('waive_check records a nonblank reason once, refuses a foreign or owner run
     await assert.rejects(h.tools.waive_check(args), /Invalid waive_check/);
     await assert.rejects(raw(args), /unsupported_request/);
   }
-  for (const other of [owner, randomUUID()]) assert.equal((await raw({ runIds: [id, other], reason })).available, false);
+  for (const other of [owner, randomUUID()]) assert.equal((await raw({ runIds: [other], reason })).available, false);
   h.s.cliActive = false;
   await assert.rejects(raw({ runIds: [id], reason }), error => error.category === 'dispatch.session_mismatch');
   h.s.cliActive = true;
@@ -602,16 +602,15 @@ test('an automatic check after restart follows the newest signed owner round eve
   assert.deepEqual([h.state().rounds.flatMap(row => row.risks).map(risk => risk.checkedBy), h.sent.filter(notice), h.shown], [[check], [], []]);
 });
 
-test('one call waives the runs still open and names those settled before; an unknown run refuses it whole', async t => {
+test('one call waives the runs still open and names those settled before or unknown', async t => {
   const h = await pane(t), reason = 'Its own tests show it';
   await h.begin('owner');
   const settled = await h.launch(); await h.finish(settled);
   const check = await h.launch('inspect'); await h.finish(check, []);
   const open = await h.launch(); await h.finish(open);
   const raw = runIds => requestControl(h.s.bootstrapFile, { cwd: h.project.path, leadControl: true }, 'risk.waive', { runIds, reason });
-  assert.equal((await raw([open, randomUUID()])).available, false);
-  const told = await raw([settled, open]);
-  assert.deepEqual([told.available, told.runIds, told.notPending], [true, [open], [settled]]);
+  const unknown = randomUUID(), told = await raw([settled, unknown, open]);
+  assert.deepEqual([told.available, told.runIds, told.notPending], [true, [open], [settled, unknown]]);
   assert.deepEqual(h.state().rounds.flatMap(round => round.risks).map(risk => [risk.id, risk.checkedBy, risk.reason]), [[settled, check, undefined], [open, undefined, reason]]);
   assert.equal((await raw([settled])).available, false);
 });
@@ -682,7 +681,7 @@ test('reminders held back while members work go out as one that names every open
     else { await h.begin(); await h.end(); }
     const [text, ...rest] = h.sent.filter(notice);
     assert.deepEqual([rest, ids.map(id => text.includes(id)), isNoticeText(text)], [[], [true, false, true, true, true], true]);
-    assert.match(text, seats.length ? /does not ask for, call waive_check .*Give the rest to a readOnly check by inspect or other\./ : /no seat that checks: .*record another review with waive_check/);
+    assert.match(text, seats.length ? /does not ask for, call waive_check .*Give the rest now, without waiting for other parts, to a readOnly check by inspect or other\./ : /no seat that checks: .*record another review with waive_check/);
     await h.host.resumeRoleBatches(h.s, h.project);
     assert.deepEqual([h.sent.filter(notice).length, h.shown], [1, []]);
     for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }

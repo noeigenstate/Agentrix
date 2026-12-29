@@ -639,7 +639,7 @@ test('the card of a checking role bounds its scripts and its time and tells a bl
   const card = options => briefOf({ ...read, ...options }, Buffer.from('Check a.')).toString();
   for (const text of [card({ role: '审查' }), card({ role: '审查', small: true, roleCard: '# Role: QA' })]) {
     const [section] = /# Checking\n\n[\s\S]*?(?=\n\n# )/.exec(text);
-    assert.match(section, /script you write .* about a minute/);
+    assert.match(section, /Never sleep or wait for another role\. Keep each script you write to about 10 seconds\./);
     assert.match(section, /Blocking: .*breaks the task's own words or loses data.*else is a suggestion/);
     assert.match(section, /about 10 minutes, hand back what you have and say what is open/);
   }

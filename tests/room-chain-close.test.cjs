@@ -91,3 +91,24 @@ for (const kind of ['local', 'ssh']) test(`a saved ${kind} primary close outlive
   await reopened.flush();
   assert.deepEqual([before, fresh, open().context(id, id).segmentIds], [[], ['B'], ['A']]);
 });
+
+test('going back to an earlier conversation joins its own chain, also after a restart, and it can be left and offered again', async t => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'room-back-'));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const project = { id: 'p', kind: 'local', path: userData }, memory = { openProjectMemory: async () => ({ available: true, sessions: [] }) };
+  const open = () => createRoomHistory({ userData, memory, findTerminal: () => ({ project, record: project }), getSession: () => null, report: assert.fail });
+  const pane = (id, agent = 'claude') => ({ projectId: 'p', terminalId: 'p', owner: 'gui', agent, cwd: userData, runtimeSessionId: `r-${id}`, providerSessionId: id });
+  const history = open();
+  history.observe(pane('a', 'codex'), 1);
+  history.commit({ spec: pane('a', 'codex') }, pane('b'), 2, {});
+  history.commit({ spec: pane('b') }, pane('c'), 3, { newConversation: true });
+  // The first conversation went on in Claude, so it is offered as that one alone.
+  assert.deepEqual([await history.earlier('p', 'p', 'codex'), await history.earlier('p', 'p', 'claude')], [[], [{ id: 'b', cwd: userData }]]);
+  history.commit({ spec: pane('c') }, { ...pane('b'), runtimeSessionId: 'again' }, 4, { newConversation: true, selected: true });
+  await history.flush();
+  for (const room of [history, open()]) {
+    const { segmentId, segmentIds } = room.context('p', 'p');
+    assert.deepEqual([segmentId, segmentIds], ['r-b', ['r-a', 'r-b']]);
+    assert.deepEqual(await room.earlier('p', 'p', 'claude'), [{ id: 'c', cwd: userData }]);
+  }
+});
