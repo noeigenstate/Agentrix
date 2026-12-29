@@ -17,7 +17,7 @@ const row = (id, at = 1) => ({ id, title: `about ${id}`, at });
 // A pane whose lead had conversations a and b, and a third of another folder, and is now in `now`. `pages`: what the CLI lists, page by page.
 async function open(t, { kind = 'local', pages = [[row('now', 9), row('member', 8), row('b', 7)], [row('stranger', 6), row('a', 5)]], options = {} } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'earlier-')), folder = kind === 'ssh' ? '/work' : cwd;
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const f = { pages, processes: [], saved: [], packets: [], sent: [], members: 0, sessions: ['member'], cursors: [], hooks: {} };
   const project = { id: 'p', kind, path: folder, terminals: [], restore: {} }, handlers = {};
   const memory = { openProjectMemory: async (_project, op) => op === 'worker-sessions' ? { available: f.sessions !== null, sessions: f.sessions ?? [] } : { available: true } };

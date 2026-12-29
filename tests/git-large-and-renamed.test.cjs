@@ -16,7 +16,7 @@ const TEXT = Array.from({ length: 30 }, (_, at) => `line ${at}\n`).join('');
 // A repository in a folder of its own; the project is `sub` inside it when given.
 function fixture(t, sub = '') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-git-large-')), dir = path.join(root, sub);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   fs.mkdirSync(dir, { recursive: true });
   const git = (args, input) => execFileSync('git', ['-C', dir, '-c', 'core.quotepath=false', ...args],
     { env: gitEnvironment(), windowsHide: true, encoding: 'utf8', input, maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'ignore'] });
