@@ -153,12 +153,13 @@ export const isStart = (status: RoomDeliveryStatus) => status === 'started' || s
 // What main's word on one member of a message says outright: it has the message (one the owner withdrew, or sent the member again since, is owed to nobody
 // either), it refused it, or nobody can tell. One offline, or queued behind another role's file changes, may still go either way (null); queued behind nobody, the message is in the
 // inbox of the role at work: it is owed to nobody as long as main says no more, and main may still say that the role refused it.
+// A start with a reason is one held until this computer has room: the same holds for it.
 export type DeliveryTold = 'taken' | 'queued' | 'refused' | 'unknown';
-type DeliveryWord = { status: RoomDeliveryStatus; blockedBy?: unknown; resentAs?: string };
+type DeliveryWord = { status: RoomDeliveryStatus; blockedBy?: unknown; resentAs?: string; reason?: string };
 const TOLD: Record<RoomDeliveryStatus, DeliveryTold | null> = { delivered: 'taken', started: 'taken', resumed: 'taken', withdrawn: 'taken', failed: 'refused',
   unknown: 'unknown', waiting: null, queued: null };
-export const deliveryTold = ({ status, blockedBy, resentAs }: DeliveryWord): DeliveryTold | null => resentAs ? 'taken'
-  : status === 'queued' && blockedBy == null ? 'queued' : TOLD[status] ?? null;
+export const deliveryTold = ({ status, blockedBy, resentAs, reason }: DeliveryWord): DeliveryTold | null => resentAs ? 'taken'
+  : status === 'queued' && blockedBy == null || isStart(status) && reason ? 'queued' : TOLD[status] ?? null;
 // The one rule by which a word that comes takes the place of the one before it, on a send's record and on a bubble alike: who has the message has it for good
 // (a refusal that comes after is an older word, as the first read's can be); what may still go either way never takes the place of a word said outright, nor
 // does queued or unknown (an older word that comes late) that of a refusal. answer: the answer to the call that sent the message; what main's room said

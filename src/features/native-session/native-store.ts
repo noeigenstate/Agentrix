@@ -424,7 +424,9 @@ export function loadEarlierNativeHistory(terminalId: string): Promise<boolean> {
 }
 
 // Whether the terminal's native view already tells this sentence (the reason its session ended with, or its error), so a bar elsewhere need not say it again.
-export const nativeTells = (entry: NativeEntry | undefined, text: string) => nativeShown(entry) && [entry.model.session?.reason, entry.model.error?.message].some(told => told === text);
+// A bare code is for no bar to show: a pane that has or had a session here says it in words.
+export const nativeTells = (entry: NativeEntry | undefined, text: string) => !!entry && /^[a-z]+(?:_[a-z0-9]+)+$/.test(text)
+  || nativeShown(entry) && [entry.model.session?.reason, entry.model.error?.message].some(told => told === text);
 
 // ── The run-mode switch ──
 // Phases in the order a change goes through them: when two copies of one change differ, the later phase is the newer copy.

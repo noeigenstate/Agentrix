@@ -12,16 +12,16 @@ const OLD = 'sk-ant-offline-reasons-old', NEW = 'sk-ant-offline-reasons-new';
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
 
 // A session with the message `one` taken by Claude Code. `key`: the saved key, or null for the sign-in.
-async function running(t, { key = null, ...spec } = {}) {
+async function running(t, { key = null, recalls = false, answer, ...spec } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-reasons-')), events = [];
-  const fake = fakeSdk({ auto: false, interruptResult: false, ...(key ? {} : { preflightSource: 'none', source: 'none', tokenSource: 'claude.ai' }) });
+  const fake = fakeSdk({ auto: false, interruptResult: false, recalls, answer, ...(key ? {} : { preflightSource: 'none', source: 'none', tokenSource: 'claude.ai' }) });
   // Each query reports the credential it was given.
   const query = fake.sdk.query;
   fake.sdk.query = input => ({ ...query(input), initializationResult: async () => ({ account: keyOf(input)
     ? { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none' } : { apiKeySource: 'none', tokenSource: 'claude.ai' } }) });
   const runtime = createClaudeRuntime({ directory, safeStorage, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'offline-only' });
   if (key) runtime.credentials.save(key);
-  t.after(async () => { await runtime.close(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 }); });
+  t.after(async () => { await runtime.close(); await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 }); });
   const session = runtime.create({ owner: 'gui', agent: 'claude', cwd: directory, env: { PATH: '' }, projectId: 'p', terminalId: randomUUID(),
     runtimeSessionId: randomUUID(), ...spec }, event => events.push(event));
   const of = type => events.filter(event => event.type === type).map(event => event.payload);
@@ -194,4 +194,119 @@ test('a stop, a close, a death and a failed start each give the waiting message 
     f.fake.sdk.query = () => { throw Object.assign(new Error('x'), { errorClass: 'process_exited_nonzero', exitCode: 7 }); };
     await f.end(DONE);
   }, /退出码 7/);
+});
+
+// Bundled Claude Code 2.1.332: a stop that finds messages no turn has started drops them, says so in its answer and sends no result.
+const QUEUED = { ...DONE, queued_turn_count: 1 }, reached = (f, count) => waitFor(() => f.inputs().length === count, `${count} messages reach Claude Code`);
+const state = f => f.of('session.state').at(-1).state, stopped = ['rejected', '你停止了 Claude Code，这条消息没有发送。需要时请再发送一次。'];
+const stop = f => f.session.interrupt({ keepQueue: false });
+
+test('a stop between two turns gives back the messages Claude Code dropped and lets later ones go, although no result follows', async t => {
+  for (const background of [false, true]) {
+    const answer = Promise.withResolvers(), f = await running(t, { recalls: true, answer: answer.promise });
+    if (background) f.fake.emit({ type: 'system', subtype: 'task_started', task_id: 'task', run_id: 'job', is_backgrounded: true });
+    await f.send('two'); await reached(f, 2);
+    await f.end(QUEUED);
+    const stopping = stop(f);
+    await f.send('three'); await f.send('four');
+    assert.deepEqual(f.inputs(), ['one', 'two'], 'what comes during the stop waits for it');
+    answer.resolve();
+    await stopping;
+    assert.deepEqual(f.receipts('two').at(-1), stopped);
+    await reached(f, 4);
+    assert.deepEqual([f.inputs().slice(2), f.fake.calls.length, f.fake.closes.length, f.of('turn.completed').length], [['three', 'four'], 1, 0, 1]);
+    await f.end({ ...DONE, user_message_uuids: ['three', 'four'] }, 'four');
+    assert.deepEqual([state(f), f.of('turn.completed').length], ['idle', 2]);
+  }
+});
+
+test('a result that follows such a stop late ends no new turn and settles nothing twice', async t => {
+  const f = await running(t, { recalls: true });
+  await f.send('two'); await reached(f, 2);
+  await f.end(QUEUED);
+  await stop(f);
+  assert.deepEqual([state(f), f.receipts('two').at(-1)], ['idle', stopped]);
+  await stop(f);
+  await f.send('three'); await reached(f, 3);
+  const told = f.receipts('two').length, usage = f.of('usage.updated').length, late = { is_error: true, subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', total_cost_usd: 0, modelUsage: {} };
+  f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuids: ['two'], ...late });
+  f.fake.emit({ type: 'result', uuid: randomUUID(), ...late });
+  await waitFor(() => f.of('usage.updated').length === usage + 2, 'both late results are read');
+  assert.deepEqual([state(f), f.of('turn.completed').length, f.receipts('two').length], ['running', 1, told]);
+  await f.end(DONE, 'three');
+  assert.deepEqual([state(f), f.of('turn.completed').length, f.receipts('three').at(-1)], ['idle', 2, ['consumed']]);
+  // A message Claude Code did start, and that failed before anything named it, still ends its own turn after such a stop.
+  await f.send('four'); await f.send('five'); await reached(f, 5);
+  await stop(f);
+  await f.send('six'); await reached(f, 6);
+  f.fake.emit({ type: 'command_lifecycle', command_uuid: 'six', state: 'started', uuid: randomUUID() });
+  f.fake.emit({ type: 'result', uuid: randomUUID(), ...late, terminal_reason: 'turn_setup_failed' });
+  await waitFor(() => f.of('turn.completed').length === 4, 'the failed turn ends');
+  assert.equal(state(f), 'idle');
+});
+
+test('a turn that ends without naming its message settles the one Claude Code had started, so a later stop between turns lets the next go', async t => {
+  const f = await running(t, { recalls: true }), settled = id => f.receipts(id).filter(([status]) => !['queued', 'delivered'].includes(status));
+  const started = id => f.fake.emit({ type: 'command_lifecycle', command_uuid: id, state: 'started', uuid: randomUUID() });
+  const nameless = { user_message_uuid: undefined, user_message_uuids: undefined, is_error: true, subtype: 'error_during_execution', terminal_reason: 'turn_setup_failed' };
+  await f.end(DONE);
+  await f.send('two'); await reached(f, 2);
+  started('two');
+  await f.end(nameless);
+  assert.deepEqual([state(f), settled('two')], ['idle', [['consumed']]]);
+  await f.send('three'); await f.send('four'); await f.send('five'); await reached(f, 5);
+  started('three'); started('four');
+  await f.end(QUEUED, 'three');
+  assert.deepEqual([state(f), settled('four')], ['running', []], 'a result that names an earlier message leaves the started one to its own turn');
+  await f.end({ ...nameless, queued_turn_count: 1 });
+  assert.deepEqual([settled('four'), settled('five')], [[['consumed']], []], 'what was not announced as started is not settled');
+  await stop(f);
+  await f.send('six'); await reached(f, 6);
+  await f.end(DONE, 'six');
+  assert.deepEqual([f.inputs().at(-1), state(f), f.fake.calls.length], ['six', 'idle', 1]);
+  assert.deepEqual(['one', 'two', 'three', 'four', 'five', 'six'].map(settled), [...Array(4).fill([['consumed']]), [stopped], [['consumed']]]);
+});
+
+test('a stop in a running turn gives the dropped message back at once, and that turn’s own result ends it once, whatever it counts as queued', async t => {
+  const f = await running(t, { recalls: true });
+  f.fake.emit({ type: 'system', subtype: 'task_started', task_id: 'task', run_id: 'job', is_backgrounded: true });
+  await f.send('two'); await reached(f, 2);
+  const stopping = stop(f);
+  await waitFor(() => f.receipts('two').at(-1)[0] === 'rejected', 'the answer gives it back');
+  assert.deepEqual([f.receipts('two').at(-1), f.of('turn.completed').length], [stopped, 0]);
+  await f.end(QUEUED);
+  await stopping;
+  assert.deepEqual([state(f), f.of('turn.completed').length, f.receipts('two').length], ['idle', 1, 3]);
+});
+
+test('a stop that drops the message whose turn the session had begun ends that turn as stopped', async t => {
+  const f = await running(t, { recalls: true });
+  await f.end(DONE);
+  await f.send('two'); await f.send('three'); await reached(f, 3);
+  await stop(f);
+  assert.deepEqual([f.of('turn.completed').at(-1).status, f.of('turn.completed').length, state(f)], ['interrupted', 2, 'idle']);
+  assert.deepEqual([f.receipts('two').at(-1), f.receipts('three').at(-1)], [stopped, stopped]);
+});
+
+test('a message that waits for a new key comes back when the account or billing changes once more', async t => {
+  const moved = ['rejected', '账号或计费方式在切换期间变了，这条消息没有发出。请确认后再发一次。'];
+  for (const change of [f => f.runtime.credentials.clear(), f => f.runtime.credentials.save(`${NEW}-2`), f => f.runtime.setBilling('subscription')]) {
+    const f = await running(t, { key: OLD });
+    f.runtime.credentials.save(NEW);
+    f.session.policyChanged();
+    await f.send('two');
+    change(f);
+    f.session.policyChanged();
+    await f.end(DONE);
+    await waitFor(() => state(f) === 'idle', 'the turn is over');
+    assert.deepEqual([f.receipts('two').at(-1), f.inputs(), f.fake.calls.length], [moved, ['one'], 1]);
+  }
+  // The new key's own start is refused: the session goes on with the sign-in, which is not what this message was sent on.
+  const f = await running(t, { key: OLD }), { query } = f.fake.sdk;
+  f.runtime.credentials.save(NEW);
+  await f.send('two');
+  f.fake.sdk.query = input => { if (keyOf(input) === NEW) throw new Error('Credit balance is too low'); return query(input); };
+  await f.end(DONE);
+  await waitFor(() => f.receipts('two').at(-1)[0] === 'rejected', 'the message comes back');
+  assert.deepEqual([f.receipts('two').at(-1), f.inputs(), state(f)], [moved, ['one'], 'idle']);
 });

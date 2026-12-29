@@ -10,6 +10,8 @@ const UNSENT = {
   closed: '和 Claude Code 的会话已结束，这条消息没有发送。请重新连接后再发送。',
   changed: 'Claude Code 的设置在本轮中途更改，这条消息没有发送。请再发送一次。',
   unavailable: 'Claude Code 现在不可用，这条消息没有发送。请检查设置里的 API 密钥和额度。',
+  // The router's own sentence for a message it held (router.cjs OTHER_ACCOUNT).
+  account: '账号或计费方式在切换期间变了，这条消息没有发出。请确认后再发一次。',
   failed: 'Claude Code 没能接收这条消息。请再发送一次。',
 };
 const SIGN_IN = {

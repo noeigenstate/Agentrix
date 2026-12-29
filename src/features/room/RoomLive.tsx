@@ -287,11 +287,13 @@ const refusedBy = ({ key, speaker, deliveries }: SayItem, resend: Resend | undef
   deliveryTold(delivery) === 'refused' && !resend.recorded.get(roomKey(key))?.some(person => isPerson(person, noteWay(delivery)))) : [];
 
 // Receipts with what the workspace says of the runs they started: one held for memory or CPU says so, and main's reason for that goes once the run is at work.
+// One over while it was held never says that it started or will: nobody can tell until main says what became of the message.
 const NONE_BEGUN: ReadonlySet<string> = new Set();
 const mayWait = (deliveries: readonly DeliveryNote[], begun = NONE_BEGUN) => deliveries.some(({ status, startedAs }) => isStart(status) && !!startedAs && !begun.has(startedAs));
 function withWaits(deliveries: readonly DeliveryNote[], waits: ReturnType<typeof useRunWaits>, begun = NONE_BEGUN): readonly DeliveryNote[] {
   const now = deliveries.map((note): DeliveryNote => {
     const { startedAs, reason, ...rest } = note, wait = startedAs ? begun.has(startedAs) ? null : waits[startedAs] : undefined;
+    if (wait === 'over') return isStart(note.status) ? { ...rest, startedAs, status: 'unknown' } : note;
     return wait ? { ...note, waitingFor: wait } : wait === null && reason && isStart(note.status) ? { ...rest, startedAs } : note;
   });
   return now.some((note, index) => note !== deliveries[index]) ? now : deliveries;

@@ -558,7 +558,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "139d895f7f4f64ad09a956835096dbe4a7b735294515000b800ed6b7b1c2a52f",
+      "digest": "6b8fc05c7323db5ad3500b42d4f0e485e57354b01beb180d46e5f33f01cc6c4a",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -572,7 +572,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "fb31b7bd6abe313725a7b60915e1dd1e21651357ccc97ee47591c7281ea06abe",
+      "digest": "ef54d57614f8a51aa24e4c7be7d20837dcb97853f1e0402ccdc3743c8ce64aba",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"

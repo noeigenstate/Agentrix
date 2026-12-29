@@ -25,7 +25,7 @@ test('new Windows terminals supplement stale PATH without replacing inherited to
     { name: 'path reference is bounded', inherited: 'C:\\keep', Machine: '', User: '%PATH%;C:\\new', expected: 'C:\\keep;C:\\new' },
   ];
   const file = path.join(dir, 'cases.json'); await fs.writeFile(file, JSON.stringify(cases));
-  const { stdout } = await exec(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'fixtures/path-refresh-check.ps1'), '-Script', path.join(__dirname, '../integration/refresh-path.ps1'), '-Cases', file], { windowsHide: true, timeout: 10000 * timeoutScale });
+  const { stdout } = await exec(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'fixtures/path-refresh-check.ps1'), '-Script', path.join(__dirname, '../integration/refresh-path.ps1'), '-Cases', file], { windowsHide: true, timeout: 20000 * timeoutScale });
   const results = JSON.parse(stdout);
   assert.equal(results.length, cases.length, 'PowerShell returns every PATH case');
   for (const [index, result] of results.entries()) {

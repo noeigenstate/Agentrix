@@ -1,0 +1,51 @@
+// The messages that wait above a message box, each with its reason and its 取回: the box of a conversation (NativeSessionView) and that of a pane without one
+// (terminal/LeadStart) show the same list. It is a .ts file written with the JSX runtime's calls and called as a function, and each view passes its own words, so
+// either may use it without the other's parts.
+import type { ComponentType } from 'react';
+import { jsx, jsxs } from 'react/jsx-runtime';
+import type { MentionTarget } from '../reading/feed-parts';
+import type { Draft } from './draft-handoff.ts';
+
+type Translate = (text: string, values?: Record<string, string | number>) => string;
+// What a draft says of itself in the list and in the box alike, until main or the owner settles it: that nobody can tell whom it was for, and how many of its
+// pictures are gone.
+export const whomLost = ({ nobody }: Draft, t: Translate) => nobody && t('无法确认原来的收件人，请重新选择');
+export const picturesLost = ({ missing }: Draft, t: Translate) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
+
+// lead: the lead as the conversation calls it; wayOf: a member's way (draft-handoff.ts); reasonOf: main's kept reason in words, null where the view says it already;
+// missed: who did not get it and why; unsure: what to say of one that somebody may have.
+export type UnsentWords = { t: Translate; lead: string; wayOf: (target: MentionTarget) => string; labelOf: (target: MentionTarget) => string; unsure: (draft: Draft) => string | false;
+  reasonOf: (kept: string, to: { name: string; lead: boolean; unknown: boolean }) => string | null; missed: (name: string, seat: string | undefined, unknown: boolean, reason: string) => string };
+// Whom it was for, where a member is meant (the lead alone goes without saying), and what goes with its words.
+export function aboutUnsent(draft: Draft, { t, lead, labelOf, unsure }: UnsentWords) {
+  const members = !draft.nobody && draft.targets.some(target => !target.lead);
+  return [members && t('发给 {names}', { names: draft.targets.map(labelOf).join(t('、')) || lead }),
+    draft.images.length > 0 && (draft.images.length === 1 ? t('1 张图片') : t('{count} 张图片', { count: draft.images.length })), draft.quote && t('带引用'), unsure(draft)].filter(Boolean).join(' · ');
+}
+// Who refused it and why, or why nobody can tell, in the words a bubble says it in, and what it lacks. Of one nobody is known for there is no name, only why.
+export function whyUnsent(draft: Draft, { t, lead, wayOf, reasonOf, missed }: UnsentWords) {
+  const { targets: to, nobody, why = {}, doubt = {} } = draft;
+  const said = [...Object.entries(why), ...Object.entries(doubt)].map(([way, kept]) => {
+    const target = to.find(each => wayOf(each) === way), name = target?.name || (!way && !to.length && !nobody ? lead : ''), unknown = !Object.hasOwn(why, way);
+    const reason = name || kept ? reasonOf(kept, { name, lead: !way, unknown }) : null;
+    return !reason ? null : name ? missed(name, target?.seat, unknown, reason) : t(unknown ? '送达状态未知：{reason}' : '未送达：{reason}', { reason });
+  }).filter(Boolean).join(t('；'));
+  return [said, whomLost(draft, t), picturesLost(draft, t)].filter(Boolean).join(' · ');
+}
+
+// words: its own, in one line; about, waiting: what else there is to say of it; unread, why: what went wrong; take: 取回, none while it cannot be.
+export type UnsentRow = { id: string; words: string | null; about: string; waiting?: string | false; unread?: string; why: string; take?: () => void };
+export function unsentList(rows: readonly UnsentRow[], t: Translate, Mark: ComponentType<{ size: number; weight: 'fill' }>) {
+  const wrong = (words: string, alert = false) => jsxs('div', { className: 'native-limit', children: [
+    jsx(Mark, { size: 16, weight: 'fill', 'aria-hidden': 'true' } as { size: number; weight: 'fill' }),
+    jsx('p', { className: 'reading-notice-why', ...(alert && { role: 'alert' }), children: words })] });
+  const entry = (row: UnsentRow) => jsxs('li', { children: [
+    row.words && jsx('span', { className: 'reading-notice-text', title: row.words, children: row.words }),
+    row.about && jsx('span', { children: row.about }),
+    row.waiting && jsx('span', { children: row.waiting }),
+    row.unread && wrong(row.unread, true),
+    row.why && wrong(row.why),
+    jsx('div', { className: 'reading-notice-actions', children: jsx('button', { type: 'button', className: 'button small', disabled: !row.take, onClick: row.take,
+      children: t('取回') }) })] }, row.id);
+  return rows.length > 0 && jsxs('div', { className: 'reading-outbox', role: 'status', children: [jsx('span', { children: t('未发送的消息') }), jsx('ul', { children: rows.map(entry) })] });
+}

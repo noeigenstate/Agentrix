@@ -3,7 +3,7 @@
 // words and each picture have an entry of their own, so a pause in typing writes no picture again, and LIST names them all by terminal, with each picture's
 // length: what belongs to a terminal is found without its card. Whatever the storage refuses is left out: a picture then counts as missing.
 // The words and quote of the box and of the refused messages alone go to main with it, for a start of the app: that has no sessionStorage of before, and
-// localStorage is on disk only later.
+// localStorage is on disk only later. What main kept before is there until this page has taken it: main hears nothing of a terminal before that (told).
 import { wordsOn } from '../../shared/room-types.ts';
 import type { ReturnedDraft, TypedDraft } from '../../shared/types';
 import type { MessageQuote } from '../reading/feed-parts';
@@ -18,8 +18,9 @@ const PICTURE_ROOM = 32_000_000;
 type Listed = Record<string, Record<string, number>>;
 type Pictured = { images: string[]; missing?: number };
 type Kept = { id: string; text: string; quote: MessageQuote | null; images: string[]; targets: readonly { lead?: true }[]; missing?: number; nobody?: true;
-  from?: { send: number; ways: readonly string[] }; why?: Readonly<Record<string, string>> };
-type Copy = { box: Kept; unsent: readonly Kept[]; sends: readonly { roomId: string }[]; revision: number };
+  from?: { send: number; ways: readonly string[] }; why?: Readonly<Record<string, string>>; kept?: true };
+// typed: what main kept of the box, until it finds its place (draft-handoff.ts placeTyped).
+type Copy = { box: Kept; unsent: readonly Kept[]; sends: readonly { roomId: string }[]; revision: number; typed?: TypedDraft };
 type Read = (terminalId: string) => Copy;
 // The entry of each picture of a terminal's drafts, by the picture; one with no room has a name here and none in LIST.
 const pictures = new Map<string, Map<string, string>>();
@@ -53,18 +54,36 @@ function wordsIn(terminalId: string, draft: Kept, sends: Copy['sends']) {
   const others = back ? Object.keys(back).some(way => way) : nobody || targets.some(({ lead }) => !lead);
   return { text, quote, ...(missing && { missing }), ...(others && { nobody: true as const }), ...(back && { why: back }) };
 }
-function typedIn(terminalId: string, { box, unsent, sends, revision }: Copy): TypedDraft | null {
+function typedIn(terminalId: string, { box, unsent, sends, revision, typed: before }: Copy): TypedDraft | null {
   const typed = wordsIn(terminalId, box, sends);
-  const returned = unsent.flatMap((draft): ReturnedDraft[] => { const words = draft.why && wordsIn(terminalId, draft, sends); return words ? [{ id: draft.id, ...words }] : []; }).slice(-MOST_RETURNED);
-  return typed || returned.length ? { ...(typed ?? { text: '', quote: null }), revision, ...(returned.length && { returned }) } : null;
+  const returned = unsent.flatMap((draft): ReturnedDraft[] => {
+    const words = (draft.why || draft.kept) && wordsIn(terminalId, draft, sends);
+    return words ? [{ id: draft.id, ...words }] : [];
+  });
+  const { at, text = '', quote = null, missing, nobody, why } = before ?? {}, waits = text || quote ? { text, quote, missing, nobody, why } : null;
+  if (typed && waits) returned.push({ id: crypto.randomUUID(), ...waits });
+  const words = typed ?? (waits && { ...waits, at }), last = returned.slice(-MOST_RETURNED);
+  return words || last.length ? { ...(words ?? { text: '', quote: null }), revision, ...(last.length && { returned: last }) } : null;
 }
 let main: Pick<NativeBridge, 'keepTyped'> | null = null;
+// told: the terminals main may hear of, all of them once its answer is in (toldAll); untold: what waits for that, null for one that is gone.
+const told = new Set<string>(), untold = new Map<string, Read | null>();
+let everyTold = false;
 export const keepWith = (bridge: NonNullable<typeof main>) => { main = bridge; };
-const keepTyped = (terminalId: string, typed: TypedDraft | null) => main?.keepTyped?.(terminalId, typed);
+export const isTold = (terminalId: string) => everyTold || told.has(terminalId);
+export const tellOf = (terminalId: string) => { told.add(terminalId); };
+function tellMain(terminalId: string, read: Read | null) {
+  if (!isTold(terminalId)) { untold.set(terminalId, read); return; }
+  untold.delete(terminalId); main?.keepTyped?.(terminalId, read && typedIn(terminalId, read(terminalId)));
+}
+export function tellAll() {
+  everyTold = true;
+  for (const [terminalId, read] of [...untold]) tellMain(terminalId, read);
+}
 
 function write(terminalId: string, read: Read) {
-  const storage = store(), copy = read(terminalId);
-  keepTyped(terminalId, typedIn(terminalId, copy));
+  const storage = store(), copy = { ...read(terminalId), told: isTold(terminalId) };
+  tellMain(terminalId, read);
   if (!storage) return;
   const all = listed(storage), mine = all[terminalId] ??= {}, had = pictures.get(terminalId), now = new Map<string, string>();
   const refOf = (picture: string) => {
@@ -105,7 +124,7 @@ export function keepCopy(terminalId: string, read: Read, typing: boolean) {
 
 export function dropCopy(terminalId: string) {
   stopWaiting(terminalId);
-  keepTyped(terminalId, null);
+  tellMain(terminalId, null);
   dropPage(terminalId);
 }
 function dropPage(terminalId: string) {
@@ -136,7 +155,9 @@ export function readCopy<T>(terminalId: string): T | null {
     });
     const missing = (value.missing ?? 0) + value.images.length - images.length;
     return { ...value, images, ...(missing && { missing }) };
-  }) as T;
+  });
   pictures.set(terminalId, found);
+  // A page that ended before it had main's words left a copy without them.
+  if (copy.told) told.add(terminalId);
   return copy;
 }

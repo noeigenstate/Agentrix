@@ -50,6 +50,7 @@ import { NewConversationAsk } from './NewConversationAsk';
 import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
+import { aboutUnsent, picturesLost, unsentList, whomLost, whyUnsent, type UnsentRow, type UnsentWords } from './unsent-list.ts';
 import { asksChoice, asksMode, ModeQuestion, SwitchLine, SwitchQuestion } from './SwitchNotice';
 import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReason, knownCause, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalReason, refusalWords,
   returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
@@ -581,7 +582,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       answerSend(sending, way, said ? deliveryTold(said) : null, said?.reason ?? problem ?? undefined);
     }
     const unsaid = missed.filter(note => !ways.some(way => isPerson(way, noteWay(note)) && refusedOnDraft(sending, way)));
-    if (problem ? ways.some(way => !refusedOnDraft(sending, way)) : unsaid.length) setError(problem ?? missedWords(unsaid));
+    if (problem ? ways.some(way => !refusedOnDraft(sending, way)) : unsaid.length) setError(problem ? errorWords(problem) : missedWords(unsaid));
     return deliveries.some(({ status }) => status !== 'failed');
   };
   // The room's 重新发送, there only for members the window has not in hand (rooms): a send of its own to them, recorded as any other, and they are in hand from
@@ -855,33 +856,20 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // its working line's clock waits, and then not until it shows.
   const conversation = useHeld(paused, () => conversationOf(view), [...Object.values(view), currentLanguage()]);
 
-  // What a draft says of itself among the unsent ones and in the box alike, until main or the owner settles it: that somebody may have got it already, that
-  // nobody can tell whom it was for (in the box an alert, since it is not sent as long as that stands), and how many of its pictures are gone.
+  // That somebody may have got it already is said in the list and in the box alike.
   const unsure = (draft: Draft) => isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复');
-  const whom = ({ nobody }: Draft) => nobody && t('无法确认原来的收件人，请重新选择');
-  const gone = ({ missing }: Draft) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
   // One that waits to go by itself says what for.
   const waitsFor = ({ id }: Draft) => waits.current.has(id) && (reads.current.has(id) ? t('正在读取图片，读完后自动发送。') : t('等前一条消息发出后自动发送。'));
-  const boxNotes = [unsure(box), gone(box)].filter(Boolean);
-  // Whom an unsent draft was for and what goes with its words.
-  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => memberLabel(target, t)).join(t('、')) || speaker.name }),
-    draft.images.length > 0 && (draft.images.length === 1 ? t('1 张图片') : t('{count} 张图片', { count: draft.images.length })), draft.quote && t('带引用'),
-    unsure(draft)].filter(Boolean).join(' · ');
-  // Why one of its ways refused it, never left out: words told in full above the list are pointed to.
-  const whyReturned = (reason: string, name: string, lead: boolean) => {
-    const words = returnedWords(reason, name);
-    return toldAtEnd(words) || !words && lead && startLine ? t('原因见上方提示。') : words ?? unexplained(lead ? name : '');
-  };
-  // Who refused it and why, or why nobody can tell, in the words a bubble says it in, and what it lacks.
-  // Of one nobody is known for, or kept from before the app started, there is no name, only why.
-  const whyOf = ({ targets: to, nobody, why = {}, doubt = {} }: Draft) => [...Object.entries(why), ...Object.entries(doubt)].map(([way, given]) => {
-    const target = to.find(each => wayOf(each) === way), name = target?.name || (way === LEAD && !to.length && !nobody ? speaker.name : ''), unknown = !Object.hasOwn(why, way);
-    if (!name && !given) return null;
-    const by = way === LEAD ? agent : name, reason = unknown ? returnedWords(given, by) : whyReturned(given, by, way === LEAD);
-    if (!reason) return null;
-    return name ? missedWords([{ name, seat: target?.seat, status: unknown ? 'unknown' : 'failed', reason }]) : t(unknown ? '送达状态未知：{reason}' : '未送达：{reason}', { reason });
-  }).filter(Boolean).join(t('；'));
-  const whyUnsent = (draft: Draft) => [whyOf(draft), whom(draft), gone(draft)].filter(Boolean).join(' · ');
+  const boxNotes = [unsure(box), picturesLost(box, t)].filter(Boolean);
+  // A reason is never left out: words told in full above the list are pointed to.
+  const unsentWords: UnsentWords = { t, lead: speaker.name, wayOf, unsure, labelOf: target => memberLabel(target, t),
+    missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
+    reasonOf: (kept, { name, lead, unknown }) => {
+      const words = returnedWords(kept, lead ? agent : name);
+      return unknown ? words : toldAtEnd(words) || !words && lead && startLine ? t('原因见上方提示。') : words ?? unexplained(lead ? agent : '');
+    } };
+  const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: aboutUnsent(item, unsentWords),
+    waiting: waitsFor(item), unread: item.unread, why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
   const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing}
     onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}${mentions.open ? ' is-listing' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
@@ -905,21 +893,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {routingNote.standing && <NativeToast standing text={routingNote.standing.text} onDismiss={routingNote.standing.dismiss} />}
     {error && !toldAtEnd(error) && <p className="form-error native-error" role="alert">{error}</p>}
     {box.unread && <p className="form-error native-error" role="alert">{box.unread}</p>}
-    {box.nobody && <p className="form-error native-error" role="alert">{whom(box)}</p>}
+    {box.nobody && <p className="form-error native-error" role="alert">{whomLost(box, t)}</p>}
     {resumable ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={cutOff ? model.session?.reason ?? null : endLine} conversation={model.conversation}>
       {!cutOff && renew}</NativeCutOff> : over && <div className="native-ended"><span>{endLine}</span>{renew}</div>}
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}
       <UserImages images={carried} onRemove={index => write({ images: carried.filter((_, at) => at !== index) })} /></div>}
-    {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => {
-      const words = item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), why = whyUnsent(item), waiting = waitsFor(item);
-      return <li key={item.id}>
-        {words && <span className="reading-notice-text" title={words}>{words}</span>}
-        <span>{aboutUnsent(item)}</span>
-        {waiting && <span>{waiting}</span>}
-        {item.unread && <div className="native-limit"><Warning size={16} weight="fill" aria-hidden="true" /><p className="reading-notice-why" role="alert">{item.unread}</p></div>}
-        {why && <div className="native-limit"><Warning size={16} weight="fill" aria-hidden="true" /><p className="reading-notice-why">{why}</p></div>}
-        <div className="reading-notice-actions"><button type="button" className="button small" disabled={!writable} onClick={() => take(item.id)}>{t('取回')}</button></div></li>;
-    })}</ul></div>}
+    {unsentList(rows, t, Warning)}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
     {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
     {!!actions.membersAsk && <NewConversationAsk count={actions.membersAsk}

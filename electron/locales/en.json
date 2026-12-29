@@ -4722,5 +4722,21 @@
   "角色意外结束，不能确定它是否看到了这条消息。请先看角色的回答，再决定是否重发。": "The member ended unexpectedly, so it is uncertain whether it saw this message. Check its reply before sending again.",
   "送达状态未知：{reason}": "Delivery unknown: {reason}",
   "等待启动：{reason}": "Waiting to start: {reason}",
-  "{name} 已从团队移除或停用，已取消 @。": "{name} was removed from the team or turned off, so the @ was taken away."
+  "{name} 已从团队移除或停用，已取消 @。": "{name} was removed from the team or turned off, so the @ was taken away.",
+  "无法确认这个角色刚结束的任务能改哪些文件，所以没有接着它的对话，请再发一次。": "It could not be confirmed which files this member's last task was allowed to change, so its conversation was not continued. Send the message again.",
+  "角色还在等电脑空出资源时，Agentrix 已关闭或角色已退出，所以没有启动，也没有收到消息，请再发一次。": "Agentrix closed or the member exited while it was still waiting for free computer resources, so it did not start or get the message. Send it again.",
+  "无法确认角色是否已经启动并收到消息。请先查看它的进展，再决定是否重发。": "It could not be confirmed whether the member started and got the message. Check its progress before deciding whether to send it again.",
+  "没发出写原因": "Why it was not sent",
+  "消息没发出去时会直接写明原因和下一步，比如没有登录、服务超时或额度用完；成员启动失败也一样。": "A message that was not sent now says why and what to do next: not signed in, a service timeout, a used-up quota. A member that fails to start does too.",
+  "消息少退回": "Fewer returns",
+  "Codex 刚答完、密钥正在更换或电脑正忙时，消息会先等一下再自动发出，不再退回给你。": "When Codex has just answered, a key is being changed or the computer is busy, a message waits a moment and is sent by itself instead of coming back.",
+  "退回的还在": "Returned and kept",
+  "退回的消息在重启软件或开始新对话后还在，可以一条条取回。": "Returned messages are still there after a restart or a new conversation; take them back one by one.",
+  "停止不卡住": "Stop never blocks",
+  "在 Claude Code 两轮回答之间按停止，后面的消息不会再一直排着发不出去。": "Pressing stop between two Claude Code answers no longer leaves the next messages waiting for good.",
+  "对话开始后可以取回": "Restore it once the conversation starts",
+  "{name} 未送达：{reason}": "Not delivered to {name}: {reason}",
+  "{name} 未送达": "Not delivered to {name}",
+  "{name} 送达状态未知：{reason}": "Delivery to {name} unknown: {reason}",
+  "{name} 送达状态未知": "Delivery to {name} unknown"
 }

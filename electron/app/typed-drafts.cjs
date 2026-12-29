@@ -6,8 +6,9 @@ const { writeFileAtomic } = require('../atomic-write.cjs');
 const MOST = 20, MOST_RETURNED = 10, MAX_LENGTH = 100_000;
 const isQuote = quote => quote === null || typeof quote?.who === 'string' && typeof quote.excerpt === 'string';
 const isTyped = typed => typeof typed?.text === 'string' && isQuote(typed.quote) && typed.text.length + (typed.quote ? typed.quote.who.length + typed.quote.excerpt.length : 0) <= MAX_LENGTH;
-const isReturned = draft => isTyped(draft) && typeof draft.id === 'string' && !!draft.why && Object.values(draft.why).every(reason => typeof reason === 'string');
-// returned: the refused messages beside the words. A record of an earlier version has none, and a damaged one is left out alone.
+const isReturned = draft => isTyped(draft) && typeof draft.id === 'string'
+  && (draft.why === undefined || !!draft.why && Object.values(draft.why).every(reason => typeof reason === 'string'));
+// returned: the messages beside the words, with why each was refused where it was. A record of an earlier version has none, and a damaged one is left out alone.
 function sound({ returned, ...typed }) {
   const whole = Array.isArray(returned) ? returned.filter(isReturned).slice(-MOST_RETURNED) : [];
   return whole.length ? { ...typed, returned: whole } : typed;
@@ -37,10 +38,10 @@ function createTypedDrafts({ file, has, talked = () => false, report }) {
   return {
     // started: when this app did, so the page knows a message replayed without its own time, which has the one it was read at.
     all: () => ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...typed, talked: talked(id) }]) }),
-    // typed: null once the box holds none. at: when they were kept, for the page to tell a message sent since.
+    // typed: null once the box holds none. at: when they were kept, for the page to tell a message sent since; the page says it of words it only hands on.
     keep(terminalId, typed) {
       const had = read().delete(terminalId), holds = has(terminalId) && isTyped(typed);
-      if (holds) kept.set(terminalId, { ...sound(typed), at: Date.now() });
+      if (holds) kept.set(terminalId, { ...sound(typed), at: Number.isFinite(typed.at) ? typed.at : Date.now() });
       if (had || holds) save();
     },
   };

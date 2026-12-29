@@ -185,11 +185,10 @@ for (const change of linkChanges) test(`SSH checks the recipient when the link b
   const { deliveries, messageId } = await sending;
   const proof = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'seg-1', target: { messageId, runId } });
   const sent = { same: 'first', reconnected: 'dispatch-intervene', closed: 'second', twice: 'third' }[change];
-  const status = sent ? 'delivered' : { off: 'waiting', ended: 'started' }[change] ?? 'failed';
+  const status = sent ? 'delivered' : { off: 'waiting' }[change] ?? 'failed';
   assert.deepEqual([writes, deliveries[0].status, remote.pending.size], [sent ? [[sent, runId]] : [], status, 0]);
-  // A member that ended gets the message with one new run. The ended run gets neither the message nor the right to answer it.
-  assert.deepEqual(launches.map(message => message.runId), change === 'ended' ? [deliveries[0].runId] : []);
-  assert.notEqual(launches[0]?.runId, runId);
+  // A member that ended without a conversation to go on with gives the message back: no new run may take it with other rights.
+  assert.deepEqual(launches, []);
   assert.deepEqual([proof.proved, await sshAnswer(f, messageId, runId)], [!!sent, !!sent]);
 });
 

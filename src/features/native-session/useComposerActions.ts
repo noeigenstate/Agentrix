@@ -10,7 +10,7 @@ import { optionPatch, optionTold, optionUsage, permissionChoices, type Choice, t
 import { nativeItem, refreshNativeSession } from './native-store.ts';
 import { readPanel } from './panel-read.ts';
 import type { PanelAgent, PanelCommand, PanelState } from './native-panel.ts';
-import { reasonWords } from './native-words';
+import { errorWords } from './native-words';
 
 // An unavailable or failed main-process call reads as a refusal with its reason. Whatever it says for a terminal closed meanwhile is nobody's, taken or
 // refused and also when the same id shows again: null.
@@ -47,7 +47,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // A pick from the menu has no words: its refusal is only told, and leaves the box and what was asked since alone.
   const refusalOf = (words: string) => {
     const conversation = conversationIn(terminalId);
-    return (message: string) => { if (words) restore(words, conversationIn(terminalId) === conversation, message); onError(message); };
+    return (error: string) => { const message = errorWords(error); if (words) restore(words, conversationIn(terminalId) === conversation, message); onError(message); };
   };
 
   const apply = async (value: string, words: string) => {
@@ -79,7 +79,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     answered(false); setRenewing(false);
     const { code, count } = result as Partial<MembersWorking>;
     if (code === 'members-working' && count) return setMembersAsk(count);
-    refuse(reasonWords(result.error) ?? result.error);
+    refuse(result.error);
   };
   const answerMembers = (stop: boolean) => {
     if (membersAsk === null) return;
@@ -97,7 +97,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     const result = await ask(terminalId, nativeBridge()?.send(terminalId, sessionId, crypto.randomUUID(), `/${command}`));
     if (!result || mine !== asked.current) return;
     const answer = result.ok ? readPanel(agent, result.value) : null;
-    setPanel(answer ? { agent, command, state: 'ready', panel: answer } : { agent, command, state: 'failed', error: result.ok ? t('这个会话没有返回状态') : result.error });
+    setPanel(answer ? { agent, command, state: 'ready', panel: answer } : { agent, command, state: 'failed', error: result.ok ? t('这个会话没有返回状态') : errorWords(result.error) });
   };
   const closePanel = () => { asked.current++; setPanel(null); };
   const refresh = () => { if (panel) void query(panel.command, false); };
@@ -129,7 +129,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
       // A refusal before the command ran gives the words back; one after it ran (its card has an exit code or output) must not, or Enter would run it again.
       if (!result || result.ok) return;
       const card = nativeItem(terminalId, `shell:${id}`)?.content;
-      if (card && (card.exitCode != null || card.output || card.modelDelivery === 'unknown')) onError(result.error); else refuse(result.error);
+      if (card && (card.exitCode != null || card.output || card.modelDelivery === 'unknown')) onError(errorWords(result.error)); else refuse(result.error);
       return;
     }
     const { value } = action;

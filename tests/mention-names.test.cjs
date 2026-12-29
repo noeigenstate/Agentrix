@@ -72,7 +72,7 @@ test('the bubble of a message to members and its receipts say the names shown, a
   const html = renderToStaticMarkup(React.createElement(RoomSentEntries, { messages: [message], actions: { withdraw() {} } }));
   assert.deepEqual(marksIn(html), ['QA / Tester', '测试']);
   assert.equal(html.match(/QA \/ Tester/g).length, 3, 'the mark, the receipt and the button that takes it back');
-  assert.match(missedWords([{ name: '测试', seat: 'tester', status: 'failed' }]), /^QA \/ Tester /);
+  assert.match(missedWords([{ name: '测试', seat: 'tester', status: 'failed' }]), /^Not delivered to QA \/ Tester$/);
   assert.deepEqual([message.to, deliveries[0].name], [['测试', '测试'], '测试']);
 });
 

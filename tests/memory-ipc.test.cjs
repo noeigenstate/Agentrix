@@ -1201,7 +1201,7 @@ test('healthy writes to an open project list no queue folder and write no queue 
   t.after(async () => {
     await operate('flush', 1000);
     for (const db of opened) db.close();
-    fs.rmSync(cwd, { recursive: true, force: true });
+    await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const scope = { cwd, folder: cwd, remote: false }, { dir } = storage.resolveDbPath(cwd, { create: true });
   await operate('handoff', {}, scope);

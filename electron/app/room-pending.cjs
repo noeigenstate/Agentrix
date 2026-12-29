@@ -157,11 +157,13 @@ async function readOriginal(required, read) {
   return original;
 }
 
+// Started, and by the reason it carries still held until the computer has room (room-launch.cjs heldReason).
+const heldStart = item => ['started', 'resumed'].includes(item.status) && !!item.runId && !!item.reason;
 const inInbox = item => item.status === 'queued' && !item.blockedBy && !!item.runId;
 // Taken by a run's inbox, or perhaps taken: only such a delivery can still be settled by a later word of that run.
 const undecided = (item, runId) => item.runId === runId && (item.status === 'unknown' || inInbox(item));
-// The loss of its run settles only what is still queued: a doubt told before keeps its own reason.
-const leftQueued = (item, runId) => item.runId === runId && inInbox(item);
+// The loss of its run settles only what is still queued or held: a doubt told before keeps its own reason.
+const leftQueued = (item, runId) => item.runId === runId && (inInbox(item) || heldStart(item));
 
 // Merge per recipient. A late receipt can settle a queued or uncertain delivery, never undo a settled one.
 function reconcile(record, original) {
@@ -790,4 +792,4 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
   };
 }
 
-module.exports = { createRoomPending, hasSegment, inInbox, pendingDelivery, messageIdPattern, OFFLINE_TTL, token, validTargets };
+module.exports = { createRoomPending, hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern, OFFLINE_TTL, token, validTargets };

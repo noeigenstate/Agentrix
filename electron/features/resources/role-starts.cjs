@@ -3,6 +3,7 @@
 // worker: when main's own broker is done with it (releasesStart), or when the helper's channel closes. A closed channel is no answer: a
 // Codex role's helper keeps waiting and asks again once Agentrix is back, saying since when it waits.
 const os = require('node:os');
+const { channel } = require('node:diagnostics_channel');
 
 // The bound run of a control connection → what ends its hold.
 const holds = new WeakMap();
@@ -12,6 +13,9 @@ function endHold(run) {
   holds.delete(run);
   end?.();
 }
+
+// Told by run id just before main lets a role begin. A role starts by main's word alone, so one this was never told of never began (room-host.cjs).
+const roleBegins = channel('agentrix.role.begins');
 
 // What the lead reads of a waiting role: that it waits, and that it needs no second start.
 function waitingMessage({ reason, freePercent }) {
@@ -54,7 +58,7 @@ function registerRoleStarts({ control, processBudget }) {
     const answered = Promise.withResolvers();
     let release = null;
     const ask = { stream, since: Number.isFinite(payload?.since) ? payload.since : Date.now(),
-      start(done) { release = done; answered.resolve(); } };
+      start(done) { roleBegins.publish(run.runId); release = done; answered.resolve(); } };
     endHold(run);
     holds.set(run, () => {
       for (const place of places) if (place.ask === ask) { places.delete(place); place.controller.abort(); }
@@ -74,6 +78,7 @@ function registerRoleStarts({ control, processBudget }) {
 // Wraps a broker's request handler: its worker has exited, or never started, once the handler settles.
 function releasesStart(handler) {
   return async (run, ...rest) => {
+    roleBegins.publish(run.runId);
     try { return await handler(run, ...rest); }
     finally { endHold(run); }
   };

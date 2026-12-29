@@ -15,19 +15,31 @@ function folder(t) {
   return path.join(dir, 'typed-drafts.json');
 }
 const onDisk = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-// The app as it starts, its card drawn and its conversation read, with no storage of a page before.
-async function startApp(t, file) {
-  const main = createTypedDrafts({ file, has: () => true, report: assert.fail });
-  let answer;
-  const nativeSession = { typedDrafts: () => (answer = Promise.resolve({ ok: true, value: structuredClone(main.all()) })), keepTyped: (...args) => main.keep(...structuredClone(args)) };
-  stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: { nativeSession } }) });
+// What a page leaves for the one loaded after it.
+function pageStorage() {
+  const held = new Map();
+  return { getItem: key => held.get(key) ?? null, removeItem: key => { held.delete(key); }, setItem: (key, value) => { held.set(key, value); } };
+}
+const settle = async () => { for (let round = 0; round < 20; round++) await Promise.resolve(); };
+// A page of the app over main's record. ask: how main answers for it; its card of a pane is drawn as the view of its session (card) or as the box of one not started (pane).
+function loadPage(t, main, { sessionStorage, ask = () => Promise.resolve({ ok: true, value: structuredClone(main.all()) }) } = {}) {
+  const nativeSession = { typedDrafts: () => ask(), keepTyped: (...args) => main.keep(...structuredClone(args)) };
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { sessionStorage, agentrix: { nativeSession } }) });
   const hooks = { ...require('react'), useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}] };
   const load = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => undefined, takeHandoff: () => null } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
-  const drafts = load('src/features/native-session/draft-handoff.ts'), rooms = load('src/shared/room-types.ts');
-  drafts.useHandoff('t1', null, null); await answer; drafts.placeTyped('t1', []);
-  const app = { drafts, rooms, box: () => drafts.draftsOf('t1').box, unsent: () => drafts.draftsOf('t1').unsent };
+  const drafts = load('src/features/native-session/draft-handoff.ts'), rooms = load('src/shared/room-types.ts'), { workspaceShown } = load('src/shared/workspace-gone.ts');
+  const app = { drafts, rooms, box: () => drafts.draftsOf('t1').box, unsent: () => drafts.draftsOf('t1').unsent,
+    card: () => drafts.useHandoff('t1', null, null), pane: () => { drafts.readPane('t1'); drafts.settlePane('t1'); return drafts.draftsOf('t1'); },
+    shown: (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(id => ({ id })) }]) };
   app.send = (draft, ways) => drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), ...draft }, ways);
   app.refuse = (draft, ways = [''], told = 'refused') => { const send = app.send(draft, ways); for (const way of ways) drafts.answerSend(send, way, told, WHY); return send; };
+  return app;
+}
+const record = file => createTypedDrafts({ file, has: () => true, report: assert.fail });
+// The app as it starts, its card drawn and its conversation read, with no storage of a page before.
+async function startApp(t, file) {
+  const app = loadPage(t, record(file));
+  app.card(); await settle(); app.drafts.placeTyped('t1', []);
   return app;
 }
 const said = ({ text, quote: of, images, missing, nobody, why }) => [text, of, images.length, missing, nobody, Object.values(why ?? {})];
@@ -104,4 +116,87 @@ test('a copy main hands back in a switch right after the start neither loses the
       rooms: rooms ? [{ key: id.slice(0, 8), text: 'refused', quote, seats: [], withLead: true, images: [] }] : [] });
     assert.deepEqual(app.unsent().map(said), [['refused', quote, 0, undefined, undefined, [WHY]]]);
   }
+});
+
+const texts = drafts => drafts.map(({ text }) => text);
+// A record with a refused message and words typed and not sent.
+async function keptBefore(t) {
+  const file = folder(t), app = await startApp(t, file);
+  app.refuse({ text: 'refused', quote }); app.drafts.writeBox('t1', { text: 'typed', quote });
+  return file;
+}
+
+test('the box of a pane not started shows the refused messages as an open card does, and the message sent from it leaves them on the disk and in the list', async t => {
+  const file = await keptBefore(t), app = loadPage(t, record(file));
+  app.pane(); await settle();
+  assert.deepEqual(app.pane().unsent.map(said), [['refused', quote, 0, undefined, undefined, [WHY]]]);
+  app.card(); app.send({ text: 'a new one' });
+  assert.match(onDisk(file), /refused.*typed|typed.*refused/);
+  app.drafts.placeTyped('t1', []);
+  assert.deepEqual([texts(app.unsent()), app.box().text], [['refused'], 'typed']);
+});
+
+test('nothing main kept is overwritten before the page has it, whoever writes first; what was written meanwhile is kept beside it', async t => {
+  const ways = { 'a message sent with no card drawn': app => { app.send({ text: 'new' }); }, 'words typed at once': app => { app.card(); app.drafts.writeBox('t1', { quote, text: 'new' }); },
+    'a message refused at once': app => { app.card(); app.refuse({ text: 'new' }); } };
+  for (const [name, write] of Object.entries(ways)) {
+    const file = await keptBefore(t), before = onDisk(file), app = loadPage(t, record(file));
+    write(app); assert.equal(onDisk(file), before, name);
+    app.card(); await settle(); assert.notEqual(onDisk(file), before, name);
+    for (const words of ['refused', 'typed', ...name.includes('no card') ? [] : ['new']]) assert.ok(onDisk(file).includes(`"${words}"`), `${name}: ${words}`);
+    app.drafts.placeTyped('t1', []);
+    const all = [...texts(app.unsent()), app.box().text].filter(Boolean).sort();
+    assert.deepEqual(all, name.includes('no card') ? ['refused', 'typed'] : ['new', 'refused', 'typed'], name);
+  }
+});
+
+test('an app ended before the kept words found their place has them again, with what was written beside them', async t => {
+  const file = await keptBefore(t), app = loadPage(t, record(file));
+  app.card(); await settle(); app.drafts.writeBox('t1', { quote, text: 'new' });
+  for (let start = 0; start < 2; start++) {
+    const next = await startApp(t, file);
+    next.drafts.writeBox('t1', { targets: [] });
+    assert.deepEqual([texts(next.unsent()).sort(), next.box().text], [['refused', 'typed'], 'new']);
+  }
+});
+
+test('the page loaded again, once or twice, before or after main’s answer, still has all of it, each once', async t => {
+  for (const early of [true, false]) {
+    const file = await keptBefore(t), main = record(file), sessionStorage = pageStorage(), first = loadPage(t, main, { sessionStorage });
+    first.card(); if (!early) await settle();
+    first.drafts.writeBox('t1', { quote, text: 'new' });
+    let page;
+    for (let load = 0; load < 2; load++) { page = loadPage(t, main, { sessionStorage }); page.card(); page.drafts.writeBox('t1', { targets: [] }); await settle(); }
+    page.drafts.placeTyped('t1', []);
+    assert.deepEqual([texts(page.unsent()).sort(), page.box().text], [['refused', 'typed'], 'new'], early ? 'before' : 'after');
+    assert.match(onDisk(file), /"refused"/);
+  }
+});
+
+test('an answer of main’s that failed takes nothing off the disk, and the next card asks again', async t => {
+  const file = await keptBefore(t), before = onDisk(file), main = record(file);
+  let asks = 0;
+  const app = loadPage(t, main, { ask: async () => asks++ ? { ok: true, value: structuredClone(main.all()) } : { ok: false, error: 'busy' } });
+  app.card(); app.send({ text: 'new' }); await settle();
+  assert.equal(onDisk(file), before);
+  app.pane(); await settle();
+  assert.deepEqual([asks, texts(app.unsent())], [2, ['refused']]);
+});
+
+test('a project removed takes its kept messages along, also before main answered, and they never come back', async t => {
+  for (const early of [true, false]) {
+    const file = await keptBefore(t), app = loadPage(t, record(file));
+    app.shown('t1', 't2'); app.pane(); if (!early) await settle();
+    app.shown('t2'); await settle();
+    assert.deepEqual([onDisk(file), app.unsent(), app.box().text], ['', [], '']);
+  }
+});
+
+test('a refused message the ended conversation showed as a card waits in the box of the pane after it, once', async t => {
+  const file = folder(t), app = await startApp(t, file);
+  app.drafts.keepCards('t1', 'rs1', [{ clientMessageId: 'm1', text: 'card' }], () => WHY);
+  app.pane(); app.pane();
+  assert.deepEqual(app.unsent().map(said), [['card', null, 0, undefined, undefined, [WHY]]]);
+  app.drafts.keepCards('t1', 'rs2', [], () => '');
+  assert.equal(app.unsent().length, 1);
 });

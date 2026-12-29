@@ -265,3 +265,72 @@ test('the view tells the room which messages the lead refused, so what the membe
   const { alone } = view.nodes().find(node => node.props.onInserts).props.resend, [{ messageId }] = rooms.roomSent('alone-1');
   assert.deepEqual([[...alone], view.why()], [[messageId], [LIST + FULL]]);
 });
+
+test('an entry that came back is its words and its reason: whom it was for is said only of members', async t => {
+  const view = card(t, 'compact-1', { answer: async () => ({ ok: false, error: '正忙' }) });
+  await view.send('hello'); await view.send('again');
+  const entry = said => ['取回', `${LIST}正忙`, said].sort();
+  assert.deepEqual(view.unsent().map(texts => texts.sort()), [entry('hello'), entry('again')]);
+  store.setAside('compact-1', [{ ...store.blankDraft(), text: 'both', targets: [{ seat: 'lead', name: '总指挥', lead: true }, { seat: 'tester', name: '测试' }] }]);
+  assert.ok(view.unsent()[2].includes('发给 总指挥、测试'));
+});
+
+// A pane without a conversation over the real drafts and first message; read: its seat is known and nothing is installed that could start.
+const first = require('../src/shared/first-message.ts');
+async function pane(t, terminalId, props = {}) {
+  const calls = [], bridge = { resume: async (...args) => { calls.push(args); return { ok: false, error: 'claude_login_required' }; } };
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, routingSeats: async () => ({ lead: 'l', effective: { l: { model: 'opus' } } }), onRouting: () => none,
+    getState: async () => ({ ok: true, value: { projects: [{ id: 'p1', terminals: [{ id: terminalId, status: 'stopped' }] }] } }) } }) }, () => harness.dispose());
+  const harness = hookHarness('src/features/terminal/LeadStart.tsx', { ...icons, './i18n': words, './cli-names': { cliNames: none }, './UserAvatar': {}, './RoomHistory': {},
+    './native-store.ts': { refreshNativeSession: async () => true }, './useFittingHint': { fullHintProps: () => ({}), useFittingHint: none },
+    './feed-parts': { withQuote: pure('src/features/reading/message-quote.ts').withQuote, memberLabel: target => target.name, markedWords: text => text,
+      missedWords: missed => missed.map(({ name, reason }) => `${name} 未送达：${reason}`).join('；') } });
+  const all = { terminalId, projectId: 'p1', agents: { claude: { installed: true } }, armed: false, split: true,
+    onAction: async result => (await result).value, onNewTerminal() {}, onExpand: () => calls.push('expanded'), ...props };
+  const nodes = () => elements(harness.render('LeadStart', all).result), box = () => nodes().find(node => node.type === 'textarea').props;
+  nodes(); await settle();
+  return { calls, nodes, box, rows: () => nodes().filter(node => node.type === 'li').map(node => elements(node).flatMap(({ props: { children } }) => typeof children === 'string' ? children : [])),
+    take: index => { nodes().filter(node => node.props.children === '取回')[index].props.onClick(); nodes(); }, type: value => { box().onChange({ target: { value } }); nodes(); },
+    enter: async () => { box().onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} }); nodes(); await settle(); nodes(); } };
+}
+const back = (text, more) => ({ ...store.blankDraft(), text, why: { '': '' }, ...more });
+
+test('a card not started lists what came back as an open one does; 取回 brings one into its box, and what is typed or sent there leaves the others', async t => {
+  store.setAside('pane-1', [back('one', { why: { '': 'claude_login_required' }, quote: { who: '前端', excerpt: 'the plan' } }), back('two'), back('three', { images: ['data:image/png;base64,AAAA'] })]);
+  const view = await pane(t, 'pane-1'), names = () => view.rows().map(texts => ['one', 'two', 'three', 'typed'].find(word => texts.includes(word)));
+  assert.deepEqual(names(), ['one', 'two', 'three']);
+  assert.ok(view.rows()[0].some(text => text.startsWith('Claude Code 未送达：')) && !view.rows().flat().some(text => /_/.test(text)));
+  view.type('typed'); view.take(0);
+  assert.deepEqual([view.box().value, names()], ['> **前端**：\n> the plan\n\none', ['two', 'three', 'typed']]);
+  assert.deepEqual([view.nodes().filter(node => node.props.children === '取回').map(node => node.props.disabled), view.rows()[1].includes('对话开始后可以取回')], [[false, true, false], true]);
+  view.type('changed'); await view.enter();
+  assert.deepEqual([view.box().value || first.heldFirstMessage('pane-1')?.text, names(), view.calls.includes('expanded')], ['changed', ['two', 'three', 'typed'], false]);
+});
+
+test('a picture or member in the box stays there for the conversation, and one that came back is listed instead', async t => {
+  store.writeBox('pane-2', { text: 'for later', quote: { who: '前端', excerpt: 'the plan' } });
+  const view = await pane(t, 'pane-2');
+  assert.deepEqual([view.box().value, view.rows(), store.draftsOf('pane-2').box.text], ['', [], 'for later']);
+  store.setAside('pane-3', [back('lost', { nobody: true })]); store.takeUnsent('pane-3', store.draftsOf('pane-3').unsent[0].id);
+  const other = await pane(t, 'pane-3');
+  assert.deepEqual([other.box().value, other.rows().length], ['', 1]);
+});
+
+test('a bare code is told by no bar where the pane had a session, and a command refused with one is told in words', async t => {
+  const { nativeTells } = real('src/features/native-session/native-store.ts'), entry = { model: emptyModel(), dismissed: 'rs1' };
+  assert.deepEqual([nativeTells(entry, 'claude_login_required'), nativeTells(entry, '一句话'), nativeTells(undefined, 'claude_login_required')], [true, false, false]);
+  const told = [], nativeSession = { newConversation: async () => ({ ok: false, error: 'claude_login_required' }) };
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: { nativeSession } }) }, () => harness.dispose());
+  const harness = hookHarness('src/features/native-session/useComposerActions.ts', { './i18n': words, 
+    ...Object.fromEntries(['native-composer', 'panel-read'].map(name => [`./${name}.ts`, real(`src/features/native-session/${name}.ts`)])) });
+  const { run } = harness.render('useComposerActions', { terminalId: 'bar-1', sessionId: 's', projectId: 'p1', agent: 'claude', clear() {}, restore: (_words, _here, message) => told.push(message),
+    onError: message => { if (message) told.push(message); } }).result;
+  await run({ kind: 'new' }, '/clear');
+  assert.ok(told.length === 2 && told.every(message => /登录/.test(message) && !/_/.test(message)), String(told));
+});
+
+test('the name of who did not get it has its place in the sentence', () => {
+  const english = { ...words, t: (text, values) => words.t({ '{name} 未送达：{reason}': 'Not delivered to {name}: {reason}', '{name} 送达状态未知': 'Delivery to {name} unknown' }[text] ?? text, values) };
+  const { missedWords } = rendererLoader({ ...icons, './i18n': english, './Markdown': {}, './UserAvatar': {}, './ImageLightbox': {} }, REAL)('src/features/reading/PendingPromptEntries.tsx');
+  assert.equal(missedWords([{ name: 'Claude Code', status: 'failed', reason: 'busy' }, { name: 'Tester', status: 'unknown' }]), 'Not delivered to Claude Code: busy；Delivery to Tester unknown');
+});

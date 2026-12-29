@@ -291,6 +291,26 @@ test('a Claude Code that cannot drop its queue keeps the waiting messages beside
   assert.deepEqual([alone.fake.closes.length, alone.receipts(alone.waiting).at(-1).status], [1, 'rejected'], 'without background work its queue is closed');
 });
 
+test('a message that waits in Claude Code’s session for a cleared key comes back when another account signs in', async t => {
+  for (const [account, status] of [['second', 'rejected'], ['first', 'delivered']]) {
+    let version = 1;
+    const [first, waiting] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'], fake = fakeSdk({ auto: false });
+    const f = await pane(t, { create: (spec, emit) => createClaudeSession(spec, emit, { loadSdk: async () => fake.sdk, resolveExecutable: async () => process.execPath,
+      credentialVersion: () => version, credentials: { read: () => 'sk-ant-offline-router-not-real' }, usage: { record: () => ({ snapshot: {}, deltaUsdMicros: 0 }) } }) });
+    const signedIn = accountScopeId => f.router.holdLimits('p', { claude: { accountScopeId } });
+    signedIn('first');
+    await f.send(first);
+    await waitFor(() => fake.inputs.length === 1, 'the first message reaches the CLI');
+    version = 2;
+    await f.send(waiting);
+    signedIn(account);
+    fake.emit({ type: 'result', uuid: 'r1', user_message_uuids: [first], subtype: 'success', terminal_reason: 'completed', queued_turn_count: 0, total_cost_usd: 0, modelUsage: {} });
+    await waitFor(() => f.receipts(waiting).at(-1).status === status, 'the waiting message is settled');
+    assert.equal(fake.inputs.length, status === 'rejected' ? 1 : 2);
+    if (status === 'rejected') assert.match(f.receipts(waiting).at(-1).reason, /^账号或计费方式在切换期间变了/);
+  }
+});
+
 test('/new waits for a message on its way, held, waking or queued', async t => {
   const f = await pane(t, { wakeGate: Promise.withResolvers(), waking: Promise.withResolvers() }), refused = /还有消息没有送达/;
   await f.park();

@@ -2,11 +2,12 @@ const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const roleBegins = require('node:diagnostics_channel').channel('agentrix.role.begins');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote } = require('./room-send.cjs');
-const { hasSegment, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
+const { hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomTargetHandoff, roomTargetRevocation, roomRunRecord } = require('../features/memory/room-records.cjs');
@@ -641,35 +642,80 @@ async function recordedOwner(memory, project, { runId, controlId, cwd }) {
   return fact ? fact.room?.ownerMessageId ?? OWNER_MARK.exec(fact.text)?.[1] ?? null : null;
 }
 
-// The messages the inbox of a run at work holds, by run. A helper that ends its run refuses first what it did not read; one that
-// is killed, or whose SSH channel is lost, says nothing: its end, or its absence after a restart or reconnect, settles them.
+// The owner's runs of this computer that main has not let begin, one mark each on disk. Main takes the mark away just before a role may begin
+// (features/resources/role-starts.cjs), so a run that is over with its mark still there never began, also when the app was gone meanwhile.
+function createUnbegunRuns(directory, report) {
+  const file = id => path.join(directory, 'unbegun-' + id);
+  function drop(id) {
+    if (!directory || !messageIdPattern.test(id)) return;
+    try { fs.rmSync(file(id), { force: true }); }
+    catch (error) {
+      report(error);
+      // A mark that cannot be removed must not say that the run never began.
+      try { fs.writeFileSync(file(id), ''); } catch (failure) { report(failure); }
+    }
+  }
+  // Heard until the process ends: a role let go while the app closes has begun as well.
+  roleBegins.subscribe(drop);
+  return { drop,
+    async add(id) {
+      if (!directory) return;
+      try {
+        await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
+        await fsp.writeFile(file(id), id, { flag: 'wx', mode: 0o600 });
+      } catch (error) { report(error); }
+    },
+    has: id => !!directory && fsp.readFile(file(id), 'utf8').then(text => text === id, () => false),
+  };
+}
+
+const HELD_STOPPED = '角色在等电脑空出资源时被停下，没有收到消息，请再发一次。';
+const HELD_OVER = '角色还在等电脑空出资源时，Agentrix 已关闭或角色已退出，所以没有启动，也没有收到消息，请再发一次。';
+const HELD_UNSURE = '无法确认角色是否已经启动并收到消息。请先查看它的进展，再决定是否重发。';
+const begun = (call, receipt, run) => call?.done && !call.unconfirmed || receipt?.started || receipt?.confirmedAt
+  || run?.session || ['running', 'waiting', 'done'].includes(run?.state);
+
+// The messages the inbox of a run at work holds, by run (false), and those in the brief of a start held for memory or CPU (true). A helper that
+// ends its run refuses first what its inbox left unread; one that is killed, or whose SSH channel is lost, says nothing: its end, or its absence
+// after a restart or reconnect, settles them. A held start that ends before it began never got its message.
 const QUEUED_RUN_LIMIT = 512, QUEUED_SEGMENTS = 5;
-function createQueuedDeliveries({ context, scope, read, readRun, lostDelivery, lose, report }) {
+function createQueuedDeliveries({ context, scope, read, readRun, lostDelivery, lose, unbegun, report }) {
   const queued = new Map(), signedEnds = new Map(), scanned = new Map();
   function note(room, { id }, deliveries) {
     for (const item of deliveries ?? []) {
-      if (!inInbox(item)) { queued.get(item.runId)?.ids.delete(id); continue; }
-      const held = queued.get(item.runId) ?? { terminalId: room.terminalId, ids: new Set() };
-      held.ids.add(id);
+      const start = heldStart(item);
+      if (!start && !inInbox(item)) { queued.get(item.runId)?.ids.delete(id); continue; }
+      const held = queued.get(item.runId) ?? { terminalId: room.terminalId, ids: new Map() };
+      held.ids.set(id, start);
       bounded(queued, item.runId, held, QUEUED_RUN_LIMIT);
       // The run can end before the outcome of the send is saved.
       if (room.session?.calls?.calls?.get(item.runId)?.done) void check(room.project.id, room.terminalId, item.runId);
     }
   }
+  async function unstarted(runId, call, receipt) {
+    if (!await unbegun.has(runId)) return { status: 'unknown', reason: HELD_UNSURE };
+    const stopped = ['lead', 'owner'].includes(call?.failure?.stoppedBy ?? receipt?.ended?.stoppedBy);
+    return { status: 'failed', reason: stopped ? HELD_STOPPED : HELD_OVER };
+  }
   async function settle(room, runId, held) {
     const call = room.session?.calls?.calls?.get(runId), local = room.project.kind !== 'ssh';
     if (call && !call.done) return;
-    if (signedEnds.has(runId)) return queued.delete(runId);
-    const cwd = call?.cwd ?? (await scope(room.project.id, room.terminalId)).runs.find(run => run.id === runId)?.cwd ?? room.cwd;
+    const starts = [...held.ids.values()].includes(true);
+    if (signedEnds.has(runId) && !starts) return queued.delete(runId);
+    const run = starts || !call?.cwd ? (await scope(room.project.id, room.terminalId)).runs.find(run => run.id === runId) : null;
+    const cwd = call?.cwd ?? run?.cwd ?? room.cwd;
     const receipt = local || !call ? await readRun(room, cwd, runId) : null;
     const over = call?.done || receipt?.ended || receipt?.settled || receipt?.gone || local && receipt === null;
-    if (!over || !lostDelivery) return;
+    if (!over) return;
     // Only the helper itself names its agent in the end it writes. Over SSH its refusals can be lost with the channel.
-    if (local && receipt?.ended?.agent) return queued.delete(runId);
+    const told = signedEnds.has(runId) || local && receipt?.ended?.agent;
     const disconnected = !local && (!call || call.failure?.stoppedBy === 'connection');
-    for (const ownerMessageId of [...held.ids]) {
-      await lose(room.project.id, room.terminalId, ownerMessageId, runId, await lostDelivery({ runId, cwd, ownerMessageId, local, disconnected }));
+    for (const [ownerMessageId, start] of [...held.ids]) {
+      const outcome = start ? !begun(call, receipt, run) && await unstarted(runId, call, receipt)
+        : !told && await lostDelivery?.({ runId, cwd, ownerMessageId, local, disconnected });
+      if (outcome) await lose(room.project.id, room.terminalId, ownerMessageId, runId, outcome);
     }
+    if (starts) unbegun.drop(runId);
     if (queued.get(runId) === held) queued.delete(runId);
   }
   // Once for each conversation a pane is found in: what an earlier start of the app left queued.
@@ -1232,8 +1278,14 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const checkTarget = createTargetCheck(context);
   const starts = createRoomStartWaits(checkTarget);
   const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
+  const unbegun = createUnbegunRuns(history.pendingDirectory, report);
   const launch = createTrackedLaunch({ integrationDir, report, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
-    admit: messages.admit, unadmit: messages.unadmit });
+    async admit(room, run) {
+      const admitted = await messages.admit(room, run);
+      if (admitted && room.project.kind !== 'ssh') await unbegun.add(run.id);
+      return admitted;
+    },
+    unadmit(room, run) { unbegun.drop(run.id); return messages.unadmit(room, run); } });
   const roomClosed = (projectId, terminalId) => {
     try { history.context(projectId, terminalId); return false; } catch (error) { return isRoomClosed(error); }
   };
@@ -1258,7 +1310,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     awaitEnd: (room, run) => awaitRoleEnd(run, () => current(room), receiptReader(room)),
   });
   // Given the bootstrap, a local read also judges a run whose helper is gone (dispatch-intake.cjs readRoleReceipt).
-  const inboxes = createQueuedDeliveries({ context, scope, read, report, lose: loseDelivery, lostDelivery: intervene?.lostDelivery,
+  const inboxes = createQueuedDeliveries({ context, scope, read, report, unbegun, lose: loseDelivery, lostDelivery: intervene?.lostDelivery,
     readRun: (room, cwd, id) => room.project.kind === 'ssh' ? readRemoteReceipt?.(room, cwd, id) : readReceipt(cwd, id, room.session?.bootstrapFile) });
   const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
   const syncOwnerRun = row => {

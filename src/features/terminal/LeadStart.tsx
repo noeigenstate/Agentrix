@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon } from '@phosphor-icons/react';
+import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon, Warning } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -9,11 +9,13 @@ import { followSeats } from '../../shared/routing-store.ts';
 import { draftOf, heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
-import { TimelineStep, UserMessage } from '../reading/feed-parts';
+import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
+import { draftsOf, emptyBox, fitsPane, isUnsure, paneWords, readPane, settlePane, takeInPane, watchDrafts, wayOf, writeBox } from '../native-session/draft-handoff.ts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { PlacedWords } from '../native-session/composer-text.ts';
-import { knownCause } from '../native-session/native-words.ts';
+import { knownCause, returnedWords, unexplained } from '../native-session/native-words.ts';
+import { aboutUnsent, unsentList, whyUnsent, type UnsentRow, type UnsentWords } from '../native-session/unsent-list.ts';
 import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
@@ -161,6 +163,15 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
   </div>;
 }
 
+// The messages of the pane that came back, as an open conversation lists them (NativeSessionView): agent is its CLI by name, lead what its conversation is called.
+function returnedRows(terminalId: string, unsent: ReturnType<typeof draftsOf>['unsent'], agent: string, lead: string, take: (id: string) => void) {
+  const words: UnsentWords = { t, lead, wayOf, labelOf: target => memberLabel(target, t), unsure: draft => isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复'),
+    missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
+    reasonOf: (kept, to) => returnedWords(kept, to.lead ? agent : to.name) ?? (to.unknown ? null : unexplained(to.lead ? agent : '')) };
+  return unsent.map((draft): UnsentRow => ({ id: draft.id, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, null), about: aboutUnsent(draft, words), why: whyUnsent(draft, words),
+    waiting: !fitsPane(draft) && t('对话开始后可以取回'), take: fitsPane(draft) ? () => take(draft.id) : undefined }));
+}
+
 // A pane with no session is already the conversation: the room's earlier conversations above, and the message box. The orchestrator seat's CLI and
 // model (Team & models) start, continuing its latest conversation, when the pane is `armed` (the selected pane of an expanded project) or with the
 // owner's first message, which the conversation that takes the pane over sends; opening the app, a press, focus or typing start nothing. While
@@ -190,7 +201,12 @@ export function LeadStart({
   // they are. The start is on its way while it has no notice; the words sent to it are under the split it goes to, and
   // under the box's own pane once it failed.
   const [drawn] = useState(boxDrawn), start = useStore(watchLeadStarts, () => leadStartOf(terminalId, drawn));
-  const target = start && !start.notice ? start.pane : terminalId, text = useStore(watchFirstMessage, () => draftOf(terminalId));
+  readPane(terminalId);
+  useEffect(() => settlePane(terminalId));
+  const { box: draft, unsent } = useStore(watchDrafts, () => draftsOf(terminalId)), kept = paneWords(draft);
+  // The box shows the pane's own words, and else those that came back into it (取回, an earlier start of the app), which the disk has until they are sent.
+  const target = start && !start.notice ? start.pane : terminalId, typed = useStore(watchFirstMessage, () => draftOf(terminalId)), text = typed || kept;
+  const write = (words: string) => { if (typed || !kept) keepDraft(terminalId, words); else writeBox(terminalId, { text: words }); };
   const asked = useStore(watchFirstMessage, () => heldFirstMessage(target));
   // queued: the message is sent, and waits to know whether the CLI can start.
   const starting = !!start && !start.notice, queued = !!asked?.waits && !starting;
@@ -238,7 +254,9 @@ export function LeadStart({
   // The owner's message is the owner asking: it starts the CLI also after it kept exiting. One sent while the pane's own start is on its way waits for
   // it, and one sent before it is known whether the CLI can start waits for that.
   const send = () => {
-    if (!sendable || !sendDraft(terminalId, target, !starting && !(agent && known)) || starting) return;
+    if (!sendable) return;
+    if (!typed) { emptyBox(terminalId); keepDraft(terminalId, text); }
+    if (!sendDraft(terminalId, target, !starting && !(agent && known)) || starting) return;
     askPast();
     if (agent && known) begin(agent, true);
   };
@@ -253,8 +271,9 @@ export function LeadStart({
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
   const name = agent ? labelOf(agent) : t('总指挥');
+  const rows = returnedRows(terminalId, unsent, name, name, id => { takeInPane(terminalId, id, typed, withQuote); keepDraft(terminalId, ''); box.current?.focus(); });
   // Only a small card's empty middle takes the mark: a pane of an expanded project starts at once.
-  const Mark = agent ? brandIconOf(agent) : null, marked = split && !asked && !notice && (image || Mark);
+  const Mark = agent ? brandIconOf(agent) : null, marked = split && !asked && !notice && !unsent.length && (image || Mark);
   return <div className="reading-view lead-start">
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
@@ -268,9 +287,10 @@ export function LeadStart({
       <div className="reading-ring" aria-hidden="true" />
     </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
+    {unsentList(rows, t, Warning)}
     <div className="reading-composer">
       <PlacedWords input={box}><textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
-        onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
+        onChange={event => write(event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

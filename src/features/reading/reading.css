@@ -412,7 +412,20 @@
 /* The list scrolls when it is long; its 4px padding keeps the buttons' focus rings (2px + 2px offset) inside the scrolled box, and the same negative margin keeps the notice's own spacing. */
 .reading-outbox > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none;
   background: var(--reading-surface) local; }
-.reading-outbox li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* An entry is its words on one line and why it came back under them, with 取回 beside both: three fit the list at ordinary text length, two on a narrow card. */
+.reading-outbox li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: start; min-width: 0;
+  color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-outbox li > * { grid-column: 1; }
+.reading-outbox li > * + :not(.reading-notice-actions) { margin-top: 4px; }
+.reading-outbox li > .reading-notice-actions { grid-column: 2; grid-row: 1 / span 6; align-self: center; }
+/* In a short card the list gives way, never the message box under it: its title goes unseen and it scrolls in the height that is left. */
+@container project-slot (max-height: 300px) {
+  .reading-scroll-area { overflow: clip; }
+  .reading-outbox { flex: 0 1 auto; min-height: 84px; margin-bottom: 4px; padding-block: 4px; }
+  .reading-outbox > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .reading-outbox > :is(ul, ol) { min-height: 0; max-height: none; gap: 4px; }
+  .reading-outbox li > * + :not(.reading-notice-actions) { margin-top: 0; }
+}
 .reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
 .reading-notice-why { margin: 0; color: var(--danger); }

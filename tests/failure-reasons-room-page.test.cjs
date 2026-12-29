@@ -47,7 +47,7 @@ async function open(t, { entries = [], storage = new Map() } = {}) {
   return { drafts, mentions, calls, answers, draw, storage, offered, text: () => draw().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
     push: (id, deliveries, more) => push({ projectId: 'p1', terminalId: 't1', conversation: 'A', entries: [entryOf(id, deliveries, more)] }),
     // What main's workspace says of a run: what it waits for, or null once it is at work.
-    run: (id, waitingFor) => state({ projects: [{ terminals: [{ agentUsage: { calls: [{ items: [{ id: `dispatch:${id}`, waitingFor }] }] } }] }] }),
+    run: (id, waitingFor, failure) => state({ projects: [{ terminals: [{ agentUsage: { calls: [{ items: [{ id: `dispatch:${id}`, waitingFor, failure }] }] } }] }] }),
     // The owner's message to these, as the box sends it; the lead's own answer is the caller's to give.
     async send(targets, deliveries) {
       const roles = targets.filter(target => !target.lead), withLead = roles.length < targets.length; answers.send = () => deliveries;
@@ -128,6 +128,20 @@ test('a member held for memory or CPU is a calm waiting line by either way main 
     const later = await open(t, { entries: [entryOf('m2', [started({ reason: WHY })]), { ...entryOf('h', []), deliveries: undefined, speaker, blocks: [{ kind: 'text', text: '好了' }] }] });
     assert.match(later.text(), /请核对 已启动/);
   }
+});
+
+test('a member over while it was still held reads neither as started nor as starting by itself, on the bubble and the recorded message', async t => {
+  const started = word({ seat: 'backend' }, 'started', { runId: 'r1', reason: WHY }), held = { kind: 'resources', reason: 'memory', freePercent: 8 };
+  for (const recorded of [false, true]) {
+    const view = await open(t);
+    if (recorded) view.push('m1', [started]); else await view.send([BACKEND], [started]);
+    view.draw(); view.run('r1', held); assert.match(view.text(), /等待启动/);
+    for (let push = 0; push < 2; push++) { view.run('r1', null, { reason: 'killed' }); assert.match(view.text(), /请核对 送达状态未知$/); }
+  }
+  // The app started again: main's word on it is the first the window hears.
+  const later = await open(t, { entries: [entryOf('m1', [word({ seat: 'backend' }, 'failed', { runId: 'r1', reason: '没有启动，请再发一次。' })])] });
+  assert.match(later.text(), /未送达：没有启动，请再发一次。 重新发送$/);
+  later.offered('重新发送')[0](); assert.deepEqual(later.calls.again, [['m1', ['backend']]]);
 });
 
 test('a refusal that comes after 已排队 changes the bubble and offers 重新发送 once', async t => {

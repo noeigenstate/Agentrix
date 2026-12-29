@@ -34,7 +34,7 @@ function membersText(items: ProjectState['items'], one: string, many: string) {
 const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide soft-tag', awaiting: 'is-decide soft-tag', stuck: 'is-error', resources: '',
   working: 'is-working', review: 'is-review', error: 'is-error', complete: 'is-complete', idle: '' };
 
-function statusText(project: Project, { kind, items }: ProjectState) {
+function statusText(project: Project, { kind, items }: ProjectState, failed: boolean) {
   // What waits on the owner's answer comes first: an agent's message that calls the owner (@主人), an open question or a permission request.
   if (kind === 'decide') return t('需要你决定');
   if (kind === 'awaiting') return t('等你确认');
@@ -44,7 +44,7 @@ function statusText(project: Project, { kind, items }: ProjectState) {
   if (kind === 'review') return t('等待你查看');
   if (kind === 'error') return t('需要检查');
   if (kind === 'complete') return t('本轮已完成');
-  if (project.status === 'codex') return project.codexActivity === 'interrupted' ? t('已中断') : t('{agent} 会话中', { agent: agentShortLabel(project.agent ?? 'codex') });
+  if (project.status === 'codex') return project.codexActivity === 'interrupted' ? t(failed ? '失败' : '已中断') : t('{agent} 会话中', { agent: agentShortLabel(project.agent ?? 'codex') });
   if (project.status === 'shell') return t('终端就绪');
   if (project.status === 'starting') return project.kind === 'ssh' ? t('正在连接 SSH') : t('正在启动');
   // A session with no terminal (the API) that ended is no exited terminal.
@@ -181,7 +181,12 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // A new turn starts the edge and dot together; ordinary renders keep their clock.
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
   const decision = project.awaitingDecision ?? null;
-  const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = statusText(project, state);
+  // Only a stop is an interruption: a turn that ended by an error failed, as the native session of the same run says (MainModel).
+  const failed = useNativeValue(all => project.terminals.some(({ id, codexActivity, nativeRuntimeSessionId }) => {
+    const native = codexActivity === 'interrupted' && nativeRuntimeSessionId ? all.get(id)?.model : null;
+    return native?.identity?.runtimeSessionId === nativeRuntimeSessionId && native?.turn.status === 'failed';
+  }));
+  const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = statusText(project, state, failed);
   // The tag keeps to its few words; how much is free is in its tooltip.
   const statusTitle = state.wait ? resourceWords(state.wait, t) : status;
   // A state of the members is not the Orchestrator's: a neutral mark stands in for its brand there.

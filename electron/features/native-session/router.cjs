@@ -786,6 +786,7 @@ function createRouter({
     spec[ROUTER_MANAGED] = true;
     // What a freed conversation does itself (a !command's output, older history, a permission change) waits for room as a message does.
     spec.requestWake = () => wakeFor(record, arrival(record));
+    spec.accountScope = () => accountScope(spec);
     record.runtime = native.create(spec, receive);
     record.runtimeClose = null;
   }
@@ -2584,12 +2585,13 @@ function createRouter({
     const record = sessions.get(id);
     return switches.inPlace(id) ?? record?.modeWait ?? record?.modeFlight ?? null;
   }
+  const accountScope = spec => accountLimits.get(spec.projectId)?.[spec.agent]?.accountScopeId ?? null;
   // What the owner saw when sending: a message that waited goes out under nothing looser, and on no other account.
   function termsOf({ spec, nativePolicy }) {
     const { native } = nativeAdapterOf(spec.agent);
     const account = nativePolicy.select && spec.kind !== 'ssh' ? `${accountEpoch}:${native.route?.().billing ?? ''}` : null;
     return { permissions: PERMISSION_RANK[spec.permissions ?? ownerPermissions()] ?? null, account,
-      scope: accountLimits.get(spec.projectId)?.[spec.agent]?.accountScopeId ?? null };
+      scope: accountScope(spec) };
   }
   function brokenTerms({ terms }, record) {
     const latest = termsOf(record);

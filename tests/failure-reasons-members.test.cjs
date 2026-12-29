@@ -17,6 +17,8 @@ const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
+const { releasesStart } = require('../electron/features/resources/role-starts.cjs');
+const dispatch = require('../integration/dispatch.cjs');
 
 const RAW = /[a-z]+_[a-z]+|收件箱|工作者|子代理/;
 const ended = (message = '角色已结束。') => Object.assign(new Error(message), { runEnded: true });
@@ -61,9 +63,9 @@ test('a member still closing is waited for, and one that never ends is not start
   }
 });
 
-test('the message is resumed once only: the run that took the seat meanwhile ending too gives it back with the reason', async () => {
+test('the message is resumed once only: the run that goes on with the conversation meanwhile ending too gives it back with the reason', async () => {
   const f = room({ async intervene(_pane, callId) { f.written.push(callId); f.state.runs[0].state = 'done'; throw ended(); },
-    async launch() { f.launched.push(1); return { busyRun: { id: 'run-c', seat: 'dev', agent: 'claude', state: 'running' } }; } });
+    async launch() { f.launched.push(1); return { busyRun: { id: 'run-c', seat: 'dev', agent: 'claude', state: 'running', session: 'talk' } }; } });
   const item = await f.send();
   assert.deepEqual([item.status, item.reason, f.written, f.launched.length], ['failed', '角色已结束。', ['dispatch:run-a', 'dispatch:run-c'], 1]);
 });
@@ -75,6 +77,60 @@ test('two messages to a member that ended start one run: the second joins it', a
   }, async launch() { f.launched.push(1); f.state.runs.push({ ...f.run, id: 'run-b', state: 'running', startedAt: 2 }); return { runId: 'run-b' }; } });
   const items = await Promise.all([f.send(), f.send()]);
   assert.deepEqual([items.map(item => item.runId), f.launched.length, f.written], [['run-b', 'run-b'], 1, ['dispatch:run-b']]);
+});
+
+// The run a message was for ends under it, with another run of the seat at work.
+function endsBeside(other, overrides) {
+  const f = room({ async intervene(_pane, callId) { f.written.push(callId); f.state.runs[0].state = 'done'; throw ended(); }, ...overrides });
+  f.state.runs.push({ ...f.run, session: 'other talk', startedAt: 2, ...other });
+  return f;
+}
+
+test('a plain @ whose member ended goes on in that member’s conversation, never to another copy or run of the seat', async () => {
+  for (const other of [{ id: 'copy', seat: 'dev#2' }, { id: 'later', seat: 'dev', startedAt: 0 }]) {
+    const f = endsBeside(other), item = await f.send();
+    assert.deepEqual([item.status, item.runId, f.written, f.launched.map(({ previous }) => previous.id)], ['resumed', 'run-b', ['dispatch:run-a'], ['run-a']]);
+    const busy = endsBeside(other, { launch: async () => ({ busyRun: f.state.runs[1] }) }), back = await busy.send();
+    assert.deepEqual([back.status, back.runId, busy.written], ['failed', 'run-a', ['dispatch:run-a']]);
+    assert.match(back.reason, /另一项任务/);
+  }
+});
+
+test('a conversation that cannot go on gives the message back: no fresh run takes it', async () => {
+  const f = endsBeside({ id: 'copy', seat: 'dev#2' }, { async launch(_room, _role, { previous }) { f.launched.push(previous?.id); return { resumeUnavailable: true }; } });
+  const lost = await f.send();
+  assert.deepEqual([lost.status, lost.reason, f.launched], ['failed', '上一段对话已无法继续，请重新 @ 该角色。', ['run-a']]);
+  const unknown = endsBeside({ id: 'copy', seat: 'dev#2' });
+  unknown.state.runs[0].session = null;
+  assert.deepEqual([(await unknown.send()).status, unknown.launched], ['failed', []]);
+});
+
+test('a message kept for a member that ended waits for that run’s conversation, also after the app started again', async t => {
+  const pendingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'member-kept-'));
+  t.after(() => fs.rmSync(pendingDirectory, { recursive: true, force: true }));
+  const role = { presence: { state: 'offline', reason: 'ssh' } }, told = [], shared = { pendingDirectory, scheduleTimer: () => ({ unref() {} }) };
+  const before = endsBeside({ id: 'copy', seat: 'dev#2' }, shared);
+  Object.assign(before.state.roles[1], role);
+  assert.equal((await before.send()).status, 'waiting');
+  before.api.dispose();
+  const after = room({ ...shared, completeTargets: (_room, _entry, deliveries) => { told.push(...deliveries); } });
+  t.after(() => after.api.dispose());
+  after.state.runs = before.state.runs;
+  Object.assign(after.state.roles[1], role);
+  await after.api.refreshRoom('p', 't');
+  delete after.state.roles[1].presence;
+  await after.api.refreshRoom('p', 't');
+  assert.deepEqual([after.launched.map(({ previous }) => previous.id), after.written, told.at(-1).status], [['run-a'], [], 'resumed']);
+});
+
+test('the run that goes on with an ended one’s conversation is read-only where that one was, and is asked for no more than it had', async () => {
+  for (const readOnly of [true, false]) {
+    const f = endsBeside({ id: 'copy', seat: 'dev#2' });
+    f.state.roles[1].access = 'all';
+    f.state.runs[0].readOnly = readOnly;
+    await f.send();
+    assert.deepEqual(f.launched.map(request => [request.readOnly, request.sameAccess]), [[readOnly, true]]);
+  }
 });
 
 test('a raw English failure never reaches the owner', async () => {
@@ -340,4 +396,89 @@ test('a start the server may have made before SSH dropped is uncertain, not fail
   const f = room({ launch: async () => ({ status: 'unknown', reason }) });
   f.state.runs = [];
   assert.deepEqual(await f.send(), { target: { seat: 'dev' }, runId: null, status: 'unknown', reason });
+});
+
+// A real start of a member, held for memory: the helper is a stand-in that only keeps the run's receipt. `open` is the app started (again).
+async function heldStart(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'member-held-'))), cwd = path.join(root, 'repo'), userData = path.join(root, 'profile');
+  const runtime = path.join(userData, 'runtime-a'), bootstrapFile = path.join(runtime, 'pane.json'), sessionKey = randomUUID(), project = { id: 'project', kind: 'local', path: cwd };
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  initMemoryTestGit(cwd);
+  fs.writeFileSync(bootstrapFile, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, projectId: 'pane', projectPath: cwd, sessionKey, pipeName: 'fixture' }), { mode: 0o600 });
+  const helper = {}, opened = [];
+  t.mock.method(dispatch, 'startDetached', async (argv, { store, roleArtifacts, beforeLaunch, onEvent }) => {
+    const id = randomUUID();
+    t.after(() => fs.rmSync(roleArtifacts.folder, { recursive: true, force: true }));
+    store.create({ id, argv, cwd, createdAt: Date.now() });
+    Object.assign(helper, { id, update: changes => store.update(id, changes) });
+    await beforeLaunch(id, {});
+    onEvent({ id, type: 'dispatch.waiting', kind: 'resources', reason: 'memory' });
+    return new Promise(() => {});
+  });
+  t.after(async () => {
+    for (const app of opened) await app.close();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  function open() {
+    const memory = createMainMemory({ userData }), pushed = [], calls = new Map();
+    const session = { terminalId: 'pane', projectId: 'project', sessionKey, bootstrapFile, agent: 'claude', nativeRuntimeSessionId: 'segment', calls: { calls } };
+    const host = createRoomHost({ memory, report: assert.fail, integrationDir: path.resolve(__dirname, '../integration'), intervene: assert.fail,
+      history: { pendingDirectory: path.join(userData, 'room-pending'), context: () => ({ project, cwd, terminalId: 'pane', segmentId: 'segment', segmentIds: ['segment'],
+        session, lead: { kind: 'agent', role: 'lead' } }) },
+      readReceipt: async (_cwd, id) => dispatch.detachedRuns(cwd).readNow(id),
+      routing: () => ({ seatsInfo: () => ({ lead: 'lead', conductor: true, effective: { dev: { model: 'sonnet' } },
+        roles: [{ id: 'lead', enabled: true }, { id: 'dev', name: '开发', enabled: true }] }) }),
+      send: (_channel, packet) => pushed.push(...packet.entries) });
+    let closed;
+    const app = { host, refresh: () => host.refreshRoom('project', 'pane'), told: id => pushed.findLast(entry => entry.id === id)?.deliveries?.[0],
+      send: extra => host.send('project', 'pane', { text: '看一下', targets: [{ seat: 'dev' }], ...extra }),
+      // The end of the run as main's own list of calls has it.
+      end(failure) {
+        const call = { key: helper.id, dispatch: true, seat: 'dev', title: 't', sourceAgent: 'claude', cwd, startedAt: 1, finishedAt: 2, done: true, unconfirmed: true, failure };
+        calls.set(helper.id, call);
+        return host.observe(project, session, call, { version: 1, type: 'dispatch-end', id: helper.id, ...failure });
+      },
+      close: () => closed ??= (async () => { await host.dispose(); await memory.flush(); })() };
+    opened.push(app);
+    return app;
+  }
+  return { helper, open, begin: () => releasesStart(async () => {})({ runId: helper.id }) };
+}
+const over = { settled: true, exitCode: 1, waiting: null };
+
+for (const [name, went, expected] of [['Agentrix closed before there was room', async () => {}, ['failed', /Agentrix 已关闭.*没有启动.*再发一次/]],
+  ['main had let it go', f => f.begin(), ['unknown', /无法确认.*再决定是否重发/]],
+  ['it had begun', async f => { await f.begin(); await f.helper.update({ confirmedAt: 5 }); }, ['started', /内存不足/]]]) {
+  test(`a held start found over after a restart is told by what is certain: ${name}`, async t => {
+    const f = await heldStart(t);
+    let app = f.open();
+    const { messageId, deliveries: [item] } = await app.send();
+    assert.equal(item.status, 'started');
+    await app.refresh();
+    assert.equal(app.told(messageId).status, 'started', 'while it is held all stays');
+    await went(f);
+    await app.close();
+    app = f.open();
+    await app.refresh();
+    assert.equal(app.told(messageId), undefined, 'its helper still waits for Agentrix');
+    await f.helper.update(over);
+    await app.host.dispose();
+    app = f.open();
+    await app.refresh();
+    const [status, words] = expected, told = app.told(messageId) ?? item;
+    assert.equal(told.status, status);
+    assert.match(told.reason, words);
+    if (status !== 'failed') return;
+    const again = await app.send({ resendOf: messageId });
+    assert.notEqual(again.messageId, messageId, 'it goes out again');
+    assert.equal(again.deliveries[0].status, 'started');
+  });
+}
+
+test('a held start stopped while Agentrix runs says at once that it got no message', async t => {
+  const f = await heldStart(t), app = f.open(), { messageId } = await app.send();
+  await app.end({ reason: 'killed', exitCode: 1, stoppedBy: 'owner' });
+  await until(() => app.told(messageId)?.status === 'failed');
+  assert.equal(app.told(messageId).reason, '角色在等电脑空出资源时被停下，没有收到消息，请再发一次。');
 });

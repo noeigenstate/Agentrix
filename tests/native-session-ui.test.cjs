@@ -1049,7 +1049,7 @@ function closeTerminal() {
   workspaceShown(here); workspaceShown([]); workspaceShown(here);
 }
 // The unsent drafts as the owner reads them: the words, and whom each was for with what goes along; and 取回 on one of them.
-const unsentOf = view => elements(view.tree()).filter(node => node.type === 'li').map(({ props: { children: [words, about] } }) => [words?.props?.children ?? '', about.props.children]);
+const unsentOf = view => elements(view.tree()).filter(node => node.type === 'li').map(({ props: { children: [words, about] } }) => [words?.props?.children ?? '', about?.props?.children]);
 // What each unsent draft says of who refused it, in its own entry.
 const whyOf = view => elements(view.tree()).filter(node => node.type === 'li').map(item => elements(item).find(node => node.props.className === 'reading-notice-why')?.props.children ?? null);
 const takeBack = (view, at = 0) => { elements(view.tree()).filter(node => node.type === 'button' && node.props.children === '取回')[at].props.onClick(); view.tree(); };
@@ -1386,7 +1386,7 @@ test('while the box is shut a drop is taken and nothing is attached', async () =
 
 test('a message the main process refuses waits whole among the unsent ones with the reason, and the box is left to what is typed meanwhile', async () => {
   const answers = [{ ok: false, error: 'no such session' }, { ok: false, error: 'busy' }], view = sessionView(idle, { send: async () => answers.shift() });
-  const mine = [['please retry', '发给 总指挥']], alert = () => view.find(node => node.props?.role === 'alert')?.props.children;
+  const mine = [['please retry', undefined]], alert = () => view.find(node => node.props?.role === 'alert')?.props.children;
   try {
     view.type('please retry'); view.press(); await settle();
     assert.deepEqual([view.box().props.value, unsentOf(view), whyOf(view), alert(), view.prompts().prompts], ['', mine, ['总指挥 未送达：no such session'], undefined, []],
@@ -1402,7 +1402,7 @@ test('a refusal that comes once its session is gone leaves the words among the t
   const view = sessionView(idle, {}, { runtimeSessionId: 'rs2' });
   try {
     answer.resolve({ ok: false, error: 'closed' }); await turns();
-    assert.deepEqual([view.box().props.value, unsentOf(view)], ['', [['sent at the last moment', '发给 总指挥']]]);
+    assert.deepEqual([view.box().props.value, unsentOf(view)], ['', [['sent at the last moment', undefined]]]);
   } finally { view.done(); old.done(); }
 });
 
@@ -1414,7 +1414,7 @@ test('a message sent while the switch freezes the input is shown as unsent, neve
     const id = sends[0][2];
     // Main took the call and refused the message: an unsent item with the same id, and no receipt of delivery.
     view.show([...idle(view.ev), view.ev('item.upsert', { kind: 'user-message', status: 'interrupted', content: { text: 'while frozen', clientMessageId: id, unsent: true } }, { itemId: id })]);
-    view.tree(); const mine = [['while frozen', '发给 总指挥']];
+    view.tree(); const mine = [['while frozen', undefined]];
     assert.deepEqual([view.prompts().prompts, view.feed().entries, unsentOf(view)], [[], [], mine], 'in one place, and not as a message of the conversation');
     assert.deepEqual(view.handoff.offers.at(-1).undelivered.map(message => message.text), ['while frozen'], 'a switch carries it as unsent');
     takeBack(view); assert.equal(sends.length, 1); view.press(); await settle();
@@ -1432,7 +1432,7 @@ test('a refused message this window has no send of is a card, drawn as not deliv
     assert.deepEqual(view.handoff.offers.at(-1).undelivered, [{ clientMessageId: 'm1', text: 'from before', images: undefined }]);
     shown.onResend(shown.prompts[0]); await settle();
     assert.deepEqual([sends.length, sends[0][3], sends[0][2] === 'm1'], [1, 'from before', false]);
-    assert.deepEqual([view.prompts().prompts, unsentOf(view)], [[], [['from before', '发给 总指挥']]]);
+    assert.deepEqual([view.prompts().prompts, unsentOf(view)], [[], [['from before', undefined]]]);
   } finally { view.done(); }
 });
 
@@ -1462,7 +1462,7 @@ test('a quoted message waits above the box and goes before the words of the next
     view.decorations().quote.pick('Claude Code', words); view.tree();
     assert.deepEqual(quote(), { who: 'Claude Code', excerpt: words });
     view.type('ok'); view.press(); await settle();
-    assert.deepEqual([sends[0][3], quote(), unsentOf(view)], [sent, undefined, [['ok', '发给 总指挥 · 带引用']]]);
+    assert.deepEqual([sends[0][3], quote(), unsentOf(view)], [sent, undefined, [['ok', '带引用']]]);
     takeBack(view); assert.equal(quote().who, 'Claude Code', 'it comes back with the words');
     view.press(); await settle();
     assert.equal(sends[1][3], sent); assert.equal(quote(), undefined, 'a quote goes with one message');
@@ -1744,7 +1744,7 @@ test('a refused send during Codex startup keeps the draft among the unsent ones'
   const view = sessionView(ev => [ev('session.state', { state: 'starting' })], { send: async () => ({ ok: false, error }) }, { provider: 'codex' });
   try {
     view.type('keep this'); view.press(); await settle();
-    assert.deepEqual([unsentOf(view), whyOf(view)], [[['keep this', '发给 总指挥']], [`总指挥 未送达：${error}`]]);
+    assert.deepEqual([unsentOf(view), whyOf(view)], [[['keep this', undefined]], [`总指挥 未送达：${error}`]]);
     assert.equal(view.find(node => node.props?.className === 'form-error native-error'), undefined, 'the reason is not said again over the box');
   } finally { view.done(); }
 });
@@ -2857,10 +2857,10 @@ test('a draft main alone knows (the window was loaded meanwhile) is put in the b
   try {
     bring({ text: 'half a thought', images: [PICTURE('A')], undelivered: [{ clientMessageId: 'u1', text: 'refused earlier' }, { clientMessageId: 'u2', text: 'second', images: [PICTURE('B')] }] });
     assert.deepEqual([view.box().props.value, attached()], ['half a thought', [PICTURE('A')]]);
-    assert.deepEqual(unsentOf(view), [['refused earlier', '发给 总指挥'], ['second', '发给 总指挥 · 1 张图片']]);
+    assert.deepEqual(unsentOf(view), [['refused earlier', undefined], ['second', '1 张图片']]);
     assert.deepEqual(sends, [], 'arrival sends nothing');
     takeBack(view);
-    const now = [['refused earlier', undefined], [['second', '发给 总指挥 · 1 张图片'], ['half a thought', '发给 总指挥 · 1 张图片']]];
+    const now = [['refused earlier', undefined], [['second', '1 张图片'], ['half a thought', '1 张图片']]];
     assert.deepEqual([[view.box().props.value, attached()], unsentOf(view)], now, 'no picture joins other words; what the box held took its place');
     bring({ text: 'an older copy', images: [], undelivered: [{ clientMessageId: 'u3', text: 'older' }] });
     assert.deepEqual([[view.box().props.value, attached()], unsentOf(view), view.handoff.taken], [now[0], now[1], 2], 'taken off the entry all the same');
@@ -3098,7 +3098,7 @@ test('taking a draft back changes places with what the box holds, even when that
     card.role = card.lead = async () => ({ ok: false, error: 'offline' });
     await card.write(view, 'old'); if (!marked) card.strip(view); await card.post(view); Object.assign(card, { role, lead });
     await card.mark(view, 'frontend'); view.decorations().quote.pick('测试', 'new quote'); view.tree();
-    assert.deepEqual([card.shown(view), card.unsent(view)], [['', ['frontend'], 'new quote', []], [['old', marked ? MARKED : '发给 总指挥']]]);
+    assert.deepEqual([card.shown(view), card.unsent(view)], [['', ['frontend'], 'new quote', []], [['old', marked ? MARKED : undefined]]]);
     card.takeBack(view);
     assert.deepEqual([card.shown(view), card.unsent(view)], [marked ? WHOLE('old') : ['old', [], null, []], [['new quote', '发给 前端 · 带引用']]]);
     await card.post(view);
@@ -3259,7 +3259,7 @@ test('a picture read late joins the draft it was dropped on: in the box, among t
     if (meanwhile === 'sent') { await card.post(view); view.type('next'); view.tree(); }
     read.resolve(); await card.draw(view);
     const mine = { nothing: ['new', [], null, [PICTURE('B')]], 'taken back': WHOLE('old'), sent: ['next', [], null, []] }[meanwhile];
-    assert.deepEqual([card.shown(view), card.unsent(view)], [mine, [meanwhile === 'taken back' ? ['new', '发给 总指挥 · 1 张图片'] : ['old', MARKED]]], meanwhile);
+    assert.deepEqual([card.shown(view), card.unsent(view)], [mine, [meanwhile === 'taken back' ? ['new', '1 张图片'] : ['old', MARKED]]], meanwhile);
   }
 });
 
@@ -3269,7 +3269,7 @@ test('dictated words go to the draft the recording began in, also when another i
   const node = voiceBox(view, 'new');
   view.find(element => element.type?.name === 'DictationStart').props.onStart();
   card.takeBack(view); node.value = 'old'; view.voice().insert(' words'); view.tree();
-  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [['new words', '发给 总指挥']]]);
+  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [['new words', undefined]]]);
   document.activeElement = null;
 });
 
@@ -3285,7 +3285,7 @@ test('a message both refuse, the lead by a rejected receipt, waits whole among t
   const both = [['old', '发给 后端、总指挥 · 1 张图片 · 带引用']];
   assert.deepEqual([card.shown(view), card.unsent(view), view.prompts().prompts], [['', [], null, []], both, []]);
   await card.draw(view); view.type('for the lead alone'); view.tree(); await card.post(view);
-  assert.deepEqual([card.unsent(view).at(-1), view.prompts().prompts], [['for the lead alone', '发给 总指挥'], []], 'one the lead alone was to get is no different');
+  assert.deepEqual([card.unsent(view).at(-1), view.prompts().prompts], [['for the lead alone', undefined], []], 'one the lead alone was to get is no different');
   assert.deepEqual([whyOf(view).at(-1), view.find(node => node.props?.role === 'alert')], ['总指挥 未送达：会话正在切换，请稍后重试。', undefined]);
   const next = await card.cross(view, 'rs2');
   assert.equal(card.unsent(next).length, 2, 'once each in the next session');
@@ -3314,7 +3314,7 @@ test('each unsent message says in its own entry who refused it and why: told ane
   assert.deepEqual([card.unsent(view).map(([words]) => words), whyOf(view)], [['two', 'three', 'one'], [ROLE, `${LEAD}full；${ROLE}`, `${LEAD}closed`]]);
   card.takeBack(view, 2); card.takeBack(view); assert.equal(whyOf(view).at(-1), `${LEAD}closed`, 'looked at and left as it was');
   card.takeBack(view, 1); view.type('one, changed'); view.tree(); card.takeBack(view);
-  assert.deepEqual([card.unsent(view).at(-1), whyOf(view).at(-1)], [['one, changed', '发给 总指挥'], null]);
+  assert.deepEqual([card.unsent(view).at(-1), whyOf(view).at(-1)], [['one, changed', undefined], null]);
 });
 
 test('a reason main gives after the refusal itself still comes to the entry: with its answer, from its room, and on a draft taken back and left meanwhile', async t => {
@@ -3326,14 +3326,14 @@ test('a reason main gives after the refusal itself still comes to the entry: wit
   assert.deepEqual(whyOf(view), ['总指挥 未送达：Claude Code 没有说明原因，请再发一次。', '后端 未送达：gave up']);
   card.takeBack(view); card.takeBack(view);
   answer.resolve({ ok: true, value: { status: 'rejected', reason: 'switch_in_progress' } }); await card.draw(view);
-  assert.deepEqual([card.unsent(view), whyOf(view)], [[['one', '发给 总指挥']], ['总指挥 未送达：会话正在切换，请稍后重试。']]);
+  assert.deepEqual([card.unsent(view), whyOf(view)], [[['one', undefined]], ['总指挥 未送达：会话正在切换，请稍后重试。']]);
 });
 
 test('spaces and line breaks alone are a draft too: taking another back puts them among the unsent ones', async t => {
   const card = switchCard(t), view = card.open('rs1');
   card.role = async () => ({ ok: false, error: 'offline' }); await card.write(view, 'old'); await card.post(view);
   view.type(' \n  '); view.tree(); card.takeBack(view);
-  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [[' \n  ', '发给 总指挥']]]);
+  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [[' \n  ', undefined]]]);
   card.takeBack(view);
   assert.equal(view.box().props.value, ' \n  ');
 });
@@ -3345,7 +3345,7 @@ test('a message main refused later goes from its card to the unsent drafts once 
   assert.deepEqual([view.prompts().prompts.map(prompt => prompt.id), card.unsent(view)], [ids, []], 'cards of their own conversation');
   view.prompts().onDiscard(view.prompts().prompts[1]);
   const next = await card.cross(view, 'rs2'); lost(next); await card.draw(next); await card.bring(next);
-  assert.deepEqual([card.unsent(next), next.prompts().prompts], [[['kept', '发给 总指挥']], []], 'also when the restored conversation holds them still');
+  assert.deepEqual([card.unsent(next), next.prompts().prompts], [[['kept', undefined]], []], 'also when the restored conversation holds them still');
 });
 
 test('a closed terminal keeps no draft, no unsent one and no card, an answer that comes late takes none back, and another terminal keeps its own', async t => {
@@ -3368,7 +3368,7 @@ const refuseLead = (view, id, told = true) => {
   return { ok: true, value: { status: 'rejected', reason: 'switch_in_progress' } };
 };
 const DOUBT = ' · 送达状态未知，重发可能重复';
-const OFFLINE = { ok: false, error: 'offline' }, FOR = (names, more = '') => [['old', `发给 ${names} · 1 张图片 · 带引用${more}`]];
+const OFFLINE = { ok: false, error: 'offline' }, FOR = (names, more = '') => [['old', `${names === '总指挥' ? '' : `发给 ${names} · `}1 张图片 · 带引用${more}`]];
 // A send to @后端 and @总指挥 with a picture and a quote; `lead` and `role` answer it when the test says so.
 async function sendToBoth(t) {
   const card = switchCard(t), view = card.open('rs1'), lead = Promise.withResolvers(), role = Promise.withResolvers();
@@ -3580,7 +3580,7 @@ for (const paused of [false, true]) {
     view.type('mine'); await card.post(view); cell.paused = paused; view.tree();
     view.fold([unsent('mine', id)(view), view.ev('session.state', { state: 'disconnected', reason: 'process_exited' })]);
     view.tree();
-    assert.deepEqual(unsentOf(view), [['mine', '发给 总指挥']]);
+    assert.deepEqual(unsentOf(view), [['mine', undefined]]);
   });
 }
 
@@ -3986,7 +3986,7 @@ test('a command main refuses once another conversation began waits among the uns
     const card = switchCard(t), view = card.open('rs1'), ran = Promise.withResolvers();
     card.shell = () => ran.promise; await card.draw(view); await card.post(view, '!make');
     const next = await card[then](view, 'rs2'); ran.resolve(OFFLINE); await card.draw(next);
-    assert.deepEqual([next.box().props.value, card.unsent(next)], then === 'cross' ? ['!make', []] : ['', [['!make', '发给 总指挥']]], then);
+    assert.deepEqual([next.box().props.value, card.unsent(next)], then === 'cross' ? ['!make', []] : ['', [['!make', undefined]]], then);
     assert.deepEqual(whyOf(next), then === 'cross' ? [] : ['总指挥 未送达：offline'], then);
   }
 });
@@ -4128,7 +4128,7 @@ test('a later correction is for the draft the words were dictated into, never fo
     if (meanwhile === 'sent') { await card.post(view); node.value = ''; }
     if (meanwhile === 'another session') { view.leave(); now = card.open('rs2', { voice: voice.module }); await card.draw(now); }
     voice.correct('git stash'); now.tree();
-    const expected = { nothing: [fixed, [STAYS(other)]], 'taken back': [WHOLE(other), [['git stash', '发给 总指挥']]], sent: [['', [], null, []], [STAYS(other)]], 'another session': [fixed, [STAYS(other)]] };
+    const expected = { nothing: [fixed, [STAYS(other)]], 'taken back': [WHOLE(other), [['git stash', undefined]]], sent: [['', [], null, []], [STAYS(other)]], 'another session': [fixed, [STAYS(other)]] };
     assert.deepEqual([card.shown(now), card.unsent(now)], expected[meanwhile], name);
     // 恢复原稿 stands over the box, so it is offered only while the corrected words are in it.
     assert.equal(voice.module.useVoice().corrected?.id, meanwhile === 'nothing' ? 't1' : undefined, name);
@@ -4187,7 +4187,7 @@ test('a message ↑ brought is only shown over the draft: the next session and �
   view.type('new'); view.tree(); keyIn(view, 'ArrowUp');
   assert.equal(view.box().props.value, 'sent before');
   card.takeBack(view);
-  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [['new', '发给 总指挥']]]);
+  assert.deepEqual([card.shown(view), card.unsent(view)], [WHOLE('old'), [['new', undefined]]]);
   keyIn(view, 'ArrowUp');
   assert.deepEqual(card.shown(await card.cross(view, 'rs2')), WHOLE('old'));
 });
@@ -5145,7 +5145,7 @@ test('the owner’s first message sent before this session ran goes once the ses
       view.show(idle(view.ev)); view.tree(); await settle(); view.tree();
       assert.deepEqual(sends.map(args => [args[0], args[1], args[3]]), [['t1', 'rs1', '做个登录页']]);
       assert.equal(first.heldFirstMessage('t1'), null, 'taken once');
-      assert.deepEqual([view.box().props.value, unsentOf(view)], ['', ok ? [] : [['做个登录页', '发给 总指挥']]]);
+      assert.deepEqual([view.box().props.value, unsentOf(view)], ['', ok ? [] : [['做个登录页', undefined]]]);
       view.show([...idle(view.ev), ...idle(view.ev)]); view.tree(); await settle();
       assert.equal(sends.length, 1, 'never sent twice');
     } finally { view.done(); }

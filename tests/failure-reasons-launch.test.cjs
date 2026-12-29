@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -30,7 +30,7 @@ function localLaunch(t, startDetached) {
   const bootstrapFile = path.join(root, 'dispatch.json');
   fs.writeFileSync(bootstrapFile, JSON.stringify({ format: 'agentrix.bootstrap', version: 1,
     projectId: 'pane', projectPath: cwd, sessionKey: 'fixture-key', pipeName: 'fixture' }), { mode: 0o600 });
-  const unadmitted = [], reports = [], stamped = [];
+  const unadmitted = [], reports = [], stamped = [], admitted = [];
   t.mock.method(roleArtifacts, 'stampRoleArtifacts', async (_artifacts, state) => { stamped.push(state); });
   t.mock.method(dispatch, 'startDetached', async (argv, options) => {
     const id = randomUUID();
@@ -39,9 +39,17 @@ function localLaunch(t, startDetached) {
     return startDetached(id, options.onEvent);
   });
   const launch = createRoomLaunch({ integrationDir, tempRoot: root, current: () => true, report: error => reports.push(error.message),
-    admit: () => true, unadmit: (_room, run) => { unadmitted.push(run.id); } });
+    admit: (_room, run) => { admitted.push(run); return true; }, unadmit: (_room, run) => { unadmitted.push(run.id); } });
   const room = { cwd, runs: [], project: { kind: 'local' }, roles: [role], session: { agent: 'codex', bootstrapFile } };
-  return { start: () => launch(room, role, { messageId: randomUUID(), text: '看日志' }), unadmitted, reports, stamped };
+  return { start: () => launch(room, role, { messageId: randomUUID(), text: '看日志' }), unadmitted, reports, stamped,
+    // The member's conversation goes on after a run of these arguments ended under a message; its role may change every file by now.
+    async goOn(argv, previous) {
+      const id = randomUUID();
+      if (argv) dispatch.detachedRuns(cwd, true).create({ id, argv: [role.agent, ...argv], cwd, createdAt: 1, settled: true });
+      const result = await launch(room, { ...role, access: 'all' }, { messageId: randomUUID(), text: '看日志', sameAccess: true,
+        previous: { id, agent: role.agent, session: 'talk', cwd, readOnly: false, ...previous } });
+      return [admitted.pop(), result];
+    } };
 }
 
 for (const [reason, words] of [['memory', /内存不足/], ['cpu', /处理器繁忙/]]) {
@@ -63,6 +71,32 @@ for (const [reason, words] of [['memory', /内存不足/], ['cpu', /处理器繁
   });
 }
 
+test('a conversation that goes on after its run ended keeps that run’s files: never more, and none where nobody knows them', async t => {
+  const goOn = argv => localLaunch(t, (id, onEvent) => { onEvent({ id, type: 'dispatch.started' }); return 0; }).goOn(argv);
+  for (const [argv, readOnly, allow] of [[['--role', 'exec', '--allow', 'src/**', '--allow', 'tests/a.cjs'], false, ['src/**', 'tests/a.cjs']],
+    [['--role', 'exec', '--allow', '**'], false, ['**']], [['--role', 'exec', '--read-only'], true, []], [['--role', '审查', '--allow', 'src/**'], true, []]]) {
+    const [run, result] = await goOn(argv);
+    assert.deepEqual([run.readOnly, run.allow, result.runId], [readOnly, allow, run.id]);
+  }
+  for (const argv of [null, ['--role', 'exec']]) {
+    const [run, result] = await goOn(argv);
+    assert.equal(run, undefined);
+    assert.match(result.reason, /无法确认.*能改哪些文件.*再发一次/);
+  }
+});
+
+test('on a server a conversation goes on with every file only where its ended run had every file', async () => {
+  const digest = globs => createHash('sha256').update(JSON.stringify(globs)).digest('hex');
+  for (const [prior, allowDigest, goes] of [[{ origin: 'owner' }, null, true], [{ origin: 'lead' }, digest(['**']), true], [{ origin: 'lead' }, digest(['src/**']), false], [{}, null, false]]) {
+    const sent = [], launch = createRoomLaunch({ current: () => true, admit: () => true, unadmit() {},
+      async remoteLaunch(_room, payload) { sent.push(payload.readOnly); return { status: 'started', runId: payload.runId }; } });
+    const room = { cwd: '/srv', runs: [], roles: [role], project: { kind: 'ssh' }, session: { calls: { calls: new Map([['old', { allowDigest }]]) } } };
+    const result = await launch(room, { ...role, access: 'all' }, { messageId: 'm', text: '看日志', sameAccess: true,
+      previous: { id: 'old', agent: role.agent, session: 'talk', cwd: '/srv', readOnly: false, ...prior } });
+    assert.deepEqual([sent, /能改哪些文件/.test(result.reason)], [goes ? [false] : [], !goes]);
+  }
+});
+
 test('a wait for sandbox permissions is no wait for the computer, and a stop before the start leaves nothing behind', async t => {
   const f = localLaunch(t, (id, onEvent) => { onEvent({ id, type: 'dispatch.waiting', kind: 'sandbox' }); return 1; });
   assert.deepEqual(await f.start(), { reason: '角色未能启动，请重试。' });
@@ -81,6 +115,10 @@ test('a local start that failed says why, in a sentence where we know the cause'
   assert.match(say('spawn codex EACCES'), /权限/);
   assert.equal(say('Codex app-server startup failed (thread_start/sandbox_mismatch)：沙箱与设置不符。'), '沙箱与设置不符。');
   assert.equal(say('connection refused'), '角色未能启动。connection refused', 'without a sentence of ours the original reason stays');
+  const exited = 'Claude Code 启动后退出（退出码 1），尚未发送消息。错误输出：';
+  assert.match(say(`run_failed: ${exited}Not logged in · Please run /login`, 'claude'), /尚未登录，请先登录/, 'a signed-out CLI inside our own sentence');
+  assert.equal(say(`run_failed: ${exited}disk full`, 'claude'), `${exited}disk full`, 'no machine code before the sentence');
+  assert.equal(say('run_failed: connection refused'), '角色未能启动。connection refused');
   assert.match(remoteLaunchFailure('runtime', 'Codex app-server startup failed (capability_probe/auth)', 'codex'), /远程服务器上尚未登录/);
 });
 

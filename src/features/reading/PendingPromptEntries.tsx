@@ -133,6 +133,10 @@ export type { DeliveryNote };
 // Every status main gives has its words; a new one fails the type check until it is said here. An unknown one is no failure and offers no 重新发送.
 const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送达', queued: '已排队', started: '已启动', resumed: '已接着上次的会话',
   waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达', unknown: '送达状态未知' };
+// The same with the member's name, where the receipt needs one and with main's reason: the name's place in the sentence is the language's.
+const MISSED_WORDS: Partial<Record<RoomDeliveryStatus, { plain: string; why: string; named: string; namedWhy: string }>> = {
+  failed: { plain: '未送达', why: '未送达：{reason}', named: '{name} 未送达', namedWhy: '{name} 未送达：{reason}' },
+  unknown: { plain: '送达状态未知', why: '送达状态未知：{reason}', named: '{name} 送达状态未知', namedWhy: '{name} 送达状态未知：{reason}' } };
 // Why main lets a role called directly only read this time, by main's code.
 const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
 // The same where several copies of the member worked: which one got it.
@@ -147,16 +151,16 @@ const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: rea
 // waits, by main's sentence where there is one; why the run is read-only follows.
 const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
   const { status, reason, expiresAt, blockedBy, accessNote, receiver, waitingFor } = note, name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
+  const missed = MISSED_WORDS[status], takesName = named || receiver && !RECEIVED_WORDS[status];
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
-    : status === 'failed' && reason ? t('未送达：{reason}', { reason })
-    : status === 'unknown' && reason ? t('送达状态未知：{reason}', { reason })
+    : missed ? t(takesName ? reason ? missed.namedWhy : missed.named : reason ? missed.why : missed.plain, { name, reason: reason ?? '' })
     : isStart(status) && reason ? t('等待启动：{reason}', { reason })
     : isStart(status) && waitingFor ? resourceWords(waitingFor, t)
       : status === 'queued' && blocker ? t(/\d$/.test(blocker) ? '排队中：{who} 正在改文件' : '排队中：{who}正在改文件', { who: blocker })
         : receiver && !named && RECEIVED_WORDS[status] ? t(RECEIVED_WORDS[status], { name }) : t(DELIVERY_WORDS[status]);
   const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: dayClock(expiresAt, Date.now()) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
   const said = facts.filter(Boolean).join(' · ');
-  return (named || receiver && !RECEIVED_WORDS[status]) && status !== 'waiting' ? `${name} ${said}` : said;
+  return takesName && !missed && status !== 'waiting' ? `${name} ${said}` : said;
 };
 // The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
 export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join(t('；'));

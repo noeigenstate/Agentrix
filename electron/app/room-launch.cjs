@@ -1,10 +1,10 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
-const { workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
+const { isReadOnly, workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
 
@@ -198,6 +198,8 @@ async function prepareRemoteImages(room, role, runId, { images, imageIds }, { up
 }
 
 const START_FALLBACK = '角色未能启动，请重试。';
+// What a CLI itself prints when its account is signed out: it may stand inside a sentence of ours that quotes the process.
+const SIGNED_OUT_TEXT = /\bnot logged in\b|please run \/login|oauth token (?:has )?expired/i;
 // What the helper says of a start it refused or gave up on.
 const START_REASONS = [
   [/\bdispatch\.seat_busy\b/, '这个角色正在做另一项任务，请等它结束后再发。'],
@@ -209,10 +211,12 @@ const START_REASONS = [
 // What the owner reads of a start that failed: what happened and what to do, or the helper's own words where no sentence fits.
 function startFailure(event, agent) {
   if (!event) return START_FALLBACK;
-  const { code = '', message = '' } = event, raw = `${code} ${message}`;
+  const { code = '' } = event, message = (event.message ?? '').replace(/^run_failed: /, ''), raw = `${code} ${message}`;
+  const signedOut = adapterOf(agent)?.manifest.signedOut ?? '这个角色使用的 CLI 尚未登录，请先登录后再发。';
+  if (SIGNED_OUT_TEXT.test(message)) return signedOut;
   if (/[一-鿿]/.test(message)) return message.replace(/^Codex app-server startup failed \([^)]*\)：/, '');
   if (missingCli(raw, agent)) return '找不到这个角色需要的 CLI，请先安装。';
-  if (authFailure(code, raw)) return adapterOf(agent)?.manifest.signedOut ?? '这个角色使用的 CLI 尚未登录，请先登录后再发。';
+  if (authFailure(code, raw)) return signedOut;
   if (permissionFailure(code, raw, agent)) return '角色启动被拒绝，请检查权限后再试。';
   return START_REASONS.find(([pattern]) => pattern.test(raw))?.[1] ?? (message ? `角色未能启动。${message}` : START_FALLBACK);
 }
@@ -232,6 +236,27 @@ async function startOrWait(dispatch, args, options, report) {
   return { events, waiting };
 }
 
+// A run that ended with a message on its way goes on with the access it had, whatever its role may do now.
+const SCOPE_UNKNOWN = '无法确认这个角色刚结束的任务能改哪些文件，所以没有接着它的对话，请再发一次。';
+const READ_ONLY_ROLES = ['审查', '调查', 'review', 'investigate'];
+const EVERY_FILE = ['**'], EVERY_FILE_DIGEST = createHash('sha256').update(JSON.stringify(EVERY_FILE)).digest('hex');
+
+// The files a run of this computer could change, none for a read-only one: its receipt keeps the arguments it ran with, the lead's signed
+// list what was asked for. Null when neither tells.
+async function localScope(dispatch, signed, { id, cwd, readOnly }) {
+  let argv = [];
+  try { argv = (await dispatch.detachedRuns(cwd, false, (await locateTeam(cwd, { details: true })).team).readNow(id))?.argv ?? []; }
+  catch { /* The signed list may still know. */ }
+  const valuesOf = flag => argv.filter((_, i) => argv[i - 1] === flag), [permission] = valuesOf('--permission');
+  if (readOnly === true || signed?.readOnly === true || isReadOnly({ readOnly: argv.includes('--read-only'), permission })
+    || valuesOf('--role').some(role => READ_ONLY_ROLES.includes(role))) return [];
+  return [valuesOf('--allow'), signed?.allow].find(allow => allow?.length) ?? null;
+}
+
+// A server starts a room run read-only or with every file. The owner's own runs that write had every file, a lead's run says so by its digest.
+const remoteWritesAll = (room, { id, origin, readOnly }) => readOnly === false
+  && (origin === 'owner' || room.session?.calls?.calls?.get(id)?.allowDigest === EVERY_FILE_DIGEST);
+
 async function launchRemoteRole(room, role, request, deps) {
   const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now } = deps;
   const { previous: prev, messageId, text, images = [], imageIds, includeBackground } = request;
@@ -241,6 +266,7 @@ async function launchRemoteRole(room, role, request, deps) {
   if (prev && (prev.agent !== role.agent || typeof prev.session !== 'string' || !RESUME_SESSION.test(prev.session))) {
     return { resumeUnavailable: true };
   }
+  if (request.sameAccess && !readOnly && !remoteWritesAll(room, prev)) return { reason: SCOPE_UNKNOWN };
   const rawCwd = prev?.cwd ?? room.cwd;
   const cwd = typeof rawCwd === 'string' && rawCwd.startsWith('/') && !rawCwd.includes('\0') ? rawCwd : undefined;
   const title = `${role.name} · 回答主人`.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024) || '回答主人';
@@ -256,7 +282,7 @@ async function launchRemoteRole(room, role, request, deps) {
   if (!prepared.ok) return prepared.offline ? { offline: prepared.offline } : { reason: prepared.reason };
   const binding = {
     id: runId, seat: role.id, title, cwd: cwd ?? room.cwd, agent: role.agent,
-    allow: readOnly ? [] : ['**'], readOnly, calledAt: started, observedStartAt: started,
+    allow: readOnly ? [] : EVERY_FILE, readOnly, calledAt: started, observedStartAt: started,
     origin: 'owner', ownerMessageId: messageId,
   };
   if (!await admit(room, binding)) {
@@ -325,7 +351,8 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now });
     if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
     const { previous, messageId, text, images = [], includeBackground } = request;
-    const readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : ['**'], cwd = previous?.cwd ?? room.cwd;
+    const cwd = previous?.cwd ?? room.cwd;
+    let readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : EVERY_FILE;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
     if (previous?.cwd && !await fs.stat(previous.cwd).then(stat => stat.isDirectory(), () => false)) return { resumeUnavailable: true };
     const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
@@ -335,6 +362,11 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     await registry.load();
     const busyRun = await localSeatRun(dispatch, runs, room, role);
     if (busyRun) return { busyRun };
+    if (request.sameAccess && !readOnly) {
+      allow = await localScope(dispatch, runs.get(previous.id), previous);
+      if (!allow) return { reason: SCOPE_UNKNOWN };
+      readOnly = !allow.length;
+    }
     const blockedBy = !readOnly && blockingWriter(await writerBoard(cwd), room);
     if (blockedBy) return { blockedBy };
     const artifacts = await createRoleArtifacts(tempRoot);
