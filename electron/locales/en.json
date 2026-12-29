@@ -4566,5 +4566,17 @@
   "收进托盘更省电": "Quiet in the tray",
   "在 Windows 上把窗口收进托盘后，软件几乎不再占用处理器，任务照常进行。": "On Windows, a window closed to the tray uses almost no processor time, while work goes on.",
   "更改跟着文件走": "Changes follow the file",
-  "打开的更改页会随文件自动更新；重命名的文件夹保持展开，文件列表不再重复。": "An open changes view updates with its file; a renamed folder stays open, and files are no longer listed twice."
+  "打开的更改页会随文件自动更新；重命名的文件夹保持展开，文件列表不再重复。": "An open changes view updates with its file; a renamed folder stays open, and files are no longer listed twice.",
+  "在 Windows 上退出软件、关闭对话或成员做完后，它们启动的命令和后台服务会一起结束，不再占内存。": "On Windows, quitting the app, closing a conversation or a member finishing also ends the commands and background services they started.",
+  "团队和模型的设置重新排过，更好找；可以一次添加、删除或修改多个成员。": "Team and model settings are laid out anew and easier to find; several members can be added, removed or changed at once.",
+  "停下前先问你": "Asks before stopping work",
+  "还有成员在工作时，退出软件或开始新对话会先问你要不要停止他们。": "If members are still working, quitting the app or starting a new conversation asks you first whether to stop them.",
+  "分工更清楚": "Clearer division of work",
+  "同一个角色有几个成员时，输入 @ 可以选发给哪一个；两个成员也不会同时改同一个文件。": "When a role has several members, @ lets you choose which one gets the message, and two members never change the same file at once.",
+  "检查更可靠": "More reliable checks",
+  "有风险的改动会让另一个成员检查，修好后用测试证明；会丢数据的问题再少见也会修。": "Risky changes are checked by another member and repairs proved by a test; anything that loses data is repaired, however rare.",
+  "小卡片看结果": "Results on the small card",
+  "成员的回答直接显示在小卡片上，没做成的成员会标出来，等你确认的一步也会写明。": "A member's answer shows on the small card; members that failed are marked, and a step that waits for you is named.",
+  "后台更省": "Lighter in the background",
+  "在 Windows 上收进托盘后几乎不占处理器；Antigravity 不断变大的日志会自动清空，对话不受影响。": "On Windows, the app uses almost no processor time in the tray; Antigravity's growing logs are emptied without touching conversations."
 }
