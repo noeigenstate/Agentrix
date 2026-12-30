@@ -33,10 +33,15 @@ async function app({ folder, tools, guid, how }) {
 if (process.argv[2] === 'app') void app(JSON.parse(process.argv[3]));
 else describe('the watcher of an update', { skip: process.platform !== 'win32', concurrency: 4 }, () => {
   let root, watcher, program;
-  // hear: gets the program and what it wrote.
+  // hear: gets the program and its first line, once that is whole: a line can come in pieces.
   const run = (file, args, hear = () => {}) => new Promise(resolve => {
     const child = execFile(file, args.map(String), { env, windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
-    child.stdout.on('data', text => hear(child, text));
+    let said = '';
+    child.stdout.on('data', text => {
+      const whole = said.includes('\n');
+      said += text;
+      if (!whole && said.includes('\n')) hear(child, said);
+    });
   });
   const until = async done => { for (let n = 0; n < 800 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 25)); };
 
@@ -85,6 +90,7 @@ else describe('the watcher of an update', { skip: process.platform !== 'win32', 
     }
     // `ended` gives the exit code of the watcher.
     const hold = async pid => {
+      assert.ok(pid > 0, 'ending the process 0 would end this one');
       const holder = spawn(program, ['code', pid], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
       watchers.push(pid);
       let text = '';

@@ -26,15 +26,18 @@ test('the folder a launch asks for is its first existing directory argument, res
   assert.equal(await folderOf([exe, '--inspect=0', '.', 'project'], root, { packaged: false }), project);
 });
 
+const realTimeout = setTimeout;
 async function until(done) {
   const end = Date.now() + 5000;
-  while (!done()) { assert.ok(Date.now() < end, 'it did not happen'); await new Promise(resolve => setTimeout(resolve, 5)); }
+  while (!done()) { assert.ok(Date.now() < end, 'it did not happen'); await new Promise(resolve => realTimeout(resolve, 5)); }
 }
 
 function launches(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-launch-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const name of ['A', 'B', 'C']) fs.mkdirSync(path.join(root, name));
+  // However slow the disk is, main waits for a folder that answers; only silentA lets that wait run out.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const app = Object.assign(new EventEmitter(), { isPackaged: true });
   const shown = [], errors = [], store = new WorkspaceStore(path.join(root, 'workspace.json'));
   store.settings.language = 'zh';
@@ -47,6 +50,7 @@ function launches(t) {
     second: name => app.emit('second-instance', {}, ['exe', name], root), start(name = 'A') { host.store = store; openInitial(['exe', name], root); },
     // Folder A stands on a server: it answers once the test says so, and nothing may wait for it in main.
     silentA(guard = true) {
+      t.mock.timers.reset();
       const answer = Promise.withResolvers(), { realpath } = fs.promises;
       const fail = () => assert.fail('main waits for the folder');
       if (guard) { t.mock.method(fs, 'statSync', fail); t.mock.method(fs.realpathSync, 'native', fail); }
