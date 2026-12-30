@@ -1,8 +1,8 @@
 // The orchestrator's starts in each pane: the one on its way, and how the last ones ended. They live outside the start screen, which mounts afresh
 // as a card is expanded or collapsed and each time a CLI that exits right after it starts (not signed in, for one) hands the pane back: held there,
 // one start would be made twice, or made again forever.
-import { heldFirstMessage, returnFirstMessage, startFirstMessage } from '../../shared/first-message.ts';
 import { onWorkspaceGone } from '../../shared/workspace-gone.ts';
+import { firstGoes, returnFirst, startFirst } from '../native-session/draft-handoff.ts';
 
 const QUICK_MS = 30_000, LIMIT = 2;
 const runs = new Map<string, { at: number; ends: number; counted: boolean }>();
@@ -61,29 +61,29 @@ export function beginLeadStart(terminalId: string): LeadStartRun | null {
 }
 // False once its terminal closed: what comes of it is nobody's.
 export const leadStartStands = (start: LeadStartRun) => starts.get(start.state.pane) === start;
-// The start goes to the split it added, with the words sent to it. False when it closed, or another start is on its way there, which has the words then.
+// The start goes to the split it added, with the message sent to it. False when it closed, or another start is on its way there, which has the words then.
 export function moveLeadStart(start: LeadStartRun, to: string) {
   const { pane } = start.state;
   if (!leadStartStands(start)) return false;
-  startFirstMessage(pane, to);
+  startFirst(pane, to);
   if (onItsWay(to) && starts.get(to) !== start) return false;
   starts.set(to, start); start.state = { ...start.state, pane: to }; tell();
   return true;
 }
-// The words of one that failed go back to the box that shows it, the box of the start's own pane first; with none drawn, to that pane.
+// The message of one that failed goes back to the box that shows it, the box of the start's own pane first; with none drawn, to that pane.
 export function endLeadStart(start: LeadStartRun, notice: Notice | null) {
   if (!leadStartStands(start)) return;
   const { pane } = start.state, showing = [...boxes.values()].filter(id => starts.get(id) === start);
-  if (notice) returnFirstMessage(pane, showing.includes(pane) ? pane : showing[0]);
+  if (notice) returnFirst(pane, showing.includes(pane) ? pane : showing[0]);
   start.state = { ...start.state, ended: ++clock, notice }; tell();
 }
 export function dropEndedStart(terminalId: string) { if (starts.has(terminalId) && !onItsWay(terminalId)) { starts.delete(terminalId); tell(); } }
 
-// A box stands for this pane from now on (from: the pane it stood for). Words held for a conversation that never took them (its CLI went away) come back
+// A box stands for this pane from now on (from: the pane it stood for). A message held for a conversation that never took it (its CLI went away) comes back
 // to the box; never those that wait to start or go with the start the box shows (drawn: when the box was), which a box handed the split that start added keeps.
 // Returns what to call as the box goes or is handed another pane.
 export function boxStandsFor(terminalId: string, drawn: number, from = terminalId) {
-  if (!leadStartOf(terminalId, drawn) && heldFirstMessage(terminalId)?.waits === false) returnFirstMessage(terminalId);
+  if (!leadStartOf(terminalId, drawn) && firstGoes(terminalId)) returnFirst(terminalId);
   const start = starts.get(from);
   if (from !== terminalId && start && onItsWay(from) && !onItsWay(terminalId)) { starts.set(terminalId, start); tell(); }
   boxes.set(drawn, terminalId);

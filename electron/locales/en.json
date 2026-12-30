@@ -4801,5 +4801,11 @@
   "教程可用键盘操作": "The tutorial works by keyboard",
   "教程里可以用 Tab 和回车操作。": "Tab and Enter now work throughout the tutorial.",
   "提示不挡对话": "The notice covers nothing",
-  "角色权限的提示移到输入框下方，不再盖住最后一条消息。": "The notice about role permissions is now below the message box and no longer covers the last message."
+  "角色权限的提示移到输入框下方，不再盖住最后一条消息。": "The notice about role permissions is now below the message box and no longer covers the last message.",
+  "第一条消息就能带附件": "Attach files to your first message",
+  "对话还没开始时，也能在输入框里添加图片、视频和文件，小卡片里也可以。对话开始后，它们会和第一条消息一起发出。": "You can add pictures, videos and files before a conversation has started, in small cards too. They go out with your first message once it starts.",
+  "第一条消息不会丢": "Your first message is kept",
+  "对话正在启动时，如果软件更新、退出或重新加载，第一条消息会留在“未发送的消息”里，由你决定要不要再发。": "If the app updates, quits or reloads while a conversation is starting, your first message is kept in the list of unsent messages, and you decide whether to send it again.",
+  "可能已送达会一直提醒": "The delivery warning stays",
+  "可能已经送达的消息，退出软件后仍会保留，并继续提醒你，免得重复发送。": "A message that may have been delivered is now kept when you quit, and its warning stays, so you do not send it twice by mistake."
 }

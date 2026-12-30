@@ -40,7 +40,7 @@ const isWhy = why => why === undefined || !!why && Object.values(why).every(reas
 // to go did not (KeptWords, src/shared/types.ts). These three stay until the owner sees to them, and hold nothing up.
 const isNumber = number => number === undefined || Number.isSafeInteger(number) && number > 0;
 const isSaid = words => words === undefined || typeof words === 'string' && words.length <= MAX_LENGTH;
-const isWhole = draft => isListOf(draft.pictures, isNamed) && (draft.clip === undefined || isClip(draft.clip)) && areFiles(draft.files) && isAimed(draft)
+const isWhole = draft => (draft.id === undefined || typeof draft.id === 'string') && isWhy(draft.doubt) && isListOf(draft.pictures, isNamed) && (draft.clip === undefined || isClip(draft.clip)) && areFiles(draft.files) && isAimed(draft)
   && isWhy(draft.why) && [draft.missing, draft.reading, draft.notRead].every(isNumber) && [draft.unread, draft.stands].every(isSaid);
 const isMessage = draft => isTyped(draft) && typeof draft.id === 'string';
 // How many pictures a message lacks without this video: the sheets, which are what goes with it.
@@ -49,11 +49,12 @@ const sheetsOf = clip => Math.max(1, (Array.isArray(clip?.pictures) ? clip.pictu
 // something, are for nobody until the owner chooses, never for the lead.
 function mended(draft) {
   if (isWhole(draft)) return draft;
-  const { pictures, clip, files, targets, gone, why, missing, reading, notRead, unread, stands, ...words } = draft, aimed = isAimed(draft);
+  const { id, pictures, clip, files, targets, gone, why, doubt, missing, reading, notRead, unread, stands, ...words } = draft, aimed = isAimed(draft);
   const partsOf = (list, isSound) => Array.isArray(list) ? list.filter(isSound) : [], countOf = list => Array.isArray(list) ? list.length : list === undefined ? 0 : 1;
   const own = partsOf(pictures, isNamed), named = partsOf(files, isFile).slice(0, MOST_FILES), film = isClip(clip);
   const lost = countOf(pictures) - own.length + countOf(files) - named.length + (film || clip === undefined ? 0 : sheetsOf(clip)) + (isNumber(missing) ? missing ?? 0 : 0);
-  return { ...words, ...(own.length && { pictures: own }), ...(film && { clip }), ...(named.length && { files: named }), ...(aimed && { ...(targets && { targets }), ...(gone && { gone }) }),
+  // A doubt that cannot be read is still one.
+  return { ...(typeof id === 'string' && { id }), ...words, ...(doubt !== undefined && { doubt: isWhy(doubt) ? doubt : { '': '' } }), ...(own.length && { pictures: own }), ...(film && { clip }), ...(named.length && { files: named }), ...(aimed && { ...(targets && { targets }), ...(gone && { gone }) }),
     ...(why && isWhy(why) && { why }), ...(lost && { missing: lost }), ...(reading && isNumber(reading) && { reading }),
     ...(notRead && isNumber(notRead) && { notRead }), ...(unread && isSaid(unread) && { unread }), ...(stands && isSaid(stands) && { stands }), ...(!(aimed && targets?.length) && { nobody: true }) };
 }
@@ -79,6 +80,23 @@ const namesIn = ({ returned = [], ...box }) => [box, ...returned].flatMap(({ pic
 
 // What the page says of a message that waited where a CLI may have read it: the doubt of the lead's way ('') in src/features/native-session/draft-handoff.ts.
 const UNSURE = '上次投递中断，无法确认是否送达。';
+
+// Whether the lead may have a draft already: main knows it by its id then, and looks for it in the agent's saved conversation. Of others the draft names it says so in `doubt`.
+const mayHaveIt = ({ id, doubt, waited }) => typeof id === 'string' && (waited === 'unsure' || typeof doubt?.[''] === 'string');
+const without = (reasons = {}) => { const { '': _, ...others } = reasons; return Object.keys(others).length ? others : null; };
+// A message as main marks it from what the page says and what it was before. waited: main itself gave it back and it still waits (true, or 'unsure' where a CLI may have read
+// it), or, with a doubt of the lead in the page's words, the page said that the lead may have it: 'unsure' as well, by which version 1.7.5-beta.11 keeps the warning.
+const isGiven = ({ waited, doubt }) => !!waited && doubt?.[''] === undefined;
+function marked({ doubt: said, ...rest }, before) {
+  const doubt = said && Object.fromEntries(Object.entries(said).map(([way, reason]) => [way, reason || UNSURE])), draft = { ...rest, ...(doubt && { doubt }) }, others = without(doubt);
+  if (before && isGiven(before)) return { ...rest, waited: before.waited, ...(others && { doubt: others }) };
+  return mayHaveIt(draft) ? { ...draft, waited: 'unsure' } : draft;
+}
+// What is left of a draft once the lead has it: the same for the others who may lack it, else nothing.
+function forOthers({ waited, doubt, targets = [], ...draft }) {
+  const others = without(doubt);
+  return others || draft.why ? { ...draft, ...(others && { doubt: others }), targets: targets.filter(({ lead }) => !lead) } : null;
+}
 
 // Those of the pictures that fit in what is left of the room, in their order.
 function fitting(room) {
@@ -214,23 +232,24 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     const [words, ...messages] = [box, ...returned].map(draft => lacking(draft, pictures => pictures.filter(holds).map(({ name }) => ({ name }))));
     return { ...words, ...(messages.length && { returned: messages }) };
   }
-  function withData({ waited, ...draft }, t) {
+  function withData({ waited, doubt, ...draft }, t) {
     const own = namesIn(draft).length > 0 && isOwn();
     const whole = lacking(draft, pictures => pictures.flatMap(({ name }) => {
       let data;
       if (own) try { data = fs.readFileSync(path.join(folder, name), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') report(error); }
       return isPicture(data) ? [{ name, data }] : [];
     }));
-    return waited === 'unsure' ? { ...whole, doubt: { '': t(UNSURE) } } : whole;
+    const unsure = { ...(waited === 'unsure' && { '': UNSURE }), ...doubt }, said = Object.entries(unsure).map(([way, reason]) => [way, reason === UNSURE ? t(UNSURE) : reason]);
+    return said.length ? { ...whole, doubt: Object.fromEntries(said) } : whole;
   }
   const back = ({ returned, ...typed }, t) => ({ ...withData(typed, t), ...(returned && { returned: returned.map(draft => withData(draft, t)) }) });
   // typed: null once the box holds none. at: when they were kept, for the page to tell a message sent since; the page says it of words it only hands on.
   function keep(terminalId, typed) {
-    const { returned: before = [] } = read().get(terminalId) ?? {}, waited = new Map(before.flatMap(({ id, waited }) => waited ? [[id, waited]] : []));
+    const { returned: before = [] } = read().get(terminalId) ?? {}, was = new Map(before.map(draft => [draft.id, draft]));
     const had = read().delete(terminalId), holds = has(terminalId) && isTyped(typed);
     if (holds) {
-      const { returned, ...box } = withFiles(sound(typed)), marked = returned?.map(draft => waited.has(draft.id) ? { ...draft, waited: waited.get(draft.id) } : draft);
-      kept.set(terminalId, { ...box, ...(marked && { returned: marked }), at: Number.isFinite(typed.at) ? typed.at : Date.now() });
+      const { returned, ...box } = withFiles(sound(typed));
+      kept.set(terminalId, { ...marked(box), ...(returned && { returned: returned.map(draft => marked(draft, was.get(draft.id))) }), at: Number.isFinite(typed.at) ? typed.at : Date.now() });
     }
     if (had || holds) save();
   }
@@ -241,14 +260,19 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
       : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed, t), talked: talked(id) }]) }),
     keep,
     // Whether a message given back below still waits there: one the owner took into the box, sent again or discarded does not.
-    // The page is told of the mark (waited: true, or 'unsure') only what UNSURE says.
-    stands: terminalId => !!read().get(terminalId)?.returned?.some(draft => draft.waited),
-    // The ids of those a CLI may have read; and one of them its agent's own saved conversation has (router.cjs arrived): it is unsent no more.
-    unsure: terminalId => read().get(terminalId)?.returned?.flatMap(({ id, waited }) => waited === 'unsure' ? [id] : []) ?? [],
+    // The page is told of the mark only what UNSURE says.
+    stands: terminalId => !!read().get(terminalId)?.returned?.some(isGiven),
+    // The ids of those a CLI may have read, the box's words among them; and one of them its agent's own saved conversation has (router.cjs arrived): it is unsent no more.
+    unsure(terminalId) {
+      const { returned = [], ...box } = read().get(terminalId) ?? {};
+      return [box, ...returned].filter(mayHaveIt).map(({ id }) => id);
+    },
     arrived(terminalId, id) {
-      const { returned = [], ...box } = read().get(terminalId) ?? {}, left = returned.filter(draft => !(draft.id === id && draft.waited === 'unsure'));
-      if (left.length === returned.length) return;
-      if (left.length || !isBlankBox(box)) kept.set(terminalId, { ...box, ...(left.length && { returned: left }) }); else kept.delete(terminalId);
+      const { returned = [], ...box } = read().get(terminalId) ?? {}, has = draft => draft.id === id && mayHaveIt(draft);
+      if (![box, ...returned].some(has)) return;
+      const { revision, at } = box, left = returned.flatMap(draft => has(draft) ? forOthers(draft) ?? [] : draft);
+      const words = has(box) ? forOthers(box) ?? { text: '', quote: null, revision, at } : box;
+      if (left.length || !isBlankBox(words)) kept.set(terminalId, { ...words, ...(left.length && { returned: left }) }); else kept.delete(terminalId);
       save();
     },
     // How many drafts have something attached that is still being read.
@@ -257,6 +281,14 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     // no room for beside the others; else all is as before. unsure: a CLI may have read it. missing: how many of its pictures were left out before.
     giveBack({ terminalId, command, unsure, message: { clientMessageId: id, text, images = [], missing: lost = 0 } }) {
       const before = read().get(terminalId) ?? null, { returned = [], ...box } = before ?? { text: '', quote: null, revision: 0 }, others = returned.filter(draft => draft.id !== id);
+      // The page may have it already, whole, as one that may have been delivered: then it is there once, and says so.
+      if (box.id === id && mayHaveIt(box)) return savedDrafts(file, report).get(terminalId)?.id === id;
+      const known = returned.find(draft => draft.id === id && mayHaveIt(draft) && !draft.missing);
+      if (known) {
+        const { doubt, ...rest } = known, more = without(doubt);
+        kept.set(terminalId, { ...before, returned: returned.map(draft => draft === known ? { ...rest, waited: 'unsure', ...(more && { doubt: more }) } : draft) }); save();
+        return !!savedDrafts(file, report).get(terminalId)?.returned?.some(draft => draft.id === id);
+      }
       if (others.length >= MOST_GIVEN) return false;
       const pictures = fitting(roomBeside(named()))(images).map(data => ({ name: randomUUID(), data })), missing = lost + images.length - pictures.length;
       const draft = { id, text: command ? `!${text}` : text, quote: null, waited: unsure ? 'unsure' : true, ...(pictures.length && { pictures }), ...(missing && { missing }) };

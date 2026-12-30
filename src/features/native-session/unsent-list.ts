@@ -5,6 +5,7 @@ import type { ComponentType } from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
 import type { MentionTarget } from '../reading/feed-parts';
 import type { Draft } from './draft-handoff.ts';
+import { readsOf, videoRead } from './draft-reads.ts';
 
 type Translate = (text: string, values?: Record<string, string | number>) => string;
 // What a draft says of itself in the list and in the box alike, until main or the owner settles it: who it was for is not in the team any more, that nobody can
@@ -16,6 +17,13 @@ export function whomLost({ nobody, gone }: Draft, t: Translate) {
 }
 export const picturesLost = ({ missing }: Draft, t: Translate) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
 export const readsLost = ({ notRead, unread }: Draft, t: Translate) => !unread && notRead && t('有 {count} 个附件没有读完，请重新附加', { count: notRead });
+// What one that goes by itself waits for, and what is still being read for any other. starting: said of the first message of a pane whose conversation is not open yet.
+export function waitsFor({ id, waits, first }: Draft, t: Translate, starting: string | false = false) {
+  const film = videoRead(id), file = readsOf(id).some(({ kind }) => kind === 'files');
+  if (!waits) return film ? t('正在读取视频…') : file && t('正在添加文件…');
+  return film ? t('正在读取视频，读完后自动发送。') : file ? t('正在添加文件，完成后自动发送。') : readsOf(id).length ? t('正在读取图片，读完后自动发送。')
+    : first ? starting : t('等前一条消息发出后自动发送。');
+}
 // Why a message that was to go by itself did not (Draft.stands).
 const whyStands = ({ stands }: Draft, t: Translate) => stands === 'before' ? t('前一条消息没有发出，这条也没有发送。请取回后再发。')
   : stands === 'left' ? t('对话已经换了新的，这条消息没有发送。请取回后再发。') : stands === 'restart' && t('上次中断时这条消息还没有发出。请取回后再发。');

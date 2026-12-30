@@ -22,7 +22,7 @@ function pageStorage() {
   return { getItem: key => held.get(key) ?? null, removeItem: key => { held.delete(key); }, setItem: (key, value) => { held.set(key, value); } };
 }
 // The app as it starts: main's record read from the disk anew, and a page whose card of the terminal was drawn. read: its conversation was, with these messages.
-async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), has = () => true, messages = [], read = true } = {}) {
+async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), has = () => true, messages = [], read = true, receipts } = {}) {
   const errors = [], main = createTypedDrafts({ file, has, report: error => errors.push(error) });
   let closed, answer;
   const nativeSession = { typedDrafts: () => (answer = Promise.resolve({ ok: true, value: structuredClone(main.all()) })),
@@ -30,7 +30,7 @@ async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), ha
   const window = Object.assign(new EventTarget(), { sessionStorage, agentrix: { nativeSession } });
   stubGlobals(t, { window });
   const hooks = { ...require('react'), useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}] };
-  const load = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => undefined, takeHandoff: () => null } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+  const load = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => receipts && { model: { receipts } }, takeHandoff: () => null } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
   const drafts = load('src/features/native-session/draft-handoff.ts'), { workspaceShown } = load('src/shared/workspace-gone.ts');
   drafts.useHandoff(id, null, null);
   await answer;
@@ -60,11 +60,10 @@ test('after a restart of the app the box has its words, quote, pictures and memb
   assert.deepEqual([targets.map(({ seat, name }) => [seat, name]), nobody], [[['backend', '后端']], undefined], 'words for a member never go to the lead by themselves');
 });
 
-test('words sent, deleted or of a terminal that is gone are not there after a restart, nor a message that came back from a send', async t => {
+test('words sent, deleted or of a terminal that is gone are not there after a restart', async t => {
   const ways = {
     sent: send, deleted: ({ drafts }) => drafts.writeBox('t1', { text: '' }), 'split closed': ({ shown }) => shown('t2'), 'main terminal closed': ({ close }) => close('t1'),
     'gone before the start': async ({ file }) => (await startApp(t, file, { id: 't2', has: id => id === 't2' })).shown('t2'),
-    'taken back': app => { app.drafts.answerSend(send(app), '', 'unknown'); app.drafts.takeUnsent('t1', app.drafts.draftsOf('t1').unsent[0].id); assert.equal(app.box().text, 'words'); },
   };
   for (const [name, end] of Object.entries(ways)) {
     const file = folder(t), app = await startApp(t, file);
@@ -186,4 +185,46 @@ test('an app killed at any moment has no sent words back, and loses only what it
     // Killed between two lines of the wire, the record is at most one step ahead of it, never behind.
     assert.ok((state === 'sent' ? [null, `message ${+number + 1}`] : [`message ${number}`, null]).includes(text), `${last}: ${text}`);
   }
+});
+
+test('words in doubt in the box go at a start once the lead’s conversation has them, before or after they are in place, and stay for a member who may lack them', async t => {
+  const lead = { seat: 'lead', name: 'lead', lead: true }, backend = { seat: 'backend', name: '后端' };
+  for (const members of [false, true]) {
+    const file = folder(t), app = await startApp(t, file), ways = members ? ['', 'backend'] : [''];
+    const sent = app.drafts.sendOut('t1', 'rs1', { ...app.drafts.blankDraft(), text: 'maybe', targets: members ? [lead, backend] : [] }, ways);
+    for (const way of ways) app.drafts.answerSend(sent, way, 'unknown');
+    app.drafts.takeUnsent('t1', app.drafts.draftsOf('t1').unsent[0].id);
+    const next = createTypedDrafts({ file, has: () => true, report: assert.fail }), [[, back]] = next.all().kept;
+    assert.deepEqual([back.id, Object.keys(back.doubt), Object.values(back.doubt).every(Boolean), next.stands('t1')], [sent.messageId, ways, true, false]);
+    // The message as main itself kept it is the same one: it is shown once.
+    assert.equal(next.giveBack({ terminalId: 't1', unsure: true, message: { clientMessageId: sent.messageId, text: 'maybe' } }), true);
+    assert.equal(next.all().kept[0][1].returned, undefined);
+    for (const read of [true, false]) {
+      const copy = folder(t); fs.copyFileSync(file, copy);
+      const receipts = { [sent.messageId]: 'consumed' }, page = await startApp(t, copy, { read, receipts });
+      page.drafts.hearLead('t1', () => null); page.place();
+      assert.deepEqual([page.box().text, page.box().doubt && Object.keys(page.box().doubt), page.box().targets.map(({ seat }) => seat)], members ? ['maybe', ['backend'], ['backend']] : ['', undefined, []]);
+    }
+    next.arrived('t1', sent.messageId);
+    assert.deepEqual([next.unsure('t1'), next.all().kept.map(([, { text, doubt }]) => [text, Object.keys(doubt)])], [[], members ? [['maybe', ['backend']]] : []]);
+  }
+});
+
+test('a doubt main and the page both keep is one message, and one that cannot be read is still a doubt', async t => {
+  const file = folder(t), app = await startApp(t, file), sent = app.drafts.sendOut('t1', 'rs1', { ...app.drafts.blankDraft(), text: 'maybe', quote });
+  app.drafts.answerSend(sent, '', 'unknown');
+  const main = createTypedDrafts({ file, has: () => true, report: assert.fail });
+  assert.equal(main.stands('t1'), false);
+  assert.equal(main.giveBack({ terminalId: 't1', unsure: true, message: { clientMessageId: sent.messageId, text: 'maybe' } }), true);
+  assert.deepEqual([main.stands('t1'), main.all().kept[0][1].returned.map(({ id, quote: of, doubt }) => [id, of, !!doubt['']])], [true, [[sent.messageId, quote, true]]]);
+  await startApp(t, file).then(next => next.drafts.writeBox('t1', { text: 'typed' }));
+  const damaged = JSON.parse(onDisk(file)); damaged[0][1].returned[0].doubt = 1; fs.writeFileSync(file, JSON.stringify(damaged));
+  assert.ok(createTypedDrafts({ file, has: () => true, report: assert.fail }).all().kept[0][1].returned[0].doubt['']);
+});
+
+test('one that does not wait is taken back and those that wait still go; those behind one that waits stay', async t => {
+  const { drafts } = await startApp(t, folder(t)), waits = () => drafts.draftsOf('t1').unsent.map(({ text, waits: turn, stands }) => [text, !!turn, stands]);
+  drafts.setAside('t1', [{ ...drafts.blankDraft(), id: 'older', text: 'older' }, ...['one', 'two'].map(id => ({ ...drafts.blankDraft(), id, text: id, waits: [] }))]);
+  drafts.takeUnsent('t1', 'older'); assert.deepEqual(waits(), [['one', true, undefined], ['two', true, undefined]]);
+  drafts.takeUnsent('t1', 'one'); assert.deepEqual(waits(), [['two', false, 'before'], ['older', false, undefined]]);
 });

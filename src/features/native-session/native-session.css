@@ -73,7 +73,7 @@
 .native-switch-text { margin: 0 0 12px; color: var(--text-1); overflow-wrap: anywhere; }
 
 /* A file dragged over the view: the box says it takes it. */
-.reading-view[data-native-session].is-dropping .reading-composer { border-color: var(--focus-ring); }
+.reading-view:is([data-native-session], .lead-start).is-dropping .reading-composer { border-color: var(--focus-ring); }
 
 /* The list of earlier conversations, in the result window's frame (NativePanel.tsx): one line each, the title and when it was last used. */
 .earlier-list { margin: 0; padding: 0 0 6px; list-style: none; }

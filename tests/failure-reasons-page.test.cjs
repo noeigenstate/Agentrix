@@ -305,7 +305,7 @@ test('a card not started lists what came back as an open one does; 取回 brings
   assert.ok(view.rows()[0].some(text => text.startsWith('Claude Code 未送达：')) && !view.rows().flat().some(text => /_/.test(text)));
   view.type('typed'); view.take(0);
   assert.deepEqual([view.box().value, names()], ['> **前端**：\n> the plan\n\none', ['two', 'three', 'typed']]);
-  assert.deepEqual([view.nodes().filter(node => node.props.children === '取回').map(node => node.props.disabled), view.rows()[1].includes('对话开始后可以取回')], [[false, true, false], true]);
+  assert.deepEqual([view.nodes().filter(node => node.props.children === '取回').map(node => node.props.disabled), view.rows()[1].includes('对话开始后可以取回')], [[false, false, false], false]);
   view.type('changed'); await view.enter();
   assert.deepEqual([view.box().value || first.heldFirstMessage('pane-1')?.text, names(), view.calls.includes('expanded')], ['changed', ['two', 'three', 'typed'], false]);
 });

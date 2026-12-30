@@ -10,7 +10,7 @@ import { anotherConversation, asKnown, CONVERSATION_LEFT, copyTarget, deliveryTo
   unlisted, wayTo, wordsOn, type DeliveryTold, type RoomMember, type RoomReturned, type RoomTold } from '../../shared/room-types.ts';
 import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import type { AttachedFile, KeptTarget, ReturnedDraft } from '../../shared/types';
-import { keepWordsWith } from '../../shared/first-message.ts';
+import { heldFirstMessage, keepWordsWith, moveWords, returnFirstMessage, sendDraft, startFirstMessage } from '../../shared/first-message.ts';
 import { onFirstWorkspace, onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
 import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type NativeSnapshot, type ShownTarget, type SwitchState } from './native-bridge.ts';
 import { tellBox } from './composer-state.ts';
@@ -18,7 +18,7 @@ import { apart, putAway, takenOut, type KeptClip, type VideoClip } from './draft
 import { countRead, dropReads, readsOf, watchReads, type DraftRead } from './draft-reads.ts';
 import { dropCopy, dropOthers, hasPictures, isTold, keepCopy, keepWith, readCopy, tellAll, tellOf, wayOf, type TypedWords, type WithClip } from './draft-keep.ts';
 export { wayOf };
-export { attachedWords } from './draft-clip.ts';
+export { attachedWords, together } from './draft-clip.ts';
 export type { VideoClip };
 import { resolveSwitch, takeHandoff, useNativeEntry, type NativeEntry } from './native-store.ts';
 
@@ -33,12 +33,13 @@ import { resolveSwitch, takeHandoff, useNativeEntry, type NativeEntry } from './
 // kept: an earlier start left it, the box held it or it was sent and waits, so it is on the disk as long as it is unsent (draft-keep.ts), whoever it came back from.
 // waits: what was still being read as it was sent, none for one behind another that waits: it goes by itself in its turn (below).
 // notRead: how many of what was attached to it were still being read as an earlier start or page ended, until the owner attaches another.
+// first: it is the first message of a pane, sent before its conversation began, and waits for that (The first message, below). at: when it was sent; goes: with a start.
 // stands: why it did not go by itself though it was sent, until it is in the box again. Main has this, notRead and unread on the disk too.
 // gone: the names of those it was for whom the team has no more, until the owner chooses whom it goes to; unchecked: an earlier start left it for members the team was not asked for yet (nameTargets).
 // unread: why something attached to it could not be read, until the owner attaches another or it is sent.
 export type Draft = { id: string; text: string; images: string[]; quote: MessageQuote | null; clip: VideoClip | null; files: AttachedFile[]; targets: MentionTarget[];
   missing?: number; nobody?: true;
-  from?: From; why?: Reasons; doubt?: Reasons; kept?: true; waits?: readonly DraftRead[]; notRead?: number; stands?: ReturnedDraft['stands']; unread?: string; gone?: string[]; unchecked?: true };
+  from?: From; why?: Reasons; doubt?: Reasons; kept?: true; waits?: readonly DraftRead[]; first?: { at: number; goes: boolean }; notRead?: number; stands?: ReturnedDraft['stands']; unread?: string; gone?: string[]; unchecked?: true };
 type Reasons = Readonly<Record<string, string>>;
 type From = { send: Sent; ways: readonly string[] };
 type DraftPatch = Partial<Pick<Draft, 'text' | 'images' | 'quote' | 'clip' | 'files' | 'targets' | 'notRead' | 'unread' | 'nobody' | 'gone'>>;
@@ -177,9 +178,11 @@ export function draftOf(terminalId: string, id: string) {
   const { box, unsent } = draftsOf(terminalId);
   return box.id === id ? box : unsent.find(draft => draft.id === id);
 }
+// The terminal a draft is in now: one of a pane goes along to the pane its box is handed.
+export const holderOf = (terminalId: string, id: string) => draftOf(terminalId, id) ? terminalId : [...held.keys()].find(other => draftOf(other, id)) ?? terminalId;
 // An unsent draft changes places with what the box holds.
 export function takeUnsent(terminalId: string, id: string) {
-  holdBehind(terminalId, id);
+  leaveTurn(terminalId, id);
   const { box, unsent } = draftsOf(terminalId), found = unsent.find(draft => draft.id === id);
   if (!found) return;
   keep(terminalId, ({ hidden }) => ({ box: ownersAgain(found), unsent: [...unsent.filter(draft => draft !== found), ...isBlank(box) ? [] : [{ ...box, kept: true as const }]],
@@ -199,7 +202,7 @@ export function takeOut(terminalId: string, id: string) {
 const senders = new Map<string, (draftId: string) => void>();
 export const sendTurnsBy = (terminalId: string, send: (draftId: string) => void) => { senders.set(terminalId, send); };
 const nextTurn = (terminalId: string) => draftsOf(terminalId).unsent.find(({ waits }) => waits);
-const ownersAgain = ({ waits: _, stands: __, ...draft }: Draft): Draft => draft;
+const ownersAgain = ({ waits: _, stands: __, first: ___, ...draft }: Draft): Draft => draft;
 const heldFor = (draft: Draft, stands: Draft['stands']): Draft => draft.waits ? { ...ownersAgain(draft), stands } : draft;
 // This one does not go by itself (any more), nor do those that wait behind it.
 function holdBehind(terminalId: string, id: string) {
@@ -207,6 +210,8 @@ function holdBehind(terminalId: string, id: string) {
   if (at < 0 || !draftsOf(terminalId).unsent.slice(at).some(({ waits }) => waits)) return;
   keep(terminalId, ({ unsent }) => ({ unsent: unsent.map((draft, index) => index < at ? draft : index > at ? heldFor(draft, 'before') : draft.waits ? ownersAgain(draft) : draft) }));
 }
+// The owner takes this one back. One that does not wait itself is in no turn: whatever waits was sent without regard to it, and still goes.
+function leaveTurn(terminalId: string, id: string) { if (draftOf(terminalId, id)?.waits) holdBehind(terminalId, id); }
 // What is in the box waits if it has to, and the box begins another one; false where it can go at once.
 export function waitTurn(terminalId: string) {
   const { box } = draftsOf(terminalId), waits = readsOf(box.id);
@@ -222,7 +227,7 @@ function takeTurns(terminalId: string) {
   try {
     const failed = draftsOf(terminalId).unsent.find(({ waits }) => waits?.some(read => read.failed));
     if (failed) holdBehind(terminalId, failed.id);
-    for (let next = nextTurn(terminalId); next && !readsOf(next.id).length; next = nextTurn(terminalId)) {
+    for (let next = nextTurn(terminalId); next && !next.first && !readsOf(next.id).length; next = nextTurn(terminalId)) {
       if (!next.nobody) { swapDraft(terminalId, next, ownersAgain(next)); senders.get(terminalId)?.(next.id); }
       // Still here: it did not go.
       holdBehind(terminalId, next.id);
@@ -308,7 +313,7 @@ export function takeHeld(send: Sent) {
   const back = draftsOf(send.terminalId).unsent.find(({ from }) => from?.send === send && from.ways.includes(LEAD));
   if (back) takeUnsent(send.terminalId, back.id);
 }
-function recordOf(terminalId: string, session: string, { from, why, doubt, waits, notRead, unread, stands, gone, unchecked, ...draft }: Draft,
+function recordOf(terminalId: string, session: string, { from, why, doubt, waits, first, notRead, unread, stands, gone, unchecked, ...draft }: Draft,
   ways: readonly string[], roomId: string = crypto.randomUUID()): Sent {
   lookUp(terminalId);
   const send: Sent = { terminalId, showing: showingOf(terminalId), session, draft, messageId: crypto.randomUUID(), roomId,
@@ -370,10 +375,15 @@ export function hearLead(terminalId: string, toldOf: (messageId: string) => Told
   dropArrived(terminalId);
 }
 // A message of an earlier start keeps its id and its doubt, and has no send here. Main found it in the agent's own saved conversation: it arrived. Once the owner
-// made anything else of it the doubt is gone from it, and it is theirs.
+// made anything else of it the doubt is gone from it, and it is theirs. For members who may lack it, it stays. What the box held may not be in its place yet (placeTyped).
 function dropArrived(terminalId: string) {
   const hasArrived = ({ id, from, doubt }: Draft) => !from && doubt?.[LEAD] !== undefined && receipts.get(terminalId)?.[id] === 'consumed';
-  for (const draft of everyDraft(terminalId).filter(hasArrived)) swapDraft(terminalId, draft, null);
+  const back = typedBack.get(terminalId);
+  if (back && !back.placed && hasArrived(typedDraft(back))) placeTyped(terminalId, []);
+  for (const draft of everyDraft(terminalId).filter(hasArrived)) {
+    const { doubt, ...rest } = draft, { [LEAD]: _, ...others } = doubt!, left = Object.keys(others).length > 0;
+    swapDraft(terminalId, draft, left || draft.why ? { ...rest, ...(left && { doubt: others }), targets: draft.targets.filter(({ lead }) => !lead) } : null);
+  }
 }
 // What its room says of the roles', by the message's id, the moment it comes (ROOM_TOLD): no view need be drawn for it.
 function catchUp(send: Sent) {
@@ -484,6 +494,8 @@ export function leaveConversation(terminalId: string, session: string) {
 }
 // Whether the draft stands for somebody who may have got it.
 export const isUnsure = (terminalId: string, { id }: Draft) => { const draft = draftOf(terminalId, id); return !!draft && doubtsOf(draft).length > 0; };
+// The same, or an earlier start left it in doubt: its line in the list says that in main's words (whyUnsent), and the box of a pane has no other place for it.
+export const mayHaveArrived = isDoubted;
 
 // messages: the refused ones a session's conversation shows as cards, none of them a send of this window; whyOf: why each came back. They go with the conversation: once another session
 // is drawn in the terminal they wait among the unsent drafts, and a lead that has not answered by then is not sure to have the sends of the one before.
@@ -509,27 +521,89 @@ function cardsAside(terminalId: string, { messages, whyOf }: Cards) {
   setAside(terminalId, messages.filter(({ clientMessageId }) => !hidden.has(clientMessageId)).map(message => ({ ...asDraft(message), why: { [LEAD]: whyOf(message.clientMessageId) } })));
 }
 // ── A pane without a conversation (terminal/LeadStart) ──
-// Its box sends the lead words alone (paneWords). A draft that is more stays in the box for the conversation, which may be on its way back; one that came back waits in
-// the list, where it is seen, as does one that lacks what was attached to it. readPane is called as the pane is drawn, settlePane after.
+// Its box sends the lead words and what is attached to them (inPane). A draft that is more stays in the box for the conversation, which may be on its way back; one that
+// came back waits in the list, where it is seen, as does one that lacks what was attached to it, until the owner takes it (kept). readPane is called as the pane is
+// drawn, settlePane after.
 export const readPane = (terminalId: string) => { recall(terminalId); return draftsOf(terminalId); };
-const wordsAlone = (draft: Draft) => fitsPane(draft) && !draft.quote;
-export const paneWords = (box: Draft) => wordsAlone(box) ? box.text : '';
+export const inPane = (draft: Draft) => fitsPane(draft) && !draft.quote;
+const paneWords = (box: Draft) => inPane(box) ? box.text : '';
+const hasAttached = ({ id, images, clip, files, missing, notRead }: Draft) => !!(images.length || clip || files.length || missing || notRead || readsOf(id).length);
 export function settlePane(terminalId: string) {
   const before = cards.get(terminalId);
   if (before?.messages.length) { cards.set(terminalId, { ...before, messages: [] }); cardsAside(terminalId, before); }
   const back = typedBack.get(terminalId);
-  if (back && (back.why || back.notRead || wordsAlone(typedDraft(back)))) placeTyped(terminalId, []);
+  if (back && (back.why || back.doubt || back.notRead || inPane(typedDraft(back)))) placeTyped(terminalId, []);
   const { box } = draftsOf(terminalId);
-  if ((box.why || box.notRead) && !wordsAlone(box)) beginBox(terminalId, '');
+  if (inPane(box) ? box.notRead && !box.kept : box.why || box.doubt || box.notRead) beginBox(terminalId, '');
+}
+// The draft in the box, by its id, for what the owner attaches there (holdBox): never one the pane does not show.
+export function holdPane(terminalId: string) {
+  if (!inPane(draftsOf(terminalId).box)) beginBox(terminalId, '');
+  return holdBox(terminalId);
 }
 // The box begins another draft with these words; what it held waits whole in the list.
 const beginBox = (terminalId: string, text: string) => keep(terminalId, now => ({ ...withAside(now, [{ ...now.box, kept: true }]), box: { ...blankDraft(), text } }));
-// What is typed there is the draft itself, so the conversation goes on with it. A draft that is more than words is not shown there, and never written over.
+// What is typed there is the draft itself, so the conversation goes on with it. One the pane does not show is never written over, and one without words keeps what is attached.
 keepWordsWith({ read: terminalId => paneWords(draftsOf(terminalId).box), write(terminalId, text) {
-  if (!text) emptyBox(terminalId);
-  else if (wordsAlone(draftsOf(terminalId).box)) writeBox(terminalId, { text });
-  else beginBox(terminalId, text);
-} });
+  const { box } = draftsOf(terminalId);
+  if (!inPane(box)) beginBox(terminalId, text);
+  else if (text || hasAttached(box)) writeBox(terminalId, { text });
+  else emptyBox(terminalId);
+}, keepHeld: keepSends });
+// ── The first message ──
+// Words alone are held by first-message.ts for the conversation that opens, and are in the copy of the pane's drafts meanwhile (copyOf). A message that is more, with anything
+// attached or sent before and maybe delivered, waits whole among the pane's unsent drafts instead, on the disk like any of them, and goes by itself once its conversation is
+// open and all of it is read. After a reload either is the owner's again (stands).
+const isMore = (draft: Draft) => hasAttached(draft) || isDoubted(draft);
+const firstsOf = (terminalId: string) => draftsOf(terminalId).unsent.filter(({ first }) => first);
+export const firstDraft = (terminalId: string): Draft | undefined => firstsOf(terminalId)[0];
+export const isReading = ({ id }: Draft) => readsOf(id).length > 0;
+export const hasFirst = (terminalId: string) => !!heldFirstMessage(terminalId) || !!firstDraft(terminalId);
+// Whether it goes with a start, and does not wait to know whether the CLI can start.
+export const firstGoes = (terminalId: string) => heldFirstMessage(terminalId)?.waits === false || !!firstDraft(terminalId)?.first!.goes;
+// The box is sent: pane, waits as sendDraft has them. False: nothing to send, or one waits already.
+export function sendFirst(terminalId: string, pane: string, waits: boolean) {
+  const { box } = draftsOf(terminalId);
+  if (hasFirst(pane) || !inPane(box)) return false;
+  if (!isMore(box)) return sendDraft(terminalId, pane, waits);
+  setAside(pane, [{ ...box, kept: true, waits: readsOf(box.id), first: { at: Date.now(), goes: !waits } }]); emptyBox(terminalId);
+  return true;
+}
+function passFirst(from: string, to: string, goes: boolean) {
+  if (terminalGone(to)) return;
+  for (const draft of firstsOf(from)) {
+    const next = { ...draft, first: { ...draft.first!, goes } };
+    if (from === to) swapDraft(from, draft, next); else { setAside(to, [next]); takeOut(from, draft.id); }
+  }
+}
+// It goes with a start, which goes to this pane or to a split of its own.
+export function startFirst(terminalId: string, pane = terminalId) { startFirstMessage(terminalId, pane); passFirst(terminalId, pane, true); }
+// One that will not go is in the box again, the pane's own or the one that shows it for that pane, or in the list where that box holds something.
+export function returnFirst(terminalId: string, box = terminalId) {
+  returnFirstMessage(terminalId, box);
+  for (const draft of firstsOf(terminalId)) {
+    const back = ownersAgain(draft);
+    keep(box, now => {
+      const unsent = now.unsent.filter(each => each !== draft);
+      return isBlank(now.box) ? { box: back, unsent } : withAside({ ...now, unsent }, [back]);
+    });
+    if (box !== terminalId) takeOut(terminalId, draft.id);
+  }
+}
+// Its conversation is open.
+export function openFirst(terminalId: string) {
+  keep(terminalId, ({ unsent }) => ({ unsent: unsent.map(({ first: _, ...draft }) => draft) }));
+  takeTurns(terminalId);
+}
+// The box is handed another pane (moveWords): a draft that is more than words goes along whole, and what that pane's box holds waits in its list.
+export function moveBox(from: string, to: string) {
+  const { box } = draftsOf(from), goes = firstGoes(to);
+  if (inPane(box) && isMore(box) && !terminalGone(to)) {
+    keep(to, now => ({ ...withAside(now, [{ ...now.box, kept: true }]), box })); emptyBox(from);
+  }
+  moveWords(from, to);
+  if (!firstGoes(from)) passFirst(from, to, goes);
+}
 // Where the owner was typing in a box that goes: another box of the terminal that takes its place in the same commit goes on from there, so a key typed as a
 // conversation opens or a switch ends lands where the last one did.
 let typingAt: { terminalId: string; start: number; end: number } | null = null;
@@ -541,12 +615,11 @@ export function leaveTyping(terminalId: string, box: HTMLTextAreaElement | null)
 export function goOnTyping(terminalId: string, box: HTMLTextAreaElement | null) {
   if (typingAt?.terminalId === terminalId) { box?.focus(); box?.setSelectionRange(typingAt.start, typingAt.end); }
 }
-// Whether a draft can go out from there: what it quotes goes in its words, but pictures, a video, files and members need the conversation.
-export const fitsPane = ({ id, images, clip, files, missing, notRead, nobody, targets }: Draft) => !images.length && !clip && !files.length && !readsOf(id).length && !missing && !notRead && !nobody
-  && targets.every(({ lead }) => lead);
+// Whether a draft can go out from there: what it quotes goes in its words, but members need the conversation.
+export const fitsPane = ({ nobody, targets }: Draft) => !nobody && targets.every(({ lead }) => lead);
 // It takes the place of what the box holds, which waits in the list; withQuote: the feed's. In one change, so the disk is never without either.
 export function takeInPane(terminalId: string, id: string, withQuote: (excerpt: string | undefined, text: string, who?: string) => string) {
-  holdBehind(terminalId, id);
+  leaveTurn(terminalId, id);
   const { box, unsent } = draftsOf(terminalId), found = unsent.find(draft => draft.id === id);
   if (!found || !fitsPane(found)) return;
   const aside = isBlank(box) ? [] : [{ ...box, kept: true as const }], words = { ...ownersAgain(found), text: withQuote(found.quote?.excerpt, found.text, found.quote?.who), quote: null, targets: [] };
@@ -557,7 +630,7 @@ export function takeInPane(terminalId: string, id: string, withQuote: (excerpt: 
 // The drafts as they are, with the sends they came back from, so what main says of those after the reload still finds them: a draft that may have been delivered
 // keeps its warning and goes once main says so. Of the other sends it has the ways main may still refuse: on their way, or in a role's inbox. It stays, with no
 // words in it, once nothing is unsent: a copy main still has from an earlier switch then brings nothing back.
-type KeptDraft = Omit<Draft, 'from' | 'clip' | 'files' | 'waits'> & { clip?: KeptClip; files?: AttachedFile[]; reading?: number; from?: { send: number; ways: readonly string[] } };
+type KeptDraft = Omit<Draft, 'from' | 'clip' | 'files' | 'waits' | 'first'> & { clip?: KeptClip; files?: AttachedFile[]; reading?: number; from?: { send: number; ways: readonly string[] } };
 type KeptSend = Omit<Sent, 'terminalId' | 'showing' | 'draft' | 'ways' | 'answered' | 'cut'> & { draft: KeptDraft; ways: Array<[string, Told | 'pending']>; answered: string[] };
 type KeptCopy = { box: KeptDraft; unsent: KeptDraft[]; hidden: string[]; again: Array<[string, readonly string[]]>; alone: string[]; sends: KeptSend[]; revision: number;
   typed?: Omit<TypedBack, 'clip' | 'files' | 'placed'> & { clip?: KeptClip; files?: AttachedFile[] } };
@@ -569,11 +642,13 @@ function copyOf(terminalId: string): KeptCopy {
   // The end of the page or of the app ends every read and every wait, so the draft says there what it lacks and why it stands. reading: how many are read now, which alone
   // holds an update up; whoever takes the copy counts those as not read (ended).
   const lostOf = ({ id, unread }: Draft) => readsOf(id).length ? { reading: countRead(readsOf(id)), unread: [...unread ? [unread] : [], ...readsOf(id).map(({ lost }) => lost)].join('\n') } : {};
-  const keptDraft = ({ from, waits, ...draft }: Draft): KeptDraft => ({ ...putAway(draft), ...lostOf(draft), ...(waits && { stands: 'restart' as const }),
+  const keptDraft = ({ from, waits, first: _, ...draft }: Draft): KeptDraft => ({ ...putAway(draft), ...lostOf(draft), ...(waits && { stands: 'restart' as const }),
     ...(from && { from: { send: linked.indexOf(from.send), ways: from.ways } }) });
+  // The first message, words alone, is one that waits as well (first-message.ts).
+  const words = heldFirstMessage(terminalId), waiting = words ? [...unsent, { ...blankDraft(), id: words.id, text: words.text, kept: true as const, waits: [] }] : unsent;
   const open = sendsOf(terminalId).filter(send => !linked.includes(send))
     .map(send => keptSend(send, [...send.ways].filter(([, state]) => state === 'pending' || state === 'queued'))).filter(({ ways }) => ways.length);
-  return { box: keptDraft(box), unsent: unsent.map(keptDraft), hidden: [...hidden], again: [...again], alone: [...alone], revision: revisionOf(terminalId),
+  return { box: keptDraft(box), unsent: waiting.map(keptDraft), hidden: [...hidden], again: [...again], alone: [...alone], revision: revisionOf(terminalId),
     ...(typed && !typed.placed && { typed: putAway(typed) }),
     sends: [...linked.map(send => keptSend(send, [...send.ways])), ...open] };
 }
@@ -687,8 +762,10 @@ export function forMain(terminalId: string, { box, unsent }: TerminalDrafts, ref
   const rolesIn = (ways: readonly string[]) => ({ seats: ways.filter(way => way !== LEAD), withLead: ways.includes(LEAD) });
   const asRoom = (draft: Draft): RoomDraft => {
     const { id, text, quote, clip, files, targets, images, missing, nobody, from } = draft, again = resendOf(terminalId, draft), doubts = doubtsOf(draft), why = reasonsOf(draft);
+    // The same on both copies main has, so a window that lost its own shows it once (restoreDrafts isOwn).
+    const known = doubts.includes(LEAD) ? from!.send.messageId : id;
     const reading = cutIn(draft), stands = standsIn(draft);
-    const key = (targets.length === 1 && targets[0].lead ? LEAD_MARK : '') + id.slice(0, SHORT_ID);
+    const key = (targets.length === 1 && targets[0].lead ? LEAD_MARK : '') + known.slice(0, SHORT_ID);
     const chosen = targets.flatMap(({ copy }) => copy ?? []), others = rolesIn(nobody ? [] : targets.length ? targets.filter(({ copy }) => !copy).map(wayOf) : [LEAD]);
     const runs = nobody ? from?.ways.map(way => way.slice(STRANGER.length)) : chosen.length ? chosen.map(({ runId }) => runId) : undefined;
     return { key, text, ...(quote && { quote }), ...(clip && { clip }), ...(files.length && { files }),

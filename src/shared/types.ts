@@ -96,14 +96,17 @@ export type RolePermissionsNotice = { projectId: string; terminalId: string; mes
 // owner has to name again; why: main's reason for each one who refused them, where they are a message that came back; revision: how often the terminal's drafts had
 // changed; returned: the messages that wait among the unsent ones, the oldest first; at: when words of an earlier start were kept, as long as they are not in the box.
 type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; reading?: number; notRead?: number; unread?: string;
-  stands?: 'before' | 'left' | 'restart'; nobody?: true; why?: Readonly<Record<string, string>> };
+  stands?: 'before' | 'left' | 'restart'; nobody?: true; why?: Readonly<Record<string, string>>;
+  // The same of each one who may have it already, empty where main gave no reason.
+  doubt?: Readonly<Record<string, string>> };
 // The box and a message that waits are kept whole. pictures: a file each beside the record, data where the other side does not have it yet; targets: whom it goes to (none: the lead);
 // gone: the names of those it was for whom the team has no more.
 export type KeptPicture = { name: string; data?: string };
 export type KeptTarget = { seat: string; name: string; lead?: true; copy?: RoomCopy };
 type KeptWhole = KeptWords & { pictures?: KeptPicture[]; files?: AttachedFile[]; targets?: KeptTarget[]; gone?: string[] };
 export type ReturnedDraft = KeptWhole & { id: string };
-export type TypedDraft = KeptWhole & { revision: number; returned?: ReturnedDraft[]; at?: number };
+// id: of words the lead may have already, the one they were sent with, by which main finds them in the agent's saved conversation; of a returned message that is its id.
+export type TypedDraft = KeptWhole & { id?: string; revision: number; returned?: ReturnedDraft[]; at?: number };
 export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.

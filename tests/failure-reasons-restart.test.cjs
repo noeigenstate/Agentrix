@@ -64,7 +64,7 @@ test('one taken back into the box comes back into the box with its reason, and c
   assert.deepEqual(said((await startApp(t, file)).box()), ['refused', quote, 0, undefined, undefined, []]);
 });
 
-test('what was sent again is off the disk before it goes, and what was discarded, taken after all or may have arrived never comes back', async t => {
+test('what was sent again is off the disk before it goes, what was discarded or taken after all never comes back, and what may have arrived does with its warning', async t => {
   const ways = {
     'sent again': app => { app.drafts.takeUnsent('t1', app.unsent()[0].id); const { box } = app.drafts.draftsOf('t1'); app.drafts.emptyBox('t1'); return () => app.drafts.sendOut('t1', 'rs1', box); },
     discarded: app => { app.drafts.takeUnsent('t1', app.unsent()[0].id); app.drafts.writeBox('t1', { text: '' }); },
@@ -80,13 +80,16 @@ test('what was sent again is off the disk before it goes, and what was discarded
   }
   const file = folder(t); (await startApp(t, file)).refuse({ text: 'in doubt' }, [''], 'unknown');
   const app = await startApp(t, file); app.drafts.setAside('t1', [{ ...app.drafts.blankDraft(), text: '!npm publish', why: { '': WHY } }]);
-  assert.equal(onDisk(file), '');
+  assert.doesNotMatch(onDisk(file), /npm publish/);
+  const next = await startApp(t, file), [draft, ...more] = next.unsent();
+  assert.deepEqual([draft.text, Object.keys(draft.doubt), next.drafts.mayHaveArrived(draft), more, next.box().text], ['in doubt', [''], true, [], '']);
 });
 
-test('one that some of its members may have got is not kept, one the room keeps for its member is left to it, and one it never had is still for its member', async t => {
+test('one that some of its members may have got is kept with what is known of each, one the room keeps for its member is left to it, and one it never had is still for its member', async t => {
   const half = folder(t), first = await startApp(t, half), send = first.send({ text: 'half', targets: [{ ...BACKEND, seat: 'lead', lead: true }, BACKEND] }, ['', 'backend']);
   first.drafts.answerSend(send, '', 'refused', WHY); first.drafts.answerSend(send, 'backend', 'unknown');
-  assert.equal(onDisk(half), '');
+  const [kept, ...others] = (await startApp(t, half)).unsent();
+  assert.deepEqual([kept.text, kept.why, Object.keys(kept.doubt), others], ['half', { '': WHY }, ['backend'], []]);
   const file = folder(t), app = await startApp(t, file), recorded = app.send({ text: 'recorded', targets: [BACKEND] }, ['backend']);
   app.rooms.hearWords('t1', recorded.roomId, [{ target: { seat: 'backend' }, runId: null, status: 'failed' }]);
   app.drafts.answerSend(recorded, 'backend', 'refused', WHY);

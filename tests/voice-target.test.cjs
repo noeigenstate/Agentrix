@@ -71,7 +71,7 @@ test('Ctrl+T takes the start box with the focus, or last used, and no start box 
 // The start box over the real drafts; `voice` is the controller the box and the conversation share.
 function startBox(t, v, terminalId = 't1') {
   workspaceShown([{ id: 'p', terminals: [{ id: 't1' }, { id: 't2' }] }]); first.keepDraft('t1', ''); first.keepDraft('t2', '');
-  const VoiceButton = none, harness = hookHarness('src/features/terminal/LeadStart.tsx', { './voice-input': v.module, './VoiceButton': { VoiceButton }, './i18n': { t: text => text },
+  const VoiceButton = () => null, harness = hookHarness('src/features/terminal/LeadStart.tsx', { './voice-input': v.module, './VoiceButton': { VoiceButton }, './i18n': { t: text => text },
     '@phosphor-icons/react': new Proxy({}, { get: () => none }), './cli-names': { cliNames: none }, './UserAvatar': {}, './RoomHistory': {}, './feed-parts': {}, './native-store.ts': {},
     './useFittingHint': { fullHintProps: () => ({}), useFittingHint: none } });
   let gone = false; const props = { terminalId, projectId: 'p', agents: null, armed: false, split: true, onAction: none, onNewTerminal: none, onError: none };
