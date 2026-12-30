@@ -125,7 +125,7 @@ test('built-ins execute protocol controls, review root turns complete once, and 
     const before = f.wire.length;
     const itemsBefore = f.events.filter(row => row.type === 'item.upsert').length;
     const status = await f.session.send({ clientMessageId: 'status', text: '/status' });
-    assert.deepEqual([status.status, status.local.command, status.local.account.kind, status.local.limits.map(row => row.usedPercent)], ['consumed', 'status', 'none', [null, null]], 'the answer is the receipt, with unread quota unknown');
+    assert.deepEqual([status.status, status.local.command, status.local.account.kind, status.local.limits.map(row => row.usedPercent)], ['consumed', 'status', 'none', []], 'the answer is the receipt, and names no limit that was not read');
     assert.equal(f.events.filter(row => row.type === 'item.upsert').length, itemsBefore, 'and no item of the conversation');
     assert.ok(f.wire.slice(before).every(row => !row.method.startsWith('turn/')));
     for (const text of ['/fork', '/reset', '/stop', '/subagents', '/plugins list', '/reviewing nope']) {

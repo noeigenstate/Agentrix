@@ -137,8 +137,10 @@ test('the memory worker writes facts with timeline entries and reads the promise
   });
 });
 
-test('a control uses SQLite when queuing fails and reports only a failure of both writes', async () => {
+test('a control uses SQLite when queuing fails and reports only a failure of both writes', async t => {
   await withMemory(async (memory, project, warnings) => {
+    // The first write also starts the memory thread and makes the database: on a slow disk that alone can outlast the write's limit.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });
     fs.writeFileSync(path.join(dir, 'pending-writes'), 'Queue unavailable');
     const fact = { type: 'stop', id: 'run', messageId: 'message', at: 2, origin: 'owner', reason: 'owner_requested' };
@@ -151,6 +153,7 @@ test('a control uses SQLite when queuing fails and reports only a failure of bot
     assert.equal(await memory.recordControlFact(project, project.path, { ...fact, messageId: 'failed' }), false);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /写入失败/);
+    t.mock.timers.reset();
   });
 });
 
