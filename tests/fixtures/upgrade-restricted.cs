@@ -1,7 +1,7 @@
 // Compiled by the upgrade check on a GitHub runner and never shipped. That runner's user is an administrator and Windows
 // approves everything there silently, so the check starts the installer as the same user without those rights.
-//   run <command line>  starts it without administrator rights and with medium integrity; prints the rights it has as one line
-//                       before it begins, and ends with its exit code
+//   run <file> <command line>  starts it without administrator rights and with medium integrity; writes the rights it has into
+//                       the file before it begins, and ends with its exit code
 //   rights <pid>        prints whether a process has administrator rights, its integrity level (8192 is medium), and whether its
 //                       logon session may open what it creates
 //   windows             prints every visible top-level window
@@ -115,15 +115,14 @@ class Restricted {
         return token;
     }
 
-    static int Run(string line) {
+    static int Run(string file, string line) {
         var startup = new StartupInfo { flags = StandardHandles, input = GetStdHandle(-10), output = GetStdHandle(-11), error = GetStdHandle(-12) };
         startup.size = Marshal.SizeOf(startup);
         ProcessInfo started;
         Check(CreateProcessAsUserW(RestrictedToken(), null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, NoWindow | Suspended,
             IntPtr.Zero, null, ref startup, out started));
         try {
-            Console.Out.WriteLine(Rights(started.process));
-            Console.Out.Flush();
+            File.WriteAllText(file, Rights(started.process));
             Check(ResumeThread(started.thread) != -1);
         } catch { TerminateProcess(started.process, 1); throw; }
         int code;
@@ -203,7 +202,7 @@ class Restricted {
     [STAThread] static int Main(string[] args) {
         try {
             switch (args[0]) {
-                case "run": return Run(args[1]);
+                case "run": return Run(args[1], args[2]);
                 case "rights": Console.Out.Write(Rights(Opened(int.Parse(args[1])))); return 0;
                 case "windows": Console.Out.Write(Windows()); return 0;
                 case "screenshot": Console.Out.Write(Screenshot(args[1])); return 0;

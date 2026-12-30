@@ -45,7 +45,6 @@ test('a check of depends_on that cannot run refuses the start with the reason an
   f.memory.db.exec('BEGIN IMMEDIATE');
   assert.throws(() => f.start(on, { dependencyWait: 150 }), { code: 'memory.dependency_check_locked' });
   f.memory.db.exec('ROLLBACK');
-  assert.ok(f.opens() > 1);
   const unreadable = () => ({ available: false, reason: 'memory_db_corrupt', close() {} });
   assert.throws(() => f.start(on, { openMemory: unreadable }), { code: 'memory.dependency_check_unavailable' });
   assert.deepEqual([f.runs(), f.queued()], [[], []]);

@@ -25,8 +25,9 @@ export const commandLine = parts => parts.map(part => /\s/.test(part) ? `"${part
 
 // Runs a program without administrator rights until it ends; gives the rights it had and what it printed.
 export async function runRestricted(helper, command, options = { timeout: HELPER_LIMIT }) {
-  const { stdout } = await exec(helper, ['run', commandLine(command)], { windowsHide: true, ...options }), [rights] = stdout.split('\n', 1);
-  return { rights: JSON.parse(rights), output: stdout.slice(rights.length + 1) };
+  const file = path.join(path.dirname(helper), 'rights.json');
+  const { stdout } = await exec(helper, ['run', file, commandLine(command)], { windowsHide: true, ...options });
+  return { rights: JSON.parse(fs.readFileSync(file, 'utf8')), output: stdout };
 }
 
 // The Windows error of a request for administrator rights, 0 when it was granted. On a user's computer this opens a dialog.
