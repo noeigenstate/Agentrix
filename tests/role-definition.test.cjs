@@ -114,7 +114,7 @@ test('dispatch pins restrictions from the accepted seat and hands description pl
   assert.match(brief, /\n\n# Role: Code Audit\n\n  Verify the component\nRead the component and report evidence\.  \n\n## Permissions\nread-only\./);
   assert.ok(brief.indexOf('# Plain replies') < brief.indexOf('# Role: Code Audit'));
   assert.doesNotMatch(brief, /## 1\. Mission & Position|## 2\. Strict Boundaries|## 3\. Workflow|## 4\. Output Contract|## Completion and Escalation/);
-  assert.match(brief, /^- Verify claims yourself\. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision\.$/m);
+  assert.match(brief, /^- Verify claims yourself\. Missing facts or interface, ambiguity or one issue failing twice: stop, hand back needsDecision\.$/m);
   assert.ok(brief.endsWith('# Task\n\nThe original brief' + require('../integration/dispatch.cjs').TASK_HANDBACK));
 });
 

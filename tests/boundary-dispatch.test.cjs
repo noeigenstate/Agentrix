@@ -34,12 +34,12 @@ function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
   if (agent === 'agy') has(/^- ACP approvals do not sandbox other commands: run only what this role allows\.$/m, 'ACP commands');
   // Tools may write the system temp folder and caches, so a role does not point them into the project.
   has(new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
-    + '\\(system temp and caches aside; never move them into it\\), stop processes by name \\(only your own, by PID\\), or start another worker or agent\\.$', 'm'),
+    + '\\(system temp and caches aside; move none into it\\), stop processes by name \\(only your own, by PID\\), or start agents\\.$', 'm'),
     'git, project, temp, processes and agents');
-  has(/^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working\.$/m, 'user, GUI and clipboard');
+  has(/^- Never ask the user, run a GUI smoke test, or use the system clipboard; answer owner messages with reply_owner and keep working\.$/m, 'user, GUI and clipboard');
   assert.doesNotMatch(text, /reply_role|ask_role/, `${label}: no role-to-role tools`);
   has(new RegExp('^- (?:Take the smaller option, note the other; add nothing unasked\\. )?Scope, UI or behavior changes and irreversible actions '
-    + 'are decisions; record refusals in needsApproval and never work around them\\.$', 'm'), 'refusals');
+    + 'are decisions; record refusals in needsApproval, never work around them\\.$', 'm'), 'refusals');
   has(/^Call finish_role with answer and deadEnds \(required, \[\] if none[^)]*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\.$/m, 'finish_role');
   assert.ok(text.endsWith(TASK_HANDBACK), `${label}: the handback reminder follows the task`);
   has(/^- Code and comments follow the project\.$/m, 'code follows the project');

@@ -26,8 +26,8 @@ const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
 const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
   'reply_owner', 'long_wait'];
-const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working\.$/m;
-const verifyRule = /^- Verify claims yourself\. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision\.$/m;
+const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or use the system clipboard; answer owner messages with reply_owner and keep working\.$/m;
+const verifyRule = /^- Verify claims yourself\. Missing facts or interface, ambiguity or one issue failing twice: stop, hand back needsDecision\.$/m;
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -1465,7 +1465,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the briefs dropped what is said twice).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['dc0ad3f9dcc43b4246404695961d05fe9169dcc269e77664b0e67f697d6e10a9', 'a9c250a15ec7309075c93c1a2da1c4be1754febd399e9c40c0b5161e9d6e870d']);
+    ['66baa9b00e2402f8b8d5175870812ed69f5d43ba387d37944e0659e035bc4f0a', '81f83b3bff067f323e81ca47c6fd5b5f865a59ef41321e86a7b8723ac59d2421']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1492,24 +1492,24 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Plain replies))/
     .exec(briefOf({ cwd: directory, allow: [], ...options }, Buffer.from('任务。')).toString())[0];
   const scoped = section({ allow: ['src/**'] });
-  assert.match(scoped, /^- Data files: write beside, rename over \(Windows: retry EPERM\/EACCES\/EBUSY for 1 s\); refuse as output path\.$/m);
+  assert.match(scoped, /^- Data files: write beside, rename over \(retry EPERM\/EACCES\/EBUSY 1 s\); refuse as output path\.$/m);
   for (const small of [false, true]) {
     const codex = section({ agent: 'codex', readOnly: true, small });
     const claude = section({ agent: 'claude', permission: 'plan', small });
     for (const text of [codex, claude]) {
       assert.match(text, /^Unless the task says otherwise:$/m);
       assert.match(text, new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
-        + '\\(system temp and caches aside; never move them into it\\), stop processes by name \\(only your own, by PID\\), or start another worker or agent\\.$', 'm'));
+        + '\\(system temp and caches aside; move none into it\\), stop processes by name \\(only your own, by PID\\), or start agents\\.$', 'm'));
       assert.match(text, roomReplyRule);
       assert.match(text, verifyRule);
-      assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);
+      assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval, never work around them\./);
       assert.match(text, /^- Code and comments follow the project\.$/m);
       // A small brief drops what guides a wider task.
       assert.equal(/^- Take the smaller option, note the other; add nothing unasked\. /m.test(text), !small);
-      assert.equal(/^- Skip a named skill only if neither installed nor in the repository's skills\/\.$/m.test(text), !small);
+      assert.equal(/^- Skip a named skill only if neither installed nor in skills\/\.$/m.test(text), !small);
       assert.doesNotMatch(text, /^- Data files:/m, 'only who writes code is told');
-      assert.equal(/^- Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
-      if (small) assert.match(text, /^- Run only the tests the task touches\.$/m);
+      assert.equal(/^- Run only tests the task touches, never the whole suite\.$/m.test(text), !small);
+      if (small) assert.match(text, /^- Run only tests the task touches\.$/m);
       // How to hand back and which tools hold memory are said elsewhere, and only where they apply.
       assert.doesNotMatch(text, /finish_role;|check_result|short confirmation/);
       // A role that writes no code is not sent after a standard this project does not have.
@@ -1527,7 +1527,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
     assert.match(readOnly, /read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\./);
     assert.doesNotMatch(readOnly, /Files you may change/);
   }
-  assert.match(section({}), /^- Run only the tests the task touches, never the whole suite\.$/m);
+  assert.match(section({}), /^- Run only tests the task touches, never the whole suite\.$/m);
   const writableClaude = section({ agent: 'claude', permission: 'acceptEdits' });
   assert.match(writableClaude, /Scope: Change only what the task needs\./);
   assert.match(writableClaude, /^- Never commit, push, run git reset --hard/m);

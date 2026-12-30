@@ -276,14 +276,14 @@ function workerRules(rules) {
       ...(standard ? [standard] : []),
       ...(scope ? [`Scope: ${scope}`] : []),
       // A role told only not to change files outside the project moved TEMP into it, left a compile cache there and spent time removing it.
-      'Never commit, push, run git reset --hard, change files outside the project (system temp and caches aside; never move them into it), '
+      'Never commit, push, run git reset --hard, change files outside the project (system temp and caches aside; move none into it), '
         // A lead stopping its test server with `taskkill /IM node.exe` ended every Node process on the computer.
-        + 'stop processes by name (only your own, by PID), or start another worker or agent.',
-      'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working.',
+        + 'stop processes by name (only your own, by PID), or start agents.',
+      'Never ask the user, run a GUI smoke test, or use the system clipboard; answer owner messages with reply_owner and keep working.',
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
-      `Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
-      'Verify claims yourself. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.',
+      `Run only tests the task touches${short ? '' : ', never the whole suite'}.`,
+      'Verify claims yourself. Missing facts or interface, ambiguity or one issue failing twice: stop, hand back needsDecision.',
       // Roles built from a lead's paraphrase, or guessed another part's exports, failed the owner's own acceptance tests.
       // The lines stay this terse because the whole section has a byte budget (tests/dispatch.test.cjs, "the reference section stays short").
       ...(short ? [] : ['Attached owner\'s message is the contract: follow its signatures, field names, error types and rules exactly; '
@@ -292,10 +292,10 @@ function workerRules(rules) {
         + 'note in findings, go on. Test specified errors, invalid/inactive states, repeat calls, limits (full fixtures).']),
       // Roles that added abstractions and refactors nobody asked for cost the lead a review round each.
       `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
-        + 'record refusals in needsApproval and never work around them.',
+        + 'record refusals in needsApproval, never work around them.',
       // Without it two of three products lost a save when a scanner held the file, and an export overwrote the program's own data.
-      ...(short || readOnly ? [] : ['Data files: write beside, rename over (Windows: retry EPERM/EACCES/EBUSY for 1 s); refuse as output path.']),
-      ...(short ? [] : ['Skip a named skill only if neither installed nor in the repository\'s skills/.']),
+      ...(short || readOnly ? [] : ['Data files: write beside, rename over (retry EPERM/EACCES/EBUSY 1 s); refuse as output path.']),
+      ...(short ? [] : ['Skip a named skill only if neither installed nor in skills/.']),
       'Code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };
