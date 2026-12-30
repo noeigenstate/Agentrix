@@ -22,6 +22,9 @@ Var oldDesktopLink
 Var appExe
 Var launchLink
 !include "common.nsh"
+!if "\${APP_EXECUTABLE_FILENAME}" == "${build.executableName}.exe"
+  !error "Where PowerShell does not answer, the check ends every program of this name: the harness needs one of its own."
+!endif
 !include "MUI2.nsh"
 !include "multiUser.nsh"
 !include "allowOnlyOneInstallerInstance.nsh"
@@ -109,7 +112,7 @@ before(async () => {
   // Only a computer that never built Setup has to fetch the compiler.
   try { await require(path.join(lib, 'out/toolsets/windows.js')).getMakeNsisPath(); } catch (error) { missing = `no makensis: ${error.message}`; return; }
   target.header = await target.computeCommonInstallerScriptHeader();
-  target.harness = await compile('harness.exe', target.header + HARNESS, { AGENTRIX_ENVIRONMENT_KEY: `Software\\${guid}\\Environment` });
+  target.harness = await compile('harness.exe', target.header + HARNESS, { PRODUCT_FILENAME: guid, AGENTRIX_ENVIRONMENT_KEY: `Software\\${guid}\\Environment` });
 }, { timeout: 240000 });
 after(async () => {
   if (!folder) return;
@@ -129,8 +132,8 @@ function run(MODE, allUsers, args = ['--updated', '/S', '--force-run']) {
   return { status, seen: fs.existsSync(result) ? fs.readFileSync(result, 'utf16le').split('|') : null };
 }
 // A program that runs from `dir` for `seconds` at most.
-function program(dir, seconds) {
-  const file = path.join(at(dir), 'Agentrix.exe');
+function program(dir, seconds, name = `${guid}.exe`) {
+  const file = path.join(at(dir), name);
   fs.copyFileSync(path.join(process.env.SystemRoot, 'System32/PING.EXE'), file);
   const child = spawn(file, ['-n', String(seconds + 1), '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
   return { child, ended: () => child.exitCode !== null || child.signalCode !== null, exit: new Promise(resolve => child.once('exit', resolve)) };
@@ -184,10 +187,11 @@ test('the new copy starts only after the programs of the all-users copy have end
   assert.equal(await old.exit, 0, 'nothing ended it');
 });
 
+// Setup goes by the program's name where PowerShell does not answer in time; the update itself has another name than the app.
 test('replacing ...\\Agentrix ends its programs and none of ...\\agentrix-updater', async t => {
   if (missing) return t.skip(missing);
   setOwn(at('Agentrix'));
-  const app = program('Agentrix', 60), updater = program('agentrix-updater', 60);
+  const app = program('Agentrix', 60), updater = program('agentrix-updater', 60, 'installer.exe');
   t.after(async () => { app.child.kill(); updater.child.kill(); await Promise.all([app.exit, updater.exit]); });
   await Promise.all([app, updater].map(({ child }) => new Promise(resolve => child.once('spawn', resolve))));
   const { status, seen } = run('running', '');
