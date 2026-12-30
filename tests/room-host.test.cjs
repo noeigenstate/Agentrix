@@ -861,8 +861,24 @@ test('a flushed memory has let go of the records even when its time to finish ra
     segmentId: 'segment', at: 1, speaker: { kind: 'owner' }, targets: [], blocks: [{ kind: 'text', text: '请看' }] })] }, f.cwd);
   assert.equal(fs.existsSync(recordsFile(f) + '-wal'), true);
   await f.memory.flush(0);
-  // SQLite removes this file as the last connection closes, holding every reader off meanwhile.
-  assert.equal(fs.existsSync(recordsFile(f) + '-wal'), false);
+  // A connection holds every reader off while it closes. One that may not wait at all reads them at once now.
+  const records = new DatabaseSync(recordsFile(f), { readOnly: true, timeout: 0 });
+  try { assert.ok(records.prepare('SELECT count(*) AS count FROM sqlite_schema').get().count > 0); } finally { records.close(); }
+});
+
+test('a flush whose time ran out ends with the thread of the records, and with one that does not stop after a wait', async () => {
+  for (const stops of [true, false]) {
+    const ended = Promise.withResolvers(), asked = Promise.withResolvers(), waits = [];
+    const thread = { on() {}, ref() {}, unref() {}, postMessage() {}, terminate() { asked.resolve(); return ended.promise; } };
+    const memory = createMainMemory({ userData: os.tmpdir(), startWorker: () => thread, timers: { setTimeout: run => waits.push(run), clearTimeout() {} } });
+    void memory.openProjectMemory({ id: 'p', kind: 'local', path: os.tmpdir() }, 'write', {}, os.tmpdir()).catch(() => {});
+    let over = false;
+    const flushed = memory.flush(0).then(() => { over = true; });
+    waits.shift()(); await asked.promise; await Promise.resolve();
+    assert.deepEqual([over, waits.length], [false, 1]);
+    if (stops) ended.resolve(); else waits.shift()();
+    await flushed;
+  }
 });
 
 test('mail checked while the records are locked stays queued without an error and goes out once they can be read', async t => {

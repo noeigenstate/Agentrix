@@ -15,7 +15,7 @@ const directReads = new Set(['room-timeline', 'room-records', 'room-handback', '
 // One run by its id, answered as `view`: whole for the member window, its state alone for the poll of a working member.
 const runReads = { 'run-view': 'runView', 'run-state': 'runState' };
 
-const QUIT_LIMIT = 1500;
+const QUIT_LIMIT = 1500, STOP_LIMIT = 500;
 const CONTROL_WRITE_LIMIT = 1500;
 const LEGACY_IMPORT_VERSION = 3;
 // The starts of the app that try a receipt again that the import could not read.
@@ -507,7 +507,11 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
       await Promise.race([drain, new Promise(resolve => { timeout = setTimer(resolve, capMs); })]);
     } finally {
       clearTimer(timeout);
-      if (worker === thread) { thread.unref(); void thread.terminate(); }
+      // The records are let go only as the thread ends; one inside a long write is not waited for without end.
+      if (worker === thread) {
+        await Promise.race([thread.terminate(), new Promise(resolve => { timeout = setTimer(resolve, STOP_LIMIT); })]);
+        clearTimer(timeout); thread.unref();
+      }
     }
   }
   const flush = (capMs = QUIT_LIMIT) => closing ||= close(capMs);
