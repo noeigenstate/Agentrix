@@ -222,6 +222,7 @@ test('a lead that did not start says the cause main knows, also where only its c
     stubGlobals(t, { window: { dispatchEvent() {}, agentrix: { nativeSession, routingSeats: async () => ({}), onRouting: () => none,
       getState: async () => ({ ok: true, value: { projects: [{ id: 'p', terminals: [{ id, sessionId: null, status: 'stopped' }] }] } }) } } }, () => harness.dispose());
     const harness = hookHarness('src/features/terminal/LeadStart.tsx', { ...icons, './i18n': words, './native-store.ts': { refreshNativeSession: async () => shows }, './feed-parts': {}, './UserAvatar': {},
+      './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
       './RoomHistory': {}, './routing-store.ts': { followSeats: (_project, _terminal, told) => { told({ lead: 'orchestrator', effective: { orchestrator: { model: 'opus' } } }); return none; } },
       './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (_box, hints) => hints[0] }, './cli-names': { cliNames: none }, './composer-text.ts': { PlacedWords: ({ children }) => children } });
     const agents = { claude: { installed: true }, codex: { installed: true }, agy: { installed: true } };
@@ -283,6 +284,7 @@ async function pane(t, terminalId, props = {}) {
   stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, routingSeats: async () => ({ lead: 'l', effective: { l: { model: 'opus' } } }), onRouting: () => none,
     getState: async () => ({ ok: true, value: { projects: [{ id: 'p1', terminals: [{ id: terminalId, status: 'stopped' }] }] } }) } }) }, () => harness.dispose());
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', { ...icons, './i18n': words, './cli-names': { cliNames: none }, './UserAvatar': {}, './RoomHistory': {},
+    './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
     './native-store.ts': { refreshNativeSession: async () => true }, './useFittingHint': { fullHintProps: () => ({}), useFittingHint: none },
     './feed-parts': { withQuote: pure('src/features/reading/message-quote.ts').withQuote, memberLabel: target => target.name, markedWords: text => text,
       missedWords: missed => missed.map(({ name, reason }) => `${name} 未送达：${reason}`).join('；') } });

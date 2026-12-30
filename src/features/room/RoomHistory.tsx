@@ -9,7 +9,7 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { roleName } from '../../shared/role-steps.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { ConversationDecorations, ConversationFeed } from '../reading/ConversationFeed';
-import { TimelineStep, UserImages } from '../reading/feed-parts';
+import { TimelineStep, UserMessage } from '../reading/feed-parts';
 import { historyIds, roomParts, seamWords, withLive, type RoomGroup } from './room-entries';
 import { ROOM_PAGE, useRoomHistory } from './useRoomHistory';
 import { showInHistory } from './room-shown';
@@ -59,7 +59,8 @@ export const RoomGroups = memo(function RoomGroups({ groups, projectId, terminal
     {parts.map(part => part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
       : part.kind === 'room' ? <RoomLiveItem key={part.key} item={part.item} projectId={projectId} terminalId={terminalId} onError={onError} />
       : part.kind === 'unconfirmed' ? <TimelineStep key={part.key} at={part.entry.at} kind="user" who={t('来源未核实的消息')} mark={<Question size={18} />} latest={false}>
-        <div className="reading-user room-unconfirmed">{part.entry.text && <p>{part.entry.text}</p>}{part.entry.images && <UserImages images={part.entry.images} />}</div>
+        <div className="reading-user room-unconfirmed"><UserMessage text={part.entry.text ?? ''} images={part.entry.images} imagesOmitted={part.entry.imagesOmitted}
+          projectId={projectId} onError={onError} /></div>
       </TimelineStep>
       : <ConversationFeed key={part.key} entries={part.entries} agent={part.agent} projectId={projectId} live={false} model={part.model}
         role={part.role === 'lead' ? undefined : roleName(team.names, part.seatId ?? undefined, t) ?? part.seatName ?? t('角色')} onError={onError} onOpenLink={onOpenLink} />)}

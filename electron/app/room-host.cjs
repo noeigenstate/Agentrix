@@ -1138,7 +1138,7 @@ function createTrackedLaunch(deps) {
       attempt.cancelled = true;
       return { status: 'failed' };
     }
-    return submitRemote(() => checkLaunch(room, payload.seat), 'dispatch-launch', payload.runId, payload.messageId,
+    return submitRemote(() => checkLaunch(room, attempt.role.id), 'dispatch-launch', payload.runId, payload.messageId,
       latest => deps.remoteLaunch(latest, payload), () => { attempt.handoff = attempt.binding.activate(); });
   }) });
   return async function begin(room, role, request, claim, retry) {
@@ -1175,6 +1175,7 @@ function createTargetCheck(context) {
     if (!latest.conductor) throw Object.assign(new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。'), { conductorOff: true });
     const call = runId && latest.session?.calls?.calls?.get(runId);
     const ids = latest.roles.map(role => role.id);
+    seat = seatOf(seat, ids);
     const lostRun = runId && (!latest.includesRun({ id: runId }) || latest.project.kind === 'ssh' && !call);
     const gone = latest.leadSeat === seat || !ids.includes(seat) || lostRun || call && seatOf(call.seat ?? call.declaredSpelling, ids) !== seat;
     if (gone || call?.done) throw Object.assign(new Error('这个席位或运行在本窗格中不可用。'), { runEnded: !gone });

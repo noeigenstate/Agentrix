@@ -394,6 +394,29 @@ def install_transfer(temporary, target, overwrite, check_cancel=lambda: None):
             copy_blocks(reader, writer, os.fstat(reader.fileno()).st_size, check_cancel)
 
 
+# The hidden file a save fills beside the one it is for. Its name tells which that is and how long the finished text is, for one a crash leaves behind
+# (Worker.edit_leftovers); the desktop's saves name theirs the same way (electron/project-files.cjs).
+EDIT_LEFTOVER = re.compile(r"\.agentrix-edit-(?:([0-9a-f]{16})-([0-9]+)-[0-9a-z_-]{8,36}\.tmp|[0-9a-f-]{36}\.tmp|[0-9a-f]{16}|[0-9a-z_]{8})")
+# No save runs for a day.
+EDIT_LEFTOVER_SECONDS = 24 * 60 * 60
+
+def edit_name(target):
+    return hashlib.sha256(os.fsencode(os.path.basename(target))).hexdigest()[:16]
+
+def edit_prefix(target, size):
+    return ".agentrix-edit-%s-%d-" % (edit_name(target), size)
+
+def is_start_of(left, size, filename):
+    """Whether the file begins with all that the left one holds, so that nothing is lost with it."""
+    if not size: return True
+    with open_regular(left) as one, open_regular(filename) as other:
+        while size:
+            part = one.read(min(65536, size))
+            if not part or other.read(len(part)) != part: return False
+            size -= len(part)
+    return True
+
+
 # One write of a file at a time. One the desktop gave up waiting for may still be running: both would pass the revision check and the older text could
 # land last, so the next one is refused as the desktop refuses it, and holds no thread the other requests need.
 @contextmanager
@@ -1741,7 +1764,7 @@ class Worker:
             if self.file_revision(info) != revision: raise ValueError(FILE_CHANGED)
             mode = stat.S_IMODE(info.st_mode)
         self.admit_upload()
-        temporary = os.path.join(os.path.dirname(target), ".agentrix-edit-" + os.urandom(8).hex())
+        temporary = os.path.join(os.path.dirname(target), edit_prefix(target, size) + os.urandom(8).hex() + ".tmp")
         identity = os.urandom(16).hex()
         with self.lock:
             if self.stopping: raise ValueError("已取消文件操作。")
@@ -2164,7 +2187,7 @@ class Worker:
         if not locked and preview["revision"].split("#")[0] != expected: raise ValueError(FILE_CHANGED)
         filename = self.resolve(relative)
         temporary = None
-        # Textareas normalize line endings; retain the source file's convention.
+        # The editor holds each line break as \n: a file with one kind of them gets that kind back here; text with the file's own mixed ones comes with 0.
         crlf = locked["crlf"] if locked else "\r\n" in preview["content"]
         if crlf: content = re.sub(r"\r?\n", "\r\n", content)
         byte_start, byte_end, encoding = preview["page"]["byteStart"], preview["page"]["byteEnd"], preview["page"]["encoding"]
@@ -2177,7 +2200,8 @@ class Worker:
             # The BOM of the file as written: text saved at the start of the file can add or remove one.
             written_head = (head[:byte_start] + encoded + source.read(3))[:3]
             _, bom = self.text_encoding(written_head)
-            descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-edit-", dir=os.path.dirname(filename))
+            descriptor, temporary = tempfile.mkstemp(prefix=edit_prefix(filename, info.st_size - (byte_end - byte_start) + len(encoded)), suffix=".tmp",
+                                                     dir=os.path.dirname(filename))
             try:
                 with os.fdopen(descriptor, "wb") as destination:
                     os.chmod(temporary, stat.S_IMODE(info.st_mode))
@@ -2211,6 +2235,31 @@ class Worker:
                 "revision": self.range_revision(current, byte_start, written_end, crlf), "kind": preview["kind"],
                 **({"crlf": crlf} if metadata_only else {"content": content}),
                 "page": self.text_page(after.st_size, bom, encoding, byte_start, written_end)}
+
+    def edit_leftovers(self, relative):
+        """What saves of this file that a crash cut off left beside it a day ago or earlier. One whose text the file holds goes; those with a finished
+        text it does not hold are answered, for the desktop to keep before they go (drop_leftover). One cut off in the middle, or of an earlier
+        version, stays: whose text it is cannot be told. Looking at such a hidden file itself takes nothing away."""
+        target, finished = self.resolve(relative), []
+        if EDIT_LEFTOVER.fullmatch(os.path.basename(target)): return finished
+        for name in os.listdir(os.path.dirname(target)):
+            match = EDIT_LEFTOVER.fullmatch(name)
+            if not match or match.group(1) != edit_name(target): continue
+            filename = os.path.join(os.path.dirname(target), name)
+            try:
+                info = os.lstat(filename)
+                if not stat.S_ISREG(info.st_mode) or hasattr(os, "getuid") and info.st_uid != os.getuid(): continue
+                if time.time() - max(info.st_mtime, info.st_ctime) <= EDIT_LEFTOVER_SECONDS: continue
+                found = {"path": os.path.relpath(filename, self.root).replace(os.sep, "/"), "revision": self.file_revision(info)}
+                if is_start_of(filename, info.st_size, target): self.drop_leftover(found["path"], found["revision"])
+                elif int(match.group(2)) == info.st_size: finished.append(found)
+            except (OSError, ValueError): continue
+        return finished
+
+    def drop_leftover(self, relative, revision):
+        filename = self.resolve(relative)
+        match = EDIT_LEFTOVER.fullmatch(os.path.basename(filename))
+        if match and match.group(1) and self.file_revision(os.lstat(filename)) == revision: os.unlink(filename)
 
     def handoff_path(self):
         """Where this terminal's handoff of the folder's earlier work lies on this computer: a private temporary folder."""
@@ -3595,6 +3644,8 @@ class Channel:
             elif op == "preview": value = worker.preview(message["path"], message.get("page", 0))
             elif op == "save-file":
                 value = worker.save_file(message["path"], message.get("page", 0), message.get("revision"), message["data"], metadata_only=message.get("metadataOnly") is True)
+            elif op == "edit-leftovers": value = worker.edit_leftovers(message["path"])
+            elif op == "edit-leftover-drop": value = worker.drop_leftover(message["path"], message.get("revision"))
             elif op == "write-handoff": value = worker.write_handoff(message.get("text"))
             elif op == "create": value = worker.create(message.get("path", ""), message["name"], message["kind"], message.get("unique", False))
             elif op == "rename": value = worker.rename(message["path"], message["name"])

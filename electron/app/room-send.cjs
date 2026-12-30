@@ -4,11 +4,13 @@ const { assertMessage } = require('../features/native-session/validate.cjs');
 const { workerOf } = require('../features/cli-adapters/workers.cjs');
 const { createRoomPending, hasSegment, messageIdPattern, OFFLINE_TTL, pendingDelivery, token, validTargets } = require('./room-pending.cjs');
 const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
-const { replicaOfSeat } = require('../features/routing/seat-rules.mjs');
+const { replicaOfSeat, formatSeatReplica } = require('../features/routing/seat-rules.mjs');
 const { seatOf, roomSeatName, ownerText, fitMessage, inboxRoom, SERVER_ROOM } = require('./room-launch.cjs');
 
 const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
 const switched = '窗格已切换到新的对话。';
+const RESUMING = '角色正在结束并继续，请稍后重试。';
+const SEAT_TAKEN = '这个角色正在做另一项任务，没能接着上次的对话。';
 const RESUME_GONE = '上一段对话已无法继续，请重新 @ 该角色。';
 const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 // The roster seat a run holds: the lead may have named it by an alias such as developer/frontend.
@@ -222,7 +224,9 @@ async function joinRun(deps, room, run, target, message, batch, upload) {
 function createRoomDelivery(deps) {
   const { launch, uploadRemoteImages, now, translate, continued, conversationOf, saveFile } = deps;
   const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
-  return async function deliver(room, target, prior, text, messageId, images, strictResume = false, batch = {}) {
+  return async function deliver(room, target, prior, text, messageId, images, batch = {}) {
+    // The run the owner had stopped to go on with: its own conversation is resumed, beside the other copies at work, or nothing is.
+    const strictResume = batch.stopped;
     const wait = reason => ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
     if (!room.conductor) return batch.item ? null : wait(conductorOff);
     const role = room.roles.find(role => role.id === (prior ? seatIn(room, prior.seat) : target.seat));
@@ -256,7 +260,8 @@ function createRoomDelivery(deps) {
       // A message whose run ended under it goes on in that run's own conversation, with no more access than the run had.
       if (ended && !previous) return fail(target, RESUME_GONE, prior?.id);
       const request = { ...message, ...(ended && { sameAccess: true }),
-        readOnly: strictResume || role.access !== 'all' || !!ended && prior.readOnly === true, previous, includeBackground: !!prior && !previous };
+        readOnly: strictResume || role.access !== 'all' || !!ended && prior.readOnly === true, previous, includeBackground: !!prior && !previous,
+        ...(strictResume && { stopped: strictResume }) };
       const begin = async options => {
         if (batch.item && !await batch.claim({ preparing: true })) return null;
         return launch(room, role, options, batch.claim, !!batch.item);
@@ -276,7 +281,7 @@ function createRoomDelivery(deps) {
       // A resume continues its own conversation only: a message for it never lands in another task of the seat.
       // So does one whose run ended under it, or for a copy the owner chose, which ended meanwhile, unless the run at work goes on with that very conversation.
       const other = (target.runId || ended) && result.busyRun?.id !== prior.id && conversationOf(result.busyRun ?? prior) !== conversationOf(prior);
-      if (result.busyRun && (strictResume || other)) return fail(target, '这个角色正在做另一项任务，没能接着上次的对话。', prior?.id);
+      if (result.busyRun && (strictResume || other)) return fail(target, SEAT_TAKEN, prior?.id);
       if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch, upload);
       if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
       // The server may have started the role before its channel went: the message is not called unsent.
@@ -314,10 +319,22 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   authorize = () => true, awaitStart = () => true, awaitEnd = () => false, completeTargets = () => {}, previewImage = src => src, now = Date.now,
   pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, saveFile, roomClosed,
   translate = defaultTranslate }) {
-  const resuming = new Set(), sending = new Map(), sendingIds = new Map();
+  // By role, the queue of the copy that is being stopped and continued.
+  const resuming = new Map(), sending = new Map(), sendingIds = new Map();
   // The conversation each run started here goes on with: the roster has its session only once the run has reported it.
   const continued = new Map(), conversationOf = run => continued.get(run.id) ?? run.session ?? run.id;
+  // An ended copy is answered by the run that goes on with its conversation, if one does.
+  const goesOnIn = (runs, run) => runs.find(other => active(other) && conversationOf(other) === conversationOf(run)) ?? run;
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
+  const roleKeyOf = (room, target, run) => keyOf(room, run ? seatIn(room, run.seat) : target.seat);
+  // Each copy at work has a queue of its own. A start goes into that of the plain copy, whose seat it takes, so two starts of a role follow each other.
+  const queueOf = (room, target, run) => run && active(run)
+    ? keyOf(room, formatSeatReplica(seatIn(room, run.seat), replicaOfSeat(run.seat))) : roleKeyOf(room, target, run);
+  // While a copy is stopped and continued, its own messages and every start of its role are refused. The other copies go on.
+  function heldBack(room, target, run) {
+    const key = resuming.get(roleKeyOf(room, target, run));
+    return !!key && (!(run && active(run)) || key === queueOf(room, target, run));
+  }
   // The control each owner message went into a run's inbox as: the run's later word names the control only.
   const controls = new Map();
   function noteControl(runId, controlId, messageId) {
@@ -373,7 +390,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
         if (blocker) return { status: 'queued', blockedBy: blocker, reason: translate('{who}正在改文件', { who: blocker.name }) };
       }
     }
-    return deliver(room, target, prior, text, messageId, images, false, batch);
+    return deliver(room, target, prior, text, messageId, images, batch);
   }
 
   // Reserve in submission order, even when preparation finishes out of order. A failed preparation
@@ -390,28 +407,34 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   async function deliverToRoom(room, target, prior, text, messageId, images, batch) {
-    const key = keyOf(room, prior ? seatIn(room, prior.seat) : target.seat);
-    if (resuming.has(key)) return batch.item ? null : failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
-    const submitted = Promise.withResolvers();
-    let handedOver = false;
-    batch.submitted = () => { handedOver = true; submitted.resolve(); };
+    const refused = () => batch.item ? null : failed(target, translate(RESUMING), prior?.id);
+    if (heldBack(room, target, prior)) return refused();
     // What waits because its run ended keeps that run: whichever copy has the seat by then is not whom it was for.
     const attempt = async batch => {
-      const { ended, item } = batch, result = await deliverOnce(room, target, text, messageId, images, batch);
+      const { ended, item } = batch, answer = await deliverOnce(room, target, text, messageId, images, batch);
+      const result = answer?.heldBack ? refused() : answer;
       const kept = result ?? (item?.endedRun ? null : item);
       return ended && kept && pendingDelivery(kept) ? { ...kept, endedRun: ended.runId } : result;
     };
     // A run can end while the message is on its way. The second and last try goes as to an idle member, with pictures of its own.
-    const again = async ended => {
-      const result = await attempt({ ...batch, shared: {}, ended });
-      return result?.runEnded ? failed(target, translate(result.reason || '角色未能收到消息。'), ended.runId) : result;
+    const again = async batch => {
+      const result = await attempt({ ...batch, shared: {} });
+      return result?.runEnded ? failed(target, translate(result.reason || '角色未能收到消息。'), batch.ended.runId) : result;
     };
-    const result = await enqueue(key, null, async () => {
-      const first = await attempt(batch);
-      return first?.runEnded && !handedOver ? again(first) : first;
-    }, submitted.promise);
-    // The seat's turn went to the next message with the first try.
-    return result?.runEnded ? enqueue(key, null, () => again(result)) : result;
+    // Waits for the turn of `run`, the copy it is for as it is sent, or of a start. A turn that finds another copy, or none, moves on to that queue with nothing sent.
+    const wait = async (run, ended) => {
+      const submitted = Promise.withResolvers(), key = queueOf(room, target, run);
+      let handedOver = false;
+      const turn = { ...batch, key, runId: run?.id, ended, submitted() { handedOver = true; submitted.resolve(); } };
+      const result = await enqueue(key, null, async () => {
+        const first = await (ended ? again : attempt)(turn);
+        return !ended && first?.runEnded && !handedOver ? again({ ...turn, ended: first }) : first;
+      }, submitted.promise);
+      if (result?.moveTo) return wait(result.moveTo.run, result.moveTo.ended);
+      // The seat's turn went to the next message with the first try.
+      return result?.runEnded ? wait(run && { ...run, state: 'done' }, result) : result;
+    };
+    return wait(target.runId && prior && !active(prior) ? goesOnIn(room.runs, prior) : prior, batch.ended);
   }
 
   async function deliverOnce(room, target, text, messageId, images, batch) {
@@ -427,13 +450,15 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       latest.runs = latest.runs.map(run => run === over && active(run) ? { ...run, state: 'done' } : run);
       if (batch.item && batch.item.endedRun !== ended.runId && !await batch.claim({ preparing: true })) return null;
     }
-    const chosen = targetRun(latest, ended ?? target);
-    // An ended copy is answered by the run that goes on with its conversation, if one does.
-    const run = (target.runId || ended) && chosen && !active(chosen)
-      ? latest.runs.find(other => active(other) && conversationOf(other) === conversationOf(chosen)) ?? chosen : chosen;
+    // It stays with the copy it has waited for: a plain "@开发" would find another one if that started meanwhile, behind later messages.
+    const own = !ended && latest.runs.find(run => run.id === batch.runId);
+    const chosen = own && copiesAtWork(latest, seatIn(latest, own.seat)).includes(own) ? own : targetRun(latest, ended ?? target);
+    const run = (target.runId || ended) && chosen && !active(chosen) ? goesOnIn(latest.runs, chosen) : chosen;
     if (batch.item && !latest.conductor) return null;
+    if (heldBack(latest, target, run)) return { heldBack: true };
+    if (queueOf(latest, target, run) !== batch.key) return { moveTo: { run, ended } };
     return batch.item ? retryDelivery(latest, target, run, text, messageId, images, batch)
-      : deliver(latest, target, run, text, messageId, images, false, batch);
+      : deliver(latest, target, run, text, messageId, images, batch);
   }
 
   async function latestRoom(projectId, terminalId, submittedSegmentId) {
@@ -535,32 +560,44 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   async function stopAndResume(projectId, terminalId, runId) {
-    const changed = '这次运行已变化，请重新打开。', unconfirmed = '未能确认角色已经停止，请稍后重试。';
+    const changed = '这次运行已变化，请重新打开。', unconfirmed = '未能确认角色已经停止，请稍后重试。', nothing = '找不到可以继续的上一段对话。';
     if (!token(runId)) throw new Error(changed);
     const room = await getScope(projectId, terminalId), prior = room.runs.find(run => run.id === runId);
     const role = prior && room.roles.find(role => role.id === seatIn(room, prior.seat));
     if (!prior?.cwd || !role?.agent || !active(prior) || role.id === room.leadSeat || !current(room)) throw new Error(changed);
-    const key = keyOf(room, role.id);
-    if (resuming.has(key) || sending.has(key)) throw new Error('角色正在结束并继续，请稍后重试。');
-    resuming.add(key);
+    const othersIn = at => roleRuns(at, role.id).filter(run => run.id !== runId && active(run));
+    const taken = others => others.some(run => conversationOf(run) === conversationOf(prior));
+    // Beside another copy the stopped run alone goes on: an earlier conversation of the role may be that copy's task.
+    const resumable = (at, run) => [run, ...(othersIn(at).length ? []
+      : roleRuns(at, role.id).filter(run => run.id !== runId && !active(run) && run.startedAt <= prior.startedAt))].filter(run => run.agent === role.agent);
+    const roleKey = keyOf(room, role.id), key = queueOf(room, null, prior), others = othersIn(room);
+    const starting = sending.has(roleKey) && !others.some(run => queueOf(room, null, run) === roleKey);
+    if (resuming.has(roleKey) || sending.has(key) || starting) throw new Error(RESUMING);
+    // What already rules the resume out is said before anything is stopped. A run alone may still tell its conversation as it ends.
+    if (!room.conductor) throw new Error(conductorOff);
+    if (role.presence?.state === 'offline') throw new Error(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
+    if (taken(others)) throw new Error(SEAT_TAKEN);
+    if (!resumable(room, prior).some(run => run.session || run === prior && !others.length)) throw new Error(nothing);
+    resuming.set(roleKey, key);
     try {
       const receipt = await stop(terminalId, `dispatch:${runId}`).catch(() => null);
       if (receipt?.status === 'rejected') throw new Error(unconfirmed);
       const end = await confirmStop(prior, () => current(room), room);
       if (!end) throw new Error(unconfirmed);
-      const latest = await getScope(projectId, terminalId);
-      if (!current(room) || latest.runs.some(run => run.id !== runId && seatIn(latest, run.seat) === role.id && active(run))) throw new Error(changed);
+      const latest = await getScope(projectId, terminalId), beside = othersIn(latest);
+      if (!current(room)) throw new Error(changed);
+      if (taken(beside)) throw new Error(SEAT_TAKEN);
       const startedSession = end.started?.session ?? (typeof end.startedSession === 'string' && end.startedSession.length <= 160 ? end.startedSession : null);
-      const previous = [{ ...prior, session: startedSession ?? prior.session },
-        ...roleRuns(latest, role.id).filter(run => run.id !== runId && !active(run) && run.startedAt <= prior.startedAt)]
-        .find(run => run.session && run.agent === role.agent);
-      if (!previous) throw new Error('找不到可以继续的上一段对话。');
+      const previous = resumable(latest, { ...prior, session: startedSession ?? prior.session }).find(run => run.session);
+      if (!previous) throw new Error(nothing);
       const text = translate('你上次的任务「{title}」卡住了，已经结束。请接着上次的对话把它做完。', { title: prior.title });
       const resume = (room, target, _prior, text, messageId, images, batch) =>
-        deliver(room, target, { ...previous, state: 'stopped' }, text, messageId, images, true, batch);
-      const result = await submit({ projectId, terminalId }, randomUUID(), { text, images: [], targets: [{ seat: role.id }] }, latest, resume);
+        deliver(room, target, { ...previous, state: 'stopped' }, text, messageId, images, { ...batch, stopped: { id: runId, seat: prior.seat } });
+      // Beside another copy the message names the run: sent again, it must not reach that copy.
+      const targets = [beside.length ? { runId } : { seat: role.id }];
+      const result = await submit({ projectId, terminalId }, randomUUID(), { text, images: [], targets }, latest, resume);
       if (result.deliveries[0].status !== 'resumed') throw new Error(result.deliveries[0].reason || '没能让它接着做');
-    } finally { resuming.delete(key); }
+    } finally { resuming.delete(roleKey); }
   }
 
   return {

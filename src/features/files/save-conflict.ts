@@ -1,7 +1,8 @@
 import type { FilePreview, Result } from '../../shared/types';
 import { releasePreview } from './file-follow.ts';
+import { writtenText, type Origin } from './line-endings.ts';
 
-// The owner's text as the file it belongs to writes it.
+// The owner's text as the file it belongs to writes it. crlf: each \n in it stands for \r\n.
 type FileText = { content: string; encoding: string; bom: number; crlf: boolean };
 // A text an answer gave up, kept in the main process: the owner's own (mine), or the version from the disk. id names exactly this text.
 export type Version = { id: string; mine: boolean; at: number };
@@ -25,16 +26,18 @@ export type Choice = 'mine' | 'disk' | 'cancel';
 export type Question = { state: 'changed' | 'missing'; whole: boolean; again: false | 'unwritten' | 'unsure' };
 export const GONE = '文件已被删除或改名。';
 
-// The text as the whole file, or null when the editor holds only a part of it.
-function wholeText(base: FilePreview, content: string): FileText | null {
-  if (!('page' in base)) return null;
-  const { byteStart, byteEnd, bom, encoding } = base.page;
-  return byteStart <= bom && byteEnd >= base.size ? { content, encoding, bom, crlf: base.revision.endsWith('-1') } : null;
+// Whether the editor holds all of the file.
+const isWhole = (base: FilePreview) => 'page' in base && base.page.byteStart <= base.page.bom && base.page.byteEnd >= base.size;
+// The draft as the whole file, or null when the editor holds only a part of it. origin: what its line breaks are taken from (line-endings.ts).
+function wholeText(base: FilePreview, draft: string, origin?: Origin): FileText | null {
+  if (!('page' in base) || !isWhole(base)) return null;
+  const { bom, encoding } = base.page, { content, exact } = writtenText(origin ?? base.content, draft);
+  return { content, encoding, bom, crlf: !exact && base.revision.endsWith('-1') };
 }
 
 // Whether the file holds the owner's text already, byte for byte. read is its beginning; a longer file is read on for as long as it goes on as the text does.
-async function holds(projectId: string, filePath: string, read: FilePreview, base: FilePreview, draft: string): Promise<Result<boolean>> {
-  const no = { ok: true as const, value: false }, mine = wholeText(base, draft);
+async function holds(projectId: string, filePath: string, read: FilePreview, mine: FileText | null): Promise<Result<boolean>> {
+  const no = { ok: true as const, value: false };
   if (!mine || !('page' in read) || read.page.encoding !== mine.encoding || read.page.bom !== mine.bom) return no;
   const text = mine.crlf ? mine.content.replace(/\r?\n/g, '\r\n') : mine.content, version = read.revision.split('#')[0];
   if (read.size !== mine.bom + (mine.encoding === 'utf-8' ? new TextEncoder().encode(text).length : text.length * 2)) return no;
@@ -63,7 +66,7 @@ async function onDisk(projectId: string, filePath: string, revision: string) {
 
 // base: what the view holds of the file, null once it holds another one. show: the file as it is after the answer.
 type View = {
-  base: () => FilePreview | null; draft: () => string; ask: (question: Question) => Promise<Choice>;
+  base: () => FilePreview | null; draft: () => string; origin?: () => Origin; ask: (question: Question) => Promise<Choice>;
   tell: (state: 'same' | 'changed' | 'missing') => void; show: (result: Result<FilePreview>, choice: Choice) => void; failed: (error: string) => void;
 };
 
@@ -77,7 +80,7 @@ export async function settleConflict(projectId: string, filePath: string, view: 
     const left = () => view.base() !== base, fail = (error: string) => { if (!left()) view.failed(error); return 'cancel' as const; };
     const found = await onDisk(projectId, filePath, base.revision);
     if ('read' in found && found.read) {
-      const draft = view.draft(), held = left() ? null : await holds(projectId, filePath, found.read, base, draft);
+      const draft = view.draft(), held = left() ? null : await holds(projectId, filePath, found.read, wholeText(base, draft, view.origin?.()));
       // Text typed while a long file was compared is not in it.
       if (held?.ok && held.value && !left() && view.draft() === draft) { view.show({ ok: true, value: found.read }, 'mine'); return 'done'; }
       releasePreview({ ok: true, value: found.read });
@@ -89,9 +92,9 @@ export async function settleConflict(projectId: string, filePath: string, view: 
     if (found.state === 'unknown') return 'none';
     view.tell(found.state);
     if (found.state === 'same') return 'none';
-    const whole = !!wholeText(base, ''), choice = await view.ask({ state: found.state, whole, again });
+    const whole = isWhole(base), choice = await view.ask({ state: found.state, whole, again });
     if (choice === 'cancel' || left()) return 'cancel';
-    const text = wholeText(base, view.draft());
+    const text = wholeText(base, view.draft(), view.origin?.());
     if (choice === 'mine') {
       if (!text) return 'cancel';
       const result = await fileBridge().overwriteFile(projectId, filePath, found.revision, text);

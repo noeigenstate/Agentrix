@@ -474,6 +474,25 @@ test('an app that ended without a quit tells the conversation that worked last o
   assert.deepEqual([...before.app.reports, ...app.reports], []);
 });
 
+test('the roles a conversation had at work on a server are named too', async t => {
+  const role = roleOf('backend');
+  const before = await killed(t, app => { app.host.sessions.get(app.second).calls = { local: false, calls: new Map([[role.key, role], ['read', roleOf('tester', { reviewed: true })]]), openDispatch: () => ({ count: 1 }) }; },
+    { agent: 'codex', kind: 'ssh' });
+  const app = await before.next();
+  await app.pass();
+  assert.ok(app.sent[0].text.includes(` Roles cut off: backend (${role.key}). `), app.sent[0].text);
+});
+
+test('the work it goes on with is told once a conversation that held the alert back is stopped', async t => {
+  const app = await (await updated(t)).next();
+  await app.pass();
+  await app.say(app.first);
+  app.clis.get(app.second).finish();
+  assert.deepEqual(app.alerts, [], 'held while the other conversation works');
+  await app.stop(app.first);
+  assert.deepEqual(app.alerts, [app.first]);
+});
+
 test('a quit the owner calls off again changes nothing of what is kept', async t => {
   const before = await killed(t, async app => {
     app.host.quitting = true; await app.pass(3 * SECOND); app.host.quitting = false;

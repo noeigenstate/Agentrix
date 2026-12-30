@@ -18,6 +18,7 @@ const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 const { createEventBatcher } = require('./event-batcher.cjs');
+const { namesInputs } = require('./arrivals.cjs');
 
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
 const SLOW_CHECK_LIMIT = 64;
@@ -44,7 +45,8 @@ function trimRoleInputs(known) {
   }
 }
 
-function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered) {
+// given: notes a notice as written to a CLI whose saved conversation tells whether it was read (arrivals.cjs).
+function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered, given) {
   let state = inputs.get(s);
   if (!state) inputs.set(s, state = { byId: new Map(), active: new Set() });
   const { byId: known, active } = state;
@@ -78,14 +80,14 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       if (entry.delivered && status === 'unknown') { entry.uncertain = true; return; }
       // The send can return its initial queued status after a delivery event.
       if (status === 'queued' || status === 'delivered') {
-        if (status === 'delivered') entry.delivered = true;
+        if (status === 'delivered' && !entry.delivered) { entry.delivered = true; given?.(); }
         if (!entry.started || entry.delivered) queued?.add(entry);
         return;
       }
       queued?.delete(entry);
-      const replay = status === 'rejected' || !entry.started && !entry.delivered && status !== 'consumed';
+      const replay = status === 'rejected' || status === 'lost' || !entry.started && !entry.delivered && status !== 'consumed';
       // The router can cache an unknown receipt before the queue acknowledgement, even when send returns no id.
-      const freshId = status === 'rejected' ? identified || entry.started : status === 'unknown' && replay;
+      const freshId = status === 'rejected' ? identified || entry.started : replay && ['unknown', 'lost'].includes(status);
       if (entry.retrying && !entry.retrying.withdraw(false)) return;
       try { entry.retrying = finish(replay, freshId); }
       finally {
@@ -96,6 +98,8 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
         free(replay);
       }
     },
+    // Its CLI is gone. A notice that was only written waits for the lead's return, and is looked up in the saved conversation then.
+    gone() { entry.settle(!entry.delivered ? 'unknown' : given && !entry.started ? 'lost' : 'consumed'); },
   };
   known.set(clientMessageId, finish ? entry : null);
   if (finish) active.add(entry);
@@ -132,7 +136,7 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
     }
   }
   if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
-    for (const entry of [...pending.active]) if (!entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');
+    for (const entry of [...pending.active]) if (!entry.retrying) entry.gone();
   }
   if (!replay && type === 'session.state' && payload.state === 'idle') {
     for (const entry of [...pending.active]) if (!entry.retrying && entry.uncertain) entry.settle('consumed');
@@ -237,6 +241,36 @@ function updateAnswers(pane, fresh, add) {
   if (ids.size) writeJson(file, [...ids]);
   else fs.rmSync(file, { force: true });
 }
+
+// The notices written to a CLI and not known as read: by the id each was written with, the names of its ends (noticeName). They are on the disk, so an app that
+// ends meanwhile still looks them up in the saved conversation before it tells them again.
+const GIVEN_LIMIT = 256;
+const givenFile = directory => path.join(directory, 'given.json');
+function readGiven(directory) {
+  const saved = directory && readJson(givenFile(directory), null);
+  return new Map(Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && typeof row[0] === 'string' && Array.isArray(row[1])) : []);
+}
+function saveGiven({ directory, given }) {
+  if (given.size) writeJson(givenFile(directory), [...given]);
+  else fs.rmSync(givenFile(directory), { force: true });
+}
+function addGiven(pane, clientMessageId, names) {
+  pane.given.set(clientMessageId, names);
+  if (pane.given.size > GIVEN_LIMIT) pane.given.delete(pane.given.keys().next().value);
+  saveGiven(pane);
+}
+// These ends are told: no writing of them is looked for any more.
+function dropGiven(pane, names) {
+  let changed = false;
+  for (const [clientMessageId, held] of pane.given) {
+    const left = held.filter(name => !names.includes(name));
+    if (left.length === held.length) continue;
+    changed = true;
+    if (left.length) pane.given.set(clientMessageId, left); else pane.given.delete(clientMessageId);
+  }
+  if (changed) saveGiven(pane);
+}
+
 const roleBinding = s => ({ conversation: s.roleDeliveryId, key: s.sessionKey, scope: s.nativeSpec?.leadScope,
   pending: s.nativeSpec?.leadScopePending, bootstrap: s.bootstrapFile });
 
@@ -362,8 +396,9 @@ function createRoleDelivery(deps) {
   function pendingFor(id) {
     if (ends.has(id)) return ends.get(id);
     const directory = roleInputDirectory(deps, id);
-    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), directory, order: 0 };
+    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), given: new Map(), directory, order: 0 };
     ends.set(id, pane);
+    try { pane.given = readGiven(directory); } catch (error) { deps.report(error); }
     if (directory) {
       const file = path.join(directory, 'answered.json');
       try {
@@ -572,6 +607,13 @@ function createRoleDelivery(deps) {
     hold(id, { ...notice, release: undefined });
     return true;
   }
+  // Which of these ends the lead's saved conversation holds from an earlier writing, by name.
+  async function arrivedEnds(id, { given, sending }, ends) {
+    const names = new Set(ends.map(noticeName).filter(name => !sending.has(name)));
+    const written = [...given].filter(([, held]) => held.some(name => names.has(name)));
+    const saved = written.length ? await deps.nativeSessions?.savedInputs?.(id, written.map(([clientMessageId]) => clientMessageId)) : null;
+    return new Set(saved ? written.filter(([clientMessageId]) => saved.has(clientMessageId)).flatMap(([, held]) => held) : []);
+  }
   // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
     const { project, release, system, members } = notice;
@@ -621,7 +663,8 @@ function createRoleDelivery(deps) {
       if (observed?.available !== false && !deps.roomHost.needsLeadNotice(notice.event.id)) return discardPrevious(id, notice);
     }
     // A result the lead already read is recorded as told. An end of another conversation is let go.
-    const told = system ? [notice] : [];
+    const told = system ? [notice] : [], arrived = !system && pending.given.size ? await arrivedEnds(id, pending, members ?? [notice]) : null;
+    if (arrived && changed()) return forward();
     let read = false;
     for (const end of system ? [] : members ?? [notice]) {
       const key = noticeKeyOf(end), runId = end.event.id;
@@ -635,11 +678,14 @@ function createRoleDelivery(deps) {
       }
       let riskReceipt;
       try { riskReceipt = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
-      const seen = !remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false));
+      const seen = arrived?.has(noticeName(end)) || !remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false));
       if (changed()) return forward();
       if (seen) {
         if (!deps.sessions.has(id)) return forward();
-        try { riskReceipt?.(); deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
+        try {
+          riskReceipt?.();
+          if (deps.markRoleNotice?.(id, key) !== false) { forgetSaved(end); dropGiven(pending, [noticeName(end)]); }
+        } catch (error) { deps.report(error); }
         end.release?.(true);
         read = true;
         continue;
@@ -697,6 +743,10 @@ function createRoleDelivery(deps) {
         updateAnswers(pending, fresh, true);
       } catch (error) { deps.report(error); }
     } : undefined;
+    const given = !system && pending.directory && namesInputs(s.agent) ? () => {
+      if (ends.get(id) !== pending) return;
+      try { addGiven(pending, clientMessageId, names); } catch (error) { deps.report(error); }
+    } : undefined;
     const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId) => {
       for (const name of names) inFlight.delete(name);
       if (ends.get(id) !== pending) return;
@@ -708,6 +758,7 @@ function createRoleDelivery(deps) {
             for (const end of fresh) if (deps.markRoleNotice?.(id, noticeKeyOf(end)) === false) return answered?.();
           } catch (error) { answered?.(); throw error; }
           forgetSaved(notice);
+          dropGiven(pending, names);
         }
         if (local) updateAnswers(pending, fresh, false);
         if (replay) {
@@ -715,7 +766,7 @@ function createRoleDelivery(deps) {
           return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
         }
       } catch (error) { deps.report(error); }
-    }, release, system ? undefined : pending.queued, answered);
+    }, release, system ? undefined : pending.queued, answered, given);
     try {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
       // A refusal before admission names no input and has no cached receipt.
@@ -726,14 +777,14 @@ function createRoleDelivery(deps) {
   function send(s, notice, inherited) {
     return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
   }
-  // The router detaches before close can report the last receipt. On a fresh launch count written prompts and retry
-  // unwritten ACP turns. A rebind alone may still get a late receipt for either.
+  // The router detaches before close can report the last receipt. On a fresh launch written prompts end as with their CLI (gone), and
+  // unwritten ACP turns are retried. A rebind alone may still get a late receipt for either.
   function retireQueue(s, starting) {
     if (!s?.sessionKey || deps.sessions.get(s.terminalId) !== s) return;
     for (const input of ends.get(s.terminalId)?.queued ?? []) {
       if (input.sessionKey === s.sessionKey) continue;
       if (input.delivered || input.started) {
-        if (starting) input.settle(input.delivered ? 'consumed' : 'rejected');
+        if (starting) { if (input.delivered) input.gone(); else input.settle('rejected'); }
       } else if (!starting) input.settle('unknown', false);
     }
   }
@@ -950,7 +1001,7 @@ function createRoleDelivery(deps) {
       const directory = pending?.directory ?? roleInputDirectory(deps, id);
       if (directory && !deps.quitting) {
         try {
-          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope', 'lowered', 'told-team']) {
+          for (const name of [...savedEnds(directory), 'answered.json', 'given.json', 'lead-scope', 'pending-scope', 'lowered', 'told-team']) {
             try { fs.rmSync(path.join(directory, name), { force: true }); } catch (error) { deps.report(error); }
           }
         } catch (error) { deps.report(error); }
@@ -1256,7 +1307,7 @@ function createNativeStartup(deps) {
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
     snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
-    has: no, isParked: no, isUnused: no, isOwnerStopped: no, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
+    has: no, isParked: no, isUnused: no, isOwnerStopped: no, savedInputs: async () => new Set(), awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
     takesKept: no, keptFor: no, standsUnsent: no, leaveWaiting: none, waitingCount: () => 0,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
     register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,

@@ -9,7 +9,7 @@ const { timeoutScale } = require('../scripts/wait.mjs');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
 const noop = () => {}, pad = 6;
-const element = () => ({ style: { setProperty: noop }, classList: { toggle: noop }, offsetHeight: 200 });
+const element = () => ({ style: { setProperty: noop }, classList: { toggle: noop }, offsetHeight: 200, focus: noop });
 
 // The tour over one target, with each overlay's style as the page ends up with it: what React rendered, then what the tour wrote.
 // With more than one thing to point at, `target` is the place of each by its selector; `pressNext` goes on to the second step; `list` is the list the message box has open.
@@ -18,7 +18,7 @@ function tour(t, target, { pressNext = false, list } = {}) {
   let view;
   stubGlobals(t, {
     window: { innerWidth: 1500, innerHeight: 942, addEventListener: noop, removeEventListener: noop },
-    document: { querySelector: () => null, querySelectorAll: selector => target[selector] ? [{ getClientRects: () => [1], getAttribute: () => 'list', focus: noop, place: target[selector] }] : [],
+    document: { querySelector: () => null, querySelectorAll: selector => target[selector] ? [{ getClientRects: () => [1], getAttribute: () => 'list', focus: noop, contains: () => false, place: target[selector] }] : [],
       getElementById: () => list ?? null }, ResizeObserver: class { observe() {} disconnect() {} },
   }, () => view?.dispose());
   view = hookHarness('src/features/guide/GuideTour.tsx', {

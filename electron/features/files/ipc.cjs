@@ -176,9 +176,12 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     return writing(key, async () => {
       const find = () => onDisk(project, relativePath, given).catch(async error => { throw await refusal(project, relativePath, error); });
       const revision = isWritten(given) ? await find() : given;
-      const preview = project.kind === 'ssh'
-        ? await saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
-        : await saveProjectFile(project, relativePath, pageIndex, revision, content, fileOperations?.keepAccess);
+      const save = async () => project.kind === 'ssh' ? saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
+        : saveProjectFile(project, relativePath, pageIndex, revision, content, fileOperations?.keepAccess);
+      const preview = await save().catch(async error => {
+        await identify(project, relativePath).then(({ key }) => keptFiles.unanswered(key, revision, content)).catch(() => {});
+        throw error;
+      });
       await owned(project, relativePath, preview);
       if (['html', 'markdown'].includes(preview.kind)) return { ...preview, ...previewResources.open(project, relativePath, preview.kind) };
       return preview;
@@ -216,7 +219,12 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   handle('project:file-restore', (id, relativePath, revision, version) => keptWrite(id, relativePath,
     async (key, disk) => keptFiles.restore(key, disk, await onDisk(findProject(id), relativePath, revision), version)));
   handle('project:file-keep', (id, relativePath, text) => keptWrite(id, relativePath, key => keptFiles.keepText(key, text)));
-  handle('project:file-kept', async (id, relativePath) => keptFiles.offered(...await keptAt(findProject(id), relativePath)));
+  handle('project:file-kept', async (id, relativePath) => {
+    const [key, disk] = await keptAt(findProject(id), relativePath);
+    // A server's helper of an earlier version knows no leftovers.
+    await keptFiles.takeLeftovers(key, disk).catch(() => {});
+    return keptFiles.offered(key, disk);
+  });
   handle('project:file-find', (id, relativePath, search) => {
     const project = findProject(id);
     if (project.kind === 'ssh') throw new Error('服务器上的文件只能在当前段里查找，请翻页后再查。');

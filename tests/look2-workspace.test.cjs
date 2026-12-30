@@ -23,6 +23,7 @@ async function card(t, props = {}, model = 'opus') {
     './native-bridge.ts': { nativeBridge: () => null }, './native-store.ts': { refreshNativeSession: async () => false },
     './RoomHistory': { RoomHistory: () => null }, './UserAvatar': { UserAvatar: () => null }, './useFittingHint': { HIDDEN_NOTE: {}, useFittingHint: () => '', fullHintProps: () => ({}) },
     './feed-parts': { TimelineStep: ({ children }) => children, UserMessage: ({ text }) => text },
+    './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
     './AgentBrandIcon.ts': { brandIconOf: agent => () => React.createElement('svg', { 'data-brand': agent }) },
   }, undefined, () => known());
   t.after(() => view.dispose());

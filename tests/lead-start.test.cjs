@@ -71,7 +71,7 @@ function leadStart(calls, {
     './RoomHistory': { RoomHistory: props => React.createElement('div', { className: 'room-stub', 'data-terminal': props.terminalId }) },
     './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
       UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
-    './UserAvatar': { UserAvatar: () => null },
+    './UserAvatar': { UserAvatar: () => null }, './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
     // `fit`: which hint the box has room for (the measuring is tests/forced-layout.test.cjs).
     './useFittingHint': { ...fitting, useFittingHint: (_box, hints) => hints[fit] ?? '' },
   }, hooks, () => { changes++; wake?.(); });

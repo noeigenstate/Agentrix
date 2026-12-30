@@ -12,7 +12,7 @@ import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import type { AttachedFile, KeptTarget, ReturnedDraft } from '../../shared/types';
 import { keepWordsWith } from '../../shared/first-message.ts';
 import { onFirstWorkspace, onWorkspaceGone, showingOf, terminalGone } from '../../shared/workspace-gone.ts';
-import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type ShownTarget, type SwitchState } from './native-bridge.ts';
+import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type NativeSnapshot, type ShownTarget, type SwitchState } from './native-bridge.ts';
 import { tellBox } from './composer-state.ts';
 import { apart, putAway, takenOut, type KeptClip, type VideoClip } from './draft-clip.ts';
 import { countRead, dropReads, readsOf, watchReads, type DraftRead } from './draft-reads.ts';
@@ -83,7 +83,7 @@ const tell = () => listeners.forEach(listener => listener());
 function forget(terminalIds: readonly string[]) {
   for (const id of terminalIds) {
     const drafts = everyDraft(id);
-    for (const kept of [held, cards, sends, leaving, looked, recalled, typedBack, revisions, receipts, senders]) kept.delete(id);
+    for (const kept of [held, cards, sends, leaving, looked, recalled, typedBack, revisions, receipts, senders, asked]) kept.delete(id);
     // Only then, so the end of a read sends none of those that waited for it.
     drafts.forEach(draft => dropReads(draft.id));
     dropCopy(id);
@@ -101,6 +101,7 @@ export const LEAD = '';
 const rolesOf = ({ send, ways }: From) => send.left ? [] : ways.filter(way => way !== LEAD);
 // Those it stands for who may have it already.
 const doubtsOf = ({ from }: Draft) => from?.ways.filter(way => from.send.ways.get(way) === 'unknown') ?? [];
+const isDoubted = (draft: Draft) => !!draft.doubt || doubtsOf(draft).length > 0;
 const linksOf = ({ box, unsent, again }: TerminalDrafts) => [again, box.from, ...unsent.map(({ from }) => from)];
 function roomsOf({ box, unsent, again }: TerminalDrafts) {
   const rooms = new Map(again);
@@ -141,11 +142,13 @@ const swapDraft = (terminalId: string, old: Draft, next: Draft | null) => keep(t
   : { unsent: unsent.flatMap(draft => draft === old ? next ?? [] : draft) });
 // What the owner makes of a draft, in the box or wherever it is by then. Other words, another quote, other members, or one of its pictures, files or its video taken out, make it a
 // message of its own at once: it names none it sends again, nothing main says of that one changes it any more, and the room has its way to send that one again.
-// A picture more leaves it the message it is, and makes up for those that were not kept.
+// A picture more leaves it the message it is, and makes up for those that were not kept. Not so one that may have arrived: main's proof of that takes the draft away, so with
+// anything added to it, or being read into it, it is a message of its own too.
 function amend(terminalId: string, old: Draft, patch: DraftPatch) {
   const next: Draft = { ...old, ...patch }, to = ({ targets }: Draft) => targets.map(wayOf).sort();
   const own = next.text !== old.text || !same(next.quote, old.quote) || !same(to(next), to(old)) || !old.images.every(image => next.images.includes(image))
-    || !!old.clip && !same(next.clip, old.clip) || !old.files.every(file => next.files.includes(file));
+    || !!old.clip && !same(next.clip, old.clip) || !old.files.every(file => next.files.includes(file))
+    || isDoubted(next) && (readsOf(next.id).length > 0 || !same([next.images, next.clip, next.files], [old.images, old.clip, old.files]));
   if (own) { delete next.from; delete next.why; delete next.doubt; }
   if (next.images.length > old.images.length || next.clip && !old.clip) delete next.missing;
   if (next.images.length > old.images.length || next.clip && !old.clip || next.files.length > old.files.length) delete next.notRead;
@@ -226,7 +229,12 @@ function takeTurns(terminalId: string) {
     }
   } finally { turning.delete(terminalId); }
 }
-watchReads(() => { for (const terminalId of [...held.keys()]) takeTurns(terminalId); });
+watchReads(() => {
+  for (const terminalId of [...held.keys()]) {
+    for (const draft of everyDraft(terminalId)) if (isDoubted(draft) && readsOf(draft.id).length) reviseDraft(terminalId, draft.id, () => ({}));
+    takeTurns(terminalId);
+  }
+});
 export const hideCard = (terminalId: string, messageId: string) => keep(terminalId, ({ hidden }) => ({ hidden: new Set(hidden).add(messageId) }));
 // Adds whole drafts to the unsent ones.
 const withAside = ({ unsent, hidden }: TerminalDrafts, added: readonly Draft[]) => ({
@@ -359,6 +367,13 @@ export function answerSend(send: Sent, way: string, told: Told | null, reason?: 
 // What main's events say of the lead's messages, with why one came back.
 export function hearLead(terminalId: string, toldOf: (messageId: string) => Told | null, whyOf: (messageId: string) => string = () => '') {
   for (const send of sendsOf(terminalId)) { const told = toldOf(send.messageId); if (told) settle(send, LEAD, told, { reason: whyOf(send.messageId) }); }
+  dropArrived(terminalId);
+}
+// A message of an earlier start keeps its id and its doubt, and has no send here. Main found it in the agent's own saved conversation: it arrived. Once the owner
+// made anything else of it the doubt is gone from it, and it is theirs.
+function dropArrived(terminalId: string) {
+  const hasArrived = ({ id, from, doubt }: Draft) => !from && doubt?.[LEAD] !== undefined && receipts.get(terminalId)?.[id] === 'consumed';
+  for (const draft of everyDraft(terminalId).filter(hasArrived)) swapDraft(terminalId, draft, null);
 }
 // What its room says of the roles', by the message's id, the moment it comes (ROOM_TOLD): no view need be drawn for it.
 function catchUp(send: Sent) {
@@ -405,7 +420,32 @@ function recognise() {
 // One held for a move outlives the session it was written in: main still answers for it, or the new session's receipts name it.
 export function loseTouch(terminalId: string, of: (send: Sent) => boolean = () => true) {
   const isHeld = (send: Sent) => send.move && (!send.cut && !send.answered.has(LEAD) || !!receipts.get(terminalId)?.[send.messageId]);
-  for (const send of sendsOf(terminalId).filter(of)) if (send.ways.get(LEAD) === 'pending' && !isHeld(send)) settle(send, LEAD, 'unknown');
+  for (const send of sendsOf(terminalId).filter(of)) if (send.ways.get(LEAD) === 'pending' && !isHeld(send)) {
+    if (send.cut && nativeBridge()?.snapshot) askMain(send); else settle(send, LEAD, 'unknown');
+  }
+}
+// What a page before sent and no receipt names may still wait in main, for a change of the session or behind a turn: main says so with its snapshot, and nobody is
+// offered to send it a second time until it says otherwise. asked: those sends, by terminal, with how often main had no session to answer for.
+const ASK_AGAIN = 1000, MOST_SILENT = 5;
+const asked = new Map<string, Map<Sent, number>>();
+function askMain(send: Sent) {
+  const { terminalId } = send, those = asked.get(terminalId);
+  if (those) { if (!those.has(send)) those.set(send, 0); return; }
+  asked.set(terminalId, new Map([[send, 0]]));
+  void hearMain(terminalId);
+}
+async function hearMain(terminalId: string) {
+  const answer = await nativeBridge()?.snapshot(terminalId).catch(() => null), those = asked.get(terminalId);
+  const word = answer?.ok ? answer.value as NativeSnapshot & { waiting?: readonly string[] } | null : null;
+  if (!those) return;
+  for (const [send, silent] of those) {
+    const { messageId } = send, said = word?.events.flatMap(event => event.type === 'input.receipt' && event.payload.clientMessageId === messageId ? [event.payload.status] : []).at(-1);
+    if (send.ways.get(LEAD) !== 'pending' || !sendsOf(terminalId).includes(send)) those.delete(send);
+    else if (word ? word.waiting?.includes(messageId) : silent < MOST_SILENT) those.set(send, word ? 0 : silent + 1);
+    // Any other receipt is told as every one is (hearLead).
+    else { those.delete(send); if (!said || said === 'queued') settle(send, LEAD, 'unknown'); }
+  }
+  if (those.size) setTimeout(hearMain, ASK_AGAIN, terminalId); else asked.delete(terminalId);
 }
 // What a page before had on its way (cut) and main has no record of may have been delivered or not: nobody else can say it. The lead's receipts are there as its
 // session is drawn; the room is read only then, so its members' word is waited for (ROOM_WAIT). A message main holds stays on its way, the lead's as long as its session.
@@ -575,13 +615,13 @@ function keptDraft({ pictures, targets, clip, ...kept }: ReturnedDraft & WithCli
 const typedDraft = ({ at, talked, started, placed, revision, targets, ...draft }: TypedBack): Draft => numbered({ ...blankDraft(), ...draft, ...keptFor(targets) });
 // The app was started again: what the box held and was not sent before, and the messages refused, are all there is, and main has them. A page loaded again has its own copy, which has
 // them too unless that page ended before they came. Until they are here main is told nothing that would replace them (draft-keep.ts).
-let asked = false;
+let askedTyped = false;
 function askTyped() {
   const bridge = nativeBridge();
-  if (asked || !bridge?.typedDrafts) return;
-  asked = true; keepWith(bridge);
+  if (askedTyped || !bridge?.typedDrafts) return;
+  askedTyped = true; keepWith(bridge);
   void bridge.typedDrafts().then(result => {
-    if (!result.ok) { asked = false; return; }
+    if (!result.ok) { askedTyped = false; return; }
     // A main terminal the owner closed is shown on under its id: its drafts go as those of one that is gone, and what main still says of its sends is nobody's.
     bridge.onDraftsClosed?.(id => { for (const send of sendsOf(id)) send.ways.clear(); forget([id]); });
     const { started, kept } = result.value;
@@ -590,9 +630,10 @@ function askTyped() {
       if (isTold(id)) continue;
       typedBack.set(id, takenOut({ ...ended(typed), images: picturesOf({ pictures }), clip: clipOf({ clip }), started })); reachRevision(id, typed.revision); tellOf(id);
       if (returned.length) keep(id, ({ unsent }) => ({ unsent: [...returned.map(keptDraft), ...unsent] })); else if (typed.reading) keepCopy(id, copyOf, false);
+      dropArrived(id);
     }
     tellAll(); tell();
-  }, () => { asked = false; });
+  }, () => { askedTyped = false; });
 }
 // Called with the owner's messages of the conversation once it is read, and as it changes. Words it has as sent after they were kept are no draft, whatever the
 // disk says: they are dropped. The others go in the box, or among the unsent drafts where the owner wrote something else meanwhile.

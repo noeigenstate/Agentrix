@@ -24,6 +24,7 @@ seat's CLI natively; in an SSH project its own start asks main for the pane's te
 - `src/features/reading/feed-parts.ts` (the parts the lead start draws the owner's words with)
 - `src/features/room/RoomHistory.tsx` (the room's earlier conversations above the lead start)
 - `src/features/native-session/*` (a terminal slot shows a native session)
+- `src/features/voice/voice-input.ts` and `src/features/voice/VoiceButton.tsx` (dictation into the lead start's box)
 - `src/features/workspace/useProjectReorder.ts`
 
 ## Invariants

@@ -26,7 +26,8 @@ const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...pa
 
 const capture = new MicrophoneCapture();
 // from: what had the focus as the dictation was asked for, or as its button ended it.
-type Target = { id: string; from: Element | null; sessionId: string; composer: Composer | null; onError: (message: string) => void;
+// left: the box it began in, once that box has left and handed the words on (goesTo).
+type Target = { id: string; from: Element | null; sessionId: string; composer: Composer | null; left: Composer | null; onError: (message: string) => void;
   options: VoiceTranscribeOptions; cancelled?: boolean; drop?: () => void };
 let target: Target | null = null;
 // The recording that was ended and whose words are not in yet, from its last samples to the end of its recognition: it can still be cancelled.
@@ -37,7 +38,7 @@ let phrases: Phrases | null = null;
 let started = false;
 // Microphone opens run one after another, so a cancelled open that finishes late never closes a newer recording.
 let opening: Promise<unknown> = Promise.resolve();
-// The terminal the user last clicked or typed in, for Ctrl+T when keyboard focus is elsewhere.
+// The terminal, or conversation not yet started, the user last clicked or typed in, for Ctrl+T when keyboard focus is elsewhere.
 let lastTerminal: string | null = null;
 // A reading view showing a terminal's conversation takes the words dictated to that terminal into its message
 // box instead. A text box of its own, such as the decision page's
@@ -48,20 +49,39 @@ let lastTerminal: string | null = null;
 // box's text as it is now, before its change has been reported, so words typed a moment ago are never overwritten.
 // A box that keeps several drafts says which one the words went into (draft). The correction and 恢复原稿 are then for that draft alone, wherever it is
 // by then and whatever the box holds: read and write get it back, read gives null once it is sent or gone, and shows says whether it is in the box.
+// A box another one takes over (a conversation not yet started) says under which id its words go on (goesTo): a dictation under way as it leaves goes on
+// there, into the box that stands there by then, or through its own insert while none can take the words. insert and available are told that id.
 type Inserted = { at: number; value: string; draft?: string };
 type Write = (value: string, caret: number, focus?: boolean, draft?: string) => void;
-type BoxOptions = { sessionId?: string; write?: Write; read?: (draft?: string) => string | null; shows?: (draft: string) => boolean };
-type Composer = BoxOptions & { insert: (text: string) => Inserted | void; available: () => boolean };
+type BoxOptions = { sessionId?: string; write?: Write; read?: (draft?: string) => string | null; shows?: (draft: string) => boolean;
+  goesTo?: () => string };
+type Insert = (text: string, id: string) => Inserted | void;
+type Composer = BoxOptions & { insert: Insert; available: (id: string) => boolean };
 const composers = new Map<string, Composer>();
-export function dictateInto(id: string, insert: (text: string) => Inserted | void,
-  { available = () => true, ...options }: BoxOptions & { available?: () => boolean } = {}) {
+export function dictateInto(id: string, insert: Insert, { available = () => true, ...options }: BoxOptions & { available?: Composer['available'] } = {}) {
   const composer: Composer = { ...options, insert, available };
   composers.set(id, composer);
   return () => {
     if (composers.get(id) === composer) composers.delete(id);
-    if ((target ?? stopping)?.composer === composer) void cancelDictation();
+    const going = target ?? stopping;
+    if (going && (going.left ? going.id === id : going.composer === composer)) leaveBox(going, composer);
     if (placed?.composer === composer || waiting?.placed.composer === composer && !waiting.placed.draft) forgetCorrection(id);
   };
+}
+
+// The box of a dictation under way goes: the words go on where it says, else the dictation ends with it. One handed on already stays with its terminal.
+function leaveBox(going: Target, composer: Composer) {
+  const to = composer.goesTo?.() ?? (going.left ? going.id : null), left = going.left ?? composer;
+  if (to === null || !left.available(to)) { void cancelDictation(); return; }
+  going.left = left;
+  if (to === going.id) return;
+  going.id = to; set(snapshot.recording ? { recording: to } : { busy: to });
+}
+// The box the words of a dictation go into now; null once there is none.
+function takerOf({ id, composer, left }: Target): Composer | null {
+  const now = composers.get(id);
+  if (left) return now?.available(id) ? now : left.available(id) ? left : null;
+  return composer && now === composer && now.available(id) ? now : null;
 }
 
 // The words dictation last put into one box: where they start, the words now there, the raw recognition, and the box's whole text
@@ -80,7 +100,7 @@ export function voiceBoxChanged(id: string, value: string) {
   if (placed?.id === id && placed.value !== value || late && (aside ? late.composer.read?.(aside) : value) !== late.value) forgetCorrection(id);
 }
 export const dismissVoiceCorrection = forgetCorrection;
-const live = (record: Placed) => composers.get(record.id) === record.composer && record.composer.available();
+const live = (record: Placed) => composers.get(record.id) === record.composer && record.composer.available(record.id);
 // A box whose text is no longer what dictation left keeps it: the swap is dropped.
 function swap(record: Placed, text: string, focus: boolean): Placed | null {
   if (record.composer.read && record.composer.read(record.draft) !== record.value) return null;
@@ -113,7 +133,7 @@ function corrected(event: VoiceCorrectedEvent) {
 }
 function put(id: string, composer: Composer, said: VoiceTranscript) {
   forgetCorrection(id);
-  const text = said.text.trim(), rawText = said.rawText?.trim() || text, spot = composer.insert(text);
+  const text = said.text.trim(), rawText = said.rawText?.trim() || text, spot = composer.insert(text, id);
   if (!spot || !composer.write) return;
   const record: Placed = { ...spot, id, composer, text, rawText };
   if (said.pendingCorrectionId) {
@@ -161,8 +181,8 @@ function start() {
     if (snapshot.recording || stopping) void cancelDictation();
   };
   document.addEventListener('focusin', event => {
-    const id = (event.target as Element | null)?.closest?.<HTMLElement>('[data-terminal-id]')?.dataset.terminalId;
-    if (id) lastTerminal = id;
+    const element = targetAt(event.target as Element | null);
+    if (element) lastTerminal = idOf(element);
   });
   // While recording, Enter and Escape belong to dictation and never reach the terminal. Enter ends the recording
   // and puts the words in, as a second click does; sending is always the owner's own. Escape also drops one still being recognized.
@@ -250,7 +270,7 @@ async function finish() {
   const spoken = phrases, dropped = new Promise<null>(resolve => { current.drop = () => resolve(null); });
   target = null; stopping = current; measuredLevel = 0; set({ recording: null, busy: current.id });
   // Cancelled, or its box gone, it is dropped without a word.
-  const currentComposer = () => !current.cancelled && (!current.composer || composers.get(current.id) === current.composer && current.composer.available());
+  const currentComposer = () => !current.cancelled && (!current.composer || !!takerOf(current));
   try {
     const wav = await capture.stopRecording(); await capture.close();
     if (!currentComposer()) return;
@@ -258,8 +278,8 @@ async function finish() {
     if (!heard) return;
     if (!heard.ok) throw new Error(heard.error);
     if (!heard.value.text.trim()) throw new Error(t('没有识别出文字，请再说一遍。'));
-    const composer = composers.get(current.id);
-    if (!currentComposer() || composer && (!composer.available() || composer.sessionId && composer.sessionId !== current.sessionId)) return;
+    const { left } = current, composer = left ? takerOf(current) : composers.get(current.id);
+    if (!currentComposer() || composer && !left && (!composer.available(current.id) || composer.sessionId && composer.sessionId !== current.sessionId)) return;
     // The words go in now: there is nothing left to cancel.
     stopping = null;
     if (composer) { put(current.id, composer, heard.value); return; }
@@ -286,14 +306,15 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     return finish();
   }
   const composer = composers.get(id) ?? null;
-  if (composer && !composer.available()) return;
+  if (composer && !composer.available(id)) return;
   if (!sessionId && !composers.has(id)) return onError(t('请先启动终端，再使用语音输入。'));
   // The first use looks for a microphone, then takes the request again with what it found.
   if (snapshot.microphone === null) {
     const request = looking = { dropped: false };
     try { await watchMicrophone(); } finally { looking = null; }
-    // It was cancelled, or the box it was for went, meanwhile.
-    return !request.dropped && (composers.get(id) ?? null) === composer ? toggleDictation(id, sessionId, onError, label, from) : undefined;
+    // It was cancelled, or the box it was for went, meanwhile; one that another box took over is asked for there.
+    const now = composers.get(id) ?? null;
+    return !request.dropped && (now === composer || now && composer?.goesTo) ? toggleDictation(id, sessionId, onError, label, from) : undefined;
   }
   if (snapshot.microphone === false) { void refreshMicrophone(); return onError(t('未检测到麦克风，请连接后重试。')); }
   if (!snapshot.model?.ready) {
@@ -303,7 +324,7 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
   }
   // Recording counts from the keypress or click, so an Escape while the microphone is still opening cancels it.
   const element = document.querySelector(`[data-terminal-id="${CSS.escape(id)}"], [data-voice-target="${CSS.escape(id)}"]`);
-  const pending: Target = { id, from, sessionId: composer?.sessionId ?? sessionId ?? '', composer, onError, options: voiceContext(element) };
+  const pending: Target = { id, from, sessionId: composer?.sessionId ?? sessionId ?? '', composer, left: null, onError, options: voiceContext(element) };
   target = pending; measuredLevel = 0; set({ recording: id, opening: true, label: label || null, draft: '' });
   // The recognizer is released after a few idle minutes; load it again while the user is speaking.
   void window.agentrix.warmVoice();
@@ -326,34 +347,43 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     const failed = target === pending;
     if (failed) { target = null; measuredLevel = 0; set({ recording: null, opening: false, label: null }); }
     if (!target) await capture.close();
-    if (failed && (!composer || composers.get(id) === composer && composer.available())) onError(microphoneMessage(error));
+    if (failed && (!composer || takerOf(pending))) onError(microphoneMessage(error));
     void refreshMicrophone();
   }
 }
 
 const shown = (element: HTMLElement | null | undefined) => element?.getClientRects().length ? element : null;
 
-// Ctrl+T talks to the terminal or text box of its own with keyboard focus, else a text box of its own on screen (the
-// decision page covers the terminals), else the expanded project's current terminal, else the terminal last used, else
-// the only terminal on screen.
+// A terminal's split, or the box of a conversation not yet started, around an element; both name the terminal.
+function targetAt(element: Element | null | undefined) {
+  return element?.closest?.<HTMLElement>('[data-terminal-id]') ?? element?.closest?.<HTMLElement>('[data-voice-target]') ?? null;
+}
+const idOf = (element: HTMLElement) => element.dataset.terminalId || element.dataset.voiceTarget!;
+
+// Ctrl+T talks to the terminal or text box of its own with keyboard focus, else a text box of its own on screen outside the cards (a
+// page that covers the terminals), else the expanded project's current terminal, else the terminal last used, else the only one on
+// screen. With the focus in a card it is never another card's: the words would go where the owner is not looking.
 function terminalTarget() {
-  const byId = (id: string | null) => id ? shown(document.querySelector<HTMLElement>(`[data-terminal-id="${CSS.escape(id)}"]`)) : null;
-  const box = (element: HTMLElement | null | undefined) => element && composers.has(element.dataset.voiceTarget!) ? shown(element) : null;
-  const preferred = shown(document.activeElement?.closest<HTMLElement>('[data-terminal-id]'))
-    || box(document.activeElement?.closest<HTMLElement>('[data-voice-target]'))
-    || [...document.querySelectorAll<HTMLElement>('[data-voice-target]')].find(element => box(element))
-    || shown(document.querySelector<HTMLElement>('.project-panel.is-focused .is-active-terminal'))
-    || byId(lastTerminal);
+  const takes = (element: HTMLElement | null) => element && (element.dataset.terminalId || composers.has(element.dataset.voiceTarget!)) ? shown(element) : null;
+  const focused = document.activeElement, own = takes(targetAt(focused));
+  if (own) return own;
+  const all = (name: string) => [...document.querySelectorAll<HTMLElement>(`[${name}]`)].filter(takes);
+  const boxes = all('data-voice-target'), page = boxes.find(element => !element.closest('.project-panel'));
+  if (page) return page;
+  const card = focused?.closest('.project-panel'), here = (element: HTMLElement | null | undefined) => element && (!card || card.contains(element)) ? element : null;
+  const byId = (name: string) => lastTerminal ? takes(document.querySelector<HTMLElement>(`[${name}="${CSS.escape(lastTerminal)}"]`)) : null;
+  const preferred = here(shown(document.querySelector<HTMLElement>('.project-panel.is-focused .is-active-terminal')))
+    || here(byId('data-terminal-id') ?? byId('data-voice-target'));
   if (preferred) return preferred;
-  const visible = [...document.querySelectorAll<HTMLElement>('[data-terminal-id]')].filter(element => shown(element));
-  return visible.length === 1 ? visible[0] : null;
+  const visible = [...all('data-terminal-id'), ...boxes];
+  return new Set(visible.map(idOf)).size === 1 ? here(visible[0]) : null;
 }
 
 // Ctrl+T starts talking to the current terminal; pressing it again ends the recording and inserts the text.
 export async function quickDictation(onError: (message: string) => void) {
   if (snapshot.recording) return finish();
   if (snapshot.busy) return onError(t('正在识别上一段语音，请稍候。'));
-  const terminal = terminalTarget(), id = terminal?.dataset.terminalId || terminal?.dataset.voiceTarget;
-  if (!terminal || !id) return onError(t('先点一下要输入的终端，再按 {key} 说话。', { key: shortcut('voice') }));
-  return toggleDictation(id, terminal.dataset.sessionId || null, onError, terminal.getAttribute('aria-label') || '');
+  const terminal = terminalTarget();
+  if (!terminal) return onError(t('先点一下要输入的终端，再按 {key} 说话。', { key: shortcut('voice') }));
+  return toggleDictation(idOf(terminal), terminal.dataset.sessionId || null, onError, terminal.getAttribute('aria-label') || '');
 }

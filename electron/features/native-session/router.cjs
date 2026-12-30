@@ -10,12 +10,13 @@ const { createModeChanges } = require('./mode-change.cjs');
 const { IDLE_PARK_MS, createIdleParker, hasHandoffDraft, isParkCapableRuntime, runtimeParkable } = require('./idle-park.cjs');
 const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = require('./room-snapshot.cjs');
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
+const { locate, writtenIds, savedIds } = require('./arrivals.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
 const { isNoticeText, rememberOwnerInput, trackLeadTurn, writeLeadTurn } = require('../agents/lead-runs.cjs');
 const { processAlive: runningProcess } = require('../team/run-liveness.cjs');
-const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
+const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048, MAX_DOUBTS = 100;
 const DELTA_COALESCE_MS = 20, DELTA_TEXT_LIMIT = 262144;
 const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
 const DEFAULT_SSH_RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000];
@@ -536,10 +537,61 @@ function createRouter({
   // The owner's messages this pane's session was given and its CLI has not read, whole, whatever became of their events (item.said). Where the runtime does not
   // say readsLater, a CLI has begun on what was delivered to it.
   function untakenItems(id) {
-    const { unread, runtime } = sessions.get(id) ?? {};
-    return [...unread?.values() ?? []].filter(({ taken, said }) => !taken && (!said || said === 'queued' || said === 'delivered' && runtime?.readsLater));
+    const record = sessions.get(id), { unread, runtime } = record ?? {};
+    const waits = [...unread?.values() ?? []].filter(({ taken, said }) => !taken && (!said || said === 'queued' || said === 'delivered' && runtime?.readsLater));
+    const wireId = ({ message: { clientMessageId } }) => record.wires?.get(clientMessageId) ?? clientMessageId;
+    const written = waits.length ? writtenIds(record, waits.filter(({ said }) => said === 'delivered').map(wireId)) : null;
+    // One the CLI wrote in its conversation is read, however long its receipt takes.
+    return waits.filter(item => {
+      if (!written.has(wireId(item))) return true;
+      item.said = 'consumed'; unread.delete(item.message.clientMessageId);
+      recordInputStatus(record, item.message.clientMessageId, 'consumed');
+      return false;
+    });
   }
-  heldMessages?.readWaiting?.(id => [...new Set([...undeliveredItems().filter(item => item.id === id), ...untakenItems(id)])].sort((a, b) => a.order - b.order));
+  const waitsIn = id => [...new Set([...undeliveredItems().filter(item => item.id === id), ...untakenItems(id)])].sort((a, b) => a.order - b.order);
+  heldMessages?.readWaiting?.(waitsIn);
+  // The owner's messages nobody can tell the arrival of, by pane, as this start of the app heard it; those of the last start are heldMessages'.
+  const doubted = new Map();
+  function doubt({ spec: { terminalId: id } }, clientMessageId) {
+    const ids = doubted.get(id) ?? new Set();
+    doubted.set(id, ids.add(clientMessageId));
+    if (ids.size > MAX_DOUBTS) ids.delete(ids.values().next().value);
+  }
+  const doubtsIn = id => new Set([...doubted.get(id) ?? [], ...heldMessages?.unsure?.(id) ?? []]);
+  // It is in the agent's own saved conversation, so it arrived: off the disk first, and then the window is told. It belongs to no turn of this session.
+  function arrived(record, clientMessageId) {
+    const { terminalId: id } = record.spec;
+    doubted.get(id)?.delete(clientMessageId); heldMessages?.arrived?.(id, clientMessageId);
+    recordInputStatus(record, clientMessageId, 'consumed');
+    record.stream.turn(null);
+    record.stream.publish('input.receipt', { clientMessageId, status: 'consumed' }, { replay: true });
+    record.stream.turn(record.turnActive ? record.liveTurnId ?? null : null);
+  }
+  // Read once more where a doubt came up meanwhile. A conversation that cannot be read leaves every doubt as it is, and one whose process is gone is read once
+  // it is open again: reading starts none.
+  async function settleDoubts(record) {
+    const { terminalId: id } = record.spec;
+    const isCurrent = () => !closed && sessions.get(id) === record && !record.releasing && !isParked(record) && !ended.has(runtimeStatus(record).state);
+    if (record.settling) { record.settleAgain = true; return; }
+    record.settling = true;
+    try {
+      do {
+        record.settleAgain = false;
+        const sentAs = new Map([...doubtsIn(id)].map(clientMessageId => [record.wires?.get(clientMessageId) ?? clientMessageId, clientMessageId]));
+        if (!sentAs.size || !isCurrent()) return;
+        const saved = await savedIds(record.runtime, sentAs.keys());
+        if (isCurrent()) for (const wire of saved) arrived(record, sentAs.get(wire));
+      } while (record.settleAgain);
+    } catch (error) { recordDiagnostic('history_unavailable', record, { error }); } finally { record.settling = false; }
+  }
+  // Those of these ids, as they were sent, that the pane's saved conversation has. One that cannot be read proves nothing.
+  async function savedInputs(id, ids) {
+    const record = sessions.get(id);
+    if (!record) return new Set();
+    try { return await savedIds(record.runtime, ids); }
+    catch (error) { recordDiagnostic('history_unavailable', record, { error }); return new Set(); }
+  }
   // What no CLI has read as the app ends, in the order it was sent. An automatic update sends by itself what no session had (keepOver), so that is not among it then.
   const goesOut = () => !!pause && !pause.asked;
   function waitingItems() {
@@ -993,6 +1045,7 @@ function createRouter({
     record.restoredUntouched = restoredUntouched === true;
     if (!record.turnActive && record.idleSince == null) record.idleSince = now();
     parker.sync();
+    void settleDoubts(record);
   }
   function rememberRuntimeEvent(spec, event) {
     try { observeNativeMemory?.(spec, event); } catch {}
@@ -1484,6 +1537,10 @@ function createRouter({
     if (event.type === 'input.receipt') event = receiveInput(record, event);
     if (!event) return;
     publishEvent(record, event);
+    if (record.unread?.size) locate(record, providerId(record));
+    // What the runtime replays is read from the saved conversation.
+    const { kind, content } = event.replay && event.type === 'item.upsert' ? event.payload : {};
+    if (kind === 'user-message' && !content?.unsent && doubtsIn(id).has(content?.clientMessageId)) arrived(record, content.clientMessageId);
     if (!event.replay && event.type !== 'item.delta') {
       switches.observe(id); modeChanges.observe(record);
       if (['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'input.receipt'].includes(event.type)) parker.sync();
@@ -2559,6 +2616,8 @@ function createRouter({
     if (inputStatus(record.inputs.get(clientMessageId), status, !replay) !== status) return null;
     recordInputStatus(record, clientMessageId, status, reason);
     if (['consumed', 'rejected', 'unknown'].includes(status)) record.unread?.delete(clientMessageId);
+    if (!replay && status === 'delivered') locate(record, providerId(record));
+    if (!replay && status === 'unknown' && item) { doubt(record, clientMessageId); void settleDoubts(record); }
     if (status === 'rejected') clearPendingInternal(record, clientMessageId);
     if (!replay) {
       messages?.end(record.spec.terminalId, clientMessageId, status, { reason }, record);
@@ -3053,6 +3112,7 @@ function createRouter({
     else if (inputStatus(record.inputs.get(clientMessageId), 'unknown', true) === 'unknown') {
       recordInputStatus(record, clientMessageId, 'unknown');
       record.stream.publish('input.receipt', answered(record, clientMessageId));
+      doubt(record, clientMessageId); void settleDoubts(record);
     }
   }
   // For the diagnostic log, which hears of each outcome once: what a message came to, whoever is still told of it.
@@ -3693,7 +3753,9 @@ function createRouter({
         const extCursor = providerHistoryCursor(record);
         if (extCursor) { snap.hasEarlier = true; snap.historyCursor = registerExternalCursor(record, extCursor); }
       }
-      return { ...snap, waitingFor: startRoom.waitingFor(id), switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
+      // For a window loaded meanwhile: what is still to go out, or was given and not read, is neither lost nor in doubt.
+      const waiting = waitsIn(id).map(({ message }) => message.clientMessageId);
+      return { ...snap, ...(waiting.length && { waiting }), waitingFor: startRoom.waitingFor(id), switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
     },
     async historyPage(id, runtimeSessionId, request) {
       if (!validHistoryPageRequest(request)) throw new Error('无效的原生会话请求。');
@@ -3764,7 +3826,7 @@ function createRouter({
     settled: () => Promise.resolve(reconcileQueued)
       .then(() => Promise.allSettled([...reconnecting.values()].map(entry => entry.task)))
       .then(() => switches.settled()),
-    reconcile, reconcileLead, isOwnerStopped,
+    reconcile, reconcileLead, isOwnerStopped, savedInputs,
     awaitingLeadInput: (id, runtime) => startingPane(id) || reconnectingPane(id)
       || switches.awaitingLeadInput(id, runtime) || isOwnerStopped(id, runtime),
     deferReconnectRouting(id, refresh, checkRouting) {

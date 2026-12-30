@@ -12,8 +12,9 @@ const MAX_DELIVERED_DROPS = 1024;
 const MAX_HISTORY_TURNS = 8192;
 const MAX_PAGE_REQUESTS = 32;
 // A cursor for the turns before what the shared stream still holds: HELD finds where those begin, PAST goes on from there, where the
-// turns this process ran are older history like any other.
-const HELD = 'held:', PAST = 'past:', HELD_TURNS = 20, HELD_ITEMS = 50;
+// turns this process ran are older history like any other. PAST alone is the newest page.
+// LOOKUP marks a look for a message, which starts there and is not the reader's.
+const HELD = 'held:', PAST = 'past:', LOOKUP = 'lookup:', HELD_TURNS = 20, HELD_ITEMS = 50;
 
 const isVisiblePayload = payload => {
   if (!payload) return false;
@@ -162,8 +163,9 @@ function matchHeldOnPage(page, held) {
 }
 
 // `failure`: why a turn failed, in the owner's words. `isWorking`: whether a turn of this process runs.
-function createHistoryPages({ spec, events, render, translate, live, request, isAvailable, isClosed, isRpcClosed, failure, isWorking = () => false }) {
-  let historyCursor = null;
+function createHistoryPages(options) {
+  const { spec, events, render, translate, live, request, isAvailable, isClosed, isRpcClosed, failure, isWorking = () => false } = options;
+  let historyCursor = null, lookupPages = null;
   const historyOffsets = new Map(), historyOffsetKeys = new Map();
   const deliveredIds = new Set(), deliveredDrops = new Set(), historyTurnIds = new Set();
 
@@ -468,9 +470,16 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     }
     return { truncated: false, stopTurn: 0, stopItem: 0 };
   }
+  // It keeps its own places, as nothing it read was shown to the reader, and prepares no picture.
+  async function lookUp(cursor, limit) {
+    lookupPages ??= createHistoryPages({ ...options, render: () => null });
+    const page = await lookupPages.loadOlderHistory({ cursor, limit });
+    return { ...page, nextCursor: page.nextCursor && LOOKUP + page.nextCursor };
+  }
   async function loadOlderHistory({ cursor: startCursor, limit: requested = 20 } = {}) {
     if (!isAvailable()) throw new Error('session_unavailable');
     if (typeof startCursor !== 'string' || !startCursor) throw new Error('invalid_cursor');
+    if (startCursor.startsWith(LOOKUP)) return lookUp(startCursor.slice(LOOKUP.length), requested);
     const targetVisible = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, 100) : 20;
     const maxRaw = targetVisible * 4, maxPageLimit = Math.min(20, targetVisible);
     const budget = { remaining: MAX_PAGE_REQUESTS };
@@ -481,7 +490,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     const stalePage = startCursor.startsWith('page:') && !resumed;
     const recovery = resumed?.recover ? { phase: resumed.phase }
       : stalePage ? { phase: deliveredIds.size ? 'seek' : 'fallback' } : null;
-    let cursor = resumed?.recover ? resumed.rpcCursor : stalePage ? null : startCursor;
+    let cursor = resumed?.recover ? resumed.rpcCursor : stalePage ? null : startCursor || null;
     let cursors = new Set(cursor ? [cursor] : []);
     let startTurn = 0, startItem = 0, prefetched = null, dropAnchor = true;
     let limit = resumed?.recover ? Math.min(maxPageLimit, resumed.limit) : maxPageLimit, pageMax = maxPageLimit;
@@ -552,8 +561,8 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
   return {
     replayHistory,
     loadOlderHistory,
-    cursor: held => held?.evicted ? cursorBefore(held) : historyCursor,
-    clear() { historyOffsets.clear(); historyOffsetKeys.clear(); deliveredIds.clear(); deliveredDrops.clear(); historyTurnIds.clear(); },
+    cursor: held => held?.newest ? LOOKUP + PAST : held?.evicted ? cursorBefore(held) : historyCursor,
+    clear() { lookupPages?.clear(); historyOffsets.clear(); historyOffsetKeys.clear(); deliveredIds.clear(); deliveredDrops.clear(); historyTurnIds.clear(); },
   };
 }
 

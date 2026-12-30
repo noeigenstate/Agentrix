@@ -256,6 +256,7 @@ test('a box handed another pane takes that pane’s exits and reason, not those 
   const starts = require('../src/features/terminal/lead-starts.ts'), now = Date.now();
   starts.noteLeadStarted('a', now - 1000); starts.leadKeepsExiting('a', now); starts.noteLeadStarted('a', now - 1000);
   const view = hookHarness('src/features/terminal/LeadStart.tsx', { '@phosphor-icons/react': icons, './i18n': { t: fillIn }, './cli-names': { cliNames: () => '' },
+    './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
     './native-bridge.ts': { nativeBridge: () => null }, './native-store.ts': { refreshNativeSession: noop }, './RoomHistory': { RoomHistory: noop },
     './feed-parts': { TimelineStep: noop, UserMessage: noop }, './UserAvatar': { UserAvatar: noop }, './useFittingHint': { useFittingHint: () => '', fullHintProps: () => ({}) } });
   const seats = Promise.resolve({ lead: 'orchestrator', leadAgent: null, effective: { orchestrator: { model: 'opus' } } });

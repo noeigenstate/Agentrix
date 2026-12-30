@@ -11,6 +11,7 @@ import { runEditorKey } from './editor-commands';
 import { fileChange } from './file-change.ts';
 import { checkInFront, followFile, releasePreview } from './file-follow.ts';
 import { rowOf, textLines } from './find-lines.ts';
+import { editorBreaks, exactRevision, nextOrigin, writtenText, type Origin } from './line-endings.ts';
 import { fileBridge, settleConflict, type Choice, type Question, type Version } from './save-conflict.ts';
 import { t } from '../../shared/i18n';
 import { readyView } from '../../shared/ready-view';
@@ -102,15 +103,16 @@ function caretIn(from: string, caret: number, to: string, byLine: boolean) {
 // The text of a file as the editor holds it, or null for one that has none.
 const READ_ONLY = '这个文件是只读的，不能修改。要修改，请先在系统里取消只读。';
 const isReadOnly = (preview: Preview | null) => !!(preview as { readOnly?: boolean } | null)?.readOnly;
-const editorText = (preview: Preview | null) => preview && 'content' in preview ? preview.content.replace(/\r\n/g, '\n') : null;
+const editorText = (preview: Preview | null) => preview && 'content' in preview ? editorBreaks(preview.content) : null;
 // preview is what the file holds, and null while no text may be typed; draft is what the owner wants in it. Whether something is unsaved is
 // always worked out from the two: a flag, or a comparison made at the last render, is out of date for a key pressed since.
 // Every text put into a box that takes input is drawn at once (flushSync), so a key always falls on the draft. The one exception is held: while an input
 // method composes, its box is left alone and draft stays without the unchosen letters; base is the text it began on, and ended resolves when it is over.
+// origin: what the draft's line breaks are taken from (line-endings.ts).
 // turn counts the saves: one whose turn is over ends by itself, and its answer changes nothing here.
 // givenUp: the text was given up for a rename or delete of this file still under way; until that is over nothing here changes, as it may come back.
 type Session = {
-  live: boolean; preview: Preview | null; draft: string; held: { base: string; ended: Promise<void>; end: () => void } | null;
+  live: boolean; preview: Preview | null; draft: string; origin: Origin; held: { base: string; ended: Promise<void>; end: () => void } | null;
   task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; closing: boolean; givenUp: boolean; resources: Set<string>;
   // disk: how the file on disk stands to what is held of it, as last looked at (file-follow.ts). refused: the last write was not taken.
   // asking: the look for a file changed under unsaved text and the question about it, until it is carried out; deciding: from the question on, when
@@ -153,7 +155,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const editor = useRef<HTMLTextAreaElement>(null);
   // A save owns its file/page and revision until it finishes, independently of React rendering.
   const session = useMemo<Session>(() => ({
-    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, closing: false, givenUp: false, resources: new Set(),
+    live: true, preview: null, draft: '', origin: '', held: null, task: null, turn: 0, flush: false, moved: false, closing: false, givenUp: false, resources: new Set(),
     disk: 'same', refused: false, asking: null, deciding: false, answer: null,
   }), [key, request]);
   const sessionRef = useRef(session); sessionRef.current = session;
@@ -230,6 +232,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     held.end();
   };
 
+  const hold = (read: Preview | null) => { session.preview = read; if (read && 'content' in read) session.origin = nextOrigin(session.origin, read.content); };
   // quiet: an automatic save. The editor stays enabled and keeps its focus, and whatever was typed
   // while the file was being written stays in the editor and follows it in the next serial write.
   const write = (quiet: boolean): Promise<boolean> => {
@@ -245,8 +248,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     const task = (async () => {
       try {
         while (owned() && session.preview && 'content' in session.preview) {
-          const base = session.preview, sent = session.draft;
-          const result = await window.agentrix.saveFile(projectId, filePath, base.page.index, base.revision, sent);
+          const base = session.preview, sent = session.draft, { content, exact } = writtenText(session.origin, sent);
+          const result = await window.agentrix.saveFile(projectId, filePath, base.page.index, exact ? exactRevision(base.revision) : base.revision, content);
           // The answer waits for the word being chosen: it may change the box, and the next write takes the whole draft.
           while (owned() && session.held) await session.held.ended;
           if (!owned()) { releasePreview(result); return false; }
@@ -258,7 +261,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
             releasePreview(result);
             session.moved = saved !== null; session.refused = saved === null; setSaveMessage(t(saved === null ? CHANGED : MOVED)); return false;
           }
-          session.preview = result.value;
+          hold(result.value);
           if ('previewId' in result.value) session.resources.add(result.value.previewId);
           if (next === session.draft) setLoaded({ key, result });
           else flushSync(() => { setLoaded({ key, result }); replaceDraft(next); });
@@ -287,7 +290,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const tell = (state: typeof session.disk) => { session.disk = state; setOnDisk(state); };
   // The file was changed or deleted elsewhere under unsaved text: the owner is asked, and their answer carried out (save-conflict.ts).
   const settle = () => session.asking ??= settleConflict(projectId, filePath, {
-    base: () => currentSession() ? session.preview : null, draft: () => session.draft, tell, failed: setSaveMessage,
+    base: () => currentSession() ? session.preview : null, draft: () => session.draft, origin: () => session.origin, tell, failed: setSaveMessage,
     ask: asked => new Promise<Choice>(resolve => {
       session.deciding = true;
       session.answer = choice => { session.answer = null; setQuestion(null); if (choice !== 'cancel') setSaving(true); resolve(choice); };
@@ -456,7 +459,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   }, [session, previewId]);
   // A read of the file takes the place of what is held of it. followed: the file changed while it was open.
   const take = (result: Result<Preview>, followed = false) => {
-    session.preview = result.ok ? result.value : null; session.moved = false;
+    hold(result.ok ? result.value : null); session.moved = false;
     if (result.ok && 'previewId' in result.value) session.resources.add(result.value.previewId);
     setLoaded({ key, result }); setSaveMessage(''); tell('same');
     if (result.ok && 'content' in result.value) {

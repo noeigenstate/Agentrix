@@ -215,6 +215,15 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 /* It stands in the dialog's own corner, 16px in (its size and 20px margin are in settings.css), not over the chat input behind it. */
 .settings-dialog > .notice-toast { animation-delay: var(--motion-dialog); animation-fill-mode: backwards;
   right: calc(max(20px, (100vw - 1120px) / 2) + var(--space-4)); bottom: calc(max(20px, (100vh - 760px) / 2) + var(--space-4)); }
+/* The first role's notice (ProjectTerminals.tsx) stands until it is closed, so it takes a row of its own at the foot of its split, and what the split shows ends above it.
+   At the head it would lie under the buttons that float there: a split's own, and the sub-agents' in a narrow window. */
+.terminal-split-body[data-noted] { display: flex; flex-direction: column; justify-content: flex-end; }
+.terminal-split-body > .native-toast.native-toast-dismissible { position: relative; inset: auto; flex: none; box-sizing: border-box; width: auto; max-width: none; padding: 4px 12px 4px 16px;
+  border-width: 1px 0 0; border-radius: 0; background: var(--bg-card); box-shadow: none; line-height: 20px; overflow-wrap: anywhere; transform: none; animation: none; anchor-name: --role-notice; }
+.terminal-split-body > .native-toast-dismissible > .icon-button { margin-left: auto; }
+.terminal-split-body[data-noted] > .reading-view { bottom: anchor(--role-notice top); }
+.terminal-split-body[data-noted] > .terminal-host { bottom: calc(anchor(--role-notice top) + 8px); }
+.terminal-split-body[data-noted] ~ .terminal-split-restart { bottom: calc(anchor(--role-notice top) + 16px); }
 .workspace-warning { display: flex; align-items: center; gap: 8px; padding: 8px 24px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
 .startup-message { display: flex; height: 100%; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--text-2); }
 .startup-message h1 { font-size: 21px; }

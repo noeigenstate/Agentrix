@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react';
 import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon, Warning } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
@@ -6,7 +6,8 @@ import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
 import { followSeats } from '../../shared/routing-store.ts';
-import { heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
+import { draftOf, heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, startFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
+import { terminalGone } from '../../shared/workspace-gone.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
@@ -18,6 +19,8 @@ import { knownCause, returnedWords, unexplained } from '../native-session/native
 import { aboutUnsent, unsentList, whyUnsent, type UnsentRow, type UnsentWords } from '../native-session/unsent-list.ts';
 import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { dictateInto } from '../voice/voice-input';
+import { VoiceButton } from '../voice/VoiceButton';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { beginLeadStart, boxDrawn, boxStandsFor, dropEndedStart, endLeadStart, forgetLeadStarts, leadKeepsExiting, leadStartOf, leadStartStands, moveLeadStart, noteLeadStarted,
   watchLeadStarts, type LeadStartRun, type Notice } from './lead-starts.ts';
@@ -173,6 +176,27 @@ function returnedRows(terminalId: string, unsent: ReturnType<typeof draftsOf>['u
     waiting: !fitsPane(draft) && t('对话开始后可以取回'), take: fitsPane(draft) ? () => take(draft.id) : undefined }));
 }
 
+// The pane the words of a box go on in as it leaves: the split its start on its way added, else its own.
+function goesOnIn(pane: string, drawn: number) {
+  const start = leadStartOf(pane, drawn);
+  return start && !start.notice ? start.pane : pane;
+}
+
+// Dictation goes into the terminal's draft: at the caret of the box while it stands for that terminal, and after its words once the box has left and no
+// conversation takes them yet. A dictation under way goes along with the words, to the conversation that opens or to the pane the box is handed.
+function useDictation(terminalId: string, drawn: number, box: RefObject<HTMLTextAreaElement | null>) {
+  const now = useRef(terminalId), caret = useRef<number | null>(null);
+  now.current = terminalId;
+  useLayoutEffect(() => { if (caret.current !== null) { box.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
+  useLayoutEffect(() => dictateInto(terminalId, (words, id) => {
+    const node = now.current === id ? box.current : null, text = draftOf(id), typing = node && document.activeElement === node ? node : null;
+    const at = typing?.selectionStart ?? text.length, end = typing?.selectionEnd ?? text.length;
+    if (node) caret.current = at + words.length;
+    keepDraft(id, text.slice(0, at) + words + text.slice(end));
+    node?.focus();
+  }, { available: id => !terminalGone(id), goesTo: () => now.current === terminalId ? goesOnIn(terminalId, drawn) : now.current }), [terminalId]);
+}
+
 // A pane with no session is already the conversation: the room's earlier conversations above, and the message box. The orchestrator seat's CLI and
 // model (Team & models) start, continuing its latest conversation, when the pane is `armed` (the selected pane of an expanded project) or with the
 // owner's first message, which the conversation that takes the pane over sends; opening the app, a press, focus or typing start nothing. While
@@ -223,10 +247,11 @@ export function LeadStart({
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   // The conversation that opens in its place goes on with the words and the typing, also in a split the start added that this box was not handed yet.
   useLayoutEffect(() => () => {
-    const from = pane.current, going = leadStartOf(from, drawn), to = going && !going.notice ? going.pane : from;
+    const from = pane.current, to = goesOnIn(from, drawn);
     if (to !== from) moveWords(from, to);
     leaveTyping(to, box.current);
   }, []);
+  useDictation(terminalId, drawn, box);
   const shown = hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
   const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
@@ -281,7 +306,7 @@ export function LeadStart({
   const rows = returnedRows(terminalId, unsent, name, name, id => { takeInPane(terminalId, id, withQuote); box.current?.focus(); });
   // Only a small card's empty middle takes the mark: a pane of an expanded project starts at once.
   const Mark = agent ? brandIconOf(agent) : null, marked = split && !asked && !notice && !unsent.length && (image || Mark);
-  return <div className="reading-view lead-start">
+  return <div className="reading-view lead-start" data-voice-target={terminalId}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad onError={onError} onOpenLink={onOpenLink} /></Suspense>
@@ -298,6 +323,7 @@ export function LeadStart({
     <div className="reading-composer">
       <PlacedWords input={box}><textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
         onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
+      <VoiceButton terminalId={terminalId} sessionId={null} name={name} size={16} onError={onError} />
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

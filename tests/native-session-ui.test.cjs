@@ -5208,18 +5208,18 @@ async function drawnPage(t, body, sheets) {
   return page;
 }
 
-test('drawn: each card’s role notice keeps above its own message box however tall it grows, and a failed switch is read whole in a narrow card', browserTest, async t => {
-  const split = (id, draft, width) => `<section id="${id}" style="position:absolute;display:flex;top:0;left:${id === 'a' ? 0 : 700}px;width:${width}px;height:600px"><div class="terminal-split-body">
+test('drawn: each card’s role notice keeps under its own message box however tall it grows, and a failed switch is read whole in a narrow card', browserTest, async t => {
+  const split = (id, draft, width) => `<section id="${id}" style="position:absolute;display:flex;top:0;left:${id === 'a' ? 0 : 700}px;width:${width}px;height:600px"><div class="terminal-split-body" data-noted="true">
     <div class="native-path-note" role="status"><div class="native-path-summary"><svg width="14" height="14"></svg><span>${'Could not switch to the new orchestrator. '.repeat(4)}</span><button class="button secondary small">Retry the switch</button><button class="icon-button">x</button></div></div>
     <div class="reading-view"><div class="reading-scroll-area"><div class="reading-scroll"></div></div><div class="reading-composer"><textarea>${draft}</textarea></div></div>
     <div class="native-toast native-toast-dismissible" role="status">${'Roles now run with the same account. '.repeat(4)}</div></div></section>`;
   const page = await drawnPage(t, split('a', 'one line', 475) + split('b', 'one\ntwo\nthree\nfour', 640), ['features/workspace/workspace.css', 'features/reading/reading.css', 'features/native-session/native-session.css', 'features/native-session/native-panel.css']);
   const cards = await page.evaluate(() => ['a', 'b'].map(id => {
     const at = selector => document.querySelector(`#${id} ${selector}`), box = selector => at(selector).getBoundingClientRect(), words = at('.native-path-summary > span'), note = box('.native-path-note');
-    return { above: Math.round(box('.reading-scroll-area').bottom - box('.native-toast').bottom), clear: box('.native-toast').bottom <= box('.reading-composer').top, box: Math.round(box('.reading-composer').height),
+    return { clear: box('.native-toast').top >= box('.reading-composer').bottom, box: Math.round(box('.reading-composer').height),
       cut: words.scrollWidth > words.clientWidth, inside: note.left >= box('.terminal-split-body').left && note.right <= box('.terminal-split-body').right, lines: note.height > 40 };
   }));
-  for (const { box, ...card } of cards) assert.deepEqual(card, { above: 12, clear: true, cut: false, inside: true, lines: true }, `message box ${box}px`);
+  for (const { box, ...card } of cards) assert.deepEqual(card, { clear: true, cut: false, inside: true, lines: true }, `message box ${box}px`);
   assert.ok(cards[1].box > cards[0].box, 'the second card’s box is the taller one');
 });
 

@@ -41,7 +41,7 @@ function useCardBox(terminalId: string | null) {
   useLayoutEffect(() => {
     const node = anchor.current;
     if (!terminalId || !node) return;
-    return observeBounds(() => document.querySelector(`[data-terminal-id="${CSS.escape(terminalId)}"]`)?.closest('.project-panel'), box => {
+    return observeBounds(() => document.querySelector(`[data-terminal-id="${CSS.escape(terminalId)}"], [data-voice-target="${CSS.escape(terminalId)}"]`)?.closest('.project-panel'), box => {
       const styles = { width: box ? `${box.width}px` : '', height: box ? `${box.height}px` : '',
         transform: box ? `translate3d(${box.left}px, ${box.top}px, 0)` : '' };
       for (const [key, value] of Object.entries(styles)) {

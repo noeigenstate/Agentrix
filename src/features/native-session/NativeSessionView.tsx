@@ -770,12 +770,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (others.length) alsoUnread(id, t('一条消息只能附一个视频，这次只附加了“{name}”。', { name }));
   };
   // Pictures, or files and folders, which go to where the agent can open them. Those of a kind attached before go first, so each batch counts what is there by then; what
-  // could be added stays when the rest could not. take: adds what it can to the draft, and says what is wrong with the rest.
+  // could be added stays when the rest could not. Files wait for those of the pane's other messages too: over SSH they share one link, where two at once can run out of
+  // time. take: adds what it can to the draft, and says what is wrong with the rest.
   const readInto = (id: string, kind: 'pictures' | 'files', given: File[], take: (signal: AbortSignal, onProgress: (share: number) => void) => Promise<string | null>) => {
     const count = given.length, name = count === 1 ? given[0].name : kind === 'files' ? t('{count} 个文件', { count }) : t('{count} 张图片', { count });
-    const before = readsOf(id).filter(read => read.kind === kind).map(({ done }) => done);
+    const { box: inBox, unsent: aside } = draftsOf(terminalId), ahead = kind === 'files' ? [inBox, ...aside].map(draft => draft.id) : [id];
+    const before = ahead.flatMap(readsOf).filter(read => read.kind === kind).map(({ done }) => done);
     beginRead(id, { kind, count, name, lost: t('“{name}”没有添加完，请重新附加。', { name }) }, async (signal, onProgress) => {
       await Promise.all(before);
+      if (signal.aborted) return;
       const problem = await take(signal, onProgress);
       if (problem) throw new Error(problem);
     }, (_, reason) => { reviseDraft(terminalId, id, () => ({})); if (reason) alsoUnread(id, reason); });

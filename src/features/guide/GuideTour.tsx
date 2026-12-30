@@ -36,8 +36,30 @@ function listTop(list: HTMLElement, pad: number) {
 // The native buttons read 总览 / 工作台, as the page's own nav does.
 function settingsText() {
   const agents = cliNames('and');
-  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、数据看板，以及设置（外观、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
-  return t('功能在屏幕顶部的菜单栏：Kapelo 菜单里有新建项目、数据看板和设置（外观、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
+  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、数据看板，以及设置（外观、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
+  return t('功能在屏幕顶部的菜单栏：Kapelo 菜单里有新建项目、数据看板和设置（外观、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
+}
+
+// What Tab reaches in the target: its controls in sight. A conversation's links scrolled out of it are passed over, as in a small card (card-tab.ts).
+const STOPS = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex], [contenteditable="true"]';
+function tabStops(area: Element) {
+  const view = area.getBoundingClientRect();
+  return [...area.matches(STOPS) ? [area as HTMLElement] : [], ...area.querySelectorAll<HTMLElement>(STOPS)].filter(item => {
+    const box = item.getBoundingClientRect();
+    return item.tabIndex >= 0 && item.checkVisibility({ visibilityProperty: true }) && box.bottom > view.top && box.top < view.bottom;
+  });
+}
+// Tab goes round the bubble's buttons and the target's controls; from anywhere else it comes back to the main button.
+// False leaves the key to the page: between two controls of the target, in a terminal, and in a message box whose list takes Tab.
+function moveTab(event: KeyboardEvent, bubble: HTMLElement, main: HTMLElement, area: Element | null) {
+  const from = document.activeElement as HTMLElement | null;
+  if (event.isComposing || area?.contains(from) && from?.closest('.xterm, textarea[aria-controls]')) return false;
+  const inside = area ? tabStops(area) : [], stops = [...bubble.querySelectorAll<HTMLElement>('button'), ...inside];
+  const at = from ? stops.indexOf(from) : -1;
+  const to = at < 0 ? main : stops[(at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
+  if (from && inside.includes(from) && inside.includes(to)) return false;
+  to.focus();
+  return true;
 }
 
 // The lead runs in a terminal (Claude Code by subscription) or without one (Codex, Antigravity, Claude by API).
@@ -49,6 +71,7 @@ const leadStarted = (project?: Project) => !!project && (project.cliActive || pr
 // step in its count after a project exists).
 export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects: Project[]; focusedId: string | null; withAdd: boolean; onClose: () => void }) {
   const project = projects.find(item => item.id === focusedId) || projects[0];
+  const [hasTarget, setHasTarget] = useState(false);
   const steps: Step[] = [
     ...(withAdd ? [{
       id: 'add', title: t('添加项目'), interactive: true,
@@ -76,7 +99,9 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
     },
     {
       id: 'team', title: t('团队与模型'), interactive: false,
-      body: [t('在这里给总指挥和每个角色选 CLI 和模型，{agents} 可以混用。', { agents: cliNames('and') }),
+      // The button is there only while a project is open on its Agent tab.
+      body: [hasTarget ? t('在这里给总指挥和每个角色选 CLI 和模型，{agents} 可以混用。', { agents: cliNames('and') })
+        : t('打开一个项目后，在左栏 Agent 页签里点「团队与模型」，为总指挥和每个角色选 CLI 和模型，{agents} 可以混用。', { agents: cliNames('and') }),
         t('打开「指挥家模式」后，总指挥只做规划，把任务派给团队里的角色；关闭时它自己完成所有任务。')],
       target: () => visible('.team-config'),
     },
@@ -88,9 +113,8 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
   ];
   const [index, setIndex] = useState(0);
   const step = steps[Math.min(index, steps.length - 1)], last = index >= steps.length - 1;
-  const [hasTarget, setHasTarget] = useState(false);
   const [paused, setPaused] = useState(false);
-  const bubble = useRef<HTMLDivElement>(null), ring = useRef<HTMLDivElement>(null);
+  const bubble = useRef<HTMLDivElement>(null), ring = useRef<HTMLDivElement>(null), main = useRef<HTMLButtonElement>(null);
   const shades = useRef<(HTMLDivElement | null)[]>([]);
   const next = () => { if (last) onClose(); else setIndex(value => value + 1); };
 
@@ -147,18 +171,25 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
   // What the step asks for has happened: move on.
   const done = step.done?.() === true;
   useEffect(() => { if (done) { const timer = setTimeout(next, 500); return () => clearTimeout(timer); } }, [done, index]);
-  // A step about the conversation puts the cursor in its message box, ready to type.
+  // Leaving hands the focus back to where it was, unless it has gone on to something in the window.
   useEffect(() => {
-    if (paused || !['start', 'prompt'].includes(step.id)) return;
-    const timer = setTimeout(() => visible('.project-panel .reading-composer textarea')?.focus(), 150);
-    return () => clearTimeout(timer);
-  }, [step.id, paused, hasTarget]);
+    const opener = document.activeElement as HTMLElement | null;
+    return () => { if (document.activeElement === document.body) opener?.focus({ preventScroll: true }); };
+  }, []);
+  // Each step begins on its main button. One that came by itself while the user is in its target (typing in the message box) leaves them there.
+  useEffect(() => {
+    if (paused || index && stepRef.current.interactive && stepRef.current.target()?.contains(document.activeElement)) return;
+    main.current?.focus({ preventScroll: true });
+  }, [index, paused]);
   // Keys reach only the step's target and the bubble; Escape leaves the tutorial.
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
       const target = event.target as Node | null, area = stepRef.current.interactive ? stepRef.current.target() : null;
+      if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey && bubble.current && main.current && moveTab(event, bubble.current, main.current, area)) {
+        event.preventDefault(); event.stopPropagation(); return;
+      }
       if (bubble.current?.contains(target) || area?.contains(target) || area?.closest('.project-panel')?.contains(target) && stepRef.current.id !== 'add') return;
       event.preventDefault(); event.stopPropagation();
     };
@@ -177,7 +208,7 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
       {step.body.map(line => <p key={line}>{line}</p>)}
       <div className="tour-actions">
         <button type="button" className="text-button" onClick={onClose}>{t('跳过教程')}</button>
-        <button type="button" className="button primary small" onClick={next}>{last ? t('完成') : t('下一步')}</button>
+        <button type="button" className="button primary small" ref={main} onClick={next}>{last ? t('完成') : t('下一步')}</button>
       </div>
     </div>
   </div>;

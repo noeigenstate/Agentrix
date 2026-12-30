@@ -9,6 +9,8 @@ const { writeFileAtomic } = require('../atomic-write.cjs');
 
 const MONTH = 30 * 24 * 3600 * 1000;
 
+// A record kept for its messages alone.
+const isBlankBox = ({ text, quote, revision: _revision, at: _at, ...more }) => !text && !quote && !Object.keys(more).length;
 // OURS: a picture's file, or what a write of one that never ended left (atomic-write.cjs); nothing else in the folder is touched.
 // PICTURE_ROOM: the bytes the pictures of all terminals take at most: three of the largest a message takes. One with no room is left out, and its message says how many it lacks.
 // MAX_LENGTH: the longest message a CLI is sent (features/native-session/validate.cjs), with the `!` of a command: one that came back is kept whole. What the page types is kept up to its own limit.
@@ -241,6 +243,14 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     // Whether a message given back below still waits there: one the owner took into the box, sent again or discarded does not.
     // The page is told of the mark (waited: true, or 'unsure') only what UNSURE says.
     stands: terminalId => !!read().get(terminalId)?.returned?.some(draft => draft.waited),
+    // The ids of those a CLI may have read; and one of them its agent's own saved conversation has (router.cjs arrived): it is unsent no more.
+    unsure: terminalId => read().get(terminalId)?.returned?.flatMap(({ id, waited }) => waited === 'unsure' ? [id] : []) ?? [],
+    arrived(terminalId, id) {
+      const { returned = [], ...box } = read().get(terminalId) ?? {}, left = returned.filter(draft => !(draft.id === id && draft.waited === 'unsure'));
+      if (left.length === returned.length) return;
+      if (left.length || !isBlankBox(box)) kept.set(terminalId, { ...box, ...(left.length && { returned: left }) }); else kept.delete(terminalId);
+      save();
+    },
     // How many drafts have something attached that is still being read.
     attaching: () => [...read().values()].flatMap(({ returned = [], ...box }) => [box, ...returned]).filter(({ reading }) => reading).length,
     // A message main has and no conversation will get by itself, among the unsent ones of its terminal. True once it is on the disk, whole but for the pictures there is
@@ -318,7 +328,8 @@ function createHeldMessages({ file, threadOf, has, loaded = () => true, report, 
   // that off, so they are not sent either.
   // quit: the messages leaveUnsent wrote (added) and the rows it marked, by id, until it is called again or released.
   const { read, write, settle, drop, others, paneLeft, isStale } = createRowFile(file, report);
-  let waiting = () => [], standing = () => false, attaching = () => 0, quit = null;
+  // given: those given back, where they lie (createTypedDrafts).
+  let waiting = () => [], standing = () => false, attaching = () => 0, given = null, quit = null;
   const marking = (items, all) => markUnsent(beforeQuit(read(), quit), items.map(row => ({ ...row, threadId: threadOf(row.terminalId) })), all);
   return {
     drop,
@@ -332,6 +343,13 @@ function createHeldMessages({ file, threadOf, has, loaded = () => true, report, 
     readWaiting(accessor) { waiting = accessor; },
     readStanding(accessor) { standing = accessor; },
     readAttaching(accessor) { attaching = accessor; },
+    readGiven(drafts) { given = drafts; },
+    // The ids of the messages of this pane nobody can tell the arrival of since an earlier start, and one of them that did arrive: it stands nowhere any more.
+    unsure: terminalId => [...read().filter(row => row.unsent && row.unsure && row.terminalId === terminalId).map(idOf), ...given?.unsure(terminalId) ?? []],
+    arrived(terminalId, id) {
+      if (read().some(row => row.unsent && row.unsure && row.terminalId === terminalId && idOf(row) === id)) settle(others([id]));
+      given?.arrived(terminalId, id);
+    },
     // Whether a message for this pane stands as not sent, until the owner has seen to it.
     stands: terminalId => read().some(row => row.unsent && row.terminalId === terminalId) || standing(terminalId),
     // The app is about to end: these messages lie here for the owner alone, in place of those of an earlier call, with pictures as far as PICTURE_ROOM goes.

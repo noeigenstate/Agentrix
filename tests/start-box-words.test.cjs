@@ -22,7 +22,7 @@ function page(t, { disk = new Map(), sessionStorage, terminals = [free], start =
   const store = { './native-store.ts': { refreshNativeSession: async () => true, resolveSwitch: none, useNativeEntry: none, takeHandoff: none } };
   const load = rendererLoader({ './i18n': words, ...store }, REAL), drafts = load('src/features/native-session/draft-handoff.ts'), first = load('src/shared/first-message.ts');
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', { ...store, './i18n': words, '@phosphor-icons/react': new Proxy({}, { get: () => none }), './draft-handoff.ts': drafts,
-    './first-message.ts': first, './lead-starts.ts': load('src/features/terminal/lead-starts.ts'), './cli-names': { cliNames: none }, './UserAvatar': {}, './RoomHistory': {},
+    './first-message.ts': first, './lead-starts.ts': load('src/features/terminal/lead-starts.ts'), './cli-names': { cliNames: none }, './UserAvatar': {}, './RoomHistory': {}, './voice-input': { dictateInto: () => none }, './VoiceButton': {},
     './useFittingHint': { fullHintProps: () => ({}), useFittingHint: none }, './feed-parts': { memberLabel: none, markedWords: text => text, missedWords: none, withQuote: (_quote, text) => text } });
   const props = { terminalId: 't1', projectId: 'p1', agents: { claude: { installed: true } }, armed: true, onAction: async result => (await result).value, onNewTerminal() {}, ...given };
   const all = () => elements(harness.render('LeadStart', props).result), box = () => all().find(node => node.type === 'textarea').props;

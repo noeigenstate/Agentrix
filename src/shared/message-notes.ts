@@ -39,3 +39,8 @@ export function excerptWords(excerpt: string): string {
 /** What such an excerpt is shown as: its words, or what was attached to a message without any. */
 export const excerptShown = (excerpt: string, t: (text: string) => string) =>
   excerptWords(excerpt).trim() || excerpt && t(excerpt.startsWith('[Video') ? '一段视频' : '附加的文件');
+
+// What main's short sentence of a message says where it has no words (promptSummary, electron/prompt-queue.cjs).
+const MARKS = ['（图片）', '（粘贴的内容）', '（代码）', '（视频）', '（附件）'];
+/** Such a sentence as it is shown: only main's own mark is translated, never the owner's words. */
+export const summaryShown = (summary: string, t: (text: string) => string) => MARKS.includes(summary) ? t(summary) : summary;

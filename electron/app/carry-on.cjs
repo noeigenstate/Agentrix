@@ -26,8 +26,8 @@ const noticeText = (from, to, reason, roles) => '[Agentrix] ' + whatHappened(fro
   + "The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. "
   + 'Check your scheduled jobs: some may be gone, so set again those still wanted. If nothing is left to do, say so in one line.';
 
-// A role of this conversation at work on this computer, by its seat (validSeat in dispatch-events.cjs) and its run.
-const cutOff = calls => (calls?.local ? [...calls.calls.values()] : []).filter(call => call.dispatch && !call.roomOwner && !call.done && !call.reviewed)
+// A role of this conversation at work, here or on its server, by its seat (validSeat in dispatch-events.cjs) and its run.
+const cutOff = calls => [...calls?.calls.values() ?? []].filter(call => call.dispatch && !call.roomOwner && !call.done && !call.reviewed)
   .map(({ seat, key }) => `${validSeat(seat) ? seat : 'Role'} (${key})`);
 
 // The input an event belongs to: a message's or a `!` command's receipt, or the card of a command, which one that was cut off has alone.
@@ -194,7 +194,12 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     const text = noticeText(from, version, !roles && from === version ? failureReason(argv) : null, roles);
     const receipt = await host.nativeSessions.send(id, nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'system')
       .catch(error => { report(error); return null; });
-    if (['queued', 'delivered', 'consumed'].includes(receipt?.status)) { pending = null; return; }
+    if (['queued', 'delivered', 'consumed'].includes(receipt?.status)) {
+      pending = null;
+      // Its turn is the app's own, but what it goes on with is the owner's: a conversation at work beside it holds the alert back, and loses none.
+      host.ownerRound?.(project, id);
+      return;
+    }
     if (!armed) host.store.expectCompletion(project.id, false);
     // Refused, the session never had it. After any other failure it may have.
     if (receipt?.status === 'rejected' && pending && now() < until) later(); else pending = null;

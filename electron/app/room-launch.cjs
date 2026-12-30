@@ -7,7 +7,7 @@ const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { isReadOnly, workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 const { inboxLeft } = require('../features/team/inbox.cjs');
-const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
+const { baseSeatId, replicaOfSeat, formatReplicaName, formatSeatReplica, MAX_SEAT_REPLICAS } = require('../features/routing/seat-rules.mjs');
 
 // What each way to a role takes with one message, as its other end checks it again: the inbox of a running role (features/team/inbox.cjs: a text of 4000 characters, and
 // pictures of half a file every later message shares), a server's worker (integration/remote-worker.py: the pictures of one SSH frame) and the start of a role here, whose
@@ -118,16 +118,24 @@ function roomSeatName(room, seat, frozen) {
   return name == null ? null : formatReplicaName(name, replicaOfSeat(seat));
 }
 
-// A message to the parent seat can join a live replica.
+const ROLE_LIMIT = '运行中的角色已达上限，请等一些任务结束后再发。';
+
+// The seat a start takes ({ seat }), or the live run that holds it already ({ busyRun }), which a message to the parent seat can join, a replica included.
+// A `stopped` run goes on beside the other copies, under its own number or the first free one: only one at work in its very conversation holds it.
 // `stateOf` gives a live run's state ('starting' until its worker confirmed its start) and the session it goes on with, or nothing for a run that has ended.
-async function liveSeatRun(runs, room, seat, stateOf) {
-  const ids = room.roles.map(role => role.id);
+async function seatToStart(runs, room, base, stateOf, { stopped, previous }) {
+  const ids = room.roles.map(role => role.id), taken = new Set();
   for (const run of runs) {
-    if (run.end || seatOf(run.seat, ids) !== seat || room.includesRun?.(run) === false) continue;
+    if (run.end || run.id === stopped?.id || seatOf(run.seat, ids) !== base || !stopped && room.includesRun?.(run) === false) continue;
     const live = await stateOf(run).catch(() => null);
-    if (live) return { id: run.id, seat, title: run.title, ...live };
+    if (!live) continue;
+    if (!stopped || live.session && live.session === previous?.session) return { busyRun: { id: run.id, seat: base, title: run.title, ...live } };
+    taken.add(replicaOfSeat(run.seat) ?? 1);
   }
-  return null;
+  if (!taken.size) return { seat: base };
+  const numbers = [replicaOfSeat(stopped.seat) ?? 1, ...Array.from({ length: MAX_SEAT_REPLICAS }, (_, i) => i + 1)];
+  const free = numbers.find(number => !taken.has(number));
+  return free ? { seat: formatSeatReplica(base, free) } : { reason: ROLE_LIMIT };
 }
 
 async function reserveWriter(team, room, binding, role) {
@@ -286,7 +294,7 @@ const SIGNED_OUT_TEXT = /\bnot logged in\b|please run \/login|oauth token (?:has
 // What the helper says of a start it refused or gave up on.
 const START_REASONS = [
   [/\bdispatch\.seat_busy\b/, '这个角色正在做另一项任务，请等它结束后再发。'],
-  [/\bdispatch\.role_limit\b/, '运行中的角色已达上限，请等一些任务结束后再发。'],
+  [/\bdispatch\.role_limit\b/, ROLE_LIMIT],
   [/\bat capacity\b/i, '当前模型繁忙，请稍后再发，或给这个角色换一个模型。'],
   [/^timeout\b|\brpc_timeout\b|\bnot (?:reported|confirmed) within\b/, '角色启动超时，请稍后重新发送。'],
 ];
@@ -357,14 +365,14 @@ async function launchRemoteRole(room, role, request, deps) {
     + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : '');
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
   // A resume continues the run its caller found stopped (the roster may still list it as running); any other live run holds the seat.
-  const busyRun = await liveSeatRun((room.runs ?? []).filter(run => run.id !== prev?.id), room, role.id,
-    async ({ state, session }) => ['starting', 'running', 'waiting'].includes(state) && { state, ...(session && { session }) });
-  if (busyRun) return { busyRun };
+  const start = await seatToStart((room.runs ?? []).filter(run => run.id !== prev?.id), room, role.id,
+    async ({ state, session }) => ['starting', 'running', 'waiting'].includes(state) && { state, ...(session && { session }) }, request);
+  if (!start.seat) return start;
   const runId = randomUUID(), started = now();
   const prepared = await prepareRemoteImages(room, role, runId, { images, imageIds }, deps);
   if (!prepared.ok) return prepared.offline ? { offline: prepared.offline } : { reason: prepared.reason };
   const binding = {
-    id: runId, seat: role.id, title, cwd: cwd ?? room.cwd, agent: role.agent,
+    id: runId, seat: start.seat, title, cwd: cwd ?? room.cwd, agent: role.agent,
     allow: readOnly ? [] : EVERY_FILE, readOnly, calledAt: started, observedStartAt: started,
     origin: 'owner', ownerMessageId: messageId,
   };
@@ -373,7 +381,7 @@ async function launchRemoteRole(room, role, request, deps) {
     return { reason: '项目记录暂时无法保存投递凭据。' };
   }
   const payload = {
-    runId, messageId, seat: role.id, agent: role.agent, title, text: prompt, readOnly,
+    runId, messageId, seat: start.seat, agent: role.agent, title, text: prompt, readOnly,
     ...(cwd ? { cwd } : {}), resume: prev?.session ?? null, includeBackground: includeBackground === true,
     ...prepared.fields,
   };
@@ -398,17 +406,17 @@ async function launchRemoteRole(room, role, request, deps) {
   return { reason: remoteLaunchFailure(response?.code, response?.reason, role.agent) };
 }
 
-async function localSeatRun(dispatch, runs, room, role) {
+async function localSeatRun(dispatch, runs, room, role, request) {
   // A dead helper never holds the seat. Check the role itself before checking other writers.
   const env = { ...process.env, AGENTRIX_BOOTSTRAP: room.session.bootstrapFile };
-  return liveSeatRun(runs.values(), room, role.id, async run => {
+  return seatToStart(runs.values(), room, role.id, async run => {
     const location = await locateTeam(run.cwd, { details: true });
     if (!['found', 'outside_git'].includes(location.status)) return null;
     const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env });
     if (!receipt || receipt.ended || receipt.settled) return null;
     const { started, argv = [] } = receipt, session = started?.session ?? argv[argv.indexOf('--resume') + 1 || argv.length];
     return { state: started ? 'running' : 'starting', ...(session && { session }) };
-  });
+  }, request);
 }
 
 async function cleanupFailedLaunch({ admitted, registered, unadmit, room, binding, registry, team, artifacts, stampRoleArtifacts, report }) {
@@ -444,8 +452,8 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
     if (!registry) return { reason: '角色运行无法绑定到这个窗格。' };
     await registry.load();
-    const busyRun = await localSeatRun(dispatch, runs, room, role);
-    if (busyRun) return { busyRun };
+    const start = await localSeatRun(dispatch, runs, room, role, request), { seat } = start;
+    if (!seat) return start;
     if (request.sameAccess && !readOnly) {
       allow = await localScope(dispatch, runs.get(previous.id), previous);
       if (!allow) return { reason: SCOPE_UNKNOWN };
@@ -470,11 +478,11 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
       if (!readOnly) team = await writerBoard(cwd);
       store.create = value => {
         const saved = create(value);
-        binding = { id: value.id, seat: role.id, title, cwd, out, artifacts, agent: role.agent, allow, readOnly, segmentId: room.segmentId,
+        binding = { id: value.id, seat, title, cwd, out, artifacts, agent: role.agent, allow, readOnly, segmentId: room.segmentId,
           calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId };
         return saved;
       };
-      const args = [role.agent, '--detach', '--seat', role.id, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
+      const args = [role.agent, '--detach', '--seat', seat, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
         ...workerOf(role.agent).roleArgs(readOnly), ...allow.flatMap(glob => ['--allow', glob]),
         '--cwd', cwd, '--brief', brief, '--out', out, ...(previous ? ['--resume', previous.session] : [])];
       const { events, waiting } = await startOrWait(dispatch, args, { env, store, roleArtifacts: artifacts, stdout: null,

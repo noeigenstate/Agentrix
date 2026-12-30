@@ -398,7 +398,7 @@ function createNativeSession(deps, id, spec, project, event) {
     activitySince: (deps.now ?? Date.now)(), codexActivity: 'unknown', error: null, nativeMessages: new Map(), usageEnv: spec.env,
     recordRun: (call, value) => deps.dashboard.run(project, call, value),
     terminal: { kill: () => { void deps.nativeSessions.stop(id, event.runtimeSessionId).catch(deps.report); }, resize() {} },
-    gate: { dispose() {} },
+    gate: { dispose: () => deps.paneClosed?.(project, id) },
     actions: new deps.ActionLog(() => {}), conversation: new deps.ConversationLog(() => {}) };
   bindNativeQueue(deps, project, s);
   if (spec.switchHost) { deps.retainAgentState(s, spec.switchHost); delete spec.switchHost; }
@@ -514,7 +514,11 @@ function structuredEvent(deps, id, event, autoContinue) {
   const completion = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
-    if (completion) { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id, true, completion); }
+    if (completion) {
+      s.completionWork.begin(event.receivedAtMs);
+      deps.store.expectCompletion(project.id, true, completion);
+      deps.ownerRound?.(project, id);
+    }
     confirmActivityInput(s, event.receivedAtMs);
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }
@@ -523,7 +527,10 @@ function structuredEvent(deps, id, event, autoContinue) {
       state: event.payload.status === 'completed' ? 'complete' : event.payload.status === 'unknown' ? 'unknown' : 'interrupted', ended: true, updatedAt: event.receivedAtMs });
   }
   deps.roleInputEvent?.(s, event);
-  if (event.type === 'session.state' && applyNativeSessionState(deps, id, s, event)) stateChanged = true;
+  if (event.type === 'session.state' && applyNativeSessionState(deps, id, s, event)) {
+    stateChanged = true;
+    deps.settleRounds?.(project);
+  }
   if (stateChanged) deps.scheduleState();
 }
 

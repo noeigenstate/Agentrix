@@ -12,6 +12,7 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
 import { memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
+import { summaryShown } from '../../shared/message-notes.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -177,7 +178,7 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   const mark = memberMark({ awaiting: !!turn?.cli.waiting, working: turn?.activity === 'working', presence });
   const status: Status = mark === 'online' ? 'idle' : mark;
   const queued = turn?.prompts.filter(prompt => prompt.state !== 'working').length ?? 0;
-  const doing = turn?.working ? t('处理中：{summary}', { summary: turn.working.summary }) : turn?.background ? turn.summary
+  const doing = turn?.working ? t('处理中：{summary}', { summary: summaryShown(turn.working.summary, t) }) : turn?.background ? turn.summary
     : terminal?.action && !terminal.action.done ? actionText(terminal.action) : t('正在处理');
   const preview = status === 'offline' && presence ? offlineWords(presence, t) : !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t('等待你确认')
     : status === 'working' ? doing + (queued ? t('（另有 {count} 条排队）', { count: queued }) : '') : name ? t('待命 · {model}', { model: name }) : t('待命');

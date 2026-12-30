@@ -61,6 +61,7 @@ function registerApplicationIpc(host) {
   registerNativeIpc({ handle });
   if (host.typedDrafts) {
     host.heldMessages?.readAttaching?.(host.typedDrafts.attaching);
+    host.heldMessages?.readGiven?.(host.typedDrafts);
     handle('drafts:typed', terminalId => host.typedDrafts.all(terminalId, t));
     const { keep, next } = watchKeeps(host.typedDrafts.keep);
     listen('drafts:keep', keep);

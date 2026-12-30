@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const { TextDecoder, promisify } = require('node:util');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { gitEnvironment, inspectGitRepo, withGitSlot, resolveGitCommand, clearGitCommandCache } = require('./project-git.cjs');
 
@@ -313,6 +313,7 @@ const CHANGED = '文件已被其他程序修改，请选择保留哪一份。';
 const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
 // The most a range can hold and still be saved again; a server's worker has the same limit, for a whole file it replaces too.
 const LOCKED_BYTES = 4 * 1024 * 1024;
+// crlf: each \n of the text sent back stands for \r\n. A caller whose text has the file's own breaks, where they are mixed, sends 0: it is written as sent.
 const rangeRevision = (revision, start, end, crlf) => `${revision}#${start}-${end}-${crlf ? 1 : 0}`;
 
 // A file just written with these bytes, as reading its beginning answers it.
@@ -365,9 +366,57 @@ async function plainRefusal(error, project, relativePath) {
     : '文件正被其他程序占用，或没有写入权限，没有保存。请稍后再试。');
 }
 
-// An empty file beside the one it will replace, with the same attributes and mode.
-async function openBeside(resolved, stat) {
-  const temporary = path.join(path.dirname(resolved), `.agentrix-edit-${randomUUID()}.tmp`);
+// The hidden file a save fills beside the one it is for. Its name tells which that is and how long the finished text is, for one a crash leaves behind.
+const nameId = file => createHash('sha256').update(path.basename(file)).digest('hex').slice(0, 16);
+const temporaryBeside = (file, size) => path.join(path.dirname(file), `.agentrix-edit-${nameId(file)}-${size}-${randomUUID()}.tmp`);
+// Such a name, a server's too, or one of an earlier version, which tells neither.
+const LEFTOVER = /^\.agentrix-edit-(?:([0-9a-f]{16})-(\d+)-[0-9a-z_-]{8,36}\.tmp|[0-9a-f-]{36}\.tmp|[0-9a-f]{16}|[0-9a-z_]{8})$/;
+// No save runs for a day.
+const LEFTOVER_MS = 24 * 60 * 60_000;
+const isOurs = stat => stat.isFile() && (!process.getuid || stat.uid === process.getuid());
+
+// Whether the file begins with all that the left one holds, so that nothing is lost with it.
+async function isStartOf(left, size, file) {
+  if (!size) return true;
+  if ((await fs.stat(file)).size < size) return false;
+  const [one, other] = [left, file].map(name => createReadStream(name, { end: size - 1 })), rest = other[Symbol.asyncIterator]();
+  try {
+    let held = Buffer.alloc(0), read = 0;
+    for await (const part of one) {
+      while (held.length < part.length) { const { value, done } = await rest.next(); if (done) return false; held = Buffer.concat([held, value]); }
+      if (!held.subarray(0, part.length).equals(part)) return false;
+      held = held.subarray(part.length); read += part.length;
+    }
+    return read === size;
+  } finally { one.destroy(); other.destroy(); }
+}
+
+async function dropLeftover(project, { path: relativePath, revision }) {
+  const file = await resolveProjectPath(project, relativePath);
+  if (LEFTOVER.exec(path.basename(file))?.[1] && fileRevision(await fs.lstat(file)) === revision) await removeTemporary(file);
+}
+
+// What saves of this file that a crash cut off left beside it a day ago or earlier. One whose text the file holds goes; those with a finished text it does not
+// hold are answered, to be kept elsewhere before they go (dropLeftover). One cut off in the middle, or of an earlier version, stays: whose text it is cannot be
+// told. Looking at such a hidden file itself takes nothing away.
+async function editLeftovers(project, relativePath) {
+  const root = await fs.realpath(project.path), file = await resolveProjectPath(project, relativePath), finished = [];
+  if (LEFTOVER.test(path.basename(file))) return finished;
+  for (const name of await fs.readdir(path.dirname(file))) {
+    const match = LEFTOVER.exec(name);
+    if (match?.[1] !== nameId(file)) continue;
+    const left = path.join(path.dirname(file), name), stat = await fs.lstat(left).catch(() => null);
+    if (!stat || !isOurs(stat) || Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) <= LEFTOVER_MS) continue;
+    const found = { path: path.relative(root, left).split(path.sep).join('/'), revision: fileRevision(stat) };
+    if (await isStartOf(left, stat.size, file).catch(() => false)) await dropLeftover(project, found).catch(() => {});
+    else if (Number(match[2]) === stat.size) finished.push(found);
+  }
+  return finished;
+}
+
+// An empty file beside the one it will replace, with the same attributes and mode. size: how long it gets.
+async function openBeside(resolved, stat, size) {
+  const temporary = temporaryBeside(resolved, size);
   if (process.platform !== 'win32') return { temporary, destination: await fs.open(temporary, 'wx', stat.mode) };
   // Windows' own copy brings the attributes (hidden, system) that a new file lacks; emptied, it takes the text as a new one does.
   try {
@@ -397,6 +446,7 @@ async function putInPlace(temporary, resolved, expected, keepAccess) {
 
 const changed = (message = CHANGED) => Object.assign(new Error(message), { code: 'CHANGED' });
 const contents = from => typeof from === 'string' ? createReadStream(from) : from;
+const lengthOf = async from => typeof from === 'string' ? (await fs.stat(from)).size : from.length;
 
 // The whole file with this revision replaced by from: bytes, or the path of a file that holds them. Any other version there is left alone (code CHANGED).
 async function replaceProjectFile(project, relativePath, expected, from, keepAccess = async () => {}) {
@@ -404,7 +454,7 @@ async function replaceProjectFile(project, relativePath, expected, from, keepAcc
     const resolved = await resolveProjectPath(project, relativePath), stat = await fs.stat(resolved);
     if (!stat.isFile() || fileRevision(stat) !== expected) throw changed();
     await fs.access(resolved, fs.constants.W_OK);
-    const { temporary, destination } = await openBeside(resolved, stat);
+    const { temporary, destination } = await openBeside(resolved, stat, await lengthOf(from));
     try {
       try { await destination.writeFile(contents(from)); await destination.chmod(stat.mode); await destination.sync(); } finally { await destination.close(); }
       await putInPlace(temporary, resolved, expected, keepAccess);
@@ -424,7 +474,7 @@ async function createProjectFile(project, relativePath, from, mode) {
   try {
     if (!isWithin(root, await nearest(path.dirname(target)))) throw new Error(OUTSIDE);
     await fs.mkdir(path.dirname(target), { recursive: true });
-    const temporary = path.join(path.dirname(target), `.agentrix-edit-${randomUUID()}.tmp`), handle = await fs.open(temporary, 'wx');
+    const temporary = temporaryBeside(target, await lengthOf(from)), handle = await fs.open(temporary, 'wx');
     try {
       try {
         await handle.writeFile(contents(from));
@@ -454,7 +504,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
   const expected = locked ? locked.revision : revision;
   if (!locked && preview.revision.split('#')[0] !== expected) throw new Error(CHANGED);
   const resolved = await resolveProjectPath(project, relativePath);
-  // Textareas normalize line endings; retain the source file's convention.
+  // The editor holds each line break as \n: a file with one kind of them gets that kind back here.
   const crlf = locked ? locked.crlf : preview.content.includes('\r\n');
   const normalized = crlf ? content.replace(/\r?\n/g, '\r\n') : content;
   const { byteStart, byteEnd, encoding } = preview.page;
@@ -470,7 +520,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     if (encoding === 'utf-16be') bytes.swap16();
     // The BOM of the file as written: text saved at the start of the file can add or remove one.
     bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
-    ({ temporary, destination } = await openBeside(resolved, stat));
+    ({ temporary, destination } = await openBeside(resolved, stat, stat.size - (byteEnd - byteStart) + bytes.length));
     const copyRange = async (start, end) => {
       const buffer = Buffer.alloc(65536);
       for (let offset = start; offset < end;) {
@@ -500,5 +550,5 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
-module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, replaceProjectFile, createProjectFile, resolveProjectPath,
+module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, replaceProjectFile, createProjectFile, editLeftovers, dropLeftover, resolveProjectPath,
   fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES, LOCKED_BYTES };
