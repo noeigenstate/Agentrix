@@ -126,13 +126,58 @@ async function windowsCredential(service, options, nativeRead) {
   try { return { credentials: JSON.parse(text) }; } catch { return null; }
 }
 
-function claudeUsageResult(body, at) {
-  const limits = [['five_hour', 300], ['seven_day', 10080]].flatMap(([key, minutes]) => {
-    const value = body?.[key];
-    if (!value || !Number.isFinite(value.utilization) || value.utilization < 0) return [];
-    const reset = typeof value.resets_at === 'string' ? Date.parse(value.resets_at) : NaN;
-    return [{ minutes, percent: value.utilization, resetsAt: Number.isFinite(reset) ? reset : null }];
+// The windows a usage answer can name by their period: id and length in minutes (a month has no fixed one).
+const PERIODS = { session: ['five_hour', 300], daily: ['window_1440', 1440], weekly: ['seven_day', 10080], monthly: ['monthly', null] };
+// A limit of one model or surface, by its id: never another limit of the same length.
+const isScopedLimit = id => /^(?:five_hour|seven_day|window_1440|monthly)_./.test(id);
+const NAMED_KINDS = { five_hour: 'session', seven_day: 'weekly_all' };
+const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const named = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 60) : null;
+const slug = value => value.toLowerCase().replace(/^claude[\s_-]+/, '').replace(/[^a-z0-9]+/g, '_').slice(0, 28).replace(/^_+|_+$/g, '');
+
+// One limit as a row; [] when it is none. A scoped limit (one model, one surface) has its scope in its id, and in `name` as
+// the server words it.
+function claudeWindow({ kind, group, percent, resets_at: resetsAt, scope }) {
+  if (typeof kind !== 'string') return [];
+  const readable = Number.isFinite(percent) && percent >= 0;
+  const period = [group, kind].map(value => /^(?:session|daily|weekly|monthly)(?=_|$)/.exec(value)?.[0]).find(Boolean);
+  const [base, minutes] = PERIODS[period] ?? [slug(kind), null];
+  // A kind not known here has no length: it is a limit only when it says how much is used.
+  if (!base || !period && !readable) return [];
+  const general = !period || [period, `${period}_all`].includes(kind);
+  const name = named(scope?.model?.display_name) ?? named(scope?.model?.id) ?? named(scope?.surface);
+  const label = name ?? (general ? null : kind.replace(`${period}_`, ''));
+  const reset = typeof resetsAt === 'string' ? Date.parse(resetsAt) : NaN;
+  return [{ id: label ? `${base}_${slug(label) || 'scoped'}` : base, minutes, percent: readable ? Math.min(100, percent) : null,
+    resetsAt: Number.isFinite(reset) ? reset : null, ...(name && { name }) }];
+}
+
+// Answers without `limits` name their windows; `model_scoped` is the Agent SDK's list of the per-model ones.
+function namedWindows(body) {
+  const windows = Object.entries(body).flatMap(([key, value]) => {
+    if (key === 'extra_usage' || !isObject(value) || !Object.hasOwn(value, 'utilization')) return [];
+    return [{ ...value, kind: NAMED_KINDS[key] ?? key.replace(/^seven_day_/, 'weekly_') }];
   });
+  const models = Array.isArray(body.model_scoped) ? body.model_scoped.filter(isObject) : [];
+  return [...windows, ...models.map(value => ({ ...value, kind: 'weekly_scoped', scope: { model: value } }))]
+    .flatMap(value => claudeWindow({ ...value, group: null, percent: value.utilization }));
+}
+
+// Exactly the limits Claude's usage answer reports, shortest first and a general one before the scoped ones of its length. A
+// null or missing window is one the plan does not have; one there without a readable value has percent null. An answer with
+// no readable value at all is no reading: [].
+function claudeWindows(body) {
+  if (!isObject(body)) return [];
+  const listed = Array.isArray(body.limits) ? body.limits.filter(isObject).flatMap(claudeWindow) : [];
+  const readable = rows => rows.some(row => row.percent !== null);
+  const rows = readable(listed) ? listed : namedWindows(body);
+  if (!readable(rows)) return [];
+  return [...new Map([...rows].reverse().map(row => [row.id, row])).values()].reverse()
+    .sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity) || Number(isScopedLimit(a.id)) - Number(isScopedLimit(b.id)) || 0);
+}
+
+function claudeUsageResult(body, at) {
+  const limits = claudeWindows(body);
   return limits.length && Number.isFinite(at) ? { limits, at, source: 'Claude' } : null;
 }
 
@@ -373,4 +418,4 @@ class ClaudeAccountUsage {
   dispose() { this.setActive(false); this.disposed = true; }
 }
 
-module.exports = { ClaudeAccountUsage, createClaudeReadSchedule, readClaudeAccount, claudeUsageResult, POLL_INTERVAL, MAX_RETRY_AFTER, DIRECT_USAGE_FRESH_MS };
+module.exports = { ClaudeAccountUsage, createClaudeReadSchedule, readClaudeAccount, claudeWindows, claudeUsageResult, isScopedLimit, POLL_INTERVAL, MAX_RETRY_AFTER, DIRECT_USAGE_FRESH_MS };

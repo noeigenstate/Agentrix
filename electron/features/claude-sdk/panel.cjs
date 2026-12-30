@@ -1,6 +1,7 @@
 // The facts behind Claude's /context, /cost, /status and /usage in native mode. They answer a send in its receipt's `local` field and are never an item of the
 // conversation or a message to the model. Every value comes from the SDK or from what this session already saw; one that is not there is null, never a
 // guess, and the owner's window says 未知.
+const { claudeWindows } = require('../agents/claude-account-usage.cjs');
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const money = value => Number.isFinite(value) && value >= 0 ? Math.round(value * 1e6) : null;
 const text = (value, limit = 200, clean = v => v) => {
@@ -82,19 +83,21 @@ function initFacts(message, clean = v => v) {
 
 const buckets = (limits, clean = v => v) => Object.entries(object(limits?.limitsById)).flatMap(([id, bucket]) => {
   const window = object(object(bucket).primary);
-  return [{ id: clean(id).slice(0, 40), usedPercent: Number.isFinite(window.usedPercent) ? window.usedPercent : null, resetsAtMs: count(window.resetsAtMs) }];
+  const name = text(object(bucket).limitName, 60, clean);
+  return [{ id: clean(id).slice(0, 40), ...(name && { name }), usedPercent: Number.isFinite(window.usedPercent) ? window.usedPercent : null, resetsAtMs: count(window.resetsAtMs) }];
 });
 
-// The plan's windows as the CLI reads them (session.planUsage(), null when it cannot), in the shape of `buckets`: a percentage already 0-100.
-const PLAN_WINDOWS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'];
-const planWindows = plan => PLAN_WINDOWS.flatMap(id => {
-  const window = object(object(object(plan).rate_limits)[id]), reset = typeof window.resets_at === 'string' ? Date.parse(window.resets_at) : NaN;
-  return Number.isFinite(window.utilization) && window.utilization >= 0 ? [{ id, usedPercent: window.utilization, resetsAtMs: count(reset) }] : [];
-});
-// A window the plan tells replaces what the session's events said of it; the others stay as the session saw them.
-function usageWindows(plan, seen) {
-  const rows = new Map([...seen, ...planWindows(plan)].map(row => [row.id, row]));
-  return [...PLAN_WINDOWS.flatMap(id => rows.get(id) ?? []), ...[...rows.values()].filter(row => !PLAN_WINDOWS.includes(row.id))];
+// The plan's windows as the CLI reads them (session.planUsage(), null when it cannot), in the shape of `buckets`, are all the
+// account has (`complete`); one whose value it could not read keeps what the session's events said of it. Without that
+// reading there are only the windows the session's events told.
+function usageWindows(plan, seen, clean = v => v) {
+  const told = claudeWindows(object(plan).rate_limits);
+  if (!told.length) return { limits: seen };
+  return { complete: true, limits: told.map(row => {
+    const name = text(row.name, 60, clean);
+    return (row.percent === null && seen.find(held => held.id === row.id))
+      || { id: clean(row.id), ...(name && { name }), usedPercent: row.percent, resetsAtMs: count(row.resetsAt) };
+  }) };
 }
 
 // `read` fetches the SDK's context usage (only /context and /status need it), `planUsage` the plan's (only /usage); `session()` is what the session itself holds, with its query's first reply
@@ -116,7 +119,7 @@ async function answer(command, { read, planUsage, tally, session, summary, limit
   if (command === 'cost') return { ...base, ...tally.facts(), month, account };
   if (command === 'usage') {
     const { tokens } = tally.facts(), notice = limits?.notice, plan = await Promise.resolve(planUsage?.()).catch(() => null);
-    return { ...base, account, month, today: { spentMicros: count(summary.todayUsdMicros) }, tokens, limits: usageWindows(plan, buckets(limits, clean)),
+    return { ...base, account, month, today: { spentMicros: count(summary.todayUsdMicros) }, tokens, ...usageWindows(plan, buckets(limits, clean), clean),
       notice: notice ? { code: text(notice.code, 40, clean), resetsAtMs: count(notice.resetsAtMs) } : null };
   }
   return { ...base, context, errors, session: { ...held, version: init?.version ?? null, permission: init?.permission ?? null, mcp: init?.mcp ?? [] },

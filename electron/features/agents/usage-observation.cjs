@@ -101,12 +101,14 @@ function retainLimits(previous, next) {
   }
   // Another reader's or session's reading replaces the held one whole; only a reader's own sparse update is completed from it.
   if (previous.scopeId !== next.scopeId) return next;
-  const limitsById = structuredClone(previous.limitsById || {});
+  // completeAtMs: the plan's own reading, with every window the account has. A window it lacks is gone.
+  const complete = dated(next.completeAtMs), limitsById = complete ? {} : structuredClone(previous.limitsById || {});
   for (const [id, bucket] of Object.entries(next.limitsById || {})) {
-    const held = limitsById[id] ||= {};
+    const held = limitsById[id] ||= {}, before = previous.limitsById?.[id];
+    if (bucket?.limitName) held.limitName = bucket.limitName;
     // A percent and its reset time are one reading: a newer percent takes its own reset time, known or not.
-    for (const name of ['primary', 'secondary']) if (measuredWindow(bucket?.[name])) {
-      held[name] = { ...bucket[name], windowDurationMins: bucket[name].windowDurationMins ?? held[name]?.windowDurationMins ?? null };
+    for (const name of ['primary', 'secondary']) if (measuredWindow(bucket?.[name]) || complete && bucket?.[name]) {
+      held[name] = { ...bucket[name], windowDurationMins: bucket[name].windowDurationMins ?? before?.[name]?.windowDurationMins ?? null };
     }
   }
   const credits = next.credits !== undefined ? next.credits : previous.credits;

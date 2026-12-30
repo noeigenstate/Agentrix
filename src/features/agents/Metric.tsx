@@ -13,11 +13,12 @@ export function resetTime(at: number) {
 
 // One metric on an 88 | meter | 48 grid: a label, an optional meter, the figure in the pane's one right-hand number column, and a caption under the meter.
 // The meter's fill says how much is used (usageLevel); in the red part the figure takes its colour too.
-export function Metric({ label, value, valueTitle, percent, meterLabel, note, title, className }: {
-  label: ReactNode; value?: string; valueTitle?: string; percent?: number | null; meterLabel?: string; note?: string; title?: string; className?: string;
+// `labelTitle` is the whole name of a label that is shortened or may be cut.
+export function Metric({ label, labelTitle, value, valueTitle, percent, meterLabel, note, title, className }: {
+  label: ReactNode; labelTitle?: string; value?: string; valueTitle?: string; percent?: number | null; meterLabel?: string; note?: string; title?: string; className?: string;
 }) {
   return <div className={`activity-metric${percent != null && usageLevel(Math.round(percent)) === 'high' ? ' is-high' : ''}${className ? ` ${className}` : ''}`} title={title}>
-    <span className="activity-metric-label">{label}</span>
+    <span className="activity-metric-label" title={labelTitle}>{label}</span>
     {percent !== undefined && <Meter percent={percent} label={meterLabel ?? ''} />}
     {value && <b title={valueTitle}>{value}</b>}
     {note && <small>{note}</small>}

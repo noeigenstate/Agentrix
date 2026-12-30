@@ -93,3 +93,20 @@ test('an SSH lead that is running, with its channel open, leaves its idle roles 
     [{ state: 'offline', reason: 'ssh' }, { state: 'offline', reason: 'ssh' }], 'a disconnected SSH channel marks both lead and idle roles offline');
   assert.deepEqual(presence(new Map([['lead', { ...lead, cliActive: false }]]))[1], { state: 'offline', reason: 'no_lead' }, 'the lead pane not running: the role waits on it');
 });
+
+test('a used-up limit of one model pauses only the roles on that model, one of a product area none, and one of the whole plan all', () => {
+  const now = 1_700_000_000_000, resetsAtMs = now + MINUTE;
+  let quota;
+  const availability = createMemberAvailability({ now: () => now, getInstallState: () => null, getModelCatalog: () => null,
+    getAccountState: () => null, getQuotaState: () => quota });
+  const state = (model, id) => {
+    quota = { limitsById: { seven_day: { primary: { usedPercent: 12, resetsAtMs } }, [id]: { primary: { usedPercent: 100, resetsAtMs } } } };
+    return availability.presence({ agent: 'claude', model }).state;
+  };
+  const states = id => ['claude-opus-5-6', 'claude-fable-5-2', 'opus', 'sonnet[1m]'].map(model => state(model, id));
+  assert.deepEqual(states('seven_day_fable'), ['online', 'offline', 'online', 'online']);
+  assert.deepEqual(states('seven_day_opus'), ['offline', 'online', 'offline', 'online']);
+  assert.deepEqual(states('seven_day_opus_4_5'), ['offline', 'online', 'offline', 'online'], 'a limit named after a release counts for its family');
+  assert.deepEqual(states('seven_day_oauth_apps'), ['online', 'online', 'online', 'online']);
+  assert.deepEqual(states('five_hour'), ['offline', 'offline', 'offline', 'offline']);
+});

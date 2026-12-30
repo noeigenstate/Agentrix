@@ -1,4 +1,5 @@
 const { adapterOf } = require('../cli-adapters/registry.mjs');
+const { isScopedLimit } = require('../agents/claude-account-usage.cjs');
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 function createNativeUsage(agent) {
   const manifest = adapterOf(agent)?.manifest;
@@ -24,7 +25,8 @@ function createNativeUsage(agent) {
         model = next;
       }
       if (event.type === 'limits.updated') {
-        limits = Object.values(value.limitsById).flatMap(bucket => [bucket.primary, bucket.secondary]).filter(item => Number.isFinite(item?.usedPercent) && item.usedPercent >= 0 && item.usedPercent <= 100)
+        limits = Object.entries(value.limitsById).filter(([id]) => !isScopedLimit(id)).flatMap(([, bucket]) => [bucket.primary, bucket.secondary])
+          .filter(item => Number.isFinite(item?.usedPercent) && item.usedPercent >= 0 && item.usedPercent <= 100)
           .map(item => ({ minutes: item.windowDurationMins, percent: item.usedPercent, resetsAt: item.resetsAtMs }));
         limitsAt = value.observedAtMs; limitsFrom = value.source;
       }

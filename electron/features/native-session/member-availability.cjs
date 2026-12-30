@@ -4,6 +4,7 @@ const { canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 const { releaseOf } = require('../routing/seat-rules.mjs');
 const { hasAvailableCredits } = require('../agents/agent-usage.cjs');
+const { isScopedLimit } = require('../agents/claude-account-usage.cjs');
 const { createStateReaders, watchAvailability, withMemberPresence } = require('./service-availability.cjs');
 
 const MINUTE = 60_000;
@@ -17,13 +18,14 @@ const safeCanonical = model => {
   catch { return String(model || ''); }
 };
 const hasDualBilling = agent => adapterOf(agent)?.manifest?.usage?.apiSpend === true;
-// The allowances the model draws on: its CLI's group, else the CLI's own one, else all but those named after another alias.
+// The allowances the model draws on: its CLI's group, else the CLI's own one, else all but those of another model or a product area.
 function quotaBuckets(byId, agent, model) {
   const { usage, models } = adapterOf(agent)?.manifest ?? {}, group = usage?.quotaGroup?.(model);
   if (group) return Object.keys(byId).filter(id => id === group || id.startsWith(`${group}-`)).map(id => byId[id]);
   if (Object.hasOwn(byId, agent)) return [byId[agent]];
   const own = releaseOf(model)?.[1] ?? model.replace(/\[.*\]$/, '');
-  return Object.keys(byId).filter(id => !models?.aliases.some(alias => alias !== own && id.endsWith(`_${alias}`))).map(id => byId[id]);
+  const draws = id => isScopedLimit(id) ? id.split('_').includes(own) : !models?.aliases.some(alias => alias !== own && id.endsWith(`_${alias}`));
+  return Object.keys(byId).filter(draws).map(id => byId[id]);
 }
 function normalizeTimestampMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;

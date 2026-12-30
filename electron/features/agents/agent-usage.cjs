@@ -5,13 +5,13 @@ const { createHmac } = require('node:crypto');
 const { claudePrompt } = require('../../agent-actions.cjs');
 const { AgentCalls } = require('./agent-calls.cjs');
 const { TokenRates } = require('./token-rate.cjs');
-const { DIRECT_USAGE_FRESH_MS } = require('./claude-account-usage.cjs');
+const { DIRECT_USAGE_FRESH_MS, claudeWindows, isScopedLimit } = require('./claude-account-usage.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 const { claudeAccountKey, configureAccountKey: setClaudeAccountKey } = require('./account-key.cjs');
 
 // What an agent spends, as its own records tell it, for the activity pane: the service its model is reached through,
 // how full the context window is, the tokens this round and this conversation took and, for Codex, how much of the
-// plan's 5-hour and weekly allowance is used.
+// plan's allowance is used.
 //
 // Codex writes a token_count event after each model call: the conversation's running totals, the last call's size (the
 // context it filled), the window and the plan's rate limits. Claude Code writes each reply's usage with the reply, and
@@ -56,7 +56,8 @@ class UsageMeter {
     // A cache read started before a GET can finish afterward. Keep the current
     // direct observation as its comparison point, even when a newer cache wins.
     if (freshClaudeUsage(this.claudeDirect, now)) account = selectClaudeAccount(account?.source === 'Claude Code' ? account : null, this.claudeDirect, now);
-    return !!account && this.observeLimits(account.limits, account.at, account.source);
+    // A meter's windows are told apart by their length alone: the limits of one model stay with the account's reading.
+    return !!account && this.observeLimits(account.limits?.filter(({ id }) => !isScopedLimit(id)), account.at, account.source);
   }
   // Sanitized official Codex account read. Null/unavailable never means zero.
   observeCodexAccount(account) {
@@ -205,16 +206,13 @@ async function claudeProvider(cwd, configDir, env = process.env) {
 }
 
 // Claude's plan limits are not in its transcript: Claude Code fetches them for /usage and its status line and keeps the
-// latest in its own state file (.claude.json beside its config folder, or in CLAUDE_CONFIG_DIR): the 5-hour and weekly
-// windows. Read, never written; null when it holds none.
+// latest in its own state file (.claude.json beside its config folder, or in CLAUDE_CONFIG_DIR), as the usage endpoint
+// answered. Read, never written; null when it holds none.
 const claudeState = () => process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(os.homedir(), '.claude.json');
 function claudeAccountFrom(state) {
   const cached = state?.cachedUsageUtilization, usage = cached?.utilization && typeof cached.utilization === 'object' ? cached.utilization : null;
   if (!usage) return null;
-  const window = (value, minutes) => value && Number.isFinite(value.utilization)
-    ? { minutes, percent: value.utilization, resetsAt: Date.parse(value.resets_at) || null } : null;
-  const limits = [window(usage.five_hour, 300), window(usage.seven_day, 10080)].filter(Boolean);
-  return { limits, at: Number.isFinite(cached?.fetchedAtMs) ? cached.fetchedAtMs : null, source: 'Claude Code' };
+  return { limits: claudeWindows(usage), at: Number.isFinite(cached?.fetchedAtMs) ? cached.fetchedAtMs : null, source: 'Claude Code' };
 }
 const claudeAccountFiles = () => [claudeState()];
 function freshClaudeUsage(account, now = Date.now()) {

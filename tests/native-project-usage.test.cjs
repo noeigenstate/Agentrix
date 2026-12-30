@@ -22,7 +22,7 @@ async function fixture(t) {
 }
 
 const gate = () => ({ started: Promise.withResolvers(), reply: Promise.withResolvers() });
-const windowOf = (usage, agent, group = 'subscription') => usage.agents[agent].limits?.limitsById[group]?.primary;
+const windowOf = (usage, agent, group = agent === 'claude' ? 'five_hour' : 'subscription') => usage.agents[agent].limits?.limitsById[group]?.primary;
 const at = Date.UTC(2026, 10, 26), reset = at + 3600000;
 const claudeWindows = (percent, resetsAt = reset) => ({ five_hour: { utilization: percent, resets_at: new Date(resetsAt).toISOString() } });
 const forbidden = () => assert.fail('a focused usage read must not start or use a model session');

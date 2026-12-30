@@ -275,7 +275,7 @@ test("Claude's plan limits come from what Claude Code last fetched for its own /
   const windows = { five_hour: { utilization: 9, resets_at: '2026-10-16T11:19:59.818281+00:00' }, seven_day: { utilization: 84, resets_at: '2026-10-19T13:59:59.818302+00:00' } };
   const account = claudeAccountFrom(state(windows));
   assert.deepEqual(account, {
-    limits: [{ minutes: 300, percent: 9, resetsAt: Date.parse('2026-10-16T11:19:59.818281+00:00') }, { minutes: 10080, percent: 84, resetsAt: Date.parse('2026-10-19T13:59:59.818302+00:00') }],
+    limits: [{ id: 'five_hour', minutes: 300, percent: 9, resetsAt: Date.parse('2026-10-16T11:19:59.818281+00:00') }, { id: 'seven_day', minutes: 10080, percent: 84, resetsAt: Date.parse('2026-10-19T13:59:59.818302+00:00') }],
     at: 1792133696288, source: 'Claude Code',
   });
   assert.equal(claudeAccountFrom({}), null);

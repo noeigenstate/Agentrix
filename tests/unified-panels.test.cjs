@@ -52,9 +52,9 @@ test('with an API key too, Claude’s and Codex’s sheets share their titles; m
     [['先询问', '已连接'], ['跳过权限询问', '需要登录'], ['newMode', 'newState'], ['规划', '未知']]);
 });
 
-test('/usage on a subscription that heard of no window says 未知 for both, and a limit is not called the API’s', () => {
+test('/usage on a subscription that heard of no window says 未知 once, and a limit is not called the API’s', () => {
   const bare = claudePanel({ ...usage, limits: [], tokens: {} }, NOW);
-  assert.deepEqual([quotasOf(bare), bare.groups.length], [[['5 小时', '未知', '', false], ['每周', '未知', '', false]], 1]);
+  assert.deepEqual([quotasOf(bare), bare.groups.length], [[['套餐', '未知', '', false]], 1]);
   assert.equal(claudePanel({ ...usage, limits: [], notice: { code: 'rate_limited', resetsAtMs: null } }, NOW).alert.strong, '请求受到限流');
   assert.equal(claudePanel({ ...usage, notice: { code: 'rate_limited', resetsAtMs: null } }, NOW).alert.strong, '每周额度已用完', 'the window that is used up is the reason');
   assert.deepEqual(quotasOf(claudePanel({ ...usage, limits: [{ id: 'seven_day_opus', usedPercent: 5, resetsAtMs: null }] }, NOW)).at(-1).slice(0, 3), ['每周 · Opus', '5%', '重置时间未知']);

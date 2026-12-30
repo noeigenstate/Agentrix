@@ -287,7 +287,7 @@ test('a held session reading is not shown under another account: sign-out and si
 
 test('a newer percent takes its own reset time: an unknown one replaces the passed one', () => {
   const first = subscriptionLimits(account(), 'offline', 120000, 1001);
-  const zero = { ...first, observedAtMs: 2000, resetCredits: null, limitsById: { subscription: { primary: { usedPercent: 0, resetsAtMs: null, windowDurationMins: null }, secondary: { usedPercent: null, resetsAtMs: 7000, windowDurationMins: 10080 } } } };
+  const zero = { ...first, completeAtMs: undefined, observedAtMs: 2000, resetCredits: null, limitsById: { subscription: { primary: { usedPercent: 0, resetsAtMs: null, windowDurationMins: null }, secondary: { usedPercent: null, resetsAtMs: 7000, windowDurationMins: 10080 } } } };
   const next = retainLimits(first, zero);
   assert.deepEqual(next.limitsById.subscription.primary, { usedPercent: 0, resetsAtMs: null, windowDurationMins: 300 }, 'the old reset time is not this reading’s');
   assert.equal(next.limitsById.subscription.secondary, undefined, 'a reset time without a percent is not a reading');

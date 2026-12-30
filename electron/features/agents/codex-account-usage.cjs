@@ -62,11 +62,12 @@ function accountResult(result, at = Date.now()) {
   const left = result?.rateLimitResetCredits?.availableCount;
   // JSON's integer representation must be safe before crossing Electron IPC.
   if (left != null && (!Number.isSafeInteger(left) || left < 0)) throw new Error('invalid-count');
-  const codexBucket = result?.rateLimitsByLimitId?.codex;
-  const limits = [codexBucket?.primary ?? result?.rateLimits?.primary, codexBucket?.secondary ?? result?.rateLimits?.secondary]
-    .filter(value => value && Number.isFinite(value.usedPercent))
-    .map(value => ({ minutes: value.windowDurationMins ?? null, percent: value.usedPercent,
+  // A window the server leaves null is one the plan does not have; one without a readable value keeps percent null.
+  const bucket = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+  const windows = [bucket?.primary, bucket?.secondary].filter(value => value && typeof value === 'object')
+    .map(value => ({ minutes: value.windowDurationMins ?? null, percent: Number.isFinite(value.usedPercent) ? value.usedPercent : null,
       resetsAt: Number.isFinite(value.resetsAt) ? value.resetsAt * 1000 : null }));
+  const limits = windows.some(value => value.percent !== null) ? windows : [];
   const creditFields = extractCodexCreditFields(result);
   const evidence = { atLimit: usageAtLimit(result), ordinaryUsageAllowed: typeof result?.ordinaryUsageAllowed === 'boolean' ? result.ordinaryUsageAllowed : null, ...creditFields };
   if (left == null) return { ...unavailable('unsupported'), ...(limits.length ? { limits, at, source: 'Codex' } : {}), ...evidence };

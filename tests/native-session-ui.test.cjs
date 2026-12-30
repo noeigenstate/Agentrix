@@ -114,7 +114,7 @@ test('Codex /usage puts the used-up window first and says what the session used;
   assert.deepEqual(rowsOf(usage.groups[1]), [['合计', '130', undefined], ['上下文', '60k / 200k', '30%']]);
   const failed = codexPanel(statusLocal({ account: { provider: 'openai', kind: 'unknown' }, limits: [], errors: [{ source: 'account', reason: 'RPC -32603' }, { source: 'limits', reason: '请求超时' }] }), NOW);
   assert.deepEqual(failed.alert, { strong: '额度读取失败', text: '（请求超时）' });
-  assert.equal(rowsOf(failed.groups[3])[0][1], '读取失败（RPC -32603）'); assert.deepEqual(failed.groups[0].quotas.map(row => row.used), ['读取失败（请求超时）', '读取失败（请求超时）']);
+  assert.equal(rowsOf(failed.groups[3])[0][1], '读取失败（RPC -32603）'); assert.deepEqual(failed.groups[0].quotas.map(row => row.used), ['读取失败（请求超时）']);
   assert.equal(codexPanel(statusLocal({ errors: [{ source: 'other', reason: 'x' }, { source: 'limits', reason: '' }] }), NOW).alert.strong, '每周额度已用完', 'a source or a reason that is none is dropped');
 });
 
@@ -2314,7 +2314,7 @@ const usageOf = (patch = {}) => ({
   month: '2026-11', apiRecords: true, todayUsdMicros: 1_230_000, monthUsdMicros: 12_400_000, estimated: true,
   agents: {
     claude: { path: 'api', reason: null, next: { path: 'api', reason: null }, connection: { kind: 'api', source: 'session init: ANTHROPIC_API_KEY', observedAt: 1 }, limits: { state: 'ready', limitsById: {}, ordinaryUsageAllowed: true } },
-    codex: { path: 'native', reason: null, next: { path: 'native', reason: null }, connection: { kind: 'subscription', source: 'account/read: ChatGPT login', observedAt: 1 }, limits: { state: 'ready', ordinaryUsageAllowed: true, limitsById: { codex: { limitName: 'Codex', primary: { usedPercent: 40, windowDurationMins: 300, resetsAtMs: Date.now() + 3600_000 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAtMs: null } } } } },
+    codex: { path: 'native', reason: null, next: { path: 'native', reason: null }, connection: { kind: 'subscription', source: 'account/read: ChatGPT login', observedAt: 1 }, limits: { state: 'ready', ordinaryUsageAllowed: true, limitsById: { codex: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAtMs: Date.now() + 3600_000 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAtMs: null } } } } },
   }, ...patch,
 });
 

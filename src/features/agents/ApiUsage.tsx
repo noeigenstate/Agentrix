@@ -1,5 +1,5 @@
 // The activity pane's second block, 运行方式与额度: per agent what it has left, and how it runs (通道) only when that is not its native mode. Everything that measures sits in the agent it belongs to:
-//   - a subscription shows its 5-hour and weekly bars and where they come from (Codex also its limit resets), never API spend;
+//   - a subscription shows one bar per limit the account reports, whichever its plan has (Codex also its limit resets), never API spend;
 //   - an API connection shows the API spend (today and this month, one row, information only: nothing reads it to decide anything), never the subscription windows;
 //   - Claude on the API also has a link to the console's billing page (the spend is an estimate; the console has the bill); a balance rejection brings the same button next to its notice, never two;
 //   - the provider's own notice that a limit was reached is said under the agent it belongs to, with when it recovers only if the provider said;
@@ -19,7 +19,7 @@ import { isSeen } from '../../shared/seen.ts';
 import { type LimitsPayload, type NativeAgent, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { useUsageRevision } from '../native-session/native-store.ts';
 import { BillingLink } from '../native-session/native-billing-link.ts';
-import { clockWords, consoleCheck, money, noticeWords, windowWords } from '../native-session/native-words';
+import { clockWords, consoleCheck, isMonth, limitMinutes, limitModel, limitSpan, money, noticeWords, windowWords } from '../native-session/native-words';
 import { Metric, resetTime } from './Metric';
 import { brandIconOf } from './AgentBrandIcon.ts';
 import { displayedSeat } from './routing-seats.ts';
@@ -66,25 +66,31 @@ export function limitLines(limits: LimitsPayload | null | undefined): string[] {
   return lines;
 }
 
-// One quota window as a bar needs it: its length, how much is used (null when not given), when it starts over.
-type QuotaWindow = { minutes: number | null; percent: number | null; resetsAt: number | null };
-// The windows the main process reports, one per length in the selected group or across all limits, shortest first.
+// One quota window as a bar needs it: its length, the model it is for (null: all), how much is used (null when not given), when it starts over.
+type QuotaWindow = { key: string; minutes: number | null; model: string | null; percent: number | null; resetsAt: number | null };
+// The windows the main process reports, one per length and model in the selected group (whose heading names it) or across all limits, shortest first and those for all models before one model's.
 export function limitWindows(limits: LimitsPayload | null | undefined, groupId?: string): QuotaWindow[] {
   const found = new Map<string, QuotaWindow>();
-  for (const item of windowsOf(limits, groupId)) {
+  const groups = Object.entries(limits?.limitsById ?? {}).filter(([id]) => groupId === undefined || id === groupId);
+  for (const [id, item, name] of groups.flatMap(([id, entry]) => [entry?.primary, entry?.secondary].map(item => [id, item, entry?.limitName] as const))) {
     if (!item) continue;
-    const next: QuotaWindow = { minutes: item.windowDurationMins ?? null, percent: typeof item.usedPercent === 'number' ? item.usedPercent : null, resetsAt: typeof item.resetsAtMs === 'number' ? item.resetsAtMs : null };
-    const key = String(next.minutes), held = found.get(key);
+    const minutes = limitMinutes(id, item.windowDurationMins), model = groupId === undefined ? limitModel(id, name) : null;
+    const key = `${minutes ?? id}:${model ?? ''}`, held = found.get(key);
+    const next: QuotaWindow = { key, minutes, model, percent: typeof item.usedPercent === 'number' ? item.usedPercent : null, resetsAt: typeof item.resetsAtMs === 'number' ? item.resetsAtMs : null };
     if (!held || (next.percent ?? -1) > (held.percent ?? -1)) found.set(key, next);
   }
-  return [...found.values()].sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity));
+  return [...found.values()].sort((a, b) => (a.minutes ?? Number.MAX_VALUE) - (b.minutes ?? Number.MAX_VALUE) || Number(!!a.model) - Number(!!b.model));
 }
-const windowsFromScreen = (usage: AgentUsage | null | undefined): QuotaWindow[] => (usage?.limits ?? []).map(limit => ({ minutes: limit.minutes, percent: limit.percent, resetsAt: limit.resetsAt }));
+const windowsFromScreen = (usage: AgentUsage | null | undefined): QuotaWindow[] => (usage?.limits ?? []).map((limit, index) => ({
+  key: `screen:${index}`, model: null, minutes: limit.minutes, percent: limit.percent, resetsAt: limit.resetsAt,
+}));
 
-// A rate-limit window by its length: 5 hours, a week.
+// A rate-limit window by its length: 5 hours, a week, a month; one of unknown length is just the limit.
 function limitName(minutes: number | null) {
   if (minutes === 10080) return t('每周额度');
   if (minutes === 1440) return t('每日额度');
+  if (isMonth(minutes)) return t('每月额度');
+  if (minutes && minutes % 1440 === 0) return t('{n} 天额度', { n: minutes / 1440 });
   if (minutes && minutes % 60 === 0) return t('{n} 小时额度', { n: minutes / 60 });
   return minutes ? t('{n} 分钟额度', { n: minutes }) : t('额度');
 }
@@ -92,11 +98,13 @@ function limitName(minutes: number | null) {
 const Row = ({ label, children }: { label: string; children: ReactNode }) => <div className="api-row"><dt>{label}</dt><dd>{children}</dd></div>;
 
 // The windows a subscription shows: main's; else, for the session's own agent, the ones its screen and records gave (onScreen).
+// A screen never tells the limits of one model, so a newer screen leaves those of main standing.
 function quotaWindows(limits: LimitsPayload | null | undefined, current: boolean, usage: AgentUsage | null | undefined) {
   const fromMain = limitWindows(limits), fromScreen = current ? windowsFromScreen(usage) : [];
   const newer = fromScreen.length > 0 && typeof usage?.limitsAt === 'number'
     && (typeof limits?.observedAtMs !== 'number' || usage.limitsAt > limits.observedAtMs);
-  return fromMain.length && !newer ? { windows: fromMain, onScreen: false } : { windows: fromScreen, onScreen: fromScreen.length > 0 };
+  return fromMain.length && !newer ? { windows: fromMain, onScreen: false }
+    : { windows: fromScreen.length ? [...fromScreen, ...fromMain.filter(window => window.model)] : fromScreen, onScreen: fromScreen.length > 0 };
 }
 
 // Under the bars only when the session's own windows have no observation time to stand on; null otherwise.
@@ -113,11 +121,13 @@ function QuotaMetrics({ limits, current, usage, groups, now }: { limits: LimitsP
   const observed = onScreen ? usage?.limitsAt : limits?.observedAtMs;
   const updated = typeof observed === 'number' ? t('{time} 更新', { time: resetTime(observed) }) : null;
   const notes = limits && windows.length ? [reachedLine(limits), limits.state === 'stale' ? t('数据可能已过期') : null].filter((line): line is string => !!line) : [];
-  const bar = (window: QuotaWindow) => {
-    const name = limitName(window.minutes), expired = window.resetsAt != null && window.resetsAt <= now;
+  const bar = ({ key, model, ...window }: QuotaWindow, _: number, all: QuotaWindow[]) => {
+    const length = limitName(window.minutes), name = model ? `${length} · ${model}` : length, expired = window.resetsAt != null && window.resetsAt <= now;
     const percent = expired ? null : window.percent;
     const label = percent == null ? undefined : t('{name}已用 {percent}%', { name, percent: Math.round(percent) });
-    return <Metric key={window.minutes ?? 'unknown'} className="activity-limit" label={name} percent={percent ?? undefined} meterLabel={label}
+    // One model's limit goes by the model, which the narrow column has room for; with two lengths for it, the length comes first.
+    const short = model && all.filter(other => other.model === model).length > 1 ? `${limitSpan(window.minutes)} · ${model}` : model;
+    return <Metric key={key} className="activity-limit" label={short ?? name} labelTitle={model ? name : undefined} percent={percent ?? undefined} meterLabel={label}
       value={percent == null ? t('未知') : `${Math.round(percent)}%`}
       valueTitle={percent == null ? undefined : [`${percent.toFixed(1)}%`, updated].filter(Boolean).join(' · ')}
       note={expired ? t('已到重置时间，等待更新') : window.resetsAt != null ? t('{time} 重置', { time: resetTime(window.resetsAt) }) : undefined} />;

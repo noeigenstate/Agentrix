@@ -10,7 +10,7 @@ export type NativeAgent = AgentProvider;
 type SessionApi = Window['agentrix']['nativeSession'];
 export type { NativeSettings };
 
-// One quota window (Codex's 5 hours or week, an API rate limit); a value the provider did not give is null, never 0.
+// One limit the provider reported, of any length (null when it gave none); a value the provider did not give is null, never 0.
 export type LimitWindow = { usedPercent: number | null; windowDurationMins: number | null; resetsAtMs: number | null };
 export type LimitsPayload = {
   state?: string | null; reason?: string | null; observedAtMs?: number | null; ordinaryUsageAllowed?: boolean | null;

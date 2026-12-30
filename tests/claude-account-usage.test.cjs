@@ -68,8 +68,8 @@ test('GET mirrors the bundle contract, publishes only validated limits and times
   body({ ...usage(0), account: token, headers: { Authorization: token } });
   const result = await pending;
   assert.deepEqual(result, { state: 'ready', status: 200, account: {
-    limits: [{ minutes: 300, percent: 0, resetsAt: Date.parse('2026-10-28T12:00:00Z') },
-      { minutes: 10080, percent: 45, resetsAt: Date.parse('2026-11-02T12:00:00Z') }], at: 100500, source: 'Claude',
+    limits: [{ id: 'five_hour', minutes: 300, percent: 0, resetsAt: Date.parse('2026-10-28T12:00:00Z') },
+      { id: 'seven_day', minutes: 10080, percent: 45, resetsAt: Date.parse('2026-11-02T12:00:00Z') }], at: 100500, source: 'Claude',
   } });
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, 'https://api.anthropic.com/api/oauth/usage');
@@ -86,10 +86,27 @@ test('null, missing and invalid fields stay unknown; valid zero and reset dates 
   for (const body of [undefined, null, {}, [], { error: token }, { five_hour: { utilization: '12' } },
     { five_hour: { utilization: Infinity } }, { seven_day: { utilization: -1 } }]) assert.equal(claudeUsageResult(body, 100), null);
   assert.deepEqual(claudeUsageResult({ five_hour: { utilization: 0, resets_at: token } }, 100), {
-    limits: [{ minutes: 300, percent: 0, resetsAt: null }], at: 100, source: 'Claude',
+    limits: [{ id: 'five_hour', minutes: 300, percent: 0, resetsAt: null }], at: 100, source: 'Claude',
   });
   assert.equal(claudeUsageResult(usage(), NaN), null);
   assert.equal(claudeUsageResult({ seven_day: { utilization: 100, resets_at: 1234 } }, 100).limits[0].resetsAt, null);
+});
+
+test('exactly the limits the answer reports become rows: the list first, else the named windows, unread ones unknown', () => {
+  const at = '2026-11-02T12:00:00Z', resetsAt = Date.parse(at), item = (kind, group, percent, scope = null) => ({ kind, group, percent, resets_at: at, scope, is_active: false });
+  const rows = body => claudeUsageResult(body, 100)?.limits.map(({ id, minutes, percent, name }) => [id, minutes, percent, ...(name ? [name] : [])]);
+  const fable = { model: { id: null, display_name: 'Fable' }, surface: null };
+  assert.deepEqual(rows({ five_hour: null, seven_day: { utilization: 45, resets_at: at }, extra_usage: { is_enabled: true, utilization: 9 } }), [['seven_day', 10080, 45]], 'a weekly-only plan');
+  assert.deepEqual(rows({ five_hour: { utilization: 99 }, limits: [item('weekly_scoped', 'weekly', 7, fable), item('weekly_all', 'weekly', 45)] }),
+    [['seven_day', 10080, 45], ['seven_day_fable', 10080, 7, 'Fable']], 'the list stands over the named windows');
+  assert.deepEqual(rows({ limits: [item('monthly_all', 'monthly', 3), item('daily_all', 'daily', 4), item('session', 'session', null), item('odd_kind', 'odd', 5), item('odd_unread', 'odd', null), null, 7] }),
+    [['five_hour', 300, null], ['window_1440', 1440, 4], ['monthly', null, 3], ['odd_kind', null, 5]], 'an unread limit stays unknown, unknown kinds break nothing');
+  assert.deepEqual(rows({ limits: [], seven_day: { utilization: 1 }, seven_day_opus: { utilization: 2 }, seven_day_sonnet: null, model_scoped: [{ display_name: 'Fable', utilization: 3, resets_at: null }] }),
+    [['seven_day', 10080, 1], ['seven_day_opus', 10080, 2], ['seven_day_fable', 10080, 3, 'Fable']]);
+  assert.equal(claudeUsageResult({ limits: [item('session', 'session', 5)] }, 100).limits[0].resetsAt, resetsAt);
+  const meter = new UsageMeter('claude');
+  meter.account(claudeUsageResult({ limits: [item('weekly_all', 'weekly', 45), item('weekly_scoped', 'weekly', 7, fable)] }, 100));
+  assert.deepEqual(meter.snapshot().limits.map(row => row.percent), [45], 'a model’s limit is not a second weekly one');
 });
 
 test('missing/expired tokens, malformed credentials and missing inference/profile scopes silently skip', async () => {
@@ -537,7 +554,7 @@ test('new observations retain rollover dates; expired windows stay dated and unk
   const value = claudeUsageResult({ five_hour: { utilization: 92, resets_at: '1970-01-01T00:01:50Z' }, seven_day: null }, 100000);
   meter.account(value);
   t.mock.timers.tick(10000);
-  assert.deepEqual(meter.snapshot().limits, [{ minutes: 300, percent: 92, resetsAt: 110000 }]);
+  assert.deepEqual(meter.snapshot().limits, [{ id: 'five_hour', minutes: 300, percent: 92, resetsAt: 110000 }]);
   meter.account(null); meter.account(claudeUsageResult({}, 110000));
   assert.equal(meter.snapshot().limitsAt, 100000);
   assert.equal(meter.snapshot().limits.length, 1);

@@ -6,6 +6,8 @@ const refusalReason = code => ({ credits_required: 'credits_exhausted', rate_lim
 const WEEK = 'Claude Code 的每周额度已用完，请等恢复后再发送。', MODEL_WEEK = 'Claude Code 当前模型的每周额度已用完，请换一个模型，或等恢复后再发送。';
 const PLAN_MESSAGES = { five_hour: 'Claude Code 的五小时额度已用完，请等恢复后再发送。', seven_day: WEEK, seven_day_overage_included: WEEK,
   seven_day_opus: MODEL_WEEK, seven_day_sonnet: MODEL_WEEK };
+// Not windows of their own: extra credits, and the weekly limit of a model the event does not name (the plan's reading has it).
+const UNNAMED_LIMITS = new Set(['overage', 'seven_day_overage_included']);
 const SIGN_IN_RATE = 'Claude Code 的请求达到速率限制，请稍后再发送。';
 const hasMeasured = buckets => Object.values(buckets || {}).some(bucket =>
   Number.isFinite(bucket?.primary?.usedPercent) || Number.isFinite(bucket?.secondary?.usedPercent));
@@ -37,7 +39,11 @@ function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
   if (code) ordinaryUsageAllowed = false;
   else if (['allowed', 'allowed_warning'].includes(info?.status)) ordinaryUsageAllowed = true;
   let observedAtMs = now, nextScopeId = scopeId;
-  if (info?.rateLimitType) {
+  // When each window was last told. One event tells one window and nothing of the others.
+  const windowTimes = samePrevious ? { ...previous.windowTimes } : {};
+  if (UNNAMED_LIMITS.has(info?.rateLimitType)) {
+    if (hasMeasured(buckets) && Number.isFinite(previous.observedAtMs)) observedAtMs = previous.observedAtMs;
+  } else if (info?.rateLimitType) {
     const resetsAtMs = seconds(info.resetsAt);
     const measured = Number.isFinite(info.utilization) && info.utilization >= 0 && info.utilization <= 1 ? info.utilization * 100 : null;
     const prior = buckets[info.rateLimitType]?.primary;
@@ -45,6 +51,7 @@ function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
     const sameWindow = measured === null && Number.isFinite(prior?.usedPercent)
       && Number.isFinite(windowDurationMins) && prior.windowDurationMins === windowDurationMins
       && Number.isFinite(resetsAtMs) && prior.resetsAtMs === resetsAtMs && resetsAtMs > now;
+    windowTimes[info.rateLimitType] = now;
     buckets[info.rateLimitType] = { primary: { usedPercent: sameWindow ? prior.usedPercent : measured, windowDurationMins, resetsAtMs } };
     if (measured === null && (sameWindow || hasMeasured(buckets)) && samePrevious && Number.isFinite(previous.observedAtMs)) {
       observedAtMs = previous.observedAtMs;
@@ -62,7 +69,7 @@ function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
   const notice = code ? { code, resetsAtMs: reset, message: line,
     ...(code === 'credits_required' ? { action: 'check-console', url: 'https://platform.claude.com/settings/billing' } : {}) } : null;
   return { scopeId: nextScopeId, billingRoute, observedAtMs, state: code ? 'unavailable' : 'ready', limitsById: buckets,
-    resetCredits: null, ordinaryUsageAllowed,
+    ...(Object.keys(windowTimes).length && { windowTimes }), resetCredits: null, ordinaryUsageAllowed,
     source: 'claude-sdk', ...(info && ['allowed', 'allowed_warning', 'rejected'].includes(info.status) ? { providerStatus: info.status } : {}), notice };
 }
 module.exports = { rateLimits, refusalReason };

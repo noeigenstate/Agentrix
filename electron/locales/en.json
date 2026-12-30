@@ -4681,5 +4681,11 @@
   "更新失败也会重新打开": "The app reopens after a failed update",
   "安装中断、卡住或失败时，软件会自己重新打开，并接着做没做完的工作。": "If an installation breaks off, hangs or fails, the app reopens by itself and goes on with unfinished work.",
   "失败的更新会再试": "A failed update is tried again",
-  "没装上的更新会在 1、6 和 24 小时后再试，“更新与关于”里写明下一次的时间；磁盘空间不够时会提前告诉你。": "An update that was not installed is tried again after 1, 6 and 24 hours; Updates and about shows the next time. Too little disk space is reported before the app closes."
+  "没装上的更新会在 1、6 和 24 小时后再试，“更新与关于”里写明下一次的时间；磁盘空间不够时会提前告诉你。": "An update that was not installed is tried again after 1, 6 and 24 hours; Updates and about shows the next time. Too little disk space is reported before the app closes.",
+  "每月额度": "Monthly limit",
+  "{n} 天额度": "{n}-day limit",
+  "套餐": "Plan",
+  "每日": "Daily",
+  "每月": "Monthly",
+  "没有报告额度限制": "No limits reported"
 }

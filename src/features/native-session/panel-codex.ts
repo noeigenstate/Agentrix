@@ -5,13 +5,15 @@ import type { FastMode } from '../../shared/types';
 import { array, compact, grouped, number, object, panelTitle, percentWords, readFailed, resetWords, share, unknown, word, type Panel, type PanelGroup, type Quota, type Row } from './native-panel.ts';
 import { isCodexPermissions, type CodexPermissions } from '../../shared/codex-permissions.ts';
 import { permissionName } from './native-composer.ts';
+import { limitNames, noLimits } from './native-words.ts';
 
 export type CodexFacts = {
   command: 'status' | 'usage';
   session: { model: string | null; effort: string | null; fast: FastMode | null; cwd: string | null; sandbox: string | null; approval: string | null; permissions: CodexPermissions | null };
   account: { provider: string | null; kind: 'api' | 'subscription' | 'none' | 'unknown' };
   tokens: { total: number | null; input: number | null; output: number | null; cachedInput: number | null; reasoning: number | null; context: number | null; window: number | null };
-  limits: { id: '5h' | 'week'; usedPercent: number | null; resetsAtMs: number | null }[];
+  // One per limit the account reports; `complete` when they are the plan's whole reading, so none means the plan has none.
+  limits: { id: string; name: string | null; usedPercent: number | null; resetsAtMs: number | null }[]; complete: boolean;
   errors: { source: 'account' | 'limits'; reason: string }[];
 };
 
@@ -28,10 +30,9 @@ export function readCodexFacts(local: Record<string, unknown> | null): CodexFact
       permissions: isCodexPermissions(session.permissions) ? session.permissions : null },
     account: { provider: word(account.provider), kind: ['api', 'subscription', 'none'].includes(account.kind as string) ? account.kind as CodexFacts['account']['kind'] : 'unknown' },
     tokens: { total: number(tokens.total), input: number(tokens.input), output: number(tokens.output), cachedInput: number(tokens.cachedInput), reasoning: number(tokens.reasoning), context: number(tokens.context), window: number(tokens.window) },
-    limits: (['5h', 'week'] as const).map(id => {
-      const found = array(local.limits).map(object).find(row => row.id === id), used = found?.usedPercent;
-      return { id, usedPercent: typeof used === 'number' && Number.isFinite(used) ? used : null, resetsAtMs: number(found?.resetsAtMs) };
-    }),
+    limits: array(local.limits).map(object).flatMap(({ id, name, usedPercent: used, resetsAtMs }) => word(id)
+      ? [{ id: id as string, name: word(name), usedPercent: typeof used === 'number' && Number.isFinite(used) ? used : null, resetsAtMs: number(resetsAtMs) }] : []),
+    complete: local.complete === true,
     errors: array(local.errors).map(object).flatMap(row => (row.source === 'account' || row.source === 'limits') && word(row.reason) ? [{ source: row.source as CodexFacts['errors'][number]['source'], reason: row.reason as string }] : []),
   };
 }
@@ -41,15 +42,15 @@ const approvalWord = (value: string) => ({ never: t('从不询问'), 'on-request
 const sandboxWord = (value: string) => ({ readOnly: t('只读'), workspaceWrite: t('工作区可写'), dangerFullAccess: t('完全访问'), externalSandbox: t('外部沙箱') } as Record<string, string>)[value] ?? value;
 const accountWord = (kind: CodexFacts['account']['kind']) => kind === 'api' ? t('API 密钥') : kind === 'subscription' ? t('ChatGPT 订阅') : kind === 'none' ? t('未连接') : unknown();
 
-type Window = Quota & { id: string; resetsAtMs: number | null };
-// The two quota windows. A window at 100% is told as used up and says when it recovers; one below keeps its percent and reset time.
+type Window = Quota & { resetsAtMs: number | null };
+// The limits the account reports. A window at 100% is told as used up and says when it recovers; one below keeps its percent and reset time.
 function windows(facts: CodexFacts, now: number): Window[] {
-  const failed = failure(facts, 'limits');
-  return facts.limits.map(window => {
+  const failed = failure(facts, 'limits'), names = limitNames(facts.limits);
+  return facts.limits.map((window, index) => {
     const percent = window.usedPercent === null ? null : Math.min(100, Math.max(0, window.usedPercent)), full = percent === 100;
     const time = window.resetsAtMs === null ? null : resetWords(window.resetsAtMs, now);
     const when = time === null ? percent === null ? '' : full ? t('恢复时间未知') : t('重置时间未知') : full ? t('恢复于 {time}', { time }) : t('重置于 {time}', { time });
-    return { id: window.id, resetsAtMs: window.resetsAtMs, name: window.id === '5h' ? t('5 小时') : t('每周'), percent, full, when,
+    return { resetsAtMs: window.resetsAtMs, name: names[index], percent, full, when,
       used: percent !== null ? percentWords(Math.round(percent * 10) / 10) : failed ? readFailed(failed) : unknown() };
   });
 }
@@ -75,7 +76,9 @@ export function codexPanel(local: Record<string, unknown> | null, now = Date.now
   const list = windows(facts, now), { session, tokens, account } = facts, usage = facts.command === 'usage';
   const context = share(tokens.context, tokens.window);
   const accountFailed = failure(facts, 'account');
-  const quota: PanelGroup = { kind: 'quota', title: t('额度'), quotas: (usage ? [...list].sort((a, b) => Number(b.full) - Number(a.full)) : list).map(({ id, resetsAtMs, ...rest }) => rest) };
+  const limitsFailed = failure(facts, 'limits'), sorted = usage ? [...list].sort((a, b) => Number(b.full) - Number(a.full)) : list;
+  const quota: PanelGroup = { kind: 'quota', title: t('额度'), quotas: sorted.length ? sorted.map(({ resetsAtMs, ...rest }) => rest)
+    : [noLimits(facts.complete && !limitsFailed, limitsFailed ? readFailed(limitsFailed) : unknown())] };
   const contextRow: Row = { label: t('上下文'), value: tokens.window === null ? grouped(tokens.context) : `${compact(tokens.context)} / ${compact(tokens.window)}`, ...(context === null ? {} : { note: percentWords(Math.round(context)) }) };
   const base = { agent: 'codex' as const, title: panelTitle('codex', facts.command), command: `/${facts.command}`, alert: alertOf(facts, list, now), readAt: now };
   if (usage) return { ...base, groups: [quota, { kind: 'rows', title: t('本会话 token'), rows: [{ label: t('合计'), value: grouped(tokens.total) }, contextRow] }] };

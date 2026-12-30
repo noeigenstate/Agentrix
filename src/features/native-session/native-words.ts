@@ -486,6 +486,35 @@ export function connectionLines(test: ConnectionTest): TestLine[] {
   ];
 }
 
+// A limit's length in minutes: the one given, else what its id says; null when neither tells.
+const MONTH = 43200, LENGTHS: Record<string, number> = { five_hour: 300, '5h': 300, seven_day: 10080, week: 10080, monthly: MONTH };
+export function limitMinutes(id: string, minutes?: number | null) {
+  if (minutes) return minutes;
+  return LENGTHS[id] ?? (id.startsWith('seven_day_') ? 10080 : Number(/^window_(\d+)$/.exec(id)?.[1]) || null);
+}
+// The model a scoped limit is for: its display name, else the one its id carries (seven_day_opus). A limit for all models has none.
+export function limitModel(id: string, name?: string | null) {
+  const slug = id.startsWith('seven_day_') ? id.slice(10).replace(/_/g, ' ') : '';
+  return name || (slug ? slug[0].toUpperCase() + slug.slice(1) : null);
+}
+export const isMonth = (minutes: number | null) => minutes === MONTH || minutes === 44640;
+export function limitSpan(minutes: number | null) {
+  if (minutes === null) return t('套餐');
+  if (minutes === 300) return t('5 小时');
+  if (minutes === 1440) return t('每日');
+  if (minutes === 10080) return t('每周');
+  if (isMonth(minutes)) return t('每月');
+  if (minutes % 1440 === 0) return t('{n} 天', { n: minutes / 1440 });
+  return minutes % 60 === 0 ? t('{n} 小时', { n: minutes / 60 }) : t('{n} 分钟', { n: minutes });
+}
+// The names of a /usage answer's limits, in their order. Two that would read the same are numbered, so each stays a bar of its own.
+export function limitNames(limits: readonly { id: string; name?: string | null }[]) {
+  const names = limits.map(({ id, name }) => [limitSpan(limitMinutes(id)), limitModel(id, name)].filter(Boolean).join(' · '));
+  return names.map((name, index) => { const before = names.slice(0, index).filter(other => other === name).length; return before ? `${name} ${before + 1}` : name; });
+}
+// The one line in place of the bars when a plan's answer holds none: the plan has no limits (a complete reading), or what `used` says.
+export const noLimits = (complete: boolean, used: string) => ({ name: t('套餐'), percent: null, full: false, when: '', used: complete ? t('没有报告额度限制') : used });
+
 export function windowWords(window: LimitWindow | null | undefined) {
   if (!window) return null;
   const mins = window.windowDurationMins, span = mins === null || mins === undefined ? null : mins >= 1440 ? t('{n} 天', { n: Math.round(mins / 1440) }) : mins >= 60 ? t('{n} 小时', { n: Math.round(mins / 60) }) : t('{n} 分钟', { n: mins });

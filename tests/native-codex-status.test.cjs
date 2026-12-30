@@ -91,7 +91,7 @@ test('Codex /status reports provider data, both quota windows and safe failures,
   assert.equal(typeof local.session.cwd, 'string');
   assert.deepEqual(local.account, { provider: 'openai', kind: 'subscription' });
   assert.deepEqual(local.tokens, { total: 130, input: 100, output: 30, cachedInput: 20, reasoning: 10, context: 60, window: 200000 });
-  assert.deepEqual(local.limits.map(row => [row.id, row.usedPercent]), [['5h', 25], ['week', 70]]);
+  assert.deepEqual(local.limits.map(row => [row.id, row.usedPercent]), [['five_hour', 25], ['seven_day', 70]]);
   assert.ok(local.limits.every(row => Number.isSafeInteger(row.resetsAtMs) && new Date(row.resetsAtMs).getFullYear() === 2033), 'reset times are the provider’s, in milliseconds');
   assert.deepEqual(local.errors, []);
   assert.doesNotMatch(JSON.stringify(local), /private@|planType|email/, 'the account’s address and plan are not carried');
@@ -100,7 +100,7 @@ test('Codex /status reports provider data, both quota windows and safe failures,
   assert.equal(failed.command, 'usage');
   assert.deepEqual(failed.errors, [{ source: 'account', reason: 'RPC -32603' }, { source: 'limits', reason: 'RPC -32603' }]);
   assert.doesNotMatch(JSON.stringify(failed), /private server message/, 'a failure gives its code, not the server’s own words');
-  assert.deepEqual(failed.limits.map(row => [row.usedPercent, row.resetsAtMs]), [[null, null], [null, null]]);
+  assert.deepEqual(failed.limits, [], 'no limit is made up');
   assert.equal(failed.account.kind, 'unknown');
 });
 
@@ -151,7 +151,10 @@ test('unknown values stay unknown (null), including Fast, approval, sandbox, tok
   const panel = statusPanel({ options: { model: null, effort: null, fast: null }, thread: {}, cwd: null, usage: null, account: null, limits: null, errors: [] });
   assert.deepEqual(panel.session, { model: null, effort: null, fast: null, cwd: null, sandbox: null, approval: null, permissions: null });
   assert.deepEqual(Object.values(panel.tokens), [null, null, null, null, null, null, null]);
-  assert.deepEqual(panel.limits, [{ id: '5h', usedPercent: null, resetsAtMs: null }, { id: 'week', usedPercent: null, resetsAtMs: null }]);
+  assert.deepEqual(panel.limits, []);
+  const weekly = statusPanel({ options: { fast: null }, thread: {}, cwd: null, usage: null, account: null, errors: [],
+    limits: { limitsById: { codex: { primary: { usedPercent: 12, windowDurationMins: 10080, resetsAtMs: null }, secondary: null } } } });
+  assert.deepEqual(weekly.limits, [{ id: 'seven_day', usedPercent: 12, resetsAtMs: null }], 'a plan with one limit has one row');
   assert.deepEqual([panel.account, panel.errors], [{ provider: null, kind: 'unknown' }, []]);
   assert.equal(statusPanel({ options: { fast: null }, thread: {}, usage: { input: 1.5, output: 2 }, errors: [] }).tokens.total, null, 'a count that is not a count is not summed');
   const granular = statusPanel({ options: { fast: null }, thread: { approvalPolicy: { granular: {} }, serviceTier: 'default' }, cwd: null, usage: { input: 3, output: 4 }, account: { kind: 'none' }, limits: null, errors: [['account/read', { code: 'timeout' }]] }, value => value);

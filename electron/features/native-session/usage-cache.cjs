@@ -17,19 +17,21 @@ const safeText = (value, max = 80) => typeof value === 'string' && value.length 
 const safeId = (value, pattern = SAFE_ID) => typeof value === 'string' && pattern.test(value) && !SECRET_LIKE.test(value) ? value : null;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0 ? value : null;
 
-function sanitizeWindow(window) {
+// A window without a readable percentage counts only in a complete reading, where it says the plan has that limit.
+function sanitizeWindow(window, complete) {
   if (!window || typeof window !== 'object' || Array.isArray(window)) return null;
-  if (!Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) return null;
+  const unread = complete && window.usedPercent === null;
+  if (!unread && (!Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100)) return null;
   return { usedPercent: window.usedPercent, windowDurationMins: positiveInt(window.windowDurationMins), resetsAtMs: positiveInt(window.resetsAtMs) };
 }
 
-function sanitizeLimitsById(raw) {
+function sanitizeLimitsById(raw, complete) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const result = {};
   for (const [id, bucket] of Object.entries(raw)) {
     if (!SAFE_GROUP.test(id) || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
-    const primary = sanitizeWindow(bucket.primary);
-    const secondary = sanitizeWindow(bucket.secondary);
+    const primary = sanitizeWindow(bucket.primary, complete);
+    const secondary = sanitizeWindow(bucket.secondary, complete);
     if (!primary && !secondary) continue;
     const limitName = safeText(bucket.limitName, 64);
     result[id] = { ...(limitName && { limitName }), ...(primary && { primary }), ...(secondary && { secondary }) };
@@ -45,8 +47,10 @@ function sanitizeEntry(entry) {
   if (limits.billingRoute === 'api' || limits.state === 'unavailable') return null;
   if (connection?.kind === 'api' || connection?.kind === 'none') return null;
   const observedAtMs = positiveInt(limits.observedAtMs);
-  const limitsById = sanitizeLimitsById(limits.limitsById);
-  if (!observedAtMs || !Object.keys(limitsById).length) return null;
+  const completeAtMs = positiveInt(limits.completeAtMs);
+  const limitsById = sanitizeLimitsById(limits.limitsById, completeAtMs !== null);
+  const measured = Object.values(limitsById).some(bucket => [bucket.primary, bucket.secondary].some(window => Number.isFinite(window?.usedPercent)));
+  if (!observedAtMs || !measured) return null;
   const billingRoute = limits.billingRoute === 'subscription' || connection?.kind === 'subscription' ? 'subscription' : 'unknown';
   const kind = connection?.kind === 'subscription' ? 'subscription' : billingRoute === 'subscription' ? 'subscription' : 'unknown';
   const scopeId = safeId(connection?.scopeId) ?? safeId(limits.accountScopeId) ?? null;
@@ -59,6 +63,7 @@ function sanitizeEntry(entry) {
       accountScopeId: safeId(limits.accountScopeId) ?? scopeId,
       billingRoute,
       observedAtMs,
+      ...(completeAtMs !== null && { completeAtMs }),
       source: safeText(limits.source),
       limitsById,
       resetCredits: availableCount === null ? null : { availableCount },

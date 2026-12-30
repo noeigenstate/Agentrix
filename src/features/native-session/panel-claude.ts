@@ -2,6 +2,7 @@
 // a value that is not there reads 未知 or is left out — nothing here is estimated. Pure: facts in, panel out.
 import { t } from '../../shared/i18n';
 import { array, compact, dollars, duration, grouped, number, object, panelTitle, percentWords, resetWords, share, unknown, word, type Panel, type PanelCommand, type PanelGroup, type Quota, type Row, type Segment } from './native-panel.ts';
+import { limitNames, noLimits } from './native-words.ts';
 
 type Tokens = { name: string; tokens: number };
 const named = (value: unknown): Tokens[] => array(value).map(object).flatMap(row => word(row.name) && number(row.tokens) !== null ? [{ name: row.name as string, tokens: row.tokens as number }] : []);
@@ -83,21 +84,17 @@ function status(local: Record<string, unknown>): { hero: Panel['hero']; groups: 
 
 const NOTICES: Record<string, () => string> = { credits_required: () => t('API 余额不足'), spend_limit: () => t('API 用量已达上限'), rate_limited: () => t('API 请求受到限流') };
 const PLAN_NOTICES: typeof NOTICES = { credits_required: () => t('余额不足'), spend_limit: () => t('用量已达上限'), rate_limited: () => t('请求受到限流') };
-// A weekly window of one model (seven_day_opus) is named by it.
-const windowName = (id: string) => id === 'five_hour' ? t('5 小时') : id === 'seven_day' ? t('每周')
-  : id.startsWith('seven_day_') ? `${t('每周')} · ${id.slice(10, 11).toUpperCase()}${id.slice(11).replace(/_/g, ' ')}` : id;
-const PLAN_WINDOWS = ['five_hour', 'seven_day'];
 
 function usage(local: Record<string, unknown>, now: number): { hero: Panel['hero']; groups: PanelGroup[]; alert?: Panel['alert'] } {
   const month = object(local.month), spent = money(month.spentMicros), notice = object(local.notice);
-  // A subscription is its two windows: one main did not hear of is there and reads 未知, as Codex's.
-  const plan = paidBy(local) === 'subscription', told = array(local.limits).map(object);
-  const known = plan ? [...PLAN_WINDOWS.map(id => told.find(row => row.id === id) ?? { id }), ...told.filter(row => !PLAN_WINDOWS.includes(row.id as string))] : told;
-  const windows = known.flatMap((row): (Quota & { resetsAtMs: number | null })[] => {
+  // Only the limits main told are shown: which ones there are differs from plan to plan.
+  const plan = paidBy(local) === 'subscription', told = array(local.limits).map(object).filter(row => word(row.id));
+  const names = limitNames(told.map(row => ({ id: row.id as string, name: word(row.name) })));
+  const windows = told.map((row, index): Quota & { resetsAtMs: number | null } => {
     const raw = typeof row.usedPercent === 'number' && Number.isFinite(row.usedPercent) ? row.usedPercent : null, percent = raw === null ? null : Math.min(100, Math.max(0, raw)), full = percent === 100;
     const at = number(row.resetsAtMs), time = at === null ? null : resetWords(at, now);
-    return word(row.id) ? [{ name: windowName(row.id as string), percent, full, resetsAtMs: at, used: percent === null ? unknown() : percentWords(Math.round(percent * 10) / 10),
-      when: time === null ? percent === null ? '' : full ? t('恢复时间未知') : t('重置时间未知') : full ? t('恢复于 {time}', { time }) : t('重置于 {time}', { time }) }] : [];
+    return { name: names[index], percent, full, resetsAtMs: at, used: percent === null ? unknown() : percentWords(Math.round(percent * 10) / 10),
+      when: time === null ? percent === null ? '' : full ? t('恢复时间未知') : t('重置时间未知') : full ? t('恢复于 {time}', { time }) : t('重置于 {time}', { time }) };
   }).sort((a, b) => Number(b.full) - Number(a.full));
   const blocked = windows.filter(row => row.full).sort((a, b) => (b.resetsAtMs ?? Infinity) - (a.resetsAtMs ?? Infinity))[0],
     notified = (plan ? PLAN_NOTICES : NOTICES)[word(notice.code) ?? '']?.(), at = number(notice.resetsAtMs);
@@ -111,7 +108,8 @@ function usage(local: Record<string, unknown>, now: number): { hero: Panel['hero
   if (plan) {
     const total = counts.every(([, value]) => number(value) !== null) ? counts.reduce((sum, [, value]) => sum + (value as number), 0) : null;
     const rows = used.length ? [{ label: t('合计'), value: grouped(total) }, ...used] : [];
-    return { alert, hero: undefined, groups: [{ kind: 'quota', title: t('额度'), quotas }, ...(rows.length ? [{ kind: 'rows', title: t('本会话 token'), rows } as const] : [])] };
+    return { alert, hero: undefined, groups: [{ kind: 'quota', title: t('额度'), quotas: quotas.length ? quotas : [noLimits(local.complete === true, unknown())] },
+      ...(rows.length ? [{ kind: 'rows', title: t('本会话 token'), rows } as const] : [])] };
   }
   return { alert, hero: { value: dollars(spent), caption: t('本月 API 花费'), percent: null }, groups: [
     ...(windows.length ? [{ kind: 'quota', title: t('额度'), quotas } as const] : []),
