@@ -1,11 +1,10 @@
 import type { FastMode, RoutingConfig, Seat, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { fastTiers, isFast } from '../../shared/fast-mode.ts';
 import { resolveSeatFast } from '../../../electron/features/routing/seat-rules.mjs';
-import { aliasTarget } from '../../shared/routing-command.ts';
 import { adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import {
-  allowedEffortsFor, allowsUltracode, assignCustom, assignModel, DEPTHS, draftRoles, inDepthOrder, resolveDraftSeats, rowFor, runningFast, sameSeat, setEffort,
+  allowedEffortsFor, allowsUltracode, assignCustom, assignListed, DEPTHS, draftRoles, inDepthOrder, resolveDraftSeats, rowFor, runningFast, sameSeat, setEffort,
   setFast, unreadSpeed, updateDraftSeats, type Edit,
 } from './routing-seats.ts';
 
@@ -75,8 +74,8 @@ function chosenSeat({ info, catalog, working }: TeamDraft, role: TeamRole, choic
   if (!before && !model) return {};
   if (model && isLead(role) && !canLead(adapterOfModel(model).manifest)) return { refusal: { code: 'lead', model } };
   let seat = before, moved = false;
-  if (model && (!before || (aliasTarget(catalog, before.model) ?? before.model) !== model)) {
-    const placed = (choices.custom ? assignCustom : assignModel)(working, id, model, catalog);
+  if (model && before?.model !== model) {
+    const placed = (choices.custom ? assignCustom : assignListed)(working, id, model, catalog);
     if (placed.ok) { seat = placed.map[id]; moved = true; }
     else if (placed.reason !== 'same') return { refusal: { code: placed.reason, model } };
   }

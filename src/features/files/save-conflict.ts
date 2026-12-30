@@ -32,12 +32,24 @@ function wholeText(base: FilePreview, content: string): FileText | null {
   return byteStart <= bom && byteEnd >= base.size ? { content, encoding, bom, crlf: base.revision.endsWith('-1') } : null;
 }
 
-// What the text is as bytes, to tell whether the file holds it already.
-const written = ({ content, encoding, bom, crlf }: FileText) => JSON.stringify([encoding, bom, crlf ? content.replace(/\r?\n/g, '\r\n') : content]);
-const holds = (read: FilePreview, base: FilePreview, draft: string) => {
-  const there = 'content' in read && wholeText(read, read.content), mine = wholeText(base, draft);
-  return !!there && !!mine && written({ ...there, crlf: false }) === written(mine);
-};
+// Whether the file holds the owner's text already, byte for byte. read is its beginning; a longer file is read on for as long as it goes on as the text does.
+async function holds(projectId: string, filePath: string, read: FilePreview, base: FilePreview, draft: string): Promise<Result<boolean>> {
+  const no = { ok: true as const, value: false }, mine = wholeText(base, draft);
+  if (!mine || !('page' in read) || read.page.encoding !== mine.encoding || read.page.bom !== mine.bom) return no;
+  const text = mine.crlf ? mine.content.replace(/\r?\n/g, '\r\n') : mine.content, version = read.revision.split('#')[0];
+  if (read.size !== mine.bom + (mine.encoding === 'utf-8' ? new TextEncoder().encode(text).length : text.length * 2)) return no;
+  for (let part = read, at = 0; ;) {
+    if (!text.startsWith(part.content, at)) return no;
+    at += part.content.length;
+    const { byteEnd } = part.page;
+    if (byteEnd >= part.size) return { ok: true, value: at === text.length };
+    const next = await window.agentrix.readFile(projectId, filePath, { byteStart: byteEnd });
+    if (!next.ok) return next;
+    releasePreview(next);
+    if (!('page' in next.value) || next.value.revision.split('#')[0] !== version || next.value.page.byteStart !== byteEnd) return no;
+    part = next.value;
+  }
+}
 
 async function onDisk(projectId: string, filePath: string, revision: string) {
   // A file that cannot be looked at now is unknown: what the save itself said stays.
@@ -64,9 +76,13 @@ export async function settleConflict(projectId: string, filePath: string, view: 
     if (!base) return 'cancel';
     const left = () => view.base() !== base, fail = (error: string) => { if (!left()) view.failed(error); return 'cancel' as const; };
     const found = await onDisk(projectId, filePath, base.revision);
-    const saved = !left() && 'read' in found && found.read && holds(found.read, base, view.draft());
-    if (saved) { view.show({ ok: true, value: found.read }, 'mine'); return 'done'; }
-    if ('read' in found && found.read) releasePreview({ ok: true, value: found.read });
+    if ('read' in found && found.read) {
+      const draft = view.draft(), held = left() ? null : await holds(projectId, filePath, found.read, base, draft);
+      // Text typed while a long file was compared is not in it.
+      if (held?.ok && held.value && !left() && view.draft() === draft) { view.show({ ok: true, value: found.read }, 'mine'); return 'done'; }
+      releasePreview({ ok: true, value: found.read });
+      if (held && !held.ok) return fail(held.error);
+    }
     // A save or a new read came in between: the look was at what is no longer held.
     if (left()) return 'none';
     if (found.state === 'failed') return fail(found.error);

@@ -1256,7 +1256,8 @@ function createNativeStartup(deps) {
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
     snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
-    has: no, isParked: no, isUnused: no, isOwnerStopped: no, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no, takesKept: no, keptFor: no,
+    has: no, isParked: no, isUnused: no, isOwnerStopped: no, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
+    takesKept: no, keptFor: no, standsUnsent: no, leaveWaiting: none, waitingCount: () => 0,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
     register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,
     applyRouting: done, reconcile: done, reconcileLead: done, reconcileRestored: done, continueInterrupted: done, settled: done, earlierHistory: refuse, openHistory: refuse,

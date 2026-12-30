@@ -8,8 +8,8 @@ const semver = createRequire(require.resolve('electron-updater/package.json'))('
 const BETA_AGREEMENT_VERSION = '2026-11-03';
 const DEFAULT_INITIAL_DELAY_MS = 20_000;
 const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
-// While updates install themselves.
-const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+// While updates install themselves: a new version is there soon after its release. One look fetches about 34 KB.
+const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MISSING_INSTALLER = '更新安装包缺失或无法读取，请点击“检查更新”重新下载。';
 const REFUSED_INSTALLER = '更新安装程序被拒绝启动，请检查权限或安全软件后重试。';
 const NO_ROOM = '磁盘空间不足，更新没有安装。请在系统临时文件夹和 Kapelo 所在的磁盘上腾出至少 2 GB，再重试更新。';

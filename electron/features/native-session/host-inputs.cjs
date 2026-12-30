@@ -1,6 +1,6 @@
 const { subscriptionLimits } = require('./usage.cjs');
 const { claudeBackgroundEnvironment } = require('../../shared/claude-background.cjs');
-const { adapters, adapterOf, defaultNativeAgent, legacyRestoreAgent, supportsNative } = require('../cli-adapters/registry.cjs');
+const { adapters, adapterOf, defaultNativeAgent, legacyRestoreAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -198,6 +198,14 @@ function createHostInputs(deps) {
     return env;
   }
 
+  // The permissions Settings give a session of this CLI and, where the owner can choose others for one conversation, the choices kept by thread.
+  // The router decides between the two once it knows the thread (openingPermissions).
+  function sessionPermissions(agent) {
+    const { manifest, nativePolicy } = adapterOf(agent), { store } = deps;
+    return { ...nativePolicy.permissions?.(store.settings), ...(support(manifest, 'permissionChoice').ok && { permissionChoices: {
+      get: thread => store.threadPermissions?.get(thread), keep: (thread, value) => store.keepThreadPermissions(thread, value) } }) };
+  }
+
   // The spec a native session starts with, the router's resolveSpec: it clears the terminal's ended host, asks the
   // routing store for the launch note, writes the bootstrap file and keeps the spec in nativeSpecs.
   function nativeSpec(id, agent, resume, validateOnly = false, launch = null) {
@@ -216,12 +224,11 @@ function createHostInputs(deps) {
     const cwd = launch?.cwd || (resume ? saved?.cwd || project.path : project.path);
     const savedThread = resume && (saved?.agent || legacyRestoreAgent) === agent ? saved?.threadId || null : null;
     const providerSessionId = launch?.latest ? null : launch?.providerSessionId || savedThread;
-    // A Codex session runs with the permissions Settings say when it is made; /permissions changes only that session afterwards.
     const modelOptions = nativePolicy.rememberModelOptions;
     const seats = routing?.seatsInfo?.(project.id);
     const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true,
-      ...nativePolicy.permissions?.(store.settings) };
+      ...sessionPermissions(agent) };
     // The owner's seat decides. What the conversation last ran with counts only where no seat names this CLI.
     if (modelOptions && !lead && savedThread && providerSessionId === savedThread && saved.nativeModelOptions) {
       const { model, effort } = saved.nativeModelOptions;
@@ -292,7 +299,7 @@ function createHostInputs(deps) {
   }
 
   function prepareSwitchEnvironment(spec) {
-    const permissions = adapterOf(spec.agent).nativePolicy.permissions?.(deps.store.settings);
+    const permissions = sessionPermissions(spec.agent);
     if (spec.kind === 'ssh') {
       Object.assign(spec, { env: claudeBackgroundEnvironment({}, deps.store.settings?.claudeBackgroundTasks), ...permissions });
       return;

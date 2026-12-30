@@ -92,7 +92,8 @@ function createCarryOn({ host, file, version, argv = process.argv, report = erro
     if (!pending || host.quitting) return;
     const { projectId, terminalId: id, threadId } = pending, { nativeSessions } = host;
     const found = host.store.findTerminal(id), s = host.sessions.get(id);
-    if (found?.project.id !== projectId || waitsForOwner(id, s)) return forget();
+    // A message of the owner's that stands there as not sent may say to stop.
+    if (found?.project.id !== projectId || waitsForOwner(id, s) || nativeSessions?.standsUnsent(id)) return forget();
     if (!s?.nativeStructured || !s.cliActive || nativeSessions?.providerSessionId(id) !== threadId) return now() < until ? later() : forget();
     const events = nativeSessions.snapshot(id)?.events ?? [];
     if (events.some(isUnheard)) return forget();

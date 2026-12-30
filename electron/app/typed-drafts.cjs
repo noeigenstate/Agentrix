@@ -9,7 +9,8 @@ const { writeFileAtomic } = require('../atomic-write.cjs');
 
 // OURS: a picture's file, or what a write of one that never ended left (atomic-write.cjs); nothing else in the folder is touched.
 // PICTURE_ROOM: the bytes the pictures of all terminals take at most: three of the largest a message takes. One with no room is left out, and its message says how many it lacks.
-const MOST = 20, MOST_RETURNED = 10, MAX_LENGTH = 100_000, PICTURE_ROOM = 32_000_000, NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+// MAX_LENGTH: the longest message a CLI is sent (features/native-session/validate.cjs), with the `!` of a command: one that came back is kept whole. What the page types is kept up to its own limit.
+const MOST = 20, MOST_RETURNED = 10, MAX_LENGTH = 262_145, PICTURE_ROOM = 32_000_000, NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const OURS = new RegExp(`${NAME.source.slice(0, -1)}(?:\\.${NAME.source.slice(1, -1)}\\.tmp)?$`);
 // The pictures a message may take to a CLI (features/native-session/validate.cjs).
 const isPicture = data => typeof data === 'string' && data.length <= 10 * 1024 * 1024 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data);
@@ -29,6 +30,14 @@ function sound({ returned, ...typed }) {
   return whole.length ? { ...box, returned: whole } : box;
 }
 const namesIn = ({ returned = [], ...box }) => [box, ...returned].flatMap(({ pictures = [] }) => pictures.map(({ name }) => name));
+
+// What the page says of a message that waited where a CLI may have read it: the doubt of the lead's way ('') in src/features/native-session/draft-handoff.ts.
+const UNSURE = '上次投递中断，无法确认是否送达。';
+
+// Those of the pictures that fit in what is left of the room, in their order.
+function fitting(room) {
+  return pictures => pictures.filter(({ length }) => length <= room && (room -= length, true));
+}
 
 // The message with those of its pictures that are there, and how many are not.
 function lacking({ pictures = [], missing = 0, ...draft }, there) {
@@ -97,10 +106,15 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     if (known.length + held.length < found.length) save(); else if (readable) sweep();
     return kept;
   }
+  // What is left for others beside these pictures, by name.
+  function roomBeside(names) {
+    const wanted = new Set(names);
+    return PICTURE_ROOM - [...files].reduce((sum, [name, size]) => sum + (wanted.has(name) ? size : 0), 0);
+  }
   // The box and the messages with their pictures on the disk: the page gives a picture whole once and by its name from then on.
   function withFiles({ returned = [], ...box }) {
-    const wanted = new Set([...named(), ...namesIn({ ...box, returned })]), own = isOwn();
-    let room = PICTURE_ROOM - [...files].reduce((sum, [name, size]) => sum + (wanted.has(name) ? size : 0), 0);
+    const own = isOwn();
+    let room = roomBeside([...named(), ...namesIn({ ...box, returned })]);
     const holds = ({ name, data }) => {
       if (!own) return false;
       if (files.has(name)) return true;
@@ -112,36 +126,44 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     const [words, ...messages] = [box, ...returned].map(draft => lacking(draft, (draft.pictures ?? []).filter(holds).map(({ name }) => ({ name }))));
     return { ...words, ...(messages.length && { returned: messages }) };
   }
-  function withData(draft) {
+  function withData({ waited, ...draft }, t) {
     const own = !!draft.pictures?.length && isOwn();
-    return lacking(draft, (draft.pictures ?? []).flatMap(({ name }) => {
+    const whole = lacking(draft, (draft.pictures ?? []).flatMap(({ name }) => {
       let data;
       if (own) try { data = fs.readFileSync(path.join(folder, name), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') report(error); }
       return isPicture(data) ? [{ name, data }] : [];
     }));
+    return waited === 'unsure' ? { ...whole, doubt: { '': t(UNSURE) } } : whole;
   }
-  const back = ({ returned, ...typed }) => ({ ...withData(typed), ...(returned && { returned: returned.map(withData) }) });
+  const back = ({ returned, ...typed }, t) => ({ ...withData(typed, t), ...(returned && { returned: returned.map(draft => withData(draft, t)) }) });
   // typed: null once the box holds none. at: when they were kept, for the page to tell a message sent since; the page says it of words it only hands on.
   function keep(terminalId, typed) {
+    const { returned: before = [] } = read().get(terminalId) ?? {}, waited = new Map(before.flatMap(({ id, waited }) => waited ? [[id, waited]] : []));
     const had = read().delete(terminalId), holds = has(terminalId) && isTyped(typed);
     if (holds) {
-      kept.set(terminalId, { ...withFiles(sound(typed)), at: Number.isFinite(typed.at) ? typed.at : Date.now() });
+      const { returned, ...box } = withFiles(sound(typed)), marked = returned?.map(draft => waited.has(draft.id) ? { ...draft, waited: waited.get(draft.id) } : draft);
+      kept.set(terminalId, { ...box, ...(marked && { returned: marked }), at: Number.isFinite(typed.at) ? typed.at : Date.now() });
     }
     if (had || holds) save();
   }
   return {
     // started: when this app did, so the page knows a message replayed without its own time, which has the one it was read at.
     // With a terminal, the names of the pictures kept of it: the page offers one there was no room for again once there may be (draft-keep.ts).
-    all: terminalId => terminalId !== undefined ? namesIn(read().get(terminalId) ?? {})
-      : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed), talked: talked(id) }]) }),
+    all: (terminalId, t = text => text) => terminalId !== undefined ? namesIn(read().get(terminalId) ?? {})
+      : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed, t), talked: talked(id) }]) }),
     keep,
-    // A message main has and no conversation will get by itself, among the unsent ones of its terminal. True once it is on the disk whole; else all is as before.
-    giveBack({ terminalId, command, message: { clientMessageId: id, text, images = [] } }) {
+    // Whether a message given back below still waits there: one the owner took into the box, sent again or discarded does not.
+    // The page is told of the mark (waited: true, or 'unsure') only what UNSURE says.
+    stands: terminalId => !!read().get(terminalId)?.returned?.some(draft => draft.waited),
+    // A message main has and no conversation will get by itself, among the unsent ones of its terminal. True once it is on the disk, whole but for the pictures there is
+    // no room for beside the others; else all is as before. unsure: a CLI may have read it. missing: how many of its pictures were left out before.
+    giveBack({ terminalId, command, unsure, message: { clientMessageId: id, text, images = [], missing: lost = 0 } }) {
       const before = read().get(terminalId) ?? null, { returned = [], ...box } = before ?? { text: '', quote: null, revision: 0 }, others = returned.filter(draft => draft.id !== id);
       if (others.length >= MOST_RETURNED) return false;
-      const pictures = images.map(data => ({ name: randomUUID(), data }));
-      keep(terminalId, { ...box, returned: [...others, { id, text: command ? `!${text}` : text, quote: null, ...(pictures.length && { pictures }) }] });
-      if (savedDrafts(file, report).get(terminalId)?.returned?.some(draft => draft.id === id && !draft.missing)) return true;
+      const pictures = fitting(roomBeside(named()))(images).map(data => ({ name: randomUUID(), data })), missing = lost + images.length - pictures.length;
+      const draft = { id, text: command ? `!${text}` : text, quote: null, waited: unsure ? 'unsure' : true, ...(pictures.length && { pictures }), ...(missing && { missing }) };
+      keep(terminalId, { ...box, returned: [...others, draft] });
+      if (savedDrafts(file, report).get(terminalId)?.returned?.some(kept => kept.id === id && (kept.missing ?? 0) === missing)) return true;
       keep(terminalId, before);
       return false;
     },
@@ -152,45 +174,101 @@ const KEPT_LOOK_MS = 1000;
 const isKept = row => typeof row?.terminalId === 'string' && typeof row.message?.clientMessageId === 'string' && typeof row.message.text === 'string'
   && isListOf(row.message.images, isPicture);
 
-// The owner's messages no session had as the app closed for an update (router.cjs pauseTurns), for its next start. Each goes out once its pane has a
-// conversation open, and is off the disk before. threadOf: the conversation a pane has, null while its CLI has no number for it.
-// Nothing here ends the app or its start: what cannot be done now waits on the disk for a later start.
-function createHeldMessages({ file, threadOf, has, loaded = () => true, report, setTimer = setTimeout }) {
-  // left: the panes the last start left a message for, also once it is out.
-  // waiting: the rows of a pane the running app has, held by itself or by a session whose CLI has not taken them.
-  let rows = null, left = null, waiting = () => [];
+const idOf = ({ message }) => message.clientMessageId, countOf = rows => rows.filter(({ unsent }) => unsent).length;
+// The rows as they were before those a quit wrote (added) and marked.
+const beforeQuit = (rows, quit) => rows.filter(row => !quit?.added.has(idOf(row))).map(row => {
+  if (!quit?.marked.has(idOf(row))) return row;
+  const { unsent, unsure, ...before } = row;
+  return before;
+});
+// The rows (next) with these messages marked as not sent and the others as they are, or marked as well (all). quit: which of them were added and marked.
+function markUnsent(before, items, all) {
+  const fits = fitting(PICTURE_ROOM), marked = new Map(items.map(row => {
+    const { images = [], ...message } = row.message, kept = fits(images), missing = images.length - kept.length;
+    return [idOf(row), { ...row, unsent: true, message: { ...message, images: kept, ...(missing && { missing }) } }];
+  }));
+  const ids = new Set(before.map(idOf)), sent = new Set(before.filter(({ unsent }) => !unsent).map(idOf));
+  const next = [...before.filter(row => !marked.has(idOf(row))).map(row => all ? { ...row, unsent: true } : row), ...marked.values()];
+  return { next, quit: { added: new Set(next.map(idOf).filter(id => !ids.has(id))), marked: new Set(next.filter(row => row.unsent && sent.has(idOf(row))).map(idOf)) } };
+}
+
+// The rows of kept messages, here as on the disk. left: the panes the last start left one for, also once it is out. stale: the disk still has rows that are gone here, for want of a write.
+function createRowFile(file, report) {
+  let rows = null, left = null, stale = false;
   function read() {
     if (!rows) { rows = readRows(file, report).rows.filter(isKept); left = new Set(rows.map(({ terminalId }) => terminalId)); }
     return rows;
   }
   function write(next) {
     if (next.length) writeFileAtomic(file, JSON.stringify(next), undefined, { flush: true }); else fs.rmSync(file, { force: true });
-    rows = next;
+    rows = next; stale = false;
   }
-  const others = ids => read().filter(({ message }) => !ids.includes(message.clientMessageId));
-  function drop(ids) {
-    const next = others(ids);
-    if (next.length === read().length) return true;
-    try { write(next); return true; } catch (error) { report(error); return false; }
-  }
+  const others = ids => read().filter(row => !ids.includes(idOf(row)));
+  return { read, write, others,
+    // As write, for what must be gone here either way: where the disk does not take it, the next write does.
+    settle(next) { try { write(next); } catch (error) { report(error); rows = next; stale = true; } },
+    drop(ids) {
+      const next = others(ids);
+      if (next.length === read().length) return true;
+      try { write(next); return true; } catch (error) { report(error); return false; }
+    },
+    paneLeft(terminalId) { read(); return left.has(terminalId); },
+    isStale: () => stale };
+}
+
+// The owner's messages no session had as the app closed for an update (router.cjs pauseTurns), for its next start. Each goes out once its pane has a
+// conversation open, and is off the disk before. Those no CLI had taken at a quit (router.cjs leaveWaiting) lie here too, marked `unsent`: a CLI may have
+// read one, so the next start only shows them, and none is sent by itself. threadOf: the conversation a pane has, null while its CLI has no number for it.
+// Nothing here ends the app or its start: what cannot be done now waits on the disk for a later start.
+function createHeldMessages({ file, threadOf, has, loaded = () => true, report, setTimer = setTimeout }) {
+  // waiting: the rows of a pane the running app has, held by itself or by a session whose CLI has not taken them.
+  // standing: whether a message given back still waits among the unsent ones of a pane.
+  // quit: the messages leaveUnsent wrote (added) and the rows it marked, by id, until it is called again or released.
+  const { read, write, settle, drop, others, paneLeft, isStale } = createRowFile(file, report);
+  let waiting = () => [], standing = () => false, quit = null;
+  const marking = (items, all) => markUnsent(beforeQuit(read(), quit), items.map(row => ({ ...row, threadId: threadOf(row.terminalId) })), all);
   return {
     drop,
     // One that cannot be written throws: its sender then has the words back.
-    keep(row) { write([...others([row.message.clientMessageId]), { ...row, threadId: threadOf(row.terminalId) }]); },
-    keptFor(terminalId) { read(); return left.has(terminalId); },
+    keep(row) {
+      write([...others([idOf(row)]), { ...row, threadId: threadOf(row.terminalId) }]);
+      // It is a row of its own now, whatever leaveUnsent made of it.
+      quit?.added.delete(idOf(row)); quit?.marked.delete(idOf(row));
+    },
+    keptFor: paneLeft,
     readWaiting(accessor) { waiting = accessor; },
+    readStanding(accessor) { standing = accessor; },
+    // Whether a message for this pane stands as not sent, until the owner has seen to it.
+    stands: terminalId => read().some(row => row.unsent && row.terminalId === terminalId) || standing(terminalId),
+    // The app is about to end: these messages lie here for the owner alone, in place of those of an earlier call, with pictures as far as PICTURE_ROOM goes.
+    // all: so do the rows an update left and nobody has yet. count: how many stand here then; error: why the disk did not take them, all being as before.
+    leaveUnsent(items, all) {
+      let count = items.length;
+      try {
+        const { next, quit: changed } = marking(items, all);
+        count = countOf(next);
+        if (next.length || quit || isStale()) write(next);
+        quit = changed;
+        return { count };
+      } catch (error) { report(error); return { count, error }; }
+    },
+    countUnsent: items => countOf(marking(items, true).next),
+    // The app stays after all: everything as before leaveUnsent, without these messages, which go their way now.
+    release(ids = []) {
+      if (quit || ids.length) settle(beforeQuit(read(), quit).filter(row => !ids.includes(idOf(row))));
+      quit = null;
+    },
     // The owner's messages and `!` commands for a pane that no CLI has, saved here or waiting in the router: read only, and one may be in both.
     unsent: terminalId => [...read().filter(row => row.terminalId === terminalId), ...waiting(terminalId)]
       .map(({ command, message: { clientMessageId: id, text, images } }) => ({ id, text: command ? `!${text}` : text, pictures: images })),
     // Before the page asks for the unsent words. reopens: whether this start opens the pane by itself. A message whose conversation it does not open, or that had none
-    // to open again, would wait unseen: giveBack (createTypedDrafts) shows it unsent instead.
+    // to open again, would wait unseen: giveBack (createTypedDrafts) shows it unsent instead, as it does every one a quit left.
     returnUnopened(reopens, giveBack) {
       try {
         if (!loaded()) return;
-        for (const row of [...read()]) if (has(row.terminalId) && !(row.threadId && reopens(row.terminalId)) && giveBack(row)) {
-          const ids = [row.message.clientMessageId];
+        for (const row of [...read()]) if (has(row.terminalId) && (row.unsent || !(row.threadId && reopens(row.terminalId))) && giveBack(row)) {
           // The owner has it now, so this start does not send it either way.
-          if (!drop(ids)) rows = others(ids);
+          settle(others([idOf(row)]));
         }
       } catch (error) { report(error); }
     },
@@ -201,7 +279,7 @@ function createHeldMessages({ file, threadOf, has, loaded = () => true, report, 
           for (const row of [...read()]) {
             const { terminalId, message } = row;
             if (loaded() && !has(terminalId)) drop([message.clientMessageId]);
-            else if (sessions()?.takesKept(terminalId) && drop([message.clientMessageId])) void sessions().sendKept(row).catch(report);
+            else if (!row.unsent && sessions()?.takesKept(terminalId) && drop([message.clientMessageId])) void sessions().sendKept(row).catch(report);
           }
         } catch (error) { report(error); return; }
         if (read().length) setTimer(look, KEPT_LOOK_MS)?.unref?.();

@@ -4,7 +4,7 @@ import type { AgentProvider } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import type { FastMode, SeatId, SeatIssue, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { effortWord, fastTiers, fastWord, isFast } from '../../shared/fast-mode.ts';
-import { aliasTarget, modelLabel } from '../../shared/routing-command.ts';
+import { aliasTarget, modelLabel, routingModelName } from '../../shared/routing-command.ts';
 import { currentLanguage, t } from '../../shared/i18n';
 import {
   agentOfModel, allowedEffortsFor, allowsUltracode, defaultEffortFor, getSlot, issuesOf, listReadFailed, modelRow, paletteGroups, refusedEffort, rowFor,
@@ -173,18 +173,23 @@ export function ListNote({ state, family, menu }: DialogPart & { family: AgentPr
   </div>;
 }
 
+// A model as something to choose. An alias runs its family's newest release, so it is told apart from that release.
+export function choiceLabel(catalog: SeatModel[], model: string, grouped = false) {
+  const name = modelLabel(catalog, model, grouped);
+  return aliasTarget(catalog, model) ? t('{name} 最新版（现为 {release}）', { name: routingModelName(model), release: name }) : name;
+}
+
 // stop: the one row the Tab key reaches; the arrows go on from it.
 function modelMenuItems(catalog: SeatModel[], selected: string | undefined, pick: (model: string) => void, stop?: string) {
-  const current = selected && (aliasTarget(catalog, selected) ?? selected);
-  return catalog.filter(row => !aliasTarget(catalog, row.model)).map(row => <button key={row.model} type="button" role="menuitemradio" className="seats-menu-item" aria-checked={row.model === current}
+  return catalog.map(row => <button key={row.model} type="button" role="menuitemradio" className="seats-menu-item" aria-checked={row.model === selected}
     tabIndex={row.model === stop ? 0 : -1}
-    data-assign={row.model} title={modelLabel(catalog, row.model, true)} disabled={!row.available} onClick={() => pick(row.model)}>
+    data-assign={row.model} title={choiceLabel(catalog, row.model, true)} disabled={!row.available} onClick={() => pick(row.model)}>
     <i className="seats-mk" data-family={row.family} />
-    <span className="seats-menu-model">{modelLabel(catalog, row.model, true)}</span>
+    <span className="seats-menu-model">{choiceLabel(catalog, row.model, true)}</span>
     <span className="seats-menu-details">
       {!row.available && <small>{row.reason}</small>}
       {row.listed === false && <small data-unlisted>{t('不在最新列表')}</small>}
-      {row.available && row.listed !== false && row.model === current && <small>{t('当前')}</small>}
+      {row.available && row.listed !== false && row.model === selected && <small>{t('当前')}</small>}
     </span>
   </button>);
 }
@@ -206,10 +211,11 @@ export function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
   // A chosen older model shows above its fold; in an open fold it stays in its place.
   const listed = groups.map(({ family, shortLabel, lines }) => {
     const open = !!modelFolds[family], lifted = (row: SeatModel) => !open && row.model === selected;
-    return { family, shortLabel, open, current: lines.flatMap(line => [...line.shown, ...line.older.filter(lifted)]), older: lines.flatMap(line => line.older.filter(row => !lifted(row))) };
+    return { family, shortLabel, open, current: lines.flatMap(line => [...(line.latest ? [line.latest] : []), ...line.shown, ...line.older.filter(lifted)]),
+      older: lines.flatMap(line => line.older.filter(row => !lifted(row))) };
   });
   const reached = listed.flatMap(({ open, current, older }) => [...current, ...(open ? older : [])]).filter(row => row.available);
-  const running = selected && (aliasTarget(catalog, selected) ?? selected), stop = (reached.find(row => row.model === running) ?? reached[0])?.model;
+  const stop = (reached.find(row => row.model === selected) ?? reached[0])?.model;
   return [...listed.map(({ family, shortLabel, open, current, older }) => {
     return <div key={family} className="seats-picker-family" role="group" aria-label={shortLabel}>
       <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{shortLabel}</span>
@@ -364,11 +370,12 @@ export function useRenamed(renamed: Renamed, follow: (now: (id: SeatId) => SeatI
 
 // The picked members' shared settings. What is chosen for them lasts while any is picked.
 function PickedModels({ state, roles: picked }: DialogPart & { roles: TeamRole[] }) {
-  const { selection, source, draft, props } = state, { info, whole, catalog, label } = source, { enabled, scope, config, roles, working, renamed } = draft;
+  const { selection, source, draft, props } = state, { info, whole, catalog } = source, { enabled, scope, config, roles, working, renamed } = draft;
   const [choices, setChoices] = useState<ModelChoices>({}), live = !!props.projectId && (scope === 'project' || !whole.config);
   useRenamed(renamed, now => setChoices(({ fits, ...rest }) => ({ ...rest, fits: fits && Object.fromEntries(Object.entries(fits).map(([id, fit]) => [now(id), fit])) })));
-  return <BatchModels roles={picked} lead={enabled.find(role => role.kind === 'lead')} team={{ info, catalog, config, roles, working }} label={label}
-    projectId={live ? props.projectId : undefined} live={live} picked={choices} setPicked={setChoices} menuKeys={state.popup.menuKeys} refusal={state.edits.refusalText} leave={selection.toBar}
+  return <BatchModels roles={picked} lead={enabled.find(role => role.kind === 'lead')} team={{ info, catalog, config, roles, working }} label={model => choiceLabel(catalog, model)}
+    projectId={live ? props.projectId : undefined} live={live} stopTold={draft.leadMoves}
+    picked={choices} setPicked={setChoices} menuKeys={state.popup.menuKeys} refusal={state.edits.refusalText} leave={selection.toBar}
     models={(selected, pick) => <TeamModelOptions state={state} selected={selected} pick={pick} lead={false} />}
     apply={plan => { state.roles.setModels(plan); selection.toggle(); }} />;
 }

@@ -512,11 +512,18 @@ function createRouter({
   const panes = new Map(), commands = new Set();
   let sendOrder = 0, accountEpoch = 0;
   // While the app is about to close for an update (pauseTurns): settled once it stays after all, or closes. kept: the owner's messages and commands
-  // no session has, on the disk too: those on their way as it begins, and all sent since.
+  // no session has, on the disk too: those on their way as it begins, and all sent since. asked: the owner asked for that update, which is then a quit.
   let pause = null;
-  function keepOver({ id, command = false, message: { clientMessageId, text, images } }) {
+  // unsure: its CLI was given it and may have read it. One the session gave back it has not.
+  const isUnsure = ({ taken, said }) => !taken && ['delivered', 'unknown'].includes(said);
+  const rowOf = item => {
+    const { id, command = false, message: { clientMessageId, text, images } } = item;
+    return { terminalId: id, command, ...(isUnsure(item) && { unsure: true }), message: { clientMessageId, text, images } };
+  };
+  function keepOver(item) {
     if (!pause) return;
-    heldMessages?.keep({ terminalId: id, command, message: { clientMessageId, text, images } });
+    const { message: { clientMessageId } } = item;
+    heldMessages?.keep({ ...rowOf(item), ...(pause.asked && { unsent: true }) });
     pause.kept.add(clientMessageId);
   }
   // Off the disk again: its session is about to have it, or the owner has it back. The app's end leaves it there, for the next start.
@@ -526,9 +533,20 @@ function createRouter({
   // What the owner sent and no session has, in the order it was sent.
   const undeliveredItems = () => [...commands, ...[...panes.values()].flatMap(({ underWay, items, current }) =>
     [...new Set([...items, ...[...underWay, current].filter(item => item && !item.handed)])])].sort((a, b) => a.order - b.order);
-  // The owner's messages this pane's session was given and its CLI has not taken, whole, whatever became of their events (item.said).
-  const untakenItems = id => [...sessions.get(id)?.unread?.values() ?? []].filter(({ taken, said }) => !taken && (!said || said === 'queued'));
+  // The owner's messages this pane's session was given and its CLI has not read, whole, whatever became of their events (item.said). Where the runtime does not
+  // say readsLater, a CLI has begun on what was delivered to it.
+  function untakenItems(id) {
+    const { unread, runtime } = sessions.get(id) ?? {};
+    return [...unread?.values() ?? []].filter(({ taken, said }) => !taken && (!said || said === 'queued' || said === 'delivered' && runtime?.readsLater));
+  }
   heldMessages?.readWaiting?.(id => [...new Set([...undeliveredItems().filter(item => item.id === id), ...untakenItems(id)])].sort((a, b) => a.order - b.order));
+  // What no CLI has read as the app ends, in the order it was sent. An automatic update sends by itself what no session had (keepOver), so that is not among it then.
+  const goesOut = () => !!pause && !pause.asked;
+  function waitingItems() {
+    const undelivered = undeliveredItems(), untaken = [...sessions.keys()].flatMap(untakenItems).filter(item => !undelivered.includes(item));
+    return [...goesOut() ? [] : undelivered, ...untaken].sort((a, b) => a.order - b.order);
+  }
+  const leaveRows = (items = waitingItems()) => heldMessages?.leaveUnsent(items.map(rowOf), !goesOut()) ?? { count: 0 };
   async function untilUnpaused() { while (pause && !closed) await pause.promise; }
   const holding = id => !!(panes.get(id)?.items.length || panes.get(id)?.current);
   function pendingRoute(id) {
@@ -899,6 +917,25 @@ function createRouter({
     record.stream.publish('input.receipt', { clientMessageId: message.clientMessageId, status: 'rejected', reason });
     return { status: 'rejected', reason };
   }
+  // What a conversation may do as it opens: what Settings say now or, on the thread the owner chose it for, a stricter choice (/permissions).
+  // One that only goes on in a new process keeps what it has.
+  function openingPermissions(spec) {
+    const settled = nativeAdapterOf(spec.agent).nativePolicy.permissions && ownerPermissions(spec.agent);
+    if (!settled) return;
+    const kept = spec.providerSessionId && spec.permissionChoices?.get(spec.providerSessionId);
+    const stricter = kept && PERMISSION_RANK[kept] < PERMISSION_RANK[settled] ? kept : null;
+    spec.chosenPermissions = kept || null;
+    // How much 'config' allows only the runtime can read: it opens with the kept choice where that is the stricter one, and tells which it took.
+    spec.keptPermissions = settled === 'config' ? stricter : null;
+    spec.permissions = spec.keptPermissions ? settled : stricter ?? settled;
+  }
+  // A choice looser than Settings ends with the session, so no later start opens wider than Settings by itself.
+  function choosePermissions(record, value) {
+    const { spec } = record, rank = PERMISSION_RANK[value];
+    spec.chosenPermissions = rank < PERMISSION_RANK.full && rank <= PERMISSION_RANK[ownerPermissions(spec.agent)] ? value : null;
+    spec.keptPermissions = null;
+    spec.permissionChoices?.keep(providerId(record), spec.chosenPermissions);
+  }
   function makeRecord(spec, staged = false, onStageLost) {
     const { nativePolicy } = nativeAdapterOf(spec.agent);
     const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [], roomStartedAt: now(),
@@ -933,6 +970,7 @@ function createRouter({
     // What a freed conversation does itself (a !command's output, older history, a permission change) waits for room as a message does.
     spec.requestWake = () => wakeFor(record, arrival(record));
     spec.accountScope = () => accountScope(spec);
+    spec.openedPermissions = value => { spec.permissions = value; };
     record.runtime = native.create(spec, receive);
     record.runtimeClose = null;
   }
@@ -1331,6 +1369,7 @@ function createRouter({
     if (!event || event.replay || event.type !== 'input.receipt') return;
     const { clientMessageId, status, reason } = event.payload, item = record.unread?.get(clientMessageId);
     if (item && (item.taken || item.given !== record)) return;
+    if (item) item.said = status;
     messages?.end(record.spec.terminalId, clientMessageId, inputStatus(record.inputs.get(clientMessageId), status, true), { reason }, record);
   }
   function publishEvent(record, event) {
@@ -1696,6 +1735,8 @@ function createRouter({
     if (!id && spec.providerSessionId) return;
     record.providerSessionId = id;
     if (id && id === spec.providerSessionId) return;
+    // A conversation without a message can go on in a new thread: the owner's choice goes with it.
+    if (id && spec.chosenPermissions) spec.permissionChoices?.keep(id, spec.chosenPermissions);
     const entry = reconnecting.get(spec.terminalId), current = sessions.get(spec.terminalId);
     if (current !== record && !(current?.reconnecting && entry?.attempt === record)) return;
     releaseLock(record);
@@ -1927,6 +1968,7 @@ function createRouter({
     if (changingPane(id)) throw historyRefusal('history_busy', HISTORY_BUSY);
     const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: threadId, threadId: null, leadScope: randomUUID(),
       allowFreshResume: false, historyAt: at ?? undefined, handoffFile: undefined, takeover: undefined, ...initialReplayPatch(previous.spec, previous.nativePolicy) };
+    openingPermissions(spec);
     let next, finishPreparation, bound = false;
     busy.set(id, version);
     try {
@@ -2114,6 +2156,7 @@ function createRouter({
       run.rerouted = true;
     }
     run.opening = new AbortController();
+    openingPermissions(spec);
     const record = makeRecord(spec);
     record.lock = lock;
     // No turn has begun: a file an earlier session or app run left is no turn of this one.
@@ -3318,19 +3361,30 @@ function createRouter({
       return !!record && !providerId(record) && !record.inputs.size && !record.stream.snapshot().events.some(({ type }) => type === 'item.upsert');
     },
     // From now on no turn begins, until the answer is called or the app closes: messages wait here and on the disk, and notices in their own outbox. Where the
-    // disk takes none of those on their way, all goes on as before, and it throws.
-    pauseTurns() {
-      const mine = pause ??= { ...Promise.withResolvers(), kept: new Set() };
+    // disk takes none of those on their way, all goes on as before, and it throws. asked: by the owner, so all of it stands as not sent after the start, as after a quit.
+    pauseTurns({ asked = false } = {}) {
+      const mine = pause ??= { ...Promise.withResolvers(), kept: new Set(), asked };
       const resume = () => {
         if (pause !== mine) return;
         pause = null;
-        if (mine.kept.size) heldMessages?.drop([...mine.kept]);
+        if (!closed) heldMessages?.release([...mine.kept]);
         mine.resolve();
         for (const record of sessions.values()) flushHeld(record);
       };
       try { undeliveredItems().filter(({ message }) => !mine.kept.has(message.clientMessageId)).forEach(keepOver); } catch (error) { resume(); throw error; }
+      const { error } = asked ? leaveRows() : {};
+      if (error) { resume(); throw error; }
       return resume;
     },
+    // The app may end now: what no CLI has taken is on the disk, for the next start to show as not sent. count: how many wait; saved: whether the disk took them;
+    // release: the app stays after all. close() writes it again as it is by then.
+    leaveWaiting() {
+      const { count, error } = leaveRows();
+      return { count, saved: !error, release() { if (!closed) heldMessages?.release(); } };
+    },
+    waitingCount: () => heldMessages?.countUnsent(waitingItems().map(rowOf)) ?? 0,
+    // Whether a message for this pane stands as not sent since a start: it may say to stop, so nothing tells the conversation to go on before the owner has seen to it.
+    standsUnsent: id => !!heldMessages?.stands(id),
     // Whether the last start of the app left a message or a command of the owner's for this pane, also once it is out: the owner's own words go before any notice to go on.
     keptFor: id => !!heldMessages?.keptFor(id),
     // For a message the last start of the app kept: whether its pane has its conversation open, and the message to it. threadId: the one it was written to.
@@ -3397,7 +3451,7 @@ function createRouter({
     async continueInterrupted(id, runtimeSessionId, beforeSend, allowContinue) {
       await pause?.promise;
       const record = current(id, runtimeSessionId), revision = record.turnRevision;
-      const eligible = () => settledPhase(id) && !record.retiring && !record.releasing && !record.continued && !record.ownerInput && !record.ownerStopped
+      const eligible = () => settledPhase(id) && !record.retiring && !record.releasing && !record.continued && !record.ownerInput && !record.ownerStopped && !heldMessages?.stands(id)
         && (record.spec.kind !== 'ssh' || allowContinue?.() === true);
       if (!record.nativePolicy.canContinueInterrupted || !record.runtime.canContinueInterrupted || !eligible()) return;
       const unfinished = await record.runtime.canContinueInterrupted();
@@ -3414,6 +3468,7 @@ function createRouter({
       if (!permissions && patch.permissions !== undefined) throw new Error('此会话不支持切换权限。');
       if (record.parking) await record.parking.catch(() => {});
       const result = await record.runtime.runOptions(patch);
+      if (patch.permissions !== undefined) choosePermissions(record, result.permissions);
       current(id, runtimeSessionId);
       if (permissions && result.permissions !== undefined) record.spec.permissions = result.permissions;
       if (!isParked(record)) touchRecord(record);
@@ -3472,6 +3527,7 @@ function createRouter({
         if (reroute) { await retireForSwitch(previous); live(); }
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
           handoffFile: undefined, takeover: undefined };
+        openingPermissions(spec);
         const { newConversationIdentity } = previous.nativePolicy, transition = { newConversation: true, reroute: !!reroute };
         finishPreparation = prepareConversation(spec, transition);
         if (refreshHandoff) { await refreshHandoff(spec); live(); }
@@ -3797,6 +3853,9 @@ function createRouter({
       onForgetProject?.(projectId);
     },
     async close() {
+      // Before any CLI ends. A second call has nothing left to write.
+      const waiting = closed ? [] : waitingItems();
+      if (!closed) leaveRows(waiting);
       closed = true; pause?.resolve(); unsubscribeAvailability?.();
       for (const id of panes.keys()) returnHeld(id, 'session_closed');
       parker.clear(); draftPanes.clear(); focusedId = null;
@@ -3814,6 +3873,8 @@ function createRouter({
       // Beside those waits, not after them: a close one of them already waits for is shared, and no stuck process is asked twice.
       await Promise.allSettled([...allRecords, ...lingering].map(record => closeRecord(record))
         .concat([...closing.values()], reads.map(entry => entry.task), reconnects, switching));
+      // Each session has said by now what became of them: one its CLI read after all was sent, one it dropped was not.
+      if (waiting.length) leaveRows(waiting.filter(({ said }) => said !== 'consumed'));
       messages?.close();
       for (const record of allRecords) releaseRecord(record);
       sessions.clear(); closing.clear(); occupied.clear(); lingering.clear(); projectLimits.clear(); accountLimits.clear(); emptySegments.clear(); forgotten.clear(); failedStarts.clear();

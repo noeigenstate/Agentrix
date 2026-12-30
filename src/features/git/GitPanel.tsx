@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowClockwise, CaretDown, CaretRight, Check, GitBranch, SpinnerGap } from '@phosphor-icons/react';
-import type { GitChange, GitCommit, GitCommitFiles, GitHistory, GitStatus, Result } from '../../shared/types';
+import type { GitChange, GitCommit, GitCommitFiles, GitHistory, Result } from '../../shared/types';
 import { resolveConflicted, type ConflictChange } from './conflicts.ts';
-import { commitGraph, gitMark, isNestedRepository, totalText, type ReadStatus, type ReadTotal } from './git-status';
+import { commitGraph, gitMark, isNestedRepository, totalText, UNDER_WAY, type ReadStatus, type ReadTotal } from './git-status';
 import './git.css';
 import { currentLanguage, t } from '../../shared/i18n';
 
@@ -101,18 +101,20 @@ function readPage(projectId: string, pages: Pages, offset: number) {
   void page.then(result => { if (!result.ok) pages.delete(offset); });
   return page;
 }
-function History({ projectId, hidden, status, revision }: { projectId: string; hidden?: boolean; status: GitStatus; revision: number }) {
+function History({ projectId, hidden, status, revision }: { projectId: string; hidden?: boolean; status: ReadStatus; revision: number }) {
   const [offset, setOffset] = useState(0), [data, setData] = useState<GitHistory | null>(null), [error, setError] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  // The pages read since the last commit, branch switch or refresh.
-  const pages = useMemo<Pages>(() => new Map(), [projectId, status.head, status.branch, revision]);
+  // The pages read since the last commit, branch switch, fetch, push, new tag or refresh.
+  const { head, branch, upstream, ahead, behind, refs } = status;
+  const pages = useMemo<Pages>(() => new Map(), [projectId, head, branch, upstream, ahead, behind, refs, revision]);
   const [read, setRead] = useState<{ pages: Pages; offset: number } | null>(null), loading = read?.pages !== pages || read.offset !== offset;
   useEffect(() => {
     // The page before stays on screen until this one is in, and a commit left open stays open while its page is read again.
+    // A page that cannot be read again stays too, with the failure beside it.
     let active = true; setError('');
     void readPage(projectId, pages, offset).then(result => {
       if (!active) return;
-      if (result.ok) setData(result.value); else { setData(null); setError(result.error); }
+      if (result.ok) setData(result.value); else { if (read?.offset !== offset) setData(null); setError(result.error); }
       setRead({ pages, offset });
     });
     return () => { active = false; };
@@ -123,7 +125,8 @@ function History({ projectId, hidden, status, revision }: { projectId: string; h
   const graph = useMemo(() => commitGraph(data?.commits || []), [data]);
   return <section className="git-history" aria-label={t('已提交历史')}>
     <h3>{t('已提交历史')}{loading && <SpinnerGap size={12} className="loading-spinner" />}</h3>
-    {error ? <p className="git-error" role="status">{error}</p> : !data ? <p className="git-empty">{t('正在读取提交…')}</p> : !data.commits.length ? <p className="git-empty">{offset ? t('没有更多提交') : t('还没有提交记录')}</p> :
+    {error && <p className="git-error" role="status">{error}</p>}
+    {!data ? !error && <p className="git-empty">{t('正在读取提交…')}</p> : !data.commits.length ? <p className="git-empty">{offset ? t('没有更多提交') : t('还没有提交记录')}</p> :
       data.commits.map((commit, index) => {
         // The dot stands on the subject's middle: branch names under it make three lines of the two, so the subject moves up.
         const dot = commit.refs ? 13 : 20, row = graph.rows[index], open = selected === commit.hash;
@@ -161,7 +164,8 @@ export function GitPanel({ projectId, hidden, status, error, loading, revision, 
         <GitBranch size={16} /><strong>{status.detached ? `HEAD ${status.head.slice(0, 8)}` : status.branch}</strong>
         {status.ahead !== null && <span>↑{status.ahead} ↓{status.behind}</span>}</div>
       <section className="git-working" aria-label={t('未提交更改')}><h3>{t('未提交更改')}<span>{totalText(status)}</span></h3>
-        {!status.total && <p className="git-empty">{t('工作区干净，没有未提交更改')}</p>}
+        {status.underWay ? <p className="git-empty" role="status">{t(UNDER_WAY[status.underWay])}</p>
+          : !status.total && <p className="git-empty">{t('工作区干净，没有未提交更改')}</p>}
         {status.truncated && <p className="git-empty">{t('变更较多，仅显示前 {count} 项。', { count: status.files.length })}</p>}
         <Conflicts projectId={projectId} files={status.files.filter(file => file.conflict)} remote={status.remote} onOpen={onOpen} onDone={onRefresh} />
         <ChangeGroup title={t('已暂存')} files={status.files.filter(file => !file.conflict && !file.untracked && file.index !== '.')} staged onOpen={onOpen} />

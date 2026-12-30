@@ -416,7 +416,8 @@ test('terminal registrar flushes before attach, paste, sync and resize, validate
   assert.deepEqual(h.handles.get('terminal:attach')('missing'), { sessionId: null, seq: 0, data: '' });
   const paste = h.handles.get('terminal:paste'); assert.throws(() => paste('t', 'text', 'stale'), /终端已变化/);
   session.status = 'starting'; assert.throws(() => paste('t', 'text', 'session'), /终端已变化/);
-  session.status = 'shell'; assert.throws(() => paste('t', 'x'.repeat(1024 * 1024 + 1), 'session'), /无效的文字/);
+  session.status = 'shell'; assert.throws(() => paste('t', 'x'.repeat(1024 * 1024 + 1), 'session'), /文字太长，终端一次最多能接收 1048576 个字符/);
+  assert.throws(() => paste('t', 7, 'session'), /无效的文字/);
   const given = [assert.rejects(paste('t', 'text', 'session'), /终端已变化/)];
   assert.deepEqual(calls, ['flush', 'flush', ['terminal:paste', { id: 't', sessionId: 'session', text: 'text', lineBreak: null, replyView: 'view', pasteId: 1 }]]);
   given.push(assert.rejects(paste('t', 'a\nb', 'session'), /终端已变化/)); assert.equal(calls.at(-1)[1].lineBreak, null, 'a CLI typed in the shell is untracked, so a line break is pasted as it is');
@@ -440,7 +441,7 @@ test('terminal registrar flushes before attach, paste, sync and resize, validate
   const events = [['terminal:size', sized(session.seq - 3, 118, 31)], ['terminal:size', last]];
   assert.deepEqual([calls.slice(count), session.size], [['flush', [118, 31], events[0], 'flush', [500, 250], events[1], 'flush'], { cols: 500, rows: 250 }]);
   listeners['terminal:size']({}, last); assert.deepEqual(told, [last]);
-  await assert.rejects(async () => sync('t', 'session', 'view:1', 'x'.repeat(1024 * 1024 + 1)), /无效的文字/);
+  await assert.rejects(async () => sync('t', 'session', 'view:1', 7), /无效的文字/);
   assert.equal(await sync('t', 'session', 'view:1', 'text'), true);
   const write = (pasteId, text) => h.listeners.get('terminal:write')('t', text, undefined, 'session', pasteId);
   // Behind the two dictated before it, whose view gives them up.

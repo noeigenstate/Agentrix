@@ -67,6 +67,12 @@ function agentFields(restore) {
   };
 }
 
+// What the owner chose with /permissions for single conversations, by thread. A value this app does not know counts as the strictest it knows.
+function cleanThreadPermissions(input) {
+  const rows = input && typeof input === 'object' ? Object.entries(input) : [];
+  return new Map(rows.filter(([thread]) => /^[a-f\d-]{36}$/i.test(thread)).map(([thread, value]) => [thread, CODEX_PERMISSIONS.includes(value) ? value : 'ask']));
+}
+
 function pendingLeadSwitchOf(restore, kind) {
   const { fromAgent, toAgent } = restore?.pendingLeadSwitch ?? {};
   if (kind === 'ssh' || restore?.terminal !== true || restore.codex !== true || fromAgent !== (restore.agent || legacyRestoreAgent)
@@ -230,6 +236,7 @@ class WorkspaceStore {
     this.projects = [];
     this.history = [];
     this.sshHistory = [];
+    this.threadPermissions = new Map();
     this.rolePermissionsNoticeTerminal = null;
     this.settings = { ...defaults, rolePermissionsNoticeSeen: false };
     this.warnings = [];
@@ -280,6 +287,7 @@ class WorkspaceStore {
     });
     const settings = cleanSettings(value.settings ?? {});
     const history = cleanHistory(value.history), sshHistory = cleanSSHHistory(value.sshHistory);
+    const threadPermissions = cleanThreadPermissions(value.threadPermissions);
     const terminalIds = new Set(projects.map(project => project.id));
     let healed = false;
     for (const project of projects) {
@@ -287,7 +295,7 @@ class WorkspaceStore {
       if (this.promoteSoleSshTerminal(project)) healed = true;
       if (openAsConversation(project)) healed = true;
     }
-    Object.assign(this, { projects, settings, history, sshHistory });
+    Object.assign(this, { projects, settings, history, sshHistory, threadPermissions });
     this.rolePermissionsNoticeTerminal = typeof value.rolePermissionsNoticeTerminal === 'string' ? value.rolePermissionsNoticeTerminal : null;
     if (healed) this.saveRestore();
   }
@@ -475,6 +483,14 @@ class WorkspaceStore {
     this.saveRestore(project, turn);
   }
 
+  // null: the conversation has no choice of its own any more. A choice the disk does not take is tried again as the restore record is.
+  keepThreadPermissions(thread, permissions) {
+    if (!thread || (this.threadPermissions.get(thread) ?? null) === permissions) return;
+    if (permissions) this.threadPermissions.set(thread, permissions);
+    else this.threadPermissions.delete(thread);
+    this.saveRestore();
+  }
+
   saveRestore(project, turn) {
     try {
       // A failed joint write rolls back only completion. The turn handler still calls expectCompletion,
@@ -611,8 +627,9 @@ class WorkspaceStore {
   }
   save() {
     if (this.readOnly) return;
-    const { projects, settings, history, sshHistory } = this;
+    const { projects, settings, history, sshHistory, threadPermissions } = this;
     const data = { version: WORKSPACE_VERSION, projects, settings, history, sshHistory,
+      ...(threadPermissions.size && { threadPermissions: Object.fromEntries(threadPermissions) }),
       ...(this.pendingRolePermissionsNotice && { rolePermissionsNoticeTerminal: this.rolePermissionsNoticeTerminal }) };
     writeFileAtomic(this.filename, JSON.stringify(data, null, 2), undefined, { flush: true });
     this.restoreDirty = false;

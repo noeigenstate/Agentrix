@@ -4,11 +4,11 @@ import type { RoleConfig, RoleDefinition, Seat, SeatMap, SeatModel, TeamRole } f
 import { currentLanguage, t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
-import { aliasTarget, modelLabel, routingRoleName } from '../../shared/routing-command.ts';
+import { aliasTarget, modelLabel, routingModelName, routingRoleName } from '../../shared/routing-command.ts';
 import {
   checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS,
 } from '../../../electron/features/routing/role-rules.mjs';
-import { allowedEffortsFor, assignModel, keepSeat, refusedEffort, rowFor, sameRoleConfig, sameSeat, seatOf, unreadSpeed } from './routing-seats';
+import { allowedEffortsFor, assignListed, keepSeat, paletteGroups, refusedEffort, rowFor, sameRoleConfig, sameSeat, seatOf, unreadSpeed } from './routing-seats';
 import { escapeRoutingText, routingError } from './RoutingReview';
 import {
   ACCESS_TIERS, accessLabel, charCount, descriptionIssue, normalizeDefinition, SHARED_RULES, type DescriptionIssue,
@@ -192,22 +192,26 @@ function SharedRules() {
   </div>;
 }
 
-// The model menu's rows, as the dialog's own: a listed release stands for the alias that runs it.
-function modelOptions(catalog: SeatModel[], shown?: string) {
-  const rows = catalog.filter(row => !aliasTarget(catalog, row.model));
-  return [...(shown && !rows.some(row => row.model === shown) ? [{ value: shown, label: modelLabel(catalog, shown) }] : []),
-    ...rows.map(row => ({ value: row.model, label: modelLabel(catalog, row.model), disabled: !row.available,
+// The model menu's rows, in the model list's order: a family's alias, which follows its newest release, above its fixed releases.
+function modelOptions(catalog: SeatModel[], chosen?: string) {
+  const rows = paletteGroups(catalog).flatMap(group => group.lines.flatMap(line => [...(line.latest ? [line.latest] : []), ...line.shown, ...line.older]));
+  const label = (model: string) => {
+    const name = modelLabel(catalog, model);
+    return aliasTarget(catalog, model) ? t('{name} 最新版（现为 {release}）', { name: routingModelName(model), release: name }) : name;
+  };
+  return [...(chosen && !rows.some(row => row.model === chosen) ? [{ value: chosen, label: label(chosen) }] : []),
+    ...rows.map(row => ({ value: row.model, label: label(row.model), disabled: !row.available,
       description: !row.available ? row.reason : row.listed === false ? t('不在最新列表') : undefined }))];
 }
 
 type RoleModelProps = { catalog: SeatModel[]; seat?: Seat; inherited?: Seat; kept: { current: Seat[] }; told?: string[]; update: (seat: Seat | undefined, told?: string[]) => void };
 function RoleModel({ catalog, seat, inherited, kept, told, update }: RoleModelProps) {
-  const selected = seat && rowFor(catalog, seat.model), shown = seat && (aliasTarget(catalog, seat.model) ?? seat.model);
-  const options = [{ value: '', label: t('继承模型') + (inherited ? ` · ${modelLabel(catalog, inherited.model)}` : '') }, ...modelOptions(catalog, shown)];
+  const selected = seat && rowFor(catalog, seat.model);
+  const options = [{ value: '', label: t('继承模型') + (inherited ? ` · ${modelLabel(catalog, inherited.model)}` : '') }, ...modelOptions(catalog, seat?.model)];
   const change = (next: Seat | undefined, told?: string[]) => { kept.current = keepSeat(kept.current, seat); update(next, told); };
   const choose = (model: string) => {
     if (!model) { change(undefined); return; }
-    const prior = seat ?? inherited, result = assignModel(prior ? { role: prior } : {}, 'role', model, catalog, kept.current);
+    const prior = seat ?? inherited, result = assignListed(prior ? { role: prior } : {}, 'role', model, catalog, kept.current);
     if (result.ok) change(result.map.role, fitNotes(catalog, prior, result.map.role));
     else if (result.reason === 'same') change(prior);
   };
@@ -215,7 +219,7 @@ function RoleModel({ catalog, seat, inherited, kept, told, update }: RoleModelPr
   const efforts = seat ? allowedEffortsFor(seat.model, catalog) : [], missing = !!seat && !efforts.includes(seat.effort);
   return <>
     <div className="seats-role-model">
-      <Select label={t('模型')} value={shown ?? ''} options={options} onChange={choose} />
+      <Select label={t('模型')} value={seat?.model ?? ''} options={options} onChange={choose} />
       {seat && selected && <>
         <Segments label={t('强度')} value={seat.effort} onChange={effort => change({ ...seat, effort })}
           options={[...efforts, ...(missing ? [seat.effort] : [])].map(effort => ({ value: effort, label: effortWord(effort, t) }))} />

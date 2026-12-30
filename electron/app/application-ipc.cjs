@@ -48,7 +48,7 @@ function registerApplicationIpc(host) {
   host.updatesIpc = registerUpdatesIpc({ handle, updateManager, updateSettings: patch => { updateStoreSettings(patch); broadcast(); },
     openExternal: openOutside, getWindow: () => host.window, dialog, t,
     allowEditorClose, liveTerminalCount, endingNotes, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; },
-    holdTurns: host.holdTurns, coverMs: COVER_MS, unsettled: () => host.dialog.anyOpen() || !!host.getEditorFile() });
+    holdTurns: host.holdTurns, waitingCount: () => host.nativeSessions?.waitingCount() ?? 0, coverMs: COVER_MS, unsettled: () => host.dialog.anyOpen() || !!host.getEditorFile() });
   registerAppWorkspace(host, handle);
   host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, openOutside,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
@@ -60,7 +60,7 @@ function registerApplicationIpc(host) {
   registerReadingIpc(host, handle);
   registerNativeIpc({ handle });
   if (host.typedDrafts) {
-    handle('drafts:typed', host.typedDrafts.all);
+    handle('drafts:typed', () => host.typedDrafts.all(undefined, t));
     const { keep, next } = watchKeeps(host.typedDrafts.keep);
     listen('drafts:keep', keep);
     host.nextKeep = next;
@@ -282,8 +282,9 @@ function createTurnHold(host) {
   const away = roles => roles?.map(role => ({ ...role, presence: { state: 'offline' } }));
   return {
     seen: info => held && info ? { ...info, roles: away(info.roles), currentRoles: away(info.currentRoles) } : info,
-    hold() {
-      const resume = host.nativeSessions?.pauseTurns();
+    // asked: the owner asked for the update (router.cjs pauseTurns).
+    hold(options) {
+      const resume = host.nativeSessions?.pauseTurns(options);
       held = true;
       return () => {
         held = false;

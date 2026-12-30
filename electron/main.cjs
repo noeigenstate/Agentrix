@@ -181,7 +181,7 @@ const { handoffFile, scrubProjectSkills, refreshHandoff, recordMemoryRound,
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs } =
   createProjectHandoff({ app, getStore: () => store, sessions, memory, report,
     readRoleReceipt, getRoleNoticeSender: () => host.roleNoticeSender });
-const { setBranch, captureBranch: probeBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
+const { setBranch, captureBranch: probeBranch, refreshBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
 function captureBranch(project) { probeBranch(project); memory.sync(project); }
 const projectGit = new ProjectGit(id => remoteFor(id));
 const startupErrors = new Map();
@@ -238,7 +238,7 @@ let fileOperations, filesIpc;
 let voiceManager;
 let routing, teamEdits;
 let attentionTimer;
-const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
+const { refreshRoutingNotes, applyHeldLeads, claimModeNote, forgetModeNote } =
   createSessionPresentation({
     adapterOf, sessions, send, report, refreshRemoteRouting, updateDispatchSeats, updateBootstrapMode, updateBootstrapLead, t,
     get store() { return store; }, get routing() { return routing; }, get nativeSessions() { return nativeSessions; },
@@ -260,6 +260,7 @@ const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCl
 const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
 const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = createCloseGuards({ app, dialog, getWindow: () => window,
   sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; }, openRoles: ids => host.closeRoles.running(ids),
+  leaveWaiting: () => nativeSessions?.leaveWaiting(),
   ending: processesEndWithApp ? {
     list: processJob.list,
     installing: () => !!agents.installing || Object.values(cliUpdates.state()).some(cli => cli.updating),
@@ -313,7 +314,7 @@ const host = {
   get claudeRuntime() { return claudeRuntime; }, set claudeRuntime(value) { claudeRuntime = value; },
   get shellPathReady() { return shellPathReady; },
   get runtimeDir() { return runtimeDir; }, get routing() { return routing; },
-  ActionLog, adapterOf, adapters, AgentCalls, app, bashArguments, captureBranch,
+  ActionLog, adapterOf, adapters, AgentCalls, app, bashArguments, captureBranch, refreshBranch,
   CompletionWork, ConversationLog, dashboard, fs, InputGate, legacyRestoreAgent, linuxShell,
   macShell, onPath, os, path, prepareAskpass, PromptMarkers, PromptQueue, pty, quotaScope,
   remoteBranch, RemoteConnection: RoomRemoteConnection, removeBootstrap, restorePlans, retryFileOperation, shellEnvironment, startupErrors,
@@ -473,7 +474,7 @@ const stateBroadcaster = createStateBroadcaster({
   publicState,
   delta: true,
   report,
-  checkLeadStates: checkLeadPresence,
+  checkLeadStates: () => { checkLeadPresence(); applyHeldLeads(); routing?.readNewLists(); },
   syncWindows: syncSecondaryWindows,
   syncWatchers: () => { if (!routing) return false; routing.syncWatchers(); return true; },
   projectKey: () => JSON.stringify((store?.projects || []).map(p => [p.id, p.kind, p.path])),
@@ -563,16 +564,20 @@ app.whenReady()
     await rooms.recoverClosed(store.projects).catch(report);
     startupRestores = createStartupRestores(store);
     void host.warmRoleNotices();
-    const modelProbes = createModelProbes({
-      app, path, fs, seatModelRuntimes, agents, adapters, processBudget, spawn: require('node:child_process').spawn, codexExecutable, report,
+    const createProbes = runtimes => createModelProbes({
+      app, path, fs, seatModelRuntimes: runtimes, agents, adapters, processBudget, spawn: require('node:child_process').spawn, codexExecutable, report,
       loadCodexProbe: () => import('./features/codex-app-server/index.cjs'),
       probeCodex: options => probeCodex({ ...options, processBudget }), probeClaude: options => probeClaude({ ...options, processBudget }),
       createSdkLoader, resolveClaudeExecutable, claudeLocator, netRequest, electronNet,
       get apiEnvironment() { return claudeSdk().apiEnvironment; }, get listModels() { return claudeSdk().listModels; },
       get claudeRuntime() { return claudeRuntime; },
     });
+    // The same probes without the open sessions, which still run the program they were started with.
+    const noSessions = Object.fromEntries(Object.entries(seatModelRuntimes).map(([id, { probeGate }]) => [id, Object.assign(new Set(), { probeGate })]));
     routing = new RoutingStore({ dataDir: app.getPath('userData'), guideFile: path.join(app.isPackaged ? process.resourcesPath : path.join(root, 'resources'), 'routing', 'model-routing.md'),
-      modelProbes, readRemoteModels: (id, agent) => nativeSessions.remoteModels(id, agent),
+      modelProbes: createProbes(seatModelRuntimes), freshProbes: createProbes(noSessions),
+      roleStarting: () => [...sessions.values()].some(s => [...s.calls?.calls.values() ?? []].some(call => call.starting && !call.done)),
+      readRemoteModels: (id, agent) => nativeSessions.remoteModels(id, agent),
       checkRemote: (id, agent) => nativeSessions.remoteCheck(id, agent),
       seatSession: id => {
         const session = sessions.get(id), spec = nativeSpecs.get(id);
@@ -641,6 +646,7 @@ app.whenReady()
     const typedDrafts = createTypedDrafts({ file: typedDraftsFile, has: id => !!store.findTerminal(id), loaded: () => isWorkspaceLoaded(store),
       talked: id => !!store.findTerminal(id)?.record.restore?.threadId, report: error => console.error('Typed drafts:', error) });
     heldMessages.returnUnopened(id => !!pendingStartupRestore(id), typedDrafts.giveBack);
+    heldMessages.readStanding(typedDrafts.stands);
     const restart = registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, openOutside: processJob.openOutside, sessions, findProject, dashboard, interventions,
@@ -691,6 +697,8 @@ app.whenReady()
       get updatesIpc() { return updatesIpc; }, get attentionTimer() { return attentionTimer; },
     };
     openMainWindow(windowStartup, shellIcon);
+    // Windows shuts down without a before-quit.
+    window.on('session-end', () => nativeSessions?.leaveWaiting());
     window.webContents.prependListener('did-finish-load', () => stateBroadcaster.reset());
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
       install.commands && install.page.startsWith('https://') ? [install.page] : []));

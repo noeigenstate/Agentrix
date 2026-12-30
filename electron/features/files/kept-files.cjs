@@ -92,9 +92,39 @@ const remoteDisk = (remote, relative, mode = null) => {
   };
 };
 
+// The version a write made, for when the file cannot be looked at after it: named by its bytes and their number, so that no other one is ever taken for it.
+// As with any revision, the part of the file that is shown follows it.
+const WRITTEN = /^sha256:([0-9a-f]{64}):(\d+)(#\d+-\d+-[01])?$/;
+const isWritten = revision => WRITTEN.test(revision);
+async function writtenAs(text) {
+  const bytes = textBytes(text);
+  return { bytes, revision: `sha256:${await digest(bytes)}:${bytes.length}` };
+}
+
+// The revision on disk of a version named by its bytes, once the file can be looked at and holds them; until then, and for any other revision, the one given.
+// The bytes of one version there are compared once.
+function createWrittenVersions() {
+  const compared = new Map();
+  return async (place, diskOf, revision) => {
+    const [, id, size, range = ''] = WRITTEN.exec(revision) ?? [];
+    if (!id) return revision;
+    const disk = await diskOf(), there = await disk.look();
+    if (there?.size !== Number(size)) return revision;
+    const last = compared.get(place);
+    if (last?.revision === revision && last.there === there.revision) return last.found;
+    const same = await disk.digest() === id;
+    if ((await disk.look())?.revision !== there.revision) return revision;
+    const found = same ? there.revision + range : revision;
+    compared.set(place, { revision, there: there.revision, found });
+    return found;
+  };
+}
+
 function createKeptFiles({ folder, now = Date.now }) {
   // The version of each file that the owner wrote last, to tell whose text the next one to be replaced is.
   const written = new Map();
+  // The owner's texts that answers were to put into each file, known by their bytes: a write can land although its answer is lost.
+  const texts = new Set(), textOf = (key, id) => `${key}\0${id}`;
   const nameOf = key => createHash('sha256').update(key).digest('hex').slice(0, 32);
   const names = () => fs.readdir(folder()).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
   const expired = at => now() - at > KEPT_MS;
@@ -134,7 +164,8 @@ function createKeptFiles({ folder, now = Date.now }) {
     const expected = revision && revision.split('#')[0];
     let from;
     try {
-      if (expected !== null) await put(key, target => disk.copy(expected, target), (id, versions) => written.get(key) === expected || !!versions.find(version => version.id === id)?.mine);
+      const isMine = (id, versions) => written.get(key) === expected || texts.has(textOf(key, id)) || !!versions.find(version => version.id === id)?.mine;
+      if (expected !== null) await put(key, target => disk.copy(expected, target), isMine);
       from = await source();
       await (expected === null ? disk.create(from) : disk.replace(expected, from));
     } catch (error) { return outcome(error, disk, expected, from); }
@@ -153,7 +184,11 @@ function createKeptFiles({ folder, now = Date.now }) {
       return versions.filter(({ id }) => id !== held).map(({ id, mine, at }) => ({ id, mine, at }));
     },
     keepText: async (key, text) => { const bytes = textBytes(text); await put(key, target => fs.writeFile(target, bytes, { mode: 0o600, flag: 'wx' }), () => true); },
-    overwrite: async (key, disk, revision, text) => { const bytes = textBytes(text); return write(key, disk, revision, () => bytes); },
+    async overwrite(key, disk, revision, text) {
+      const bytes = textBytes(text);
+      texts.add(textOf(key, await digest(bytes)));
+      return write(key, disk, revision, () => bytes);
+    },
     async restore(key, disk, revision, id) {
       // Looked up again once what it replaces is kept: keeping the same bytes gives the version another name.
       const file = async () => { const version = (await list(key)).find(item => item.id === id); if (!version) throw new Error('没有可以恢复的版本。'); return version.file; };
@@ -163,4 +198,4 @@ function createKeptFiles({ folder, now = Date.now }) {
   };
 }
 
-module.exports = { createKeptFiles, localDisk, remoteDisk };
+module.exports = { createKeptFiles, createWrittenVersions, isWritten, writtenAs, localDisk, remoteDisk };

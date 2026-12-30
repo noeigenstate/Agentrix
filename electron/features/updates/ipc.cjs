@@ -17,13 +17,13 @@ function interruptionText(work, notes, t) {
 const workCount = work => work.reduce((sum, { roles, answering }) => sum + roles + answering, 0);
 
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [],
-  endingNotes = () => [], setQuitting, holdTurns = () => () => {}, coverMs = 0, unsettled = () => false }) {
+  endingNotes = () => [], setQuitting, holdTurns = () => () => {}, waitingCount = () => 0, coverMs = 0, unsettled = () => false }) {
   let installingUpdate = false, markedQuitting = false, installEpoch = 0, releaseTurns = null;
   // The lock. restarting: the window was told to cover itself, covered: it has. starting: the installer was asked to start. leaving: the app closes for good.
   // stayed: tells the automatic install that the app is still here after its installer was ready.
   let restarting = false, covered = false, starting = false, leaving = false, answerCover = null, givenUp = null, stayed = null, toldWork = 0;
-  // From the last look on no turn begins, until the app has closed or stays after all.
-  function hold() { releaseTurns ??= holdTurns(); return true; }
+  // From the last look on no turn begins, until the app has closed or stays after all. asked: the owner asked for this install, which is then a quit.
+  function hold(options) { releaseTurns ??= holdTurns(options); return true; }
   // Covers the window for the last look; coverMs is how long it may take, 0 for no window to cover. True once all the owner did before is with main.
   async function cover() {
     if (!coverMs || covered) return true;
@@ -106,6 +106,8 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     toldWork = workCount(work);
     const count = work.length ? 0 : liveTerminalCount();
     if (!work.length && !count && !notes.length) return true;
+    const waiting = waitingCount();
+    if (waiting) notes.unshift(t('{count} 条消息还没送达，会作为未发送留在对话里，下次打开可以取回或再发。', { count: waiting }));
     const result = await dialog.showMessageBox(getWindow(), !count ? {
       type: 'question', title: t('重启并安装更新'), message: t('现在更新会打断正在进行的工作'),
       detail: interruptionText(work, notes, t), buttons: [t('稍后'), t('现在更新')], defaultId: 0, cancelId: 0,
@@ -124,7 +126,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     if (!stands) throw new Error('窗口没有及时响应，这次没有安装更新，请再试一次。');
     if (unsettled() || workCount(runningWork()) > toldWork)
       throw new Error('刚刚有新的任务、未保存的文件或打开的对话框，这次没有安装更新。处理好后请再点更新。');
-    return holdNow();
+    return holdNow({ asked: true });
   }
   function countToGiveUp() { clearTimeout(givenUp); givenUp = setTimeout(giveUp, GIVEN_UP_MS); givenUp.unref?.(); }
   function startInstaller() {

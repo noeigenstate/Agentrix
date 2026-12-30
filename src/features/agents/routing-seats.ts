@@ -224,6 +224,15 @@ export function resolveDraftSeats(defaults: SeatMap, roles: TeamRole[], config: 
 export const baselineFor = (info: SeatsInfo, scope: Scope) =>
   resolveDraftSeats(info.defaults, draftRoles(info, configFor(info, scope)), configFor(info, scope), info.catalog);
 
+// Whether the lead runs with another model, depth or speed under `after` than under `before`: main stops the reply it is at when that is saved.
+export function movesLead(info: SeatsInfo, before: RoutingConfig, after: RoutingConfig): boolean {
+  const [was, now] = [before, after].map(config => {
+    const seat = resolveDraftSeats(info.defaults, draftRoles(info, config), config, info.catalog)[info.lead];
+    return seat && { ...seat, fast: runningFast(info, seat) };
+  });
+  return !!now && !sameSeat(was, now);
+}
+
 // `chosen` is the seat the owner just set: it becomes the role's own choice also when it equals what the role ran by default.
 export function updateDraftSeats(config: RoutingConfig, previous: SeatMap, next: SeatMap, chosen?: SlotId): RoutingConfig {
   const roles = { ...config.roles };
@@ -353,12 +362,20 @@ function assignRow(map: SeatMap, slot: SlotId, row: SeatModel | undefined, catal
   if (!row) return { ok: false, reason: 'unknown-model' };
   if (!row.available) return { ok: false, reason: 'unavailable' };
   if (current?.model === row.model) return { ok: false, reason: 'same' };
-  const before = kept.find(seat => seat.model === row.model) ?? kept.find(seat => sameModel(catalog, seat.model, row.model));
+  // An alias and the release it runs are one model at work: between the two a role keeps the depth and speed it has now.
+  const runs = (id: string) => aliasTarget(catalog, id) ?? id, held = current && runs(current.model) === runs(row.model) ? [current] : kept;
+  const before = held.find(seat => seat.model === row.model) ?? held.find(seat => sameModel(catalog, seat.model, row.model));
   const seat = before && rowEfforts(row).includes(before.effort) && speedFits(before.fast, row) ? { ...before, model: row.model }
     : fitSeat(before ?? current ?? { model: row.model, effort: 'high' }, row);
   return { ok: true, map: withSlot(map, slot, seat) };
 }
-export const assignModel = (map: SeatMap, slot: SlotId, model: string, catalog: SeatModel[], kept: Seat[] = []): Edit =>
+// From a list that shows an alias as the release it runs (the 模型盘): that release picked again leaves the alias.
+export function assignModel(map: SeatMap, slot: SlotId, model: string, catalog: SeatModel[], kept: Seat[] = []): Edit {
+  const row = modelRow(catalog, model), running = aliasTarget(catalog, getSlot(map, slot)?.model ?? '');
+  return row && row.model === running ? { ok: false, reason: 'same' } : assignRow(map, slot, row, catalog, kept);
+}
+// From the model list, which has a row for the alias and one for its release: the role gets the very row.
+export const assignListed = (map: SeatMap, slot: SlotId, model: string, catalog: SeatModel[], kept: Seat[] = []): Edit =>
   assignRow(map, slot, modelRow(catalog, model), catalog, kept);
 // 其他模型…: an id typed in by the owner. A listed id is its row; any other valid id takes its family from the id. The owner names the
 // model, so a list or a program that cannot be read now does not refuse it; the card says what is wrong.
@@ -452,7 +469,8 @@ export async function saveSeats(api: SeatsApi, scope: Scope, projectId: string |
 
 // 模型盘: the catalog grouped by family and then by model line, the line read from the id (never from a list of names, so a new line shows up by itself). Each line shows its aliases
 // and its newest version first; older versions fold away. A search keeps only the matching rows.
-type PaletteLine = { name: string; shown: SeatModel[]; older: SeatModel[] };
+// latest: the alias that follows the line's newest release, for the model list alone.
+type PaletteLine = { name: string; latest?: SeatModel; shown: SeatModel[]; older: SeatModel[] };
 type PaletteGroup = { family: AgentProvider; shortLabel: string; total: number; lines: PaletteLine[] };
 const idVersion = (model: string): number[] => (model.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '').match(/\d+(?:\.\d+)*/g) ?? []).flatMap(part => part.split('.').map(Number));
 const versionNewer = (a: number[], b: number[]) => { for (let at = 0; at < Math.max(a.length, b.length); at++) if ((a[at] ?? 0) !== (b[at] ?? 0)) return (a[at] ?? 0) > (b[at] ?? 0); return false; };
@@ -475,9 +493,10 @@ export function paletteGroups(catalog: SeatModel[], query = ''): PaletteGroup[] 
       const current = (row: SeatModel) => isAliasRow(row) || !idVersion(row.model).length || (!versionNewer(idVersion(row.model), top) && !versionNewer(top, idVersion(row.model)));
       const weight = (row: SeatModel) => isAliasRow(row) ? 0 : idVersion(row.model).length ? 2 : 1;
       // An alias and the release it runs read the same; the release stays.
+      const latest = all.find(row => isAliasRow(row) && aliasTarget(catalog, row.model));
       const shown = all.filter(current).filter(row => !(isAliasRow(row) && aliasTarget(catalog, row.model))).sort((a, b) => weight(a) - weight(b));
       const older = all.filter(row => !current(row)).sort((a, b) => versionNewer(idVersion(a.model), idVersion(b.model)) ? -1 : versionNewer(idVersion(b.model), idVersion(a.model)) ? 1 : 0);
-      return { name, shown: shown.filter(match), older: older.filter(match) };
+      return { name, latest, shown: shown.filter(match), older: older.filter(match) };
     }).filter(line => line.shown.length || line.older.length);
     return [{ family, shortLabel, total: rows.filter(row => !(isAliasRow(row) && aliasTarget(catalog, row.model))).length, lines }];
   });

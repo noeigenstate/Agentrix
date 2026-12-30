@@ -782,11 +782,16 @@ function createClaudeSession(spec, emit, dependencies) {
     for (const id of messageInputIds(message)) {
       if (run.returned.has(id)) continue;
       if (run.interruptedInputs && !run.interruptedInputs.has(id)) continue;
-      if (turnId) receipt(id, 'consumed');
-      else untold.push(id);
+      const read = { id, answered: isModelOutput(message) };
+      if (turnId) tellRead(read);
+      else untold.push(read);
     }
   }
-  function tellConsumed() { for (const id of untold.splice(0)) receipt(id, 'consumed'); }
+  const isModelOutput = ({ type, message, event }) => ['assistant', 'stream_event'].includes(type) && (message ?? event?.message)?.model !== '<synthetic>';
+  // As the session closes, Claude Code may name a message it has just picked up, in an init or the result of the turn it cut off, and have
+  // written it nowhere. Only what the model puts out for it says then that it was read.
+  function tellRead({ id, answered }) { if (answered || !stopping) receipt(id, 'consumed'); }
+  function tellConsumed() { untold.splice(0).forEach(tellRead); }
   function hasStreamStartOutput(message) {
     if (message.type !== 'stream_event' || message.event?.type !== 'content_block_start') return false;
     const text = message.event.content_block?.text ?? message.event.content_block?.thinking;
@@ -840,7 +845,7 @@ function createClaudeSession(spec, emit, dependencies) {
   // What Claude Code announced as started is read by the turn that ends, also where its result names no message (a turn that failed
   // in its setup). A message after the ones the result names may be the next turn's: it stays for that one. A stop settles its own.
   function settleStarted(run, message) {
-    if (run.interruptedInputs) return;
+    if (run.interruptedInputs || stopping) return;
     const later = new Set(unreadAfter(message));
     for (const id of run.startedInputs) {
       if (later.has(id)) continue;
@@ -880,7 +885,7 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   function beginReply(run, message) {
     // Only the CLI's acknowledgement of a waiting owner message can arm completion. Background replies can arrive first.
-    const owner = !stopping && spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(id => pendingInput(id) && !internalIds.has(id));
+    const owner = !stopping && spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(({ id }) => pendingInput(id) && !internalIds.has(id))?.id;
     if (!owner && message.type === 'result') return tellConsumed();
     run.busy = true;
     begin(owner ? 'user' : 'automatic', owner || message.user_message_uuid || null);
@@ -942,9 +947,11 @@ function createClaudeSession(spec, emit, dependencies) {
   function settleDropped(run, cancelled) {
     if (closed || run.closing) return;
     const dropped = cancelled.filter(pendingInput), ownTurn = dropped.includes(turnInputId);
-    for (const id of dropped) { receipt(id, 'rejected', UNSENT.stopped); run.returned.add(id); }
+    for (const id of dropped) { receipt(id, 'rejected', stopping ? UNSENT.closed : UNSENT.stopped); run.returned.add(id); }
     run.recallAnswered = !!run.interruptedInputs;
-    if (stopping || !dropped.length || run.underWay || turnId && !ownTurn) return;
+    if (!dropped.length || run.underWay || turnId && !ownTurn) return;
+    // close() settles the rest.
+    if (stopping) { run.stoppedResult?.resolve(); return; }
     const waiting = new Set(run.afterDrop?.map(item => item.clientMessageId));
     if ([...sent.keys()].some(id => pendingInput(id) && !waiting.has(id))) return;
     for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
@@ -1234,7 +1241,8 @@ function createClaudeSession(spec, emit, dependencies) {
           if (!run.woken) normalize(message, { live: true });
           continue;
         }
-        if (stopping && (message.type !== 'result' || message.parent_tool_use_id)) continue;
+        // A session that closes shows no more of the turn, but what the model still answers was sent.
+        if (stopping && (message.type !== 'result' || message.parent_tool_use_id)) { consumed(run, message); continue; }
         tellCli(run, message);
         if (!message.parent_tool_use_id && !message.isSidechain) {
           if (['assistant', 'stream_event'].includes(message.type) || message.type === 'system' && message.subtype === 'init') run.underWay = true;
@@ -1894,14 +1902,16 @@ function createClaudeSession(spec, emit, dependencies) {
       const run = active, lost = disconnected || remote?.connection?.closed === true;
       if (!disconnected) setState('stopping');
       requests.cancel();
-      if (!lost && run?.busy && run.initialized && !run.closing) {
+      // The turn can end while the waits above last, and Claude Code goes on with what it has not read.
+      if (!lost && run && (run.busy || [...sent.keys()].some(pendingInput)) && run.initialized && !run.closing) {
         // Interrupt can return the final cumulative usage; keep consuming only that result before closing.
         const result = run.stoppedResult ??= Promise.withResolvers();
-        if (!run.interruptedInputs) {
+        // Claude Code would begin on the messages it has not read as this turn ends, so it drops them, also where a stop before left them there.
+        if (!run.interruptedInputs || run.recallsQueue && !run.recalling) {
           markInterrupted(run);
-          try { Promise.resolve(run.query.interrupt?.()).catch(() => {}); } catch { }
+          try { Promise.resolve(interruptQuery(run, true)).catch(() => {}); } catch { }
         }
-        await waitStopResult(run, result);
+        await Promise.all([waitStopResult(run, result), waitWithin(run.recalling, STOP_RESULT_TIMEOUT_MS)]);
       }
       // Full retirement owns cleanup; ordinary Stop still preserves live background work.
       let failure;
@@ -2333,6 +2343,8 @@ function createClaudeSession(spec, emit, dependencies) {
       return { providerSessionId: providerId };
     },
     connection, interrupt: options => { stops++; return interrupt(options); },
+    // `delivered` says the CLI was given a message, which it reads (`consumed`) once its turn comes to it. An idle one has none left to read.
+    get readsLater() { return state !== 'idle'; },
   };
 }
 module.exports = { createClaudeSession, createSecretCleaner, inputQueue };

@@ -210,3 +210,24 @@ test('no network fails quietly without taking focus and recovers on the next cal
   await microtasks();
   assert.equal(f.updater.checks, 3);
 });
+
+test('while updates install themselves a look comes every five minutes, also after one that failed; without it every four hours', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { manager, updater } = fixture(t);
+  manager.setAutoUpdate(true);
+  manager.start();
+  t.mock.timers.tick(INITIAL_MS); await microtasks(12);
+  assert.equal(updater.checks, 1);
+  const found = updater.checkForUpdates;
+  updater.checkForUpdates = async () => { updater.checks++; throw new Error('offline'); };
+  t.mock.timers.tick(5 * 60_000); await microtasks(12);
+  assert.deepEqual([updater.checks, manager.getState().status], [2, 'error']);
+  updater.checkForUpdates = found;
+  t.mock.timers.tick(5 * 60_000); await microtasks(12);
+  assert.deepEqual([updater.checks, manager.getState().status], [3, 'current']);
+  manager.setAutoUpdate(false);
+  t.mock.timers.tick(5 * 60_000); await microtasks(12);
+  assert.equal(updater.checks, 3);
+  t.mock.timers.tick(INTERVAL_MS); await microtasks(12);
+  assert.equal(updater.checks, 4);
+});

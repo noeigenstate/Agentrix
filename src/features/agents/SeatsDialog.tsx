@@ -9,9 +9,9 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, Seat, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
-  ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
+  ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   firstRefusal, getSlot, isAvailable, mergeDraft, modelRow, seatOf, sameRoleConfig, saveSeats, startScope, swapSlots, agentOfModel, moveRole,
-  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges,
+  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges, movesLead,
   type DraftMerge, type Edit, type RoleChange, type Scope, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -23,10 +23,10 @@ import { resolveRouting, RoutingReview, routingError, routingLayer } from './Rou
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
 import { accessLabel } from './role-definition.ts';
 import { BatchNotice, BatchRemove, listed, type TeamSelection } from './SeatsBatch';
-import type { CustomText } from './SeatsBatchModels';
+import { LeadStop, type CustomText } from './SeatsBatchModels';
 import type { ModelPlan } from './seats-batch-models.ts';
 import { batchOf, batchWithout, copyId, pickRange, renamedBatch, roomFor, undoBatch, undoLosses, withoutRoles, type Batch, type RolePick } from './seats-batch';
-import { catalogError, DetailsColumn, ListNote, useRenamed, type Renamed } from './SeatsDetails';
+import { catalogError, choiceLabel, DetailsColumn, ListNote, useRenamed, type Renamed } from './SeatsDetails';
 import { ROLE_CARDS, RoleActions, RoleLibrary, TeamRoster } from './SeatsList';
 import './seats-dialog.css';
 
@@ -417,6 +417,9 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const changes = (key: Scope) => unsavedIn(infoFor(whole, key), drafts[key], sending?.scope === key ? sending.config : undefined);
   const unsaved = { project: changes('project'), template: changes('template') };
   const count = unsaved[scope], dirty = count > 0;
+  // Either scope's draft: 保存并关闭 saves both. The template reaches the project only while that has no settings of its own.
+  const moves = (key: Scope) => { const draft = drafts[key]; return !!draft && movesLead(infoFor(whole, key), draft.base.config, draft.config); };
+  const leadMoves = moves('project') || !whole.config && moves('template');
   const teamError = checkTeamRules(roles);
   // As main does, a save judges only the choices the roles hold themselves: one that follows another role's model has none.
   const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles);
@@ -485,7 +488,8 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     else leave();
   });
   return {
-    baseline, accepted, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, renamed, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
+    baseline, accepted, working, roles, config, enabled, team, dirty, count, leadMoves, refusal, teamError,
+    scope, renamed, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
@@ -634,12 +638,13 @@ function choiceActions(
   };
   const assigned = (result: Edit, slot: SlotId, model: string) => {
     const seat = getSlot(working, slot), notes = result.ok && seat ? fitNotes(catalog, { ...seat, fast: runningFast(info, seat) }, result.map[slot]) : [];
-    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: label(model) }), ...notes].join(t('；')), model, slot);
+    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: choiceLabel(catalog, model) }), ...notes].join(t('；')), model, slot);
   };
-  const assign = (slot: SlotId, model: string) => {
+  // place: how the list the model comes from is read. Only the model list has a row for an alias beside its release.
+  const assign = (slot: SlotId, model: string, place = assignListed) => {
     const reason = modelReason(slot, model);
     if (reason) { setNotice({ kind: 'error', text: reason }); return; }
-    assigned(chosen(assignModel(working, slot, model, catalog, heldSeats(slot)), slot), slot, model);
+    assigned(chosen(place(working, slot, model, catalog, heldSeats(slot)), slot), slot, model);
   };
   const swap = (from: SlotId, slot: SlotId) => {
     const reason = modelReason(from, getSlot(working, slot)?.model) ?? modelReason(slot, getSlot(working, from)?.model);
@@ -652,7 +657,7 @@ function choiceActions(
     const lost = result.ok ? [from, slot].flatMap(id => fitNotes(catalog, { ...result.map[id], ultracode: working[id]?.ultracode }, result.map[id])) : [];
     apply(result, [t('草稿 · {first} 与 {second} 互换了模型', { first: seatName(from), second: seatName(slot) }), ...lost].join(t('；')));
   };
-  const drop = (slot: SlotId, model: string, from: SlotId | null) => { if (from) swap(from, slot); else assign(slot, model); };
+  const drop = (slot: SlotId, model: string, from: SlotId | null) => { if (from) swap(from, slot); else assign(slot, model, assignModel); };
   // 其他模型…: a refused id stays in the box with its reason; an accepted one is assigned like a listed model.
   const submitCustom = (slot: SlotId) => {
     const model = (custom?.text ?? '').trim();
@@ -1075,7 +1080,8 @@ function ConversationChoices({ state }: DialogPart) {
 
 function DialogStrip({ state }: DialogPart) {
   const { moved, label, seatName, info } = state.source;
-  const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave, hasDrafts, memoryUnsaved, dirty, blocked, saveAndClose, batch, config } = state.draft;
+  const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave,
+    hasDrafts, memoryUnsaved, dirty, blocked, saveAndClose, batch, config, leadMoves } = state.draft;
   const problem = state.source.notice?.kind === 'error' ? state.source.notice.text : outdated ? changedText(info, scope) : null;
   const { keepButton } = state.panels;
   const english = currentLanguage() === 'en';
@@ -1095,6 +1101,7 @@ function DialogStrip({ state }: DialogPart) {
         <button type="button" className="seats-btn" data-clash-mine onClick={() => clash.settle('mine')}>{t('保留我的')}</button>
         <button type="button" className="seats-btn" data-clash-theirs onClick={() => clash.settle('theirs')}>{t('用别处的')}</button></div>}
       {teamError && <div className="seats-banner is-bad" role="alert">{routingError(teamError)}</div>}
+      {leadMoves && <LeadStop projectId={state.props.projectId} lead={info.lead} />}
       <PaneSwitches state={state} />
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={16} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}

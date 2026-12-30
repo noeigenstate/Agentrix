@@ -186,6 +186,7 @@ function codexPeer() {
       if (/^(?:thread|turn)\//.test(method) && method !== 'thread/start' && !params.threadId) { write({ id, error: { code: -32602, message: 'missing threadId' } }); continue; }
       write({ id, result: answers[method]?.(params) ?? {} });
       if (/start$/.test(method) && turn) notify('turn/started', { turn: { id: turn.id, rootTurnId: turn.id } });
+      if (method === 'turn/start') notify('item/completed', { turnId: turn.id, item: { type: 'userMessage', id: 'item', clientId: params.clientUserMessageId, content: params.input } });
     }
     done();
   } });
@@ -198,7 +199,7 @@ for (const command of ['/review', '/compact']) test(`Codex: a message sent durin
   await goesAtOnce(f, 'Codex has the command');
   await cli.send('and the tests');
   await f.asks(lost('“and the tests”'));
-  const taken = cli.events.wait(({ type, payload }) => type === 'input.receipt' && payload.status === 'delivered');
+  const taken = cli.events.wait(({ type, payload }) => type === 'input.receipt' && payload.status === 'consumed' && payload.clientMessageId !== undefined);
   peer.end(); await taken;
   await goesAtOnce(f, 'Codex has the message');
 });
@@ -211,13 +212,19 @@ async function claude(f) {
     if (fake.calls.length > 1) await gate.promise;
     return { account: { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none' } };
   } });
+  const reads = async count => {
+    await waitFor(() => fake.inputs.length === count, 'the message is given');
+    const { uuid } = fake.inputs.at(-1), read = cli.events.wait(({ type, payload }) => type === 'input.receipt' && payload.clientMessageId === uuid && payload.status === 'consumed');
+    fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: uuid, message: { id: randomUUID(), content: [{ type: 'text', text: 'on it' }] } });
+    await read;
+  };
   const runtime = createClaudeRuntime({ directory: path.join(f.root, 'data'), safeStorage, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'offline-only' });
   runtime.credentials.save('sk-ant-offline-account-not-real');
   const cli = await lead(f, 'claude', runtime), first = randomUUID();
   f.leaving.unshift(() => gate.resolve());
   await cli.send('first', [], first);
-  await waitFor(() => fake.inputs.length === 1, 'the first message is taken');
-  return { ...cli, fake, open: gate.resolve, changeKey: () => runtime.credentials.save('sk-ant-another-offline-key-not-real'),
+  await reads(1);
+  return { ...cli, fake, reads, open: gate.resolve, changeKey: () => runtime.credentials.save('sk-ant-another-offline-key-not-real'),
     end: () => fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuids: [first], subtype: 'success', terminal_reason: 'completed',
       queued_turn_count: 0, total_cost_usd: 0, modelUsage: {} }) };
 }
@@ -242,7 +249,7 @@ test('Claude: a message that waits for a new start after a key change is asked a
   await waitFor(() => cli.fake.calls.length === 2, 'the new start is under way');
   await f.asks(lost('“second”'));
   cli.open(); await second;
-  await waitFor(() => cli.fake.inputs.length === 2, 'Claude has it');
+  await cli.reads(2);
   await goesAtOnce(f, 'Claude has it');
 });
 

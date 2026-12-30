@@ -102,8 +102,7 @@ function createRemoteRefresh(host, deliverMode) {
     };
     // Render and compare the guide only once the runtime knows its model. A newer save replaces a waiting write.
     const previous = waiting.get(remote), spec = s.nativeSpec;
-    if (!previous && (!lead || lead.model === spec?.model && lead.effort === spec?.effort && (lead.fast ?? false) === (spec?.fast ?? false)
-      && (lead.ultracode ?? false) === (spec?.ultracode ?? false))) return write();
+    if (!previous && (!lead || runsSeat(spec, lead))) return write();
     const next = (applied || previous).then(() => {
       if (waiting.get(remote) !== next) return;
       waiting.delete(remote);
@@ -114,10 +113,35 @@ function createRemoteRefresh(host, deliverMode) {
   };
 }
 
+const runsSeat = (spec, seat) => seat.model === spec?.model && seat.effort === spec?.effort && (seat.fast ?? false) === (spec?.fast ?? false)
+  && (seat.ultracode ?? false) === (spec?.ultracode ?? false);
+
+// A change of the lead nobody saved (a newer default in its CLI's list, a CLI installed or gone) waits here while its pane is at work: applied
+// at once, it would stop the running reply. Per pane: the change as it stood, and whether it moves the lead to another CLI.
+function createHeldLeads(host) {
+  const held = new Map();
+  const atWork = id => host.nativeSessions?.atWork?.(id) === true;
+  // The lead's own choice in the settings, and what it comes to: a save that leaves both as they are says nothing of this change.
+  function choiceOf(info, seat) {
+    const { model, effort, fast, ultracode } = (info?.config ?? info?.template)?.roles?.[info.lead] ?? {};
+    return JSON.stringify([info?.leadAgent, seat, { model, effort, fast, ultracode }]);
+  }
+  return {
+    moves: id => held.get(id)?.moving === true,
+    waits(id, { info, seat, moving, wanted, saved, starting }) {
+      const choice = choiceOf(info, seat);
+      const waits = wanted && !starting && (!saved || held.get(id)?.choice === choice) && atWork(id);
+      if (waits) held.set(id, { choice, moving }); else held.delete(id);
+      return waits;
+    },
+    rested: () => [...held.keys()].filter(id => !atWork(id)),
+    forget: id => held.delete(id),
+  };
+}
+
 // What a routing save changes in the sessions already running. `host` is the app shell (main.cjs), read on every call.
 function createSessionPresentation(host) {
-  const modes = createPendingModeNotes(host);
-  const checkRouting = id => refreshRoutingNotes(undefined, undefined, id);
+  const modes = createPendingModeNotes(host), heldLeads = createHeldLeads(host);
   const deliverMode = (s, leaving, notify) => {
     if (leaving || !s.resumeWhenConductor && !hasConversation(host, s)) {
       modes.defer(s);
@@ -167,20 +191,23 @@ function createSessionPresentation(host) {
     }
   }
 
-  // A routing save reaches every running native lead: its model, its mode and the seats its role tools read.
-  function refreshRoutingNotes(leadMoves = new Set(), savedProjectId, reconnected) {
+  // A routing save reaches every running native lead: its model, its mode and the seats its role tools read. savedProjectId is null where
+  // nobody saved (RoutingStore.publish). `reconnected` and `rested` name the one pane to look at: its channel is back, or its work has ended.
+  function refreshRoutingNotes(leadMoves = new Set(), savedProjectId, reconnected, rested) {
     const { sessions, store, nativeSessions, routing, report, adapterOf } = host;
     const remoteWrites = [], reconcile = new Map(), seatsByProject = new Map(), infoByProject = new Map();
     if (savedProjectId && !reconnected) updateStoppedPreferences(savedProjectId);
-    const panes = new Map(sessions);
+    const panes = new Map(sessions), only = reconnected ?? rested, starting = new Set();
+    const checkRouting = id => refreshRoutingNotes(undefined, savedProjectId === null ? null : undefined, id);
     for (const spec of nativeSessions?.pendingStarts?.() ?? []) {
+      starting.add(spec.terminalId);
       if (!panes.get(spec.terminalId)?.nativeStructured || panes.get(spec.terminalId).status === 'exited') {
         panes.set(spec.terminalId, { ...spec, nativeSpec: spec, nativeStructured: true, cliActive: true });
       }
     }
     const projectsById = panes.size > 1 ? new Map(store.projects.map(project => [project.id, project])) : null;
     for (const s of panes.values()) {
-      if (!s.nativeStructured || reconnected && s.terminalId !== reconnected) continue;
+      if (!s.nativeStructured || only && s.terminalId !== only) continue;
       const saved = savedProjectId === s.projectId || leadMoves.has(s.projectId);
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = changingLead(state);
@@ -205,18 +232,21 @@ function createSessionPresentation(host) {
       // It moves when the seat changed to another CLI under it, or when the owner saves this project's routing while it runs on
       // another CLI than the seat's. A pane merely restored on its own CLI stays there until then: nothing moves at startup.
       const elsewhere = !!nativeSessions?.reconcileLead && (s.cliActive || reconnecting) && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
-      const moving = elsewhere && (savedProjectId === project.id || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
+      const moves = elsewhere && (savedProjectId === project.id || heldLeads.moves(s.terminalId) || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
+      const selected = nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
+      const launch = s.nativeSpec?.launchModelOptions;
+      const historical = launch && selected && !nativeSessions.routingPending?.(s.terminalId) && launch.model === selected.model && launch.effort === selected.effort
+        && (s.nativeSpec.fast ?? false) === (selected.fast ?? false) && (!state || state.phase === 'stable' && state.outcome !== 'failed');
+      const waits = heldLeads.waits(s.terminalId, { info, seat: selected || null, moving: moves, saved: savedProjectId !== null, starting: starting.has(s.terminalId),
+        wanted: moves || selected && !historical && !runsSeat(s.nativeSpec, selected) });
+      const moving = moves && !waits;
       const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
         && state.toAgent === info?.leadAgent;
       if (changing || moving || retry) {
         if (!reconcile.has(project.id)) reconcile.set(project.id, new Set());
         if (moving) reconcile.get(project.id).add(s.terminalId);
       }
-      const selected = nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
-      const launch = s.nativeSpec?.launchModelOptions;
-      const historical = launch && selected && !nativeSessions.routingPending?.(s.terminalId) && launch.model === selected.model && launch.effort === selected.effort
-        && (s.nativeSpec.fast ?? false) === (selected.fast ?? false) && (!state || state.phase === 'stable' && state.outcome !== 'failed');
-      const lead = !historical && selected;
+      const lead = !historical && !waits && selected;
       const applied = lead && nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false,
         ...(adapterOf(s.agent)?.manifest?.models.ultracodeLead && { ultracode: lead.ultracode === true }) }).catch(report);
       if (reconnecting) continue;
@@ -231,7 +261,16 @@ function createSessionPresentation(host) {
     return remoteWrites.length ? Promise.allSettled(remoteWrites) : null;
   }
 
-  return { refreshRoutingNotes, claimModeNote: modes.claim, forgetModeNote: modes.forget };
+  // Called with every state main tells: a lead whose work has ended takes the change that waited for it.
+  function applyHeldLeads() {
+    for (const id of heldLeads.rested()) {
+      refreshRoutingNotes(undefined, null, undefined, id);
+      // A pane that ended meanwhile takes nothing: its next start opens with the seat as it is then.
+      heldLeads.forget(id);
+    }
+  }
+
+  return { refreshRoutingNotes, applyHeldLeads, claimModeNote: modes.claim, forgetModeNote: modes.forget };
 }
 
 module.exports = { createSessionPresentation };

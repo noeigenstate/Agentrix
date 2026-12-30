@@ -1,12 +1,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, plainRefusal, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
+const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
 const { projectPaths } = require('../../project-paths.cjs');
 const { FILE_POSITION, withoutPosition, resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { isPageFile } = require('./file-kind.cjs');
 const { editorPath } = require('./editor-guard.cjs');
-const { createKeptFiles, localDisk, remoteDisk } = require('./kept-files.cjs');
+const { createKeptFiles, createWrittenVersions, isWritten, writtenAs, localDisk, remoteDisk } = require('./kept-files.cjs');
 const { findInFile } = require('./file-search.cjs');
 const { downloadRemoteFile, enrichRemoteDirectory, pickLocalForUpload, createRemoteDownloadTokens, downloadRemoteEntries } = require('./remote-files.cjs');
 
@@ -97,7 +97,7 @@ async function saveRemoteFile(remote, path, page, revision, content) {
 }
 
 function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, previewResources, app }) {
-  const fileSaves = new Set();
+  const fileSaves = new Set(), writtenVersions = createWrittenVersions();
   const keptFiles = createKeptFiles({ folder: () => path.join(app.getPath('userData'), 'kept-files') });
   void keptFiles.clean().catch(() => {});
   // What is known of each file read: its name on disk, links followed and in its own capitals, and its permissions; both are asked for again once it is gone.
@@ -133,20 +133,21 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     }
     return location;
   }
+  const withResource = (project, relative, preview) => ['image', 'html', 'markdown', 'video'].includes(preview.kind)
+    ? { ...preview, ...previewResources.open(project, relative, preview.kind, preview.mimeType) } : preview;
   async function readFile(id, relativePath, page = 0) {
     const project = findProject(id), location = await locate(id, relativePath);
     const { mode, ...preview } = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
     if (mode !== undefined) known.set(placeOf(project, relativePath), { mode });
     else if ('content' in preview) await identify(project, relativePath).catch(() => {});
-    if (['image', 'html', 'markdown', 'video'].includes(preview.kind)) return { ...preview, ...previewResources.open(location.project, location.relative, preview.kind, preview.mimeType) };
-    return preview;
+    return withResource(location.project, location.relative, preview);
   }
   handle('project:file', readFile);
   // A file that cannot be looked at now (an SSH project not connected, a file held by another program) is unknown, not an error: it is asked again later.
-  handle('project:file-state', async (id, relativePath, revision) => {
+  handle('project:file-state', async (id, relativePath, given) => {
     const remote = findProject(id).kind === 'ssh';
     try {
-      const { project, relative } = await locate(id, relativePath);
+      const { project, relative } = await locate(id, relativePath), revision = await onDisk(findProject(id), relativePath, given);
       if (!remote) return { remote, state: await projectFileState(project, relative, revision) };
       const found = await remoteFor(id).request('stat', { path: relative });
       return { remote, state: !found.file ? 'missing' : found.revision === revision.split('#')[0] ? 'same' : 'changed' };
@@ -169,10 +170,12 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   }
   // Only tells whose text a version is, so it never fails the save it follows.
   const owned = (project, relativePath, { revision }) => identify(project, relativePath).then(({ key }) => keptFiles.owned(key, revision)).catch(() => {});
-  async function saveFile(id, relativePath, pageIndex, revision, content) {
+  async function saveFile(id, relativePath, pageIndex, given, content) {
     const project = findProject(id), key = fileKey(project, relativePath);
     if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
     return writing(key, async () => {
+      const find = () => onDisk(project, relativePath, given).catch(async error => { throw await refusal(project, relativePath, error); });
+      const revision = isWritten(given) ? await find() : given;
       const preview = project.kind === 'ssh'
         ? await saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
         : await saveProjectFile(project, relativePath, pageIndex, revision, content, fileOperations?.keepAccess);
@@ -189,20 +192,29 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     return [key, project.kind === 'ssh' ? remoteDisk({ request: async (...args) => remoteFor(project.id).request(...args) }, relative, mode)
       : localDisk(project, relative, { mode, keepAccess: fileOperations?.keepAccess })];
   }
+  // The revision to look for or write over: one a write left unread is what the file has now, if that still is what was written.
+  const onDisk = (project, relativePath, revision) => writtenVersions(placeOf(project, relativePath), async () => (await keptAt(project, relativePath))[1], revision);
+  const refusal = async (project, relativePath, error) => project.kind === 'ssh' ? plainRemoteError(error) : plainRefusal(error, project, relativePath);
   function keptWrite(id, relativePath, run) {
-    const project = findProject(id), ssh = project.kind === 'ssh';
+    const project = findProject(id);
     return writing(fileKey(project, relativePath), async () => {
-      try { return await run(...await keptAt(project, relativePath)); } catch (error) { throw ssh ? plainRemoteError(error) : await plainRefusal(error, project, relativePath); }
+      try { return await run(...await keptAt(project, relativePath)); } catch (error) { throw await refusal(project, relativePath, error); }
     });
   }
+  // The text is in the file: a reading that fails after that is no failed save. What was written stands for it.
+  async function readWritten(project, relativePath, text) {
+    const { bytes, revision } = await writtenAs(text), preview = writtenPreview(relativePath, bytes, revision);
+    preview.revision = await onDisk(project, relativePath, preview.revision).catch(() => preview.revision);
+    return withResource(project, relativePath, preview);
+  }
   handle('project:file-overwrite', async (id, relativePath, revision, text) => {
+    const project = findProject(id);
     const result = await keptWrite(id, relativePath, (key, disk) => keptFiles.overwrite(key, disk, revision, text));
     if (result.changed) return result;
-    const preview = await readFile(id, relativePath);
-    await owned(findProject(id), relativePath, preview);
-    return { preview };
+    return { preview: await readFile(id, relativePath).catch(() => readWritten(project, relativePath, text)) };
   });
-  handle('project:file-restore', (id, relativePath, revision, version) => keptWrite(id, relativePath, (key, disk) => keptFiles.restore(key, disk, revision, version)));
+  handle('project:file-restore', (id, relativePath, revision, version) => keptWrite(id, relativePath,
+    async (key, disk) => keptFiles.restore(key, disk, await onDisk(findProject(id), relativePath, revision), version)));
   handle('project:file-keep', (id, relativePath, text) => keptWrite(id, relativePath, key => keptFiles.keepText(key, text)));
   handle('project:file-kept', async (id, relativePath) => keptFiles.offered(...await keptAt(findProject(id), relativePath)));
   handle('project:file-find', (id, relativePath, search) => {

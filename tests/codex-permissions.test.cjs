@@ -609,19 +609,19 @@ test('the three permissions names are one list: main’s module, the window’s 
   }
 });
 
-test('the router keeps /permissions for this card’s session and its next conversation, never for the Settings default', async t => {
+test('the router keeps /permissions for this conversation, never for the Settings default, which /new takes', async t => {
   const root = directory(t), servers = [];
   const factory = createCodexRuntime({ platform: 'linux', resolveExecutable: async () => 'fake-only', spawnProcess: () => { const server = codexServer({ threadId: `thread-${servers.length}` }); servers.push(server); return server.child; } });
   const settingsSpec = { terminalId: 't', projectId: 'p', owner: 'gui', cwd: root, env: { CODEX_HOME: root, PATH: '' }, permissions: 'ask' };
   const router = createRouter({ codex: factory, claude: { facts: () => [{ name: 'key', reason: { code: 'claude.no_key' } }] }, settings: { get: () => ({}) }, emit() {},
-    resolveSpec: () => ({ ...settingsSpec }) });
+    resolveSpec: () => ({ ...settingsSpec }), ownerPermissions: () => settingsSpec.permissions });
   t.after(() => router.close());
   const { runtimeSessionId } = await router.start('t', { agent: 'codex' });
   assert.equal((await router.runOptions('t', runtimeSessionId, { permissions: 'full' })).permissions, 'full');
   assert.equal(settingsSpec.permissions, 'ask', 'the Settings default is untouched');
   const renewed = await router.newConversation('t', runtimeSessionId);
-  assert.deepEqual(policyOf(servers.at(-1).threadRequests('thread/start').at(-1).params), FULL, 'the next conversation of this session keeps its choice');
-  assert.equal((await router.runOptions('t', renewed.runtimeSessionId, {})).permissions, 'full');
+  assert.deepEqual(policyOf(servers.at(-1).threadRequests('thread/start').at(-1).params), ASK, 'a new conversation takes Settings');
+  assert.equal((await router.runOptions('t', renewed.runtimeSessionId, {})).permissions, 'ask');
 });
 
 test('native IPC passes only the three permissions choices on to the router', async () => {

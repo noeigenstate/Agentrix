@@ -135,6 +135,12 @@ function assertProfile(request, { activePermissionProfile: profile, runtimeWorks
 function assertSandbox(requested, applied, place, phase) {
   if (requested && applied?.type !== SANDBOX_TYPES[requested]) rejectSandbox(requested, applied, place, phase);
 }
+// Whether the configuration, as a thread it gave reports it, lets a session do less without asking than 'ask' does, which writes in the working
+// directory. What a profile of the owner's own leaves out the reported sandbox does not tell, so such a one counts as less.
+function allowsLessThanAsk({ sandbox, approvalPolicy, activePermissionProfile: profile }) {
+  return sandbox.type === 'readOnly' || approvalPolicy === 'untrusted'
+    || sandbox.type === 'workspaceWrite' && !!profile?.id && !profile.id.startsWith(':');
+}
 function rejectSandbox(requested, applied, place, phase = 'start') {
   throw Object.assign(new Error(SANDBOX_REFUSALS[phase][requested === 'workspace-write' && place ? place : requested]),
     { code: 'sandbox_mismatch', requestedSandbox: requested, appliedSandbox: typeof applied?.type === 'string' ? applied.type : null });
@@ -583,7 +589,11 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         return false;
       }
       function notification(method, params) {
-        if (closed) return;
+        if (closed) {
+          // What the turn took as it was stopped for the close is in the conversation.
+          if (method === 'item/completed' && params.item?.type === 'userMessage' && params.threadId === events.binding.providerSessionId) userMessage(method, params);
+          return;
+        }
         if (method === 'codex/event/item_completed' && params.msg?.item?.kind === 'image_gen.generation') {
           method = 'item/completed'; params = { ...params, item: { ...params.msg.item, type: 'imageGeneration' } };
         }
@@ -845,7 +855,6 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         permissionEvidence = [result.sandbox, result.approvalPolicy, result.approvalsReviewer];
         const fallback = options.serviceTier !== tierOfFast(seat().fast) ? fastFromTier(options.serviceTier) : null;
         const fast = fastFromTier(result.serviceTier) ?? fallback;
-        threadKnown();
         const effective = { model: routingWord(result.model), effort: routingWord(result.reasoningEffort), fast };
         openedWith = { model: openedWith.model ?? effective.model, effort: openedWith.effort ?? effective.effort, fast: openedWith.fast ?? fast };
         if (!silentReopen || !sameRouting(lastRouting, effective) || routingReasons(effective, declaredRouting()).length > 0) {
@@ -1001,6 +1010,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           if (spec.kind !== 'ssh') wireHome = physicalDirectory(spec.codexHome || spec.env?.CODEX_HOME || path.join(spec.env?.HOME || spec.env?.USERPROFILE || homedir(), '.codex'));
           assertOpen();
           if (resuming) bind(threadId);
+          if (ownPermissions() && spec.keptPermissions) await applyKeptPermissions();
           const params = { cwd: wireCwd, model: seat().model, serviceTier: tierOfFast(seat().fast), ...threadPolicy(), approvalsReviewer: 'user' };
           stage = 'host_setup';
           const config = await threadConfig(replaceContextCwd(spec.context, spec.cwd, wireCwd));
@@ -1027,6 +1037,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
             assertOpen();
           }
           acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv: env.TMPDIR });
+          if (resumed && !silent && ownPermissions() && spec.permissions === 'config' && result.sandbox?.type !== 'readOnly') await resumeConfigured();
+          threadKnown();
           if (resumed && spec.owner !== 'dispatch' && !reopening) { stage = 'history'; await getHistoryPages().replayHistory(); }
           assertOpen();
           if (rpc.closed) throw Object.assign(new Error('disconnected'), { code: 'disconnected' });
@@ -1381,10 +1393,16 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           }
         }
       }
+      const permissionsRequest = mode => ({ cwd: wireCwd, ephemeral: true, approvalsReviewer: 'user', ...PERMISSIONS[mode] });
+      function permissionsError(error, sent) {
+        const failure = loadFailureWords().permissionsFailure(error, sent);
+        if (failure !== error) failure.message = translate(failure.message);
+        return failure;
+      }
       async function changePermissions(mode, order) {
         if (!ownPermissions()) throw new Error(translate('这个会话不能更改权限。'));
         if (!Object.hasOwn(PERMISSIONS, mode)) throw new Error(translate('无效的权限选项。'));
-        const request = { cwd: wireCwd, ephemeral: true, approvalsReviewer: 'user', ...PERMISSIONS[mode] };
+        const request = permissionsRequest(mode);
         if (request.sandbox === 'workspace-write' && windowsLocal() && !startedWritable) assertSandbox(request.sandbox, null, place(), 'change');
         // A resume names the policy of the other two. For 'config' it names none and Codex brings back what the thread last ran with: set it live,
         // as a choice whose resume would lose "ask" is.
@@ -1420,10 +1438,30 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           spec.permissions = mode;
         } catch (error) {
           waiting?.(false);
-          const failure = loadFailureWords().permissionsFailure(error, sent || updating && error.uncertain === true);
-          if (failure !== error) failure.message = translate(failure.message);
-          throw failure;
+          throw permissionsError(error, sent || updating && error.uncertain === true);
         }
+      }
+      // A resume under 'config' names no policy, and Codex brings back what the thread last ran with, which can be full access. A read-only
+      // thread, which nothing widens, is left as it is. A Codex that refuses the change stops the resume with its reason: the conversation never runs with more than it shows.
+      async function resumeConfigured() {
+        try { await changePermissions('config', arrival()); }
+        catch (error) { throw openingRefusal(error); }
+      }
+      function openingRefusal(error) {
+        if (Number.isInteger(error.cause?.code)) error.code = 'sandbox_mismatch';
+        return error.code === 'permissions_failed' ? error.cause : error;
+      }
+      // Settings leave the permissions to Codex's configuration and the owner chose others for this thread: it opens with the stricter of the two,
+      // and without a reading of the configuration not at all. Once open, the session keeps what it has over a sleep.
+      async function applyKeptPermissions() {
+        let target;
+        try {
+          target = await permissionsTarget(permissionsRequest('config'));
+          if (!Object.values(SANDBOX_TYPES).includes(target.sandbox?.type) || !target.approvalPolicy) throw Object.assign(new Error('invalid_response'), { code: 'invalid_response' });
+        } catch (error) { throw openingRefusal(permissionsError(error, false)); }
+        spec.permissions = allowsLessThanAsk(target) ? 'config' : spec.keptPermissions;
+        spec.keptPermissions = null;
+        spec.openedPermissions?.(spec.permissions);
       }
       // /status and /usage are read-only observations for the owner's popup: no conversation item, no input receipt, no turn and no place in the send
       // queue, so a message sent right after never waits for these reads. The answer travels in the return value only: neither the snapshot nor a
@@ -1757,6 +1795,9 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           if (closed || !rpc) throw new Error('session_unavailable');
           return getHistoryPages().loadOlderHistory(options);
         }),
+        // Codex 0.180 answers turn/steer at once (`delivered`). The message's own item (`consumed`) says the turn has it and the saved conversation too: a process
+        // ended between the two leaves no trace of it.
+        readsLater: true,
         exited: () => !child || child.exitCode != null || child.signalCode != null,
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };

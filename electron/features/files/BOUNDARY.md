@@ -11,7 +11,7 @@ Resolves local and remote file cards, serves tokenized read-only preview resourc
 - `createPageCapture` (`electron/features/files/capture-page.cjs`) — sandboxed HTML capture with a private offline session for outside pages
 - `createEditorGuard` (`electron/features/files/editor-guard.cjs`) — coordinates confirmation before edits close
 - `previewLocation` (`electron/features/files/preview-location.cjs`) — canonical preview location, folder grant policy and local path validation
-- `createKeptFiles` (`electron/features/files/kept-files.cjs`) — the versions given up in save conflicts, one file each under `kept-files` in the app's data folder, only ever added, gone only at 30 days and restored by id (tests/file-save-conflict.test.cjs), the owner's text up to 4 MB as the file writes it (tests/file-conflict-large.test.cjs); `localDisk` and `remoteDisk` read and replace the file itself
+- `createKeptFiles` (`electron/features/files/kept-files.cjs`) — the versions given up in save conflicts, one file each under `kept-files` in the app's data folder, only ever added, gone only at 30 days and restored by id (tests/file-save-conflict.test.cjs), the owner's text up to 4 MB as the file writes it (tests/file-conflict-large.test.cjs); `localDisk` and `remoteDisk` read and replace the file itself; a write that could not be read back is a version named by its bytes (`writtenAs`), which `createWrittenVersions` finds on disk again (tests/file-overwrite-receipt.test.cjs)
 - `PictureThumbnails` (`electron/features/files/picture-thumbnail.cjs`) — bounded version/hash thumbnail cache and header dimension checks
 
 ## May import

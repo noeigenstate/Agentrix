@@ -253,8 +253,9 @@ function watchRoutingRoot(root, onChange, initial, pollers) {
 
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], loaded = () => true, getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
-    getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [], getUsedSeatsAsync = null }) {
-    Object.assign(this, { dataDir, getProjects, loaded, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now });
+    getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [], getUsedSeatsAsync = null,
+    freshProbes = modelProbes, roleStarting = () => false }) {
+    Object.assign(this, { dataDir, getProjects, loaded, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now, roleStarting });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
     const options = loadOptions(this.optionsFile, report);
@@ -274,7 +275,9 @@ class RoutingStore {
     // Per SSH project, each checked CLI's last answer from its server: { ok } or { ok: false, reason, absent }.
     this.checkRemote = checkRemote; this.remoteChecks = new WeakMap();
     this.projectPaths = new Map();
-    this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
+    // The CLIs whose version changed since their list was last read, and each version whose list was asked for in this run.
+    this.staleLists = new Map(); this.askedLists = new Set();
+    this.modelCatalog = new ModelCatalog({ dataDir, probes: this.versionedProbes(modelProbes, freshProbes), now, report, changed: () => this.publish(null) });
     try {
       if (fs.statSync(guideFile).size > MAX_BYTES) throw new Error('Routing guide is too large.');
       const text = fs.readFileSync(guideFile, 'utf8');
@@ -285,9 +288,12 @@ class RoutingStore {
     this.migrateRoutingV2();
     this.pruneProjects();
     this.persistOptions();
+    this.noteVersions();
     this.pruneRenderedGuides();
   }
 
+  // savedProjectId: the project whose settings were saved, undefined for a save or file that speaks to all projects, and null where nobody
+  // saved: a list that was read, a CLI installed or gone. A lead's change of the last kind waits for its reply (session-presentation.cjs).
   publish(savedProjectId) {
     this.launches.clear();
     this.renderedSnapshots.clear();
@@ -325,11 +331,60 @@ class RoutingStore {
   // Main tells of every word about the CLIs, install progress included. Only a CLI that was installed, updated or removed is published.
   agentsChanged() {
     if (this.closed) return;
+    this.noteVersions();
+    this.readNewLists();
     const states = this.readAgentStates(), changed = agentIds().filter(id => states[id] !== this.agentStates[id]);
     if (!changed.length) return;
     this.agentStates = states;
     for (const id of changed) this.modelCatalog.forgetError(id);
-    try { this.publish(); } catch (error) { this.report(error); }
+    try { this.publish(null); } catch (error) { this.report(error); }
+  }
+
+  // The version of `id` that Agentrix itself runs, once it was seen at work.
+  cliVersion(id) {
+    const agents = this.getAgents();
+    return modelSeats.cliStateOf(agents, id) === 'ready' ? agents[id].native?.version ?? agents[id].version ?? null : null;
+  }
+
+  // A version seen for the first time is only written down: nothing says that the list there is came from another one.
+  noteVersions() {
+    for (const id of agentIds()) {
+      const version = this.cliVersion(id), known = this.options.listVersions?.[id];
+      if (!version) continue;
+      if (!known) this.saveListVersion(id, version);
+      else if (known === version || this.askedLists.has(`${id} ${version}`)) this.staleLists.delete(id);
+      else this.staleLists.set(id, version);
+    }
+  }
+
+  saveListVersion(id, version) {
+    if (this.closed) return;
+    this.options = { ...this.options, listVersions: { ...this.options.listVersions, [id]: version } };
+    this.persistOptions();
+  }
+
+  // Whatever asks for the list of a CLI that changed asks its new program (`freshProbes`), never a session that still runs the one before.
+  versionedProbes(probes, freshProbes) {
+    return Object.fromEntries(Object.entries(probes).map(([id, probe]) => [id, async () => {
+      const version = this.staleLists.get(id);
+      if (!version) return probe();
+      this.staleLists.delete(id);
+      this.askedLists.add(`${id} ${version}`);
+      const rows = await freshProbes[id]();
+      this.saveListVersion(id, version);
+      return rows;
+    }]));
+  }
+
+  // Asked with every state main tells, so a list that had to wait for a role's start or an open read is read soon after.
+  readNewLists() {
+    if (this.closed || !this.staleLists.size || this.roleStarting()) return;
+    const { probes, pending } = this.modelCatalog;
+    for (const id of this.staleLists.keys()) {
+      if (!probes[id] || pending.has(id)) continue;
+      // The same catalog, asked for this CLI alone.
+      Object.assign(Object.create(this.modelCatalog), { probes: { [id]: probes[id] } }).refresh('manual').catch(this.report);
+    }
   }
 
   pruneRenderedGuides(now = this.now()) {
@@ -513,7 +568,7 @@ class RoutingStore {
         }
       }]));
       const catalog = new ModelCatalog({ dataDir: path.join(this.dataDir, 'routing', 'ssh', key), probes, now: this.now, report: this.report,
-        changed: () => { if (this.getProjects().includes(project)) this.publish(); } });
+        changed: () => { if (this.getProjects().includes(project)) this.publish(null); } });
       this.remoteCatalogs.set(project, catalog);
     }
     return this.remoteCatalogs.get(project);
@@ -555,7 +610,7 @@ class RoutingStore {
       .then(() => ({ ok: true }), error => remoteFailure(error, checks.get(agent)))]));
     const changed = answers.some(([agent, answer]) => JSON.stringify(checks.get(agent)) !== JSON.stringify(answer));
     for (const [agent, answer] of answers) checks.set(agent, answer);
-    if (changed && this.getProjects().includes(project)) this.publish();
+    if (changed && this.getProjects().includes(project)) this.publish(null);
   }
 
   routingContext(project) {

@@ -284,8 +284,8 @@ test('the editor follows the dialog’s model rules: one row per release, a new 
   const rows = [...catalog, { ...catalog[0], model: 'claude-opus-5-5', label: 'Opus 5.5' }, gpt];
   const handle = editor(t, { catalog: rows, initial: run('opus', 'max', false) });
   const values = select(handle, '模型').props.options.map(option => option.value);
-  assert.ok(values.includes('claude-opus-5-5') && !values.includes('opus'));
-  assert.equal(select(handle, '模型').props.value, 'claude-opus-5-5');
+  assert.ok(values.includes('claude-opus-5-5') && values.includes('opus'));
+  assert.equal(select(handle, '模型').props.value, 'opus');
   select(handle, '模型').props.onChange('gpt-6.2-sol');
   assert.equal(view(handle).attr('data-role-fast').props['aria-checked'], true);
   select(handle, '模型').props.onChange('claude-opus-5-5');

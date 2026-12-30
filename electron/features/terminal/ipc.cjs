@@ -23,15 +23,15 @@ function acceptsInput({ status, terminal }) {
 }
 
 class PasteTooLong extends Error {
-  constructor() { super('粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。'); }
+  constructor(s) {
+    super(s.terminal?.send ? '粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。'
+      : '粘贴的文字太长，终端一次最多能接收 1048576 个字符，请分段手动粘贴。');
+  }
 }
 
 function checkText(s, text) {
-  if (typeof text === 'string') {
-    if (text.length <= MAX_TEXT) return;
-    if (s.terminal?.send) throw new PasteTooLong();
-  }
-  throw new Error('无效的文字。');
+  if (typeof text !== 'string') throw new Error('无效的文字。');
+  if (text.length > MAX_TEXT) throw new PasteTooLong(s);
 }
 
 // One text, pasted or dictated, on its way to the shell. Only a view knows whether the program wants paste markers, so one view
@@ -340,7 +340,7 @@ function registerTerminalInput({ listen, getSession, nativeHost, scheduleState, 
     if (!acceptsInput(s)) { paste.fail(); return false; }
     if (!data) { paste.fail(); return true; }
     // The server counts UTF-8 bytes after xterm has folded line endings and added any paste markers (writeShell).
-    if (s.terminal?.send && Buffer.byteLength(data) > MAX_TEXT) { paste.fail(new PasteTooLong()); return false; }
+    if (s.terminal?.send && Buffer.byteLength(data) > MAX_TEXT) { paste.fail(new PasteTooLong(s)); return false; }
     paste.taken = true;
     // A failure to schedule the prompt update must still fail the paste before any bytes reach the shell.
     const typing = !isTerminalResponse(data), scheduled = typing && s.ready && !s.inputDirty && !s.gate.open && s.gate.held[0] === paste.place;

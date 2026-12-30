@@ -40,7 +40,8 @@ function list(storage: Storage, all: Listed) {
 const roomLeft = (all: Listed) => PICTURE_ROOM - Object.values(all).flatMap(Object.values<number>).reduce((sum, length) => sum + length, 0);
 
 // What main has for a start of the app (electron/app/typed-drafts.cjs): the box and the refused messages, with their pictures and whom they are for.
-const TYPED_ROOM = 100_000, MOST_RETURNED = 10;
+// MESSAGE_ROOM: the longest message there is, with the `!` of a command. One an earlier start left (kept) may be that long, and main keeps it whole.
+const TYPED_ROOM = 100_000, MESSAGE_ROOM = 262_145, MOST_RETURNED = 10;
 // The reasons a refused message is kept with, by who refused it ('': the lead). None unless everybody it stands for refused it outright: only main's word, gone by
 // the next start, tells whether the others have it. A "!" line may have run before its call failed, so it is not kept. What the room recorded for its members is offered there again, so it is kept for the lead alone.
 function refusals(terminalId: string, { text, from, why = {}, targets }: Kept, sends: Copy['sends']) {
@@ -60,7 +61,7 @@ const saysAny = ({ text, quote, images, missing, targets }: { text: string; quot
 // A draft with all that is kept of it; a refused message for whoever refused it. None where it is not kept.
 function whole(terminalId: string, draft: Kept, sends: Copy['sends']): Waiting | null {
   const { id, text, quote, images, missing, nobody, gone } = draft, why = draft.from || draft.why ? refusals(terminalId, draft, sends) : undefined;
-  if (why === null || !saysAny(draft) || text.length + (quote ? quote.who.length + quote.excerpt.length : 0) > TYPED_ROOM) return null;
+  if (why === null || !saysAny(draft) || text.length + (quote ? quote.who.length + quote.excerpt.length : 0) > (draft.kept ? MESSAGE_ROOM : TYPED_ROOM)) return null;
   const targets = draft.targets.filter(target => !why || Object.hasOwn(why, wayOf(target)))
     .map(({ seat, name, lead, copy }): KeptTarget => ({ seat, name, ...(lead && { lead }), ...(copy && { copy }) }));
   return { id, text, quote, images, ...(missing && { missing }), ...(nobody && { nobody }), ...(gone && { gone }), ...(targets.length && { targets }), ...(why && { why }) };

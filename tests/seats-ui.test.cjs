@@ -1272,8 +1272,8 @@ test('the card, banner, palette and menu name a Claude model by its release, and
   assert.equal(findAll(knownTree, node => node.props['data-chip'] === 'opus').length, 0);
   const menu = openMenu(known, 'architect');
   assert.match(textOf(menu), /Opus 5\.5/);
-  assert.equal(findAll(menu, node => node.props['data-assign'] === 'opus').length, 0, 'the menu lists the release, checked for the alias');
-  assert.equal(byAttr(menu, 'data-assign', 'claude-opus-5-5').props['aria-checked'], true);
+  assert.equal(byAttr(menu, 'data-assign', 'opus').props['aria-checked'], true, 'the row that follows the latest release is ticked');
+  assert.equal(byAttr(menu, 'data-assign', 'claude-opus-5-5').props['aria-checked'], false);
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-gem-name, .seats-gem-summary', { 'text-overflow': 'ellipsis' });
 });

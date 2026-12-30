@@ -28,6 +28,14 @@ export function CustomModel({ custom, setCustom, submit }: { custom: CustomText;
   </div>;
 }
 
+// Saving another model, depth or speed for the lead stops the reply it is at: the dialog's strip and this form say so in the same words.
+const leadStopNotice = () => <div className="seats-banner is-warn" role="status" data-batch-lead-stop><Warning size={16} aria-hidden="true" />
+  <span>{t('总指挥正在工作：保存对它的改动后，它现在的回复会立即停下。')}</span></div>;
+// In the strip while the draft changes the lead: it follows the lead's work until the draft is saved or taken back.
+export function LeadStop({ projectId, lead }: { projectId?: string; lead: SeatId }) {
+  return useBusyRoles(projectId, [lead])[lead] ? leadStopNotice() : null;
+}
+
 const KEEP = '保持各自原样';
 const nowWords = <T,>(values: T[], word: (value: T) => string) => {
   const { mixed, value } = commonOf(values);
@@ -53,6 +61,8 @@ export type BatchModelsProps = {
   roles: TeamRole[]; lead?: TeamRole; team: TeamDraft; label: (model: string) => string;
   // The project whose running conversation and roles these settings reach; none for a template beside a project.
   projectId?: string; live: boolean;
+  // The strip says already that a save stops the lead's reply.
+  stopTold?: boolean;
   // What was picked so far, and what it is set to.
   picked: ModelChoices; setPicked: (change: (previous: ModelChoices) => ModelChoices) => void;
   models: (selected: string | undefined, pick: (model: string) => void) => ReactNode;
@@ -166,7 +176,7 @@ function Settings({ team, targets, choices, set, plan }: { team: TeamDraft; targ
 }
 
 export function BatchModels(props: BatchModelsProps) {
-  const { roles, lead, team, label, projectId, live, picked, setPicked, leave, apply } = props;
+  const { roles, lead, team, label, projectId, live, stopTold, picked, setPicked, leave, apply } = props;
   const [withLead, setWithLead] = useState(false), [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null), busy = useBusyRoles(projectId, team.roles.map(role => role.id));
   const targets = withLead && lead ? [lead, ...roles] : roles, choices = offeredChoices(team, targets, picked), plan = planModels(team, targets, choices);
@@ -196,8 +206,7 @@ export function BatchModels(props: BatchModelsProps) {
         {lead && <label className="seats-batch-lead"><input type="checkbox" data-batch-lead checked={withLead} onChange={event => setWithLead(event.target.checked)} />
           <span>{t('总指挥也一起改')}{withLead && live && <small data-batch-lead-note>
             {t('会影响这个对话：保存后，同一款 CLI 直接换模型；换成另一款 CLI，会带着交接搬过去。')}</small>}</span></label>}
-        {withLead && live && lead && busy[lead.id] && <div className="seats-banner is-warn" role="status" data-batch-lead-stop><Warning size={16} aria-hidden="true" />
-          <span>{t('总指挥正在工作：保存对它的改动后，它现在的回复会立即停下。')}</span></div>}
+        {withLead && live && !stopTold && lead && busy[lead.id] && leadStopNotice()}
       </div>
       <div className="seats-batch-plan" data-batch-plan role="region" aria-label={t('会改什么')} tabIndex={0}>
         <Changes plan={plan} team={team} label={label} idle={idle} accept={accept} /></div>

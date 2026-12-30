@@ -1,15 +1,16 @@
 const { execFile } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const nodePath = require('node:path');
 const { promisify, TextDecoder } = require('node:util');
-const { resolveConflict } = require('./features/git/conflicts.cjs');
+const { readUnderWay, resolveConflict } = require('./features/git/conflicts.cjs');
 const exec = promisify(execFile);
 const realpathNative = promisify(fs.realpath.native);
 const utf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // Lists and comparisons longer than MAX_OUTPUT are cut there, which also stops git; anything else that long fails.
 const MAX_OUTPUT = 4 * 1024 * 1024, MAX_FILES = 5000, PAGE_SIZE = 40;
-const MAX_CONCURRENT_GIT = 4, REPO_CACHE_LIMIT = 128;
+const MAX_CONCURRENT_GIT = 4, REPO_CACHE_LIMIT = 128, MAX_REF_FOLDERS = 200;
 const FORMAT = '%H%x00%P%x00%an%x00%aI%x00%D%x00%s';
 const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 const NEW_FILE_HEADER = /^(?:--- \/dev\/null|new file mode \d+)/m;
@@ -197,7 +198,7 @@ async function inspectGitRepo(directory) {
   const cached = repoCache.get(realDir);
   if (cached) {
     try {
-      if (await isRepoCacheValid(cached, realDir)) return { repository: true, top: cached.top, prefix: cached.prefix };
+      if (await isRepoCacheValid(cached, realDir)) return { repository: true, top: cached.top, prefix: cached.prefix, gitDir: cached.gitDir };
     } catch {}
     if (repoCache.get(realDir) === cached) repoCache.delete(realDir);
   }
@@ -215,7 +216,7 @@ async function inspectGitRepo(directory) {
         const prefix = rel ? rel.split(nodePath.sep).join('/') + '/' : '';
         if (repoCache.size >= REPO_CACHE_LIMIT) repoCache.delete(repoCache.keys().next().value);
         repoCache.set(realDir, { top: dir, prefix, dotGit, dotGitSig: statSig(dotStat), dirSig: statSig(dirInfo), between, ceilingEnv, ...resolved });
-        return { repository: true, top: dir, prefix };
+        return { repository: true, top: dir, prefix, gitDir: resolved.gitDir };
       }
       if (await looksLikeGitDir(dir)) return null;
       between.push(dir);
@@ -585,17 +586,48 @@ async function readHistoryOutput(run, prefix, skip) {
   }
 }
 
+// The project's place in its repository and the folder Git keeps for it; Git is asked where the layout is not a plain one (a submodule).
+async function locateRepo(run, directory) {
+  const detected = await inspectGitRepo(directory);
+  if (detected) return detected;
+  const [, prefix, gitDir] = /^([^]*?)\r?\n(.*)\r?\n$/.exec(await run(['rev-parse', '--show-prefix', '--git-dir']));
+  return { repository: true, prefix, top: '', gitDir: nodePath.resolve(directory, gitDir) };
+}
+
+// A mark that changes with every branch, tag or other ref added, moved or removed; null where it cannot be read. Git writes a ref through a lock
+// file beside it, which renews its folder's time, so only the folders are looked at, the outermost first.
+async function refsMark(gitDir) {
+  try {
+    const commonDir = nodePath.resolve(gitDir, (await fsp.readFile(nodePath.join(gitDir, 'commondir'), 'utf8').catch(() => '')).replace(/[\r\n]+$/, ''));
+    const mark = createHash('sha1'), folders = [nodePath.join(commonDir, 'refs')];
+    const add = async target => { const info = await lstatInfo(target); mark.update(`${target}:${info && statSig(info)}\n`); };
+    for (const name of ['packed-refs', 'reftable']) await add(nodePath.join(commonDir, name));
+    for (let at = 0; at < folders.length && at < MAX_REF_FOLDERS; at++) {
+      await add(folders[at]);
+      const entries = await fsp.readdir(folders[at], { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) if (entry.isDirectory()) folders.push(nodePath.join(folders[at], entry.name));
+    }
+    return mark.digest('hex');
+  } catch { return null; }
+}
+
+async function readStatusRaw(run, { prefix, gitDir }, cut) {
+  const [output, refs, underWay] = await Promise.all([
+    run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none', '--', '.'], { cut }),
+    refsMark(gitDir), readUnderWay(gitDir),
+  ]);
+  return { repository: true, prefix, output, refs, underWay, ...(cut.done ? { truncated: true } : {}) };
+}
+
 async function readGitRaw(directory, action, value) {
   validateQuery(action, value);
   const run = createGitRunner(directory);
   try {
-    const detected = await inspectGitRepo(directory);
-    if (detected && !detected.repository) return { repository: false, prefix: '', output: '' };
-    const prefix = detected ? detected.prefix : (await run(['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '');
-    const repo = detected || { repository: true, prefix, top: '' };
+    const repo = await locateRepo(run, directory), { prefix } = repo;
+    if (!repo.repository) return { repository: false, prefix: '', output: '' };
     const cut = { at: action === 'diff' ? '\n' : '\0' };
     const answer = output => ({ repository: true, prefix, output, ...(cut.done ? { truncated: true } : {}) });
-    if (action === 'status') return answer(await run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none', '--', '.'], { cut }));
+    if (action === 'status') return await readStatusRaw(run, repo, cut);
     if (action === 'diff') return answer(await fileDiff(run, repo, { ...value, cut }));
     if (action === 'apply') {
       await applyPatch(run, repo, value);
@@ -624,8 +656,10 @@ function change(path, index, worktree, originalPath = null, submodule = false) {
   return { path, index, worktree, originalPath, submodule, conflict, untracked: index === '?' };
 }
 // raw.truncated: the list was cut. Its total is then only what was read, which totalCut says.
+// refs and underWay (refsMark, readUnderWay) are null where the reader does not say them, as an older server's does not.
 function parseStatus(raw) {
   const result = { repository: raw.repository, branch: '', head: '', detached: false, unborn: false, upstream: null, ahead: null, behind: null,
+    refs: raw.refs ?? null, underWay: raw.underWay ?? null,
     files: [], total: 0, staged: 0, unstaged: 0, conflicts: 0, truncated: Boolean(raw.truncated), ...(raw.truncated ? { totalCut: true } : {}) };
   const tokens = raw.output.split('\0'), paths = new Set();
   for (let at = 0; at < tokens.length; at++) {

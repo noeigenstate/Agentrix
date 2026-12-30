@@ -183,15 +183,26 @@ function createGitRuntime({ getProjects, execFile, broadcast }) {
   // Same label as project:git-status ("HEAD 1a2b3c4d" when detached), so the two sources never flip
   // the header back and forth; broadcast only when the label actually changes.
   function setBranch(id, branch) {
+    const again = probes.get(id)?.again;
     cancelProbe(id);
-    if (!getProjects().some(item => item.id === id) || branches.get(id) === branch) return;
-    branches.set(id, branch); broadcast();
+    if (!getProjects().some(item => item.id === id)) return;
+    if (branches.get(id) !== branch) { branches.set(id, branch); broadcast(); }
+    if (again) startProbe(again, readHeadUncached);
   }
-  function captureBranch(project) {
+  const captureBranch = project => startProbe(project, readHeadFromFiles);
+  // A command in the project's terminal has ended and may have changed the branch. One reading runs at a time: whatever ends
+  // meanwhile shares one more after it. It reads HEAD itself, as a shared reading may have begun before the command ended.
+  function refreshBranch(project) {
+    const active = probes.get(project.id);
+    if (active) active.again = project;
+    else startProbe(project, readHeadUncached);
+  }
+  function startProbe(project, readHead) {
     if (project.kind === 'ssh') return;
-    cancelProbe(project.id);
     const options = { env: gitEnvironment(), windowsHide: true, timeout: 3000 };
-    const probe = { child: null };
+    // again: the project to read once more afterwards; the probe that replaces this one still owes that reading.
+    const probe = { child: null, again: probes.get(project.id)?.again };
+    cancelProbe(project.id);
     probes.set(project.id, probe);
     // A newer probe or panel status supersedes both steps of this lookup and stops its running child.
     const git = (args, done) => {
@@ -213,7 +224,7 @@ function createGitRuntime({ getProjects, execFile, broadcast }) {
       });
     };
     if (!useFileProbe) return runGit();
-    void readHeadFromFiles(project.path).then(found => {
+    void readHead(project.path).then(found => {
       if (probes.get(project.id) !== probe) return;
       if (found) setBranch(project.id, found.branch);
       else runGit();
@@ -221,7 +232,7 @@ function createGitRuntime({ getProjects, execFile, broadcast }) {
   }
   function forgetBranch(id) { cancelProbe(id); return branches.delete(id); }
   function remoteBranch(id, branch) { setBranch(id, String(branch || '').slice(0, 120)); }
-  return { setBranch, captureBranch, getBranch: id => branches.get(id), forgetBranch, remoteBranch };
+  return { setBranch, captureBranch, refreshBranch, getBranch: id => branches.get(id), forgetBranch, remoteBranch };
 }
 
 module.exports = { createGitRuntime, readHeadFromFiles, gitRefsSignature, gitShallowSignature };

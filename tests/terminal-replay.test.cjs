@@ -398,7 +398,7 @@ test('a full-size paste reaches the shell with both xterm markers while larger i
   print('\x1b[?2004h'); await parsed(term); session.status = 'shell';
   const text = 'x'.repeat(1024 * 1024), paste = value => window.agentrix.pasteTerminal('pane', value, session.sessionId);
   paste(text); term.input(text + 'x', true); term.paste(text + 'x');
-  assert.throws(() => paste(text + 'x'), /无效的文字/);
+  assert.throws(() => paste(text + 'x'), /文字太长，终端一次最多能接收 1048576 个字符/);
   assert.ok(written.length === 1 && written[0] === '\x1b[200~' + text + '\x1b[201~');
 });
 
@@ -537,6 +537,7 @@ for (const text of ['late', '']) test('closing an SSH view while the clipboard i
 
 const busy = '剪贴板暂时不可用，请重试。', notReady = '终端已变化或尚未就绪，请复制文字后手动粘贴。';
 const tooLong = '粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。';
+const tooLongHere = '粘贴的文字太长，终端一次最多能接收 1048576 个字符，请分段手动粘贴。';
 
 test('a failed paste answers its own view even without any push, and a repeated warning is silent', async t => {
   const { mount, close, hold, session } = pane(t), errors = [];
@@ -660,10 +661,10 @@ for (const stage of ['dictation', 'a paste it still reads', 'a paste it has read
 }
 
 for (const [cause, told, end] of [
-  ['the shell ends', true, ({ exit }) => exit()],
-  ['the shell does not take it', true, ({ session, read }) => { session.terminal.write = () => false; read('clip'); }],
-  ['its text is too long', true, ({ read }) => read('x'.repeat(1024 * 1024 + 1))],
-  ['the clipboard cannot be read', true, ({ read }) => read({ ok: false, error: 'busy' })],
+  ['the shell ends', notReady, ({ exit }) => exit()],
+  ['the shell does not take it', notReady, ({ session, read }) => { session.terminal.write = () => false; read('clip'); }],
+  ['its text is too long', tooLongHere, ({ read }) => read('x'.repeat(1024 * 1024 + 1))],
+  ['the clipboard cannot be read', notReady, ({ read }) => read({ ok: false, error: 'busy' })],
   ['the clipboard has no text', false, ({ read }) => read('')],
   ['the text is written', false, ({ read }) => read('clip')],
   ['no view is left', false, ({ close, read }) => { close(); read({ ok: false, error: 'busy' }); }],
@@ -672,7 +673,7 @@ for (const [cause, told, end] of [
   await Promise.all([parsed(first), parsed(second)]); f.session.status = 'shell';
   press(first); f.close(first); await answered();
   end({ ...f, read }); await parsed(second); await parsed(second);
-  assert.deepEqual([errors, f.session.pastes.size], [told ? [notReady] : [], 0]);
+  assert.deepEqual([errors, f.session.pastes.size], [told ? [told] : [], 0]);
 });
 
 test('a warning still on the way when two views leave reaches just the last view, and an acknowledged one stays there', async t => {

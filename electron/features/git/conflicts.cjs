@@ -88,4 +88,21 @@ async function resolveConflict(run, top, { path, remove, agreed }) {
   return null;
 }
 
-module.exports = { resolveConflict };
+// The step Git has begun in this working tree and not finished, null when there is none or it cannot be read. gitDir: the working tree's own.
+async function readUnderWay(gitDir) {
+  const has = name => lstatOrNull(nodePath.join(gitDir, name));
+  try {
+    const [rebase, apply, mail, merge, pick, revert] = await Promise.all(
+      ['rebase-merge', 'rebase-apply', 'rebase-apply/applying', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].map(has));
+    // A rebase merges and picks as it goes, so it is named first. git am keeps its patches in the same folder and is none.
+    if (rebase || apply && !mail) return 'rebase';
+    if (merge) return 'merge';
+    if (pick) return 'cherry-pick';
+    if (revert) return 'revert';
+    // Between two commits of a series only the list of those still to come is there.
+    const next = /^(p|pick|revert)\s/m.exec(await fsp.readFile(nodePath.join(gitDir, 'sequencer', 'todo'), 'utf8'));
+    return next && (next[1] === 'revert' ? 'revert' : 'cherry-pick');
+  } catch { return null; }
+}
+
+module.exports = { readUnderWay, resolveConflict };

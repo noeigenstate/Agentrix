@@ -39,6 +39,8 @@ MAX_OPEN_MESSAGE = 7424 * 1024
 DISPATCH_HELPER_BYTES = 440 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
+# As MAX_REF_FOLDERS in electron/project-git.cjs.
+GIT_REF_FOLDERS = 200
 DISPATCH_MODULE_BYTES = 1024 * 1024
 AGY_USAGE_SECONDS = 10
 # How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
@@ -1420,6 +1422,51 @@ class Worker:
         args = ["apply"] + (["-R"] if reverse else []) + (["--cached"] if cached else [])
         run(args + ["--whitespace=nowarn", "-"], text=patch)
 
+    @staticmethod
+    def lstat_or_none(filename):
+        try: return os.lstat(filename)
+        except (FileNotFoundError, NotADirectoryError): return None
+
+    def refs_mark(self, git_dir):
+        """A mark that changes with every ref added, moved or removed; None where it cannot be read. The rules are those of
+        refsMark in electron/project-git.cjs: only the folders are looked at, since a ref's lock file renews its folder's time."""
+        try:
+            try:
+                with open(os.path.join(git_dir, b"commondir"), "rb") as file: common = os.path.join(git_dir, file.read().rstrip(b"\r\n"))
+            except OSError: common = git_dir
+            # One spelling of the path, so a worktree and a subfolder have their repository's mark.
+            common = os.path.normpath(common)
+            mark, folders = hashlib.sha256(), [os.path.join(common, b"refs")]
+            def add(target):
+                info = self.lstat_or_none(target)
+                mark.update(target + b":" + (self.file_revision(info) if info else "").encode("ascii") + b"\n")
+            for name in (b"packed-refs", b"reftable"): add(os.path.join(common, name))
+            # The list grows while it is read: the outermost folders come first.
+            for folder in folders:
+                add(folder)
+                try:
+                    with os.scandir(folder) as entries: inner = sorted(entry.path for entry in entries if entry.is_dir(follow_symlinks=False))
+                except OSError: inner = []
+                folders.extend(inner[:GIT_REF_FOLDERS - len(folders)])
+            return mark.hexdigest()
+        except (OSError, ValueError): return None
+
+    def under_way(self, git_dir):
+        """The step Git has begun in this working tree and not finished, by the rules of readUnderWay in
+        electron/features/git/conflicts.cjs; None when there is none or it cannot be read."""
+        try:
+            rebase, apply, mail, merge, pick, revert = [self.lstat_or_none(os.path.join(git_dir, name)) for name in (
+                b"rebase-merge", b"rebase-apply", b"rebase-apply/applying", b"MERGE_HEAD", b"CHERRY_PICK_HEAD", b"REVERT_HEAD")]
+            # A rebase merges and picks as it goes, so it is named first. git am keeps its patches in the same folder and is none.
+            if rebase or apply and not mail: return "rebase"
+            if merge: return "merge"
+            if pick: return "cherry-pick"
+            if revert: return "revert"
+            # Between two commits of a series only the list of those still to come is there.
+            with open(os.path.join(git_dir, b"sequencer", b"todo"), "rb") as file: step = re.search(br"^(p|pick|revert)\s", file.read(), re.MULTILINE)
+            return step and ("revert" if step.group(1) == b"revert" else "cherry-pick")
+        except (OSError, ValueError): return None
+
     def git(self, action, value=None):
         if action not in ("status", "history", "files", "diff", "apply"): raise ValueError("无效的 Git 请求。")
         # The Git panel reads porcelain v2 status (Git 2.11) and ISO dates (2.2). An older Git, such as CentOS 7's
@@ -1458,7 +1505,8 @@ class Worker:
                 return output.read(1024 * 1024).decode("utf-8", "replace")
         run.truncated = run.maybe_renamed = False
         try:
-            prefix = re.sub(r"\r?\n$", "", run(["rev-parse", "--show-prefix"]))
+            # The prefix is empty or ends in a slash, so a line break in a folder's name does not end it.
+            prefix, git_dir = re.fullmatch(r"(|.*?/)\r?\n(.*?)\r?\n", run(["rev-parse", "--show-prefix", "--git-dir"]), re.DOTALL).groups()
             if action == "status": data = run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none", "--", "."], shorten=True)
             elif action == "history":
                 try: data = run(["log", "--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s", "--max-count=41", "--skip=" + str(value)] + (["--full-history", "--", "."] if prefix else ["--"]))
@@ -1476,6 +1524,10 @@ class Worker:
                 args = ["diff"] + self.no_relative() + ["--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M", parents[0], value, "--", "."] if parents else ["diff-tree", "--root"] + self.no_relative() + ["--no-commit-id", "-r", "--name-status", "-z", "--no-ext-diff", "--no-textconv", value, "--", "."]
                 data = run(args, shorten=True)
             value, limit = {"repository": True, "prefix": prefix, "output": data}, MAX_REPLY_MESSAGE - 256
+            if action == "status":
+                # Bytes: without LANG, Python 3.6 cannot turn a path with other than ASCII letters into a file name.
+                folder = os.path.join(os.fsencode(self.root), git_dir.encode("utf-8"))
+                value.update(refs=self.refs_mark(folder), underWay=self.under_way(folder))
             if run.truncated or len(json.dumps(value, ensure_ascii=True)) > limit:
                 if action == "history": raise ValueError("Git 结果过大，请缩小项目范围后重试。")
                 # Marked only when shortened: an app that does not know the mark still reads whole entries.

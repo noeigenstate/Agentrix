@@ -21,7 +21,9 @@ function onEvent(deps, event, remote) {
   // An SSH pane that holds a conversation keeps the conversation's folder, wherever its terminal goes meanwhile.
   resetShellState(deps, s, event, !!remote && !!deps.store.findTerminal(s.terminalId)?.record.restore?.threadId);
   deps.broadcast();
-  if (event.type === 'shell-prompt') deps.syncProjectCommits?.(project, event.cwd || project.path);
+  if (event.type !== 'shell-prompt') return;
+  deps.refreshBranch?.(project);
+  deps.syncProjectCommits?.(project, event.cwd || project.path);
 }
 
 function resetShellState(deps, s, event, keepFolder = false) {

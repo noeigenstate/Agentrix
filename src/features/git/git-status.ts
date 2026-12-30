@@ -3,7 +3,12 @@ import type { GitChange, GitCommit, GitStatus } from '../../shared/types';
 // totalCut: the list was too long to be read whole, so its total is only what was read.
 export type ReadTotal = { total: number; totalCut?: boolean };
 // What main adds to a status: remote says that the project is on a server, where a conflict cannot be marked as resolved from here.
-export type ReadStatus = GitStatus & { totalCut?: boolean; remote?: boolean };
+// refs: a mark that changes with the repository's branches and tags. underWay: the step begun in this working tree and not finished.
+export type ReadStatus = GitStatus & { totalCut?: boolean; remote?: boolean; refs?: string | null; underWay?: keyof typeof UNDER_WAY | null };
+export const UNDER_WAY = {
+  merge: '合并（merge）正在进行，尚未完成。', rebase: '变基（rebase）正在进行，尚未完成。',
+  'cherry-pick': '拣选（cherry-pick）正在进行，尚未完成。', revert: '撤销提交（revert）正在进行，尚未完成。',
+};
 export const totalText = ({ total, totalCut }: ReadTotal) => totalCut ? `${total}+` : String(total);
 // Git lists what lies in another repository as one folder, the only entry whose name ends with a slash.
 export const isNestedRepository = (filePath: string) => filePath.endsWith('/');

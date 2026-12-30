@@ -240,6 +240,45 @@ async function projectFileState(project, relativePath, revision) {
   return !stat.isFile() ? 'missing' : fileRevision(stat) === revision.split('#')[0] ? 'same' : 'changed';
 }
 
+// What a file is shown as, by its name and first bytes: a kind without text, or the encoding its text is in.
+function shownAs(relativePath, head) {
+  const extension = path.extname(relativePath).toLowerCase(), imageType = imageTypeFromBytes(head) || IMAGE_TYPES[extension];
+  if (imageType) return { kind: 'image', mimeType: imageType };
+  if (VIDEO_TYPES[extension]) return { kind: 'video', mimeType: VIDEO_TYPES[extension] };
+  const text = textEncoding(head);
+  return text.encoding === 'utf-32le' ? { kind: 'unsupported', reason: '暂不支持此文件的文本编码。' } : text;
+}
+
+// The part of a text that request names. bytes: the file's from readStart on, a character past both ends of the part where there is one.
+function textPart(base, { encoding, bom }, bytes, readStart, request) {
+  const { start, end } = pageBounds(request, base.size, bom, encoding);
+  const boundary = (position, anchor) => {
+    const offset = Math.min(bytes.length, position - readStart), width = encoding === 'utf-8' ? 1 : 2;
+    // Keep an exact edge even inside CRLF. A fixed jump or stale offset can fall inside a character.
+    if (position === anchor && !splitsText(bytes, offset, encoding)) return offset;
+    const split = i => splitsText(bytes, i, encoding, true);
+    let aligned = offset;
+    while (split(aligned)) aligned += width;
+    // Keep the last character on the last numbered page if moving past it would empty that page.
+    if (aligned > offset && readStart + aligned === base.size && position !== request.byteEnd) {
+      aligned = offset;
+      while (aligned > 0 && split(aligned)) aligned -= width;
+    }
+    return aligned;
+  };
+  const byteStart = boundary(start, request.byteStart), byteEnd = boundary(end, request.byteEnd), data = bytes.subarray(byteStart, byteEnd);
+  if (encoding === 'utf-8' && data.includes(0)) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
+  try {
+    const content = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
+    if (content.includes('\0')) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
+    const page = textPage(base.size, bom, encoding, readStart + byteStart, readStart + byteEnd, request.byteEnd);
+    const revision = rangeRevision(base.revision, page.byteStart, page.byteEnd, content.includes('\r\n'));
+    return { ...base, revision, kind: textKind(path.extname(base.path).toLowerCase()), content, page };
+  } catch {
+    return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
+  }
+}
+
 async function readProjectFile(project, relativePath, request = 0) {
   if (!relativePath) throw new Error('请选择一个文件。');
   checkPageRequest(request);
@@ -249,15 +288,11 @@ async function readProjectFile(project, relativePath, request = 0) {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('只能预览普通文件。');
     const base = { path: relativePath, name: path.basename(relativePath), size: stat.size, modifiedAt: stat.mtimeMs, revision: fileRevision(stat) };
-    const extension = path.extname(relativePath).toLowerCase();
     const signature = Buffer.alloc(Math.min(stat.size, 64));
     await handle.read(signature, 0, signature.length, 0);
-    const imageType = imageTypeFromBytes(signature) || IMAGE_TYPES[extension];
-    if (imageType) return { ...base, kind: 'image', mimeType: imageType };
-    if (VIDEO_TYPES[extension]) return { ...base, kind: 'video', mimeType: VIDEO_TYPES[extension] };
-    const { encoding, bom } = textEncoding(signature);
-    if (encoding === 'utf-32le') return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
-    const { start, end } = pageBounds(request, stat.size, bom, encoding);
+    const shown = shownAs(relativePath, signature);
+    if (shown.kind) return { ...base, ...shown };
+    const { encoding, bom } = shown, { start, end } = pageBounds(request, stat.size, bom, encoding);
     const readStart = Math.max(bom, start - 4);
     // Reads stay bounded even for multi-gigabyte files or files growing live.
     const buffer = Buffer.alloc(Math.max(0, Math.min(stat.size, end + 4) - readStart));
@@ -268,34 +303,8 @@ async function readProjectFile(project, relativePath, request = 0) {
       bytesRead += chunk.bytesRead;
     }
     if (fileRevision(await handle.stat()) !== base.revision) throw new Error(CHANGED);
-    const bytes = buffer.subarray(0, bytesRead);
-    const boundary = (position, anchor) => {
-      const offset = Math.min(bytesRead, position - readStart), width = encoding === 'utf-8' ? 1 : 2;
-      // Keep an exact edge even inside CRLF. A fixed jump or stale offset can fall inside a character.
-      if (position === anchor && !splitsText(bytes, offset, encoding)) return offset;
-      const split = i => splitsText(bytes, i, encoding, true);
-      let aligned = offset;
-      while (split(aligned)) aligned += width;
-      // Keep the last character on the last numbered page if moving past it would empty that page.
-      if (aligned > offset && readStart + aligned === stat.size && position !== request.byteEnd) {
-        aligned = offset;
-        while (aligned > 0 && split(aligned)) aligned -= width;
-      }
-      return aligned;
-    };
-    const byteStart = boundary(start, request.byteStart);
-    const byteEnd = boundary(end, request.byteEnd);
-    const data = buffer.subarray(byteStart, byteEnd);
-    if (encoding === 'utf-8' && data.includes(0)) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
-    try {
-      const content = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
-      if (content.includes('\0')) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
-      const page = textPage(stat.size, bom, encoding, readStart + byteStart, readStart + byteEnd, request.byteEnd);
-      base.revision = rangeRevision(base.revision, page.byteStart, page.byteEnd, content.includes('\r\n'));
-      return { ...base, kind: textKind(extension), content, page, ...(await canWrite(resolved) ? {} : { readOnly: true }) };
-    } catch {
-      return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
-    }
+    const part = textPart(base, shown, buffer.subarray(0, bytesRead), readStart, request);
+    return part.page && !await canWrite(resolved) ? { ...part, readOnly: true } : part;
   } finally { await handle.close(); }
 }
 
@@ -305,6 +314,12 @@ const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
 // The most a range can hold and still be saved again; a server's worker has the same limit, for a whole file it replaces too.
 const LOCKED_BYTES = 4 * 1024 * 1024;
 const rangeRevision = (revision, start, end, crlf) => `${revision}#${start}-${end}-${crlf ? 1 : 0}`;
+
+// A file just written with these bytes, as reading its beginning answers it.
+function writtenPreview(relativePath, bytes, revision) {
+  const base = { path: relativePath, name: path.basename(relativePath), size: bytes.length, modifiedAt: Date.now(), revision }, shown = shownAs(relativePath, bytes.subarray(0, 64));
+  return shown.kind ? { ...base, ...shown } : textPart(base, shown, bytes.subarray(shown.bom), shown.bom, 0);
+}
 
 async function lockedRange(project, relativePath, revision) {
   const match = LOCKED.exec(revision);
@@ -485,5 +500,5 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
-module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, plainRefusal, replaceProjectFile, createProjectFile, resolveProjectPath,
+module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, replaceProjectFile, createProjectFile, resolveProjectPath,
   fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES, LOCKED_BYTES };

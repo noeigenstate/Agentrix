@@ -12,7 +12,8 @@ const HISTORY_LENGTH = 1024 * 1024;
 const RESTARTING = new WeakMap();
 // By the panes of a project being removed: what tells its removal that a pane's conversation closed and its files go.
 const LEAVING = new WeakMap();
-function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0 }) {
+function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0,
+  leaveWaiting = () => null }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
   const labelOf = item => defaultAdapterOf(item.agent ?? item.nativeSpec?.agent)?.manifest.label;
@@ -74,14 +75,24 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
     if (!await allowEditorClose()) return false;
     const notes = await endingNotes(), count = liveTerminalCount(), roles = ending?.roles();
     if (roles) notes.unshift(t('{count} 个角色正在做任务，退出会终止它们，做了一半的改动会留在文件里。', { count: roles }));
-    if (count || notes.length) {
+    if (!count && !notes.length) return closeForQuit(clearPending);
+    // The messages no CLI has taken are on the disk before the question, so it can say what becomes of them (router.cjs leaveWaiting). Alone they are no reason to ask.
+    const waiting = leaveWaiting();
+    let leaves = false;
+    try {
+      if (waiting?.count) notes.unshift(waiting.saved ? t('{count} 条消息还没送达，会作为未发送留在对话里，下次打开可以取回或再发。', { count: waiting.count })
+        : t('{count} 条消息还没送达，也没能保存到磁盘，退出后会丢失。', { count: waiting.count }));
       const result = await dialog.showMessageBox(getWindow(), {
         type: 'question', message: count ? t('退出并关闭 {count} 个终端？', { count }) : t('退出 Kapelo？'),
         detail: [...notes, t('运行中的任务会被结束。若要让任务继续，请最小化窗口或关闭到系统托盘。')].join('\n'),
         buttons: [t('继续运行'), t('退出应用')], defaultId: 0, cancelId: 0,
       });
-      if (result.response !== 1) return false;
-    }
+      leaves = result.response === 1 && await closeForQuit(clearPending);
+      return leaves;
+    } finally { if (!leaves) waiting?.release(); }
+  }
+
+  async function closeForQuit(clearPending) {
     setQuitting(true);
     try {
       const closed = await closeWindowForQuit(getWindow(), () => { setQuitting(false); clearPending(); });
