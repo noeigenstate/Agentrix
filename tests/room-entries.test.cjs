@@ -10,6 +10,8 @@ const { createRoomHost } = require('../electron/app/room-host.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { roomRecord, roomTargetRecord } = require('../electron/features/memory/room-records.cjs');
 
+// Windows may keep a file of an ended Git process for a moment.
+const REMOVE = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥' };
 const review = { kind: 'agent', role: 'role', seatId: 'review', seatName: '审查', runId: 'run-a' };
 const docs = { kind: 'agent', role: 'role', seatId: 'docs', seatName: '文档', runId: 'run-b' };
@@ -158,7 +160,7 @@ test('replies update the conversation without notifying, and lead notes hide cre
 
 test('isolated Git project records recover owner messages, delivery proof and the newest dispatch projection', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-record-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, REMOVE));
   const cwd = path.join(root, 'repo');
   fs.mkdirSync(cwd);
   initMemoryTestGit(cwd);
@@ -188,7 +190,7 @@ test('a team change keeps one entry while its state changes, and a restart reads
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'room-team-'));
   initMemoryTestGit(cwd);
   const project = { id: 'project', kind: 'local', path: cwd }, sent = [], memory = createMainMemory({ userData: path.join(cwd, '.test-profile') });
-  t.after(async () => { await memory.flush(); fs.rmSync(cwd, { recursive: true, force: true }); });
+  t.after(async () => { await memory.flush(); await fs.promises.rm(cwd, REMOVE); });
   let segmentId = null;
   const context = () => ({ project, cwd, terminalId: 'pane', segmentId, segmentIds: ['segment', segmentId], session: { terminalId: 'pane' }, lead });
   const open = () => createRoomHost({ history: { context }, memory, report: assert.fail, routing: () => ({ seatsInfo: () => null }),
@@ -219,7 +221,7 @@ test('the project record marks an undelivered owner message and a retry has only
   const memory = createMainMemory({ userData: path.join(cwd, '.test-profile') });
   t.after(async () => {
     await memory.flush();
-    fs.rmSync(cwd, { recursive: true, force: true });
+    await fs.promises.rm(cwd, REMOVE);
   });
   const roles = [{ id: 'review', name: '审查', enabled: true }];
   let released = false;

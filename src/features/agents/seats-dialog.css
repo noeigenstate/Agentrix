@@ -201,6 +201,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-menu-list :focus-visible { outline-offset: -2px; }
 .seats-picker-family > span { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--bg-menu);
   color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+/* A row brought into view stops under the heading that stays, not behind it. */
+.seats-picker-family > .seats-menu-item { scroll-margin-top: 24px; }
 .seats-menu-item.seats-menu-fold { padding-inline-start: 24px; color: var(--text-3); }
 .seats-menu-head, .seats-menu-settings { flex: none; }
 .seats-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

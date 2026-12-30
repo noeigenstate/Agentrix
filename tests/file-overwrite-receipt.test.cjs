@@ -19,7 +19,8 @@ const LONG = 'mine 中文\n'.repeat(100_000), SHORT = LONG.slice(0, 80_000), DRO
 
 // a.txt was read, then changed elsewhere. link.after(op): what happens once the server has done op; link.down: nothing is answered any more.
 async function setup(t, { ssh, before = 'one\n', theirs = 'theirs\n' }) {
-  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-receipt-'))), root = path.join(folder, 'project'), file = path.join(root, 'a.txt');
+  // The long name, as the program reads it: a runner's temp folder has a short one too.
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-receipt-'))), root = path.join(folder, 'project'), file = path.join(root, 'a.txt');
   t.after(() => fs.rmSync(folder, { recursive: true, force: true })); fs.mkdirSync(root); fs.writeFileSync(file, before);
   const far = { id: 'far', path: root }, handles = new Map(), link = { down: false, sent: [], after() {} };
   const stat = () => { const { dev, ino, size, mtimeMs, ctimeMs } = fs.statSync(file); return { file: true, size, revision: [dev, ino, size, mtimeMs, ctimeMs].join(':') }; };

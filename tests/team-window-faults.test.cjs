@@ -58,6 +58,12 @@ test('the model list never gets lower than three models, and in a low column the
   assert.partialDeepStrictEqual(css.rule('.seats-side > .seats-menu-list', low), { flex: 'none', 'max-height': 'none', overflow: 'visible' });
 });
 
+test('a model brought into view stands under its provider’s heading, which stays at the top of the list', () => {
+  const css = readCss('src/features/agents/seats-dialog.css'), heading = css.rule('.seats-picker-family > span');
+  assert.partialDeepStrictEqual(heading, { position: 'sticky', padding: '4px 8px', 'line-height': '16px' });
+  assertRule(css, '.seats-picker-family > .seats-menu-item', { 'scroll-margin-top': '24px' });
+});
+
 test('where the owner is one line, the name keeps its width beside the words', () => {
   const css = readCss('src/features/agents/seats-dialog.css'), query = '@media (width < 860px) and (height < 860px), (width >= 860px) and (width < 960px)';
   assertRule(css, '.seats-owner', { 'min-width': '144px' });
