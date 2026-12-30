@@ -1,4 +1,5 @@
 const fsp = require('node:fs/promises');
+const path = require('node:path');
 const { sanitizeProjectSvg } = require('../../project-svg.cjs');
 const { CODEX_PERMISSIONS, VOICE_HOTWORDS_MAX, VOICE_GPU_MODES, VOICE_CORRECTORS } = require('../../state.cjs');
 const { AGY_PERMISSIONS } = require('../../agy-permissions.mjs');
@@ -6,6 +7,7 @@ const { CLAUDE_PERMISSIONS } = require('../../claude-permissions.mjs');
 
 const RECENT_ACCESS_TIMEOUT = 1500;
 const RECENT_ACCESS_CONCURRENCY = 4;
+const NAMED_FAILURES = 3;
 
 async function pathExists(target, access, timeoutMs) {
   if (typeof target !== 'string' || !target) return false;
@@ -19,6 +21,13 @@ async function pathExists(target, access, timeoutMs) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The folders that were not added and why: the first few by name, the rest as a number.
+function failedFolders(failures, t) {
+  const lines = failures.slice(0, NAMED_FAILURES).map(({ folder, error }) => `“${path.basename(folder) || folder}” ${t(String(error?.message || error))}`);
+  if (failures.length > NAMED_FAILURES) lines.push(t('+{count} 个', { count: failures.length - NAMED_FAILURES }));
+  return { message: t('{count} 个文件夹没有添加', { count: failures.length }), detail: lines.join('\n') };
 }
 
 function registerWorkspaceIpc({
@@ -42,14 +51,21 @@ function registerWorkspaceIpc({
   handle('workspace:add', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { title: t('添加项目文件夹（可多选）'), properties: ['openDirectory', 'multiSelections'] });
     if (result.canceled) return [];
-    // Each folder is saved independently, even if a later selection has disappeared.
-    const ids = [], locate = projectLocator();
-    try {
-      for (const folder of result.filePaths) {
+    // Each folder is saved independently: one that fails holds up none of the others.
+    const ids = [], failures = [], locate = projectLocator();
+    for (const folder of result.filePaths) {
+      try {
         const id = await addLocalProject(locate, folder);
         if (id) ids.push(id);
-      }
-    } finally { if (ids.length) broadcast(); }
+      } catch (error) { failures.push({ folder, error }); }
+    }
+    if (ids.length) broadcast();
+    if (!failures.length) return ids;
+    if (result.filePaths.length === 1) throw failures[0].error;
+    const { message, detail } = failedFolders(failures, t);
+    if (!ids.length) throw new Error(`${message}\n${detail}`);
+    // An answer is either the ids or an error: with some folders added it is their ids, and the failed ones are told here.
+    await dialog.showMessageBox(getWindow(), { type: 'warning', title: t('添加项目'), message, detail });
     return ids;
   });
   async function recentProjects() {

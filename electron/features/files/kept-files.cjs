@@ -6,23 +6,24 @@ const { createReadStream, renameSync } = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { retryFileOperation } = require('../../file-retry.cjs');
-const { replaceProjectFile, createProjectFile, resolveProjectPath, fileRevision, changed } = require('../../project-files.cjs');
+const { replaceProjectFile, createProjectFile, resolveProjectPath, fileRevision, changed, LOCKED_BYTES } = require('../../project-files.cjs');
 
 const KEPT_MS = 30 * 24 * 60 * 60_000;
-const REMOTE_BYTES = 4 * 1024 * 1024, REMOTE_CHUNK = 256 * 1024, TEXT_BYTES = 1024 * 1024;
+const REMOTE_BYTES = 4 * 1024 * 1024, REMOTE_CHUNK = 256 * 1024;
+const TEXT_TOO_LARGE = '你的内容超过 4 MB，放不进保留的版本，所以什么都没有改，内容还在编辑器里。请删减一些再选。';
 const TOO_LARGE = '服务器上现在的这份文件超过 4 MB，放不进保留的版本，所以没有替换。';
 const UNSURE = '连接中断，不能确定有没有写进去。两份内容都还在，重新连接后会再核对。';
 const REMOTE_MISSING = /^\[Errno (2|20)\]/;
 // <file>-<when>-<whose>-<what it holds>.bin; a copy still being written ends in .tmp and carries its time as well, as a copied file keeps an old one on Windows.
 const VERSION = /^([0-9a-f]{32})-(\d+)-(mine|disk)-([0-9a-f]{64})\.bin$/, STORED = /^[0-9a-f]{32}-(\d+)-[\w-]+\.(?:bin|tmp)$/;
 
-// The owner's whole text as the file's bytes.
+// The owner's whole text as the file's bytes, at most what the editor can save again and a server takes.
 function textBytes(text) {
   const { content, encoding, bom, crlf } = text ?? {};
   if (typeof content !== 'string' || content.includes('\0') || !['utf-8', 'utf-16le', 'utf-16be'].includes(encoding)) throw new Error('此文件不支持文本编辑。');
-  if (Buffer.byteLength(content, 'utf8') > TEXT_BYTES) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
   const full = (bom ? '\ufeff' : '') + (crlf ? content.replace(/\r?\n/g, '\r\n') : content);
   const bytes = Buffer.from(full, encoding === 'utf-8' ? 'utf8' : 'utf16le');
+  if (bytes.length > LOCKED_BYTES) throw new Error(TEXT_TOO_LARGE);
   return encoding === 'utf-16be' ? bytes.swap16() : bytes;
 }
 

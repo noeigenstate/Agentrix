@@ -302,6 +302,7 @@ async function readProjectFile(project, relativePath, request = 0) {
 const CHANGED = '文件已被其他程序修改，请选择保留哪一份。';
 // Reads and saves bind the next edit to these exact bytes, independently of the displayed page number.
 const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
+// The most a range can hold and still be saved again; a server's worker has the same limit, for a whole file it replaces too.
 const LOCKED_BYTES = 4 * 1024 * 1024;
 const rangeRevision = (revision, start, end, crlf) => `${revision}#${start}-${end}-${crlf ? 1 : 0}`;
 
@@ -485,4 +486,4 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
 }
 
 module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, plainRefusal, replaceProjectFile, createProjectFile, resolveProjectPath,
-  fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };
+  fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES, LOCKED_BYTES };

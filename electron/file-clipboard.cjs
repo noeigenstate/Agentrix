@@ -80,20 +80,31 @@ async function linuxFileClipboard(action, paths, { electron = () => require('ele
   return { count: paths.length };
 }
 
+// The clipboard actions end after 10 seconds. A file operation has no limit: Windows may still finish one that was given up,
+// so its helper is never killed and the answer is what became of it.
+const CLIPBOARD_LATE = {
+  read: '剪贴板没有及时响应，没能读取其中的文件，请重试。',
+  copy: '剪贴板没有及时响应，文件可能没有复制，请重试。',
+};
+const FILE_FAILED = { move: '没能重命名或移动文件。', access: '没能保留文件的权限。' };
+
 function fileClipboard(integrationDir, action, paths) {
   if (process.platform === 'darwin') return macFileClipboard(action, paths);
   if (process.platform === 'linux') return linuxFileClipboard(action, paths);
   return new Promise((resolve, reject) => {
     const child = spawn(path.join(integrationDir, 'file-clipboard.exe'), [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const late = CLIPBOARD_LATE[action], fileFailed = FILE_FAILED[action];
     let output = '', error = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('剪贴板暂时不可用，请重试。')); }, 10000);
+    const timer = late && setTimeout(() => { child.kill(); reject(new Error(late)); }, 10000);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', value => { output += value; if (output.length > 2 * 1024 * 1024) child.kill(); });
     child.stderr.on('data', value => { error = (error + value).slice(-2000); });
     child.on('error', value => { clearTimeout(timer); reject(value); });
     child.on('close', code => {
       clearTimeout(timer);
-      if (code) { reject(new Error(error.trim() || '无法访问文件剪贴板。')); return; }
+      // code is null when something else ended the helper.
+      if (code || fileFailed && code === null) { reject(new Error(error.trim() || fileFailed || '无法访问文件剪贴板。')); return; }
+      if (fileFailed) { resolve(true); return; }
       try { resolve(JSON.parse(output)); } catch { reject(new Error('文件剪贴板返回了无效数据。')); }
     });
     child.stdin.on('error', () => {});

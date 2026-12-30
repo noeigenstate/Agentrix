@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { DownloadSimple, Keyboard } from '@phosphor-icons/react';
 import { SHORTCUT_ACTIONS, shortcut } from '../shortcuts/shortcuts';
 import { ReleaseNotes } from './ReleaseNotes';
+import { StartsAlone } from './StartsAlone';
 import { BrandTile } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
 import { showModalHeld } from '../../shared/held-turns.ts';
@@ -49,6 +50,7 @@ export function UsageGuide({ version, start, onClose, onTour }: { version: strin
         {index > 0 && <button type="button" className="text-button" onClick={() => setIndex(index - 1)}>{t('上一步')}</button>}
         <button type="button" className="text-button" onClick={onTour}>{t('操作教程')}</button>
       </div>
+      <StartsAlone onStart={onClose} />
     </div>
   </dialog>;
 }

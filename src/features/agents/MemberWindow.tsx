@@ -19,12 +19,12 @@ import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { baseSeatId, formatReplicaName, replicaOfSeat, roleName } from '../../shared/role-steps.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { brandIconOf } from './AgentBrandIcon';
-import { effortWord, failureText } from './AgentCalls';
+import { effortWord, failureText, isStopping, stopLabel, stopNote, stopWorker } from './AgentCalls';
 import { agentOfModel, ranModel, resolveSeatId } from './routing-seats.ts';
-import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
+import { callSources, projectCalls, useClock, useUiVersion, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
-  type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, clockOf, countWords, heldFor, isLiveRow, isLiveState,
+  type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, canStop, clockOf, countWords, heldFor, isLiveRow, isLiveState,
   isRemote, leftOpenStep, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
@@ -76,6 +76,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const seat = request.seat.includes(':') ? request.seat : resolveSeatId(request.seat, teamRoles(info).map(role => role.id));
   const { member, live, kept, listed } = useMemberTasks(project, info, seat);
   const [chosen, choose] = useState<string | null>(null);
+  useUiVersion();
   // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
   const layout = windowLayout({ live, kept, runId: request.runId, last: request.last, chosen });
   const origin = !layout.pinned ? null : request.last ? t('这个成员最近一次的任务') : t('从对话里打开的这一次任务');
@@ -90,6 +91,9 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const box = useRef<HTMLDivElement>(null);
   // Its head, not its cross, which would show a ring to a pointer; Tab goes on to the head's controls.
   useEffect(() => { box.current?.querySelector<HTMLElement>('.member-window-head')?.focus(); }, []);
+  // A task that ends takes its 停止 with it: a focus left nowhere goes to the head, so Esc and Tab still answer.
+  const stoppable = row && canStop(row) ? taskKey(row) : null;
+  useEffect(() => { if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>('.member-window-head')?.focus(); }, [stoppable]);
   useEffect(() => { if (member) markSeen(project.id, member); }, [project.id, member]);
   const name = formatReplicaName(member?.name ?? baseSeatId(view?.seat ?? request.seat), replicaOfSeat(row?.item.seat ?? view?.seat ?? request.seat));
   const nameId = `member-window-${project.id}`;
@@ -103,7 +107,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
       <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
-        onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
+        stop={row && stoppable && <StopTask key={stoppable} row={row} />} onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} moving={moving} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} moving={moving}
@@ -153,9 +157,24 @@ export function runSettings({ call, item }: CallRow, info: SeatsInfo | null) {
     { requested: label(asked.model, asked.effort, asked.fast), current: label(actual, level, call.fast) }) };
 }
 
-function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, words }, moving, onMention, onClose }: {
+// 停止 for the shown task: a press asks in its place, with 取消 focused and under the pointer, so a second press by mistake stops nothing. Esc takes back
+// the question alone. It stays focusable while the stop is out, as a disabled button would drop the focus.
+function StopTask({ row: { terminalId, item } }: { row: CallRow }) {
+  const [asking, ask] = useState(false), box = useRef<HTMLSpanElement>(null), asked = useRef(false);
+  const pending = isStopping(terminalId, item.id), label = stopLabel(item.title), question = t('停止这个任务？');
+  useEffect(() => { if (asking || asked.current) box.current?.querySelector<HTMLElement>('[data-stop-focus]')?.focus(); asked.current = asking; }, [asking]);
+  const keys = (event: KeyboardEvent) => { if (asking && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); ask(false); } };
+  return <span ref={box} className="member-window-stop" onKeyDown={keys}>{asking
+    ? <span role="group" aria-label={question}><span>{question}</span>
+      <button type="button" className="button small" aria-label={label} onClick={() => { ask(false); void stopWorker(terminalId, item.id); }}>{t('停止')}</button>
+      <button type="button" className="button small" data-stop-focus onClick={() => ask(false)}>{t('取消')}</button></span>
+    : <button type="button" className="icon-button" data-stop-focus aria-label={label} title={t(pending ? '正在停止' : '停止')} aria-disabled={pending || undefined}
+      onClick={() => { if (!pending) ask(true); }}><Stop size={16} /></button>}</span>;
+}
+
+function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, words }, moving, stop, onMention, onClose }: {
   id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; status: ReturnType<typeof headStatus>; moving: boolean;
-  onMention?: () => void; onClose: () => void;
+  stop: ReactNode; onMention?: () => void; onClose: () => void;
 }) {
   const { words: model, gap } = row ? runSettings(row, info) : { words: seatModel(info, seat), gap: null };
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
@@ -166,6 +185,7 @@ function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, wo
     <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}>
       {mark === 'awaiting' ? <span className="member-window-badge soft-tag">{words(0)}</span> : <Ticking live={moving}>{words}</Ticking>}</span>
     <span className="member-window-actions">
+      {stop}
       {onMention && <button type="button" className="icon-button" aria-label={atLabel} title={t('在群聊里 @ 它')} onClick={onMention}><At size={16} /></button>}
       <button type="button" className="icon-button" data-close aria-label={t('关闭 {name} 的窗口', { name })} title={t('关闭（Esc）')} onClick={onClose}><X size={16} /></button>
     </span>
@@ -229,12 +249,14 @@ function RunBody({ row, runId, read, view, state, moving, origin, name, talk, pr
   const counts = (now: number) => progress ? countWords(progress.counts, live ? now - (knownTime(startedAt) ?? 0) : Infinity, t) : [];
   // The head already says the state when it says the same word: the title's tag keeps its colour and the time only.
   const open = openStepIn(row, view), said = stateText(row, state, t, open), word = said === headWords ? null : said;
+  const stop = row && stopNote(row.terminalId, row.item.id, isLiveRow(row));
   return <>
     <div className="member-window-top">
       <div className="member-window-title"><h2 title={title}>{title}</h2>
         {known && (word || knownTime(startedAt) !== null) && <span className={`member-window-tag ${dotOf(state, open)}`}>
           {word}<Elapsed startedAt={startedAt} endedAt={endedAt} moving={moving} /></span>}</div>
       {origin && !!named && <p className="member-window-sub">{origin}</p>}
+      {stop && <p className="member-window-stop-note">{stop}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
       <Ticking live={moving}>{now => counts(now).length > 0 && <p className="member-window-counts">
         {counts(now).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}</Ticking>

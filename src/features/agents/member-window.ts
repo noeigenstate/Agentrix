@@ -23,6 +23,8 @@ const DISPATCH = 'dispatch:';
 export const runIdOf = (row: CallRow) => row.item.id.startsWith(DISPATCH) ? row.item.id.slice(DISPATCH.length) : null;
 export const taskKey = (row: CallRow) => JSON.stringify([row.terminalId, row.item.id]);
 export const isLiveRow = (row: CallRow) => row.item.endedAt == null && row.item.state !== 'done';
+// A task the owner can stop: at work, starting or held. An in-session helper has no run of its own and no channel a stop could take.
+export const canStop = (row: CallRow) => isLiveRow(row) && runIdOf(row) !== null;
 
 // The tasks the window lists: the member's live ones and those that ended while it was open (kept until it closes), the newest start
 // first. An ended task keeps its place, so nothing jumps under the pointer.

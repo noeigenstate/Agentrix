@@ -76,6 +76,25 @@ async function memberWindow({ app, page, shot }) {
   }
 }
 
+// 停止 for one member: the question in the window's head and in the card's menu. Nothing is stopped here.
+async function memberStop({ page, shot }) {
+  const [, name] = members.find(([, , status]) => status === 'working'), card = cardFor(page, name), focused = () => page.evaluate(() => document.activeElement.textContent.trim());
+  await card.click();
+  const head = page.locator('.member-window-head');
+  await shot('head', head, [field('停止', '.member-window-stop > button'), field('操作按钮', '.member-window-actions')]);
+  await head.locator('.member-window-stop > button').click();
+  await shot('head-asked', head, [label('名字', '.member-window-who b'), label('问题', '.member-window-stop [role="group"] > span'), button('停止', '.member-window-stop button:nth-of-type(1)'),
+    button('取消', '.member-window-stop button:nth-of-type(2)')], [check('焦点在取消', await focused() === '取消')]);
+  await page.keyboard.press('Escape');
+  const kept = await head.isVisible() && await head.locator('.member-window-stop [role="group"]').count() === 0;
+  await head.locator('[data-close]').click();
+  await card.click({ button: 'right' });
+  const menu = page.locator('.team-menu');
+  await menu.getByRole('menuitem', { name: '停止', exact: true }).click();
+  await shot('menu-asked', menu, [label('问题', '.team-menu-ask')], [check('焦点在取消', await focused() === '取消'), check('Esc 只收回窗口里的问题', kept)]);
+  await page.keyboard.press('Escape');
+}
+
 async function stuck({ app, page, shot }) {
   const dialog = page.locator('dialog.stuck-dialog'), actions = ['再等等', '结束这次任务', '结束并让它接着做'];
   const channels = ['agents:wait-stuck-role', 'agents:stop', 'room:stop-and-resume'];
@@ -546,5 +565,5 @@ async function readingWidth({ app, page, shot }) {
   }
 }
 
-export const views = { mentions, directory, 'member-window': memberWindow, stuck, memory, results, routing, 'picture-mention': pictureMention, receipts: receiptsView,
+export const views = { mentions, directory, 'member-window': memberWindow, 'member-stop': memberStop, stuck, memory, results, routing, 'picture-mention': pictureMention, receipts: receiptsView,
   'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport, 'other-windows': otherWindows, 'reading-width': readingWidth };

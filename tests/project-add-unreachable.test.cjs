@@ -12,13 +12,13 @@ const UNREACHABLE = '打不开这个文件夹，所以没有添加。它所在�
 const failure = (code, file) => Object.assign(new Error(`${code}: unknown error, realpath '${file}'`), { code });
 const opened = async (store, folder) => store.add(await store.locate(folder)).added;
 function app(t, picked) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-add-')), folder = path.join(root, 'Mixed Case'), handlers = new Map();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-add-')), folder = path.join(root, 'Mixed Case'), handlers = new Map(), boxes = [];
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(folder);
   const store = new WorkspaceStore(path.join(root, 'workspace.json'));
   registerAppWorkspace({ registerWorkspaceIpc, store, fs, t: text => text, broadcast() {}, projectImageAuto: { enqueue() {} },
-    dialog: { showOpenDialog: async () => ({ filePaths: picked(folder) }) } }, (name, action) => handlers.set(name, action));
-  return { root, folder, store, add: () => handlers.get('workspace:add')() };
+    dialog: { showOpenDialog: async () => ({ filePaths: picked(folder) }), showMessageBox: async (_, box) => { boxes.push(box); } } }, (name, action) => handlers.set(name, action));
+  return { root, folder, store, boxes, add: () => handlers.get('workspace:add')() };
 }
 
 test('main never waits for a folder being added, and one that does not answer is refused in plain words', async t => {
@@ -31,7 +31,8 @@ test('main never waits for a folder being added, and one that does not answer is
   await asked.promise;
   assert.equal(refused, null, 'the window is told once the folder answers');
   answer.reject(failure('UNKNOWN', share));
-  await assert.rejects(added, { message: UNREACHABLE, code: 'UNKNOWN' });
+  assert.equal((await added).length, 1);
+  assert.deepEqual(f.boxes.map(box => box.detail), [`“${path.basename(share)}” ${UNREACHABLE}`]);
   assert.equal(f.store.projects.length, 1, 'the folder chosen with it is added');
 });
 

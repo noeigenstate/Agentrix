@@ -7,6 +7,7 @@ import type { RunStep } from '../../shared/types';
 import { showModalHeld } from '../../shared/held-turns.ts';
 import { t } from '../../shared/i18n';
 import { stuckMinutes, stuckWords, type MemberStuck } from '../../shared/member-state.ts';
+import { stopProblem } from './AgentCalls';
 import type { CallRow } from './subagent-splits.ts';
 import type { Member } from './team-directory.ts';
 import { useRunView } from './useRunView.ts';
@@ -22,13 +23,9 @@ export const stuckReason = (stuck: MemberStuck, now: number) => stuck.reason ===
 
 // Stop the run; with `resume`, then ask the member in the room to carry on (main resumes its last conversation). Resolves to an error in words, or null.
 export async function settleStuck({ projectId, row, runId, resume }: { projectId: string; row: CallRow; runId: string; resume: boolean }) {
-  const api = window.agentrix;
-  if (resume) {
-    const result = await api.room.stopAndResume(projectId, row.terminalId, runId);
-    return result.ok ? null : result.error;
-  }
-  const result = await api.stopAgent(row.terminalId, row.item.id);
-  return result.ok ? result.value.status === 'rejected' ? result.value.reason ?? t('未能确认角色已经停止，请稍后重试。') : null : result.error;
+  if (!resume) return stopProblem(row.terminalId, row.item.id);
+  const result = await window.agentrix.room.stopAndResume(projectId, row.terminalId, runId);
+  return result.ok ? null : result.error;
 }
 
 export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {

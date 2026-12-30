@@ -32,7 +32,7 @@ test('the guide and the About page share one list: left-aligned, one marker colo
   const ReleaseNotes = releaseNotes([{ title: 'Title', text: 'Detail' }], text => 'Translated ' + text);
   assert.equal(renderToStaticMarkup(React.createElement(ReleaseNotes)), '<ul class="release-notes"><li><b>Translated Title</b>Translated Detail</li></ul>');
   const noop = () => {};
-  const common = { './ReleaseNotes': { ReleaseNotes }, './i18n': i18n, '@phosphor-icons/react': icons };
+  const common = { './ReleaseNotes': { ReleaseNotes }, './StartsAlone': { StartsAlone: noop }, './i18n': i18n, '@phosphor-icons/react': icons };
   const usage = hookHarness('src/features/guide/UsageGuide.tsx', { ...common, './shortcuts': { SHORTCUT_ACTIONS: [] } });
   const settingsPart = () => hookHarness('src/features/settings/AboutSettings.tsx', { ...common, './Select': {}, './BetaAgreementDialog': {}, './beta-agreement': {} });
   const about = settingsPart(), changelog = settingsPart();

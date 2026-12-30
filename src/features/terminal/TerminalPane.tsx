@@ -372,7 +372,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
   report.current = onError;
   const openLink = useRef(onOpenLink);
   openLink.current = onOpenLink;
-  const copy = async (text: string) => { const result = await window.agentrix.copy(text); if (!result.ok) report.current(result.error); };
+  const copy = async (text: string) => { const result = await window.agentrix.copy(text); if (!result.ok) report.current(result.error); return result.ok; };
   const copyAll = () => {
     const terminal = term.current;
     if (!terminal) return;
@@ -456,8 +456,12 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     const view = connectTerminal(terminal, id, sessionId, { remote, visible, settled: () => settled(), report: message => report.current(message) });
     connection.current = view;
     const selection = terminal.onSelectionChange(() => { if (host.current) host.current.dataset.hasSelection = String(terminal.hasSelection()); });
+    // Ctrl+C is still held after it copied: the selection may be gone, and its repeats must not interrupt the program.
+    let copyHeld = false;
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;
+      if (event.repeat && copyHeld && event.code === 'KeyC') { event.preventDefault(); return false; }
+      copyHeld = false;
       if (!event.isComposing && event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
         event.preventDefault();
         // xterm's legacy Enter mapping drops Shift. ConPTY needs native key
@@ -475,7 +479,9 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
       event.preventDefault();
       if (copyKey) {
         const selection = terminal.getSelection();
-        if (selection) void copy(selection);
+        // Copied by plain Ctrl+C, the selection goes, so the next Ctrl+C interrupts; one made meanwhile stays.
+        const clears = copyHeld = !isMac && !event.shiftKey;
+        if (selection) void copy(selection).then(copied => { if (copied && clears && !disposed && terminal.getSelection() === selection) terminal.clearSelection?.(); });
       } else if (pasteKey) void view.paste();
       else terminal.selectAll();
       return false;

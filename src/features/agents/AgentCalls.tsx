@@ -172,39 +172,79 @@ export function failureText(failure: FailureFacts) {
   return spoken ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }
 
-// 停止 on a starting worker: the button waits while the request is out, and a refusal is said in words beside it.
-async function stopWorker(terminalId: string, callId: string) {
-  setStopState(terminalId, callId, { pending: true });
+// What became of a stop. queued: its inbox holds the request until its helper reads it; ended: it was over before the stop came; refused: with the
+// reason in words, when there is one (an internal code is none).
+type StopEnd = { outcome: 'queued' | 'stopped' | 'ended' | 'unknown' | 'refused'; refusal?: string };
+// The card-state store (subagent-splits.ts) keeps the whole of what it is given.
+type StopState = { pending: boolean } & Partial<StopEnd>;
+const stopOf = (terminalId: string, callId: string): StopState | undefined => stopState(terminalId, callId);
+const unconfirmedStop = () => t('未能确认角色已经停止，请稍后重试。'), endedBefore = () => t('角色已结束。');
+
+// The one request that stops a run, for every place that offers it.
+async function stopRun(terminalId: string, callId: string): Promise<StopEnd> {
   const result = await window.agentrix.stopAgent(terminalId, callId).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
-  setStopState(terminalId, callId, result.ok ? null : { pending: false, refusal: result.error });
+  // Main's words for a run that is over reach the window translated and without a code.
+  if (!result.ok) return result.error === endedBefore() ? { outcome: 'ended' } : { outcome: 'refused', refusal: result.error };
+  const { status, reason } = result.value ?? {};
+  if (status === 'rejected') return reason === 'worker_ended_before_read' ? { outcome: 'ended' } : { outcome: 'refused', refusal: reason && !BARE_CODE.test(reason) ? reason : undefined };
+  return { outcome: status === 'queued' ? 'queued' : status === 'delivered' || status === 'consumed' ? 'stopped' : 'unknown' };
 }
 
+// For the stuck dialog, which closes once the stop is taken: why it was not, or null.
+export async function stopProblem(terminalId: string, callId: string) {
+  const { outcome, refusal } = await stopRun(terminalId, callId);
+  return outcome === 'refused' ? refusal ?? unconfirmedStop() : outcome === 'ended' ? endedBefore() : null;
+}
+
+// 停止 on a run: one request at a time; where it stands is kept by the run, so every place that shows the run says the same.
+export const isStopping = (terminalId: string, callId: string) => !!stopOf(terminalId, callId)?.pending;
+export async function stopWorker(terminalId: string, callId: string) {
+  if (isStopping(terminalId, callId)) return;
+  setStopState(terminalId, callId, { pending: true });
+  const ended: StopState = { pending: false, ...await stopRun(terminalId, callId) };
+  setStopState(terminalId, callId, ended);
+}
+
+function stopWords({ pending, outcome, refusal }: StopState) {
+  if (pending) return t('正在停止');
+  switch (outcome) {
+    case 'queued': return t('停止请求已排队，它收到后就会停下。');
+    case 'stopped': return t('已停止');
+    case 'ended': return endedBefore();
+    case 'refused': return refusal ? t('没能停止它：{message}', { message: refusal }) : unconfirmedStop();
+    default: return unconfirmedStop();
+  }
+}
+// Where a run's stop stands, in words (null: none was asked for). A run that has ended says its own state; only that it was over before the stop is left to say.
+export function stopNote(terminalId: string, callId: string, live = true) {
+  const stop = stopOf(terminalId, callId);
+  if (!stop || !live && stop.outcome !== 'ended') return null;
+  const role = stop.outcome === 'refused' || stop.outcome === 'unknown' ? 'alert' : 'status';
+  return <span key={role} role={role}>{stopWords(stop)}</span>;
+}
+export const stopLabel = (title: string) => `${t('停止')}${t('：')}${title}`;
+
 const stopButton = (terminalId: string, callId: string, title?: string) => <button type="button" className="button secondary small" title={title}
-  aria-label={title && `${t('停止')}${t('：')}${title}`} disabled={stopState(terminalId, callId)?.pending} onClick={() => void stopWorker(terminalId, callId)}>{t('停止')}</button>;
-const stopRefused = (terminalId: string, callId: string) => {
-  const refusal = stopState(terminalId, callId)?.refusal;
-  return refusal && <span role="alert">{t('没能停止它：{message}', { message: refusal })}</span>;
-};
+  aria-label={title && stopLabel(title)} disabled={isStopping(terminalId, callId)} onClick={() => void stopWorker(terminalId, callId)}>{t('停止')}</button>;
 // 停止 under a role held until the computer has room for it: it starts by itself, so nothing warns or asks. named: the run's title stands beside it (a
 // member card of several runs).
 export const heldStop = (terminalId: string, callId: string, title: string, named = false) => <div className="activity-call-notice is-held">
   {named && <span>{title}</span>}
   <span className="activity-call-notice-actions">{stopButton(terminalId, callId, title)}</span>
-  {stopRefused(terminalId, callId)}
+  {stopNote(terminalId, callId)}
 </div>;
 
 // The 15-second notice under a starting worker, with 停止 and 再等等. title names the run where the notice is not drawn in that run's own row
 // (a member card speaks for one of its runs and can hold several).
 export function lateNotice(terminalId: string, callId: string, now: number, title?: string) {
-  const stop = stopState(terminalId, callId);
   return <div className="activity-call-notice" role="status">
     <WarningCircle size={14} aria-hidden="true" />
     <span>{title ? t('{title}：已等 15 秒仍未确认，可能没有启动。', { title }) : t('已等 15 秒仍未确认，可能没有启动。')}</span>
     <span className="activity-call-notice-actions">
       {stopButton(terminalId, callId)}
-      <button type="button" className="button secondary small" disabled={stop?.pending} onClick={() => waitMore(terminalId, callId, now)}>{t('再等等')}</button>
+      <button type="button" className="button secondary small" disabled={isStopping(terminalId, callId)} onClick={() => waitMore(terminalId, callId, now)}>{t('再等等')}</button>
     </span>
-    {stopRefused(terminalId, callId)}
+    {stopNote(terminalId, callId)}
   </div>;
 }
 

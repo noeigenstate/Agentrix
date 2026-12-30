@@ -3,7 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "更新时不再需要批准", text: "软件移到你自己的用户文件夹，之后更新不再弹出 Windows 的管理员确认，没人在电脑前也能装好。C 盘程序文件夹里的旧版本会留着，可以在 Windows 设置里卸载版本号较旧的那一个。", highlight: true },
-  { title: "更新失败也会重新打开", text: "安装中断、卡住或失败时，软件会自己重新打开，并接着做没做完的工作。" },
-  { title: "失败的更新会再试", text: "没装上的更新会在 1、6 和 24 小时后再试，“更新与关于”里写明下一次的时间；磁盘空间不够时会提前告诉你。" },
+  { title: "额度按你的套餐显示", text: "右侧只列出你的套餐真正有的额度：没有 5 小时额度就不再显示，单个模型的额度写在它的名字下。某个模型的额度用完，只暂停用它的角色。", highlight: true },
+  { title: "更新说明自动收起", text: "更新后的说明窗口在 30 秒没有操作时自动开始使用，下方有倒计时；动一下鼠标或键盘就重新计时。" },
+  { title: "可以停止单个成员", text: "成员窗口顶部和右键菜单里多了“停止”，确认后只停它的任务，其他成员照常工作。" },
+  { title: "大文件冲突能选了", text: "文件在别处被改过时，未保存的内容不超过 4 MB 都能选择保留哪一份，之前超过 1 MB 会失败。" },
+  { title: "键盘操作更顺手", text: "对话里用方向键在消息间移动；终端里按 Ctrl+C 复制后会取消选中，再按一次就能中断命令。" },
+  { title: "多选文件夹不中断", text: "一次添加多个文件夹时，打不开的那个不再挡住其他的，并会写明是哪一个、为什么。" },
 ];

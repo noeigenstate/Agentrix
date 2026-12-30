@@ -95,3 +95,4 @@ p.team-member-notice { color: var(--text-2); font-size: var(--fs-meta); line-hei
 
 /* The card's right-click menu, where the pointer or the card is. */
 .team-menu { position: fixed; top: auto; right: auto; width: max-content; min-width: 182px; }
+.team-menu-ask { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }

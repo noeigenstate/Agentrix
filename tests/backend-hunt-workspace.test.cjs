@@ -18,7 +18,7 @@ function fixture(t) {
   const folder = path.join(root, '中文 项目');
   fs.mkdirSync(folder);
   const store = new WorkspaceStore(path.join(root, 'workspace.json')), { project } = store.add(folder);
-  const exit = new EventEmitter(), snapshots = [], handlers = new Map();
+  const exit = new EventEmitter(), snapshots = [], boxes = [], handlers = new Map();
   const host = {
     store, findProject: id => store.findTerminal(id).project, sessions: new Map(), startupErrors: new Map(), restorePlans: new Map(), nativeSpecs: new Map(),
     process: { platform: 'win32', env: {} }, fs, path, randomUUID, runtimeDir: root, integrationDir: root, InputGate,
@@ -34,8 +34,8 @@ function fixture(t) {
     clearStartupError: id => host.startupErrors.delete(id) });
   registerWorkspaceIpc({ ...host, getEditorFile: () => null, disposeProjectTerminals: () => host.disposeTerminal(project.id),
     closeProjectPreviews() {}, removeProject: id => store.remove(id), forgetBranch() {}, addProject: file => store.add(file), getWindow() {}, t: text => text,
-    dialog: { showOpenDialog: async () => ({ filePaths: [root, path.join(root, 'gone')] }) } });
-  return { host, store, project, id: project.id, exit, handlers, snapshots };
+    dialog: { showOpenDialog: async () => ({ filePaths: [root, path.join(root, 'gone')] }), showMessageBox: async (_, box) => { boxes.push(box); } } });
+  return { host, store, project, id: project.id, exit, handlers, snapshots, boxes };
 }
 
 test('shutdown rejects both reserving and starting a split before writing to the workspace', t => {
@@ -103,9 +103,10 @@ test('a renamed project cannot open a terminal in a regular file now occupying i
 });
 
 test('a missing folder late in a multi-selection still publishes earlier saved projects', async t => {
-  const { handlers, snapshots } = fixture(t);
-  await assert.rejects(handlers.get('workspace:add')(), { code: 'ENOENT' });
-  assert.deepEqual(snapshots, [[2, 0]]);
+  const { handlers, snapshots, store, boxes } = fixture(t);
+  assert.deepEqual(await handlers.get('workspace:add')(), [store.projects[1].id]);
+  assert.deepEqual([snapshots, boxes.length], [[[2, 0]], 1]);
+  assert.match(boxes[0].detail, /^“gone” /);
 });
 
 for (const action of ['terminal:close', 'workspace:remove']) test(action + ' updates the window when saving fails after the shell shuts down', async t => {

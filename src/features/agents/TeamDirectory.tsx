@@ -4,7 +4,7 @@
 // in its tooltip and its window. A click opens the member's window (agentrix:member-window), or for a stuck member the stuck dialog; the hover @
 // puts it in the room's composer (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { At, Clock, Eye, GearSix, Robot } from '@phosphor-icons/react';
+import { At, Clock, Eye, GearSix, Robot, Stop, X } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { fastWord } from '../../shared/fast-mode.ts';
@@ -19,7 +19,7 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { TeamButton, effortWord, failureText, heldStop, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, effortWord, failureText, heldStop, lateNotice, rateValue, stopLabel, stopNote, stopWorker } from './AgentCalls';
 import { useLeadSwitch, useMainTurn } from './MainModel';
 import { agentOfModel, modelRow, runningFast } from './routing-seats.ts';
 import {
@@ -29,7 +29,7 @@ import {
   type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, memberRequest, roomMention, seatModel, stuckChange,
   teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
-import { leftOpenStep, openMemberWindow, openStepWord } from './member-window.ts';
+import { canStop, leftOpenStep, openMemberWindow, openStepWord, taskKey } from './member-window.ts';
 import { StuckDialog, stuckReason } from './StuckDialog';
 import './team-directory.css';
 
@@ -156,6 +156,10 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
       <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, row.item.title)}</div>)}
     {member.active.filter(row => row.item.waitingFor).map(row =>
       <div key={row.item.id} className="team-member-notice">{heldStop(row.terminalId, row.item.id, row.item.title, member.active.length > 1)}</div>)}
+    {member.active.filter(row => canStop(row) && !row.item.waitingFor && !noticeShown(row.terminalId, row.item, now)).map(row => {
+      const note = stopNote(row.terminalId, row.item.id);
+      return note && <p key={row.item.id} className="team-member-notice">{note}</p>;
+    })}
   </Card>;
 }
 
@@ -202,25 +206,37 @@ export const menuSpot = (point: { x: number; y: number }, size: Box, view: Box) 
   y: point.y + size.height <= view.height - 8 ? point.y : Math.max(8, point.y - size.height),
 });
 
+// The menu's 停止, asked in its place: the question stands where the item was, so a second press by mistake stops nothing, and 取消 has the focus.
+function StopAsk({ title, onStop, onCancel }: { title: string; onStop: () => void; onCancel: () => void }) {
+  const question = t('停止这个任务？');
+  return <div role="group" aria-label={question}>
+    <p className="team-menu-ask" title={title}>{question}</p>
+    <button type="button" role="menuitem" aria-label={stopLabel(title)} onClick={onStop}><Stop size={16} />{t('停止')}</button>
+    <button type="button" role="menuitem" data-stop-focus onClick={onCancel}><X size={16} />{t('取消')}</button>
+  </div>;
+}
+
 // The right-click (or Shift+F10) menu of a card: @ it in the room, see what it is doing (its window; the Orchestrator's work is the room
-// itself), configure its model.
+// itself), configure its model, stop its one task (asked once in the menu; with several, its window shows which).
 function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, terminalId }: {
   menu: Menu; member: Member | undefined; lead: boolean; alone: boolean; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
 }) {
-  const box = useRef<HTMLDivElement>(null), close = useRef(onClose), [spot, setSpot] = useState({ x: menu.x, y: menu.y });
+  const box = useRef<HTMLDivElement>(null), close = useRef(onClose), [spot, setSpot] = useState({ x: menu.x, y: menu.y }), [asked, ask] = useState<string | null>(null);
   close.current = onClose;
   // Measured before it is painted, so a card near the window's bottom or right edge never shows a menu cut by it.
   useLayoutEffect(() => {
     const node = box.current;
     if (node) setSpot(menuSpot(menu, { width: node.offsetWidth, height: node.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }));
-  }, [menu.x, menu.y]);
+  }, [menu.x, menu.y, asked]);
   useEffect(() => {
     box.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     const away = (event: Event) => { if (!box.current?.contains(event.target as Node)) close.current(false); };
     document.addEventListener('pointerdown', away);
     return () => document.removeEventListener('pointerdown', away);
   }, []);
+  useEffect(() => { if (asked) box.current?.querySelector<HTMLButtonElement>('[data-stop-focus]')?.focus(); }, [asked]);
   if (!member) return null;
+  const running = member.active.filter(canStop), one = running.length === 1 ? running[0] : null;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = [...box.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []], at = items.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); onClose(true); }
@@ -232,6 +248,9 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
       onClick={pick(() => { const request = windowRequest(projectId, member, menu.opener); markSeen(projectId, member); openMemberWindow(request); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId, seat: member.seat }))}><GearSix size={16} />{t('配置它的模型')}</button>
+    {one && asked === taskKey(one) ? <StopAsk title={one.item.title} onCancel={() => onClose(true)} onStop={() => { onClose(true); void stopWorker(one.terminalId, one.item.id); }} />
+      : running.length > 0 && <button type="button" role="menuitem" aria-haspopup={one ? undefined : 'dialog'}
+        onClick={one ? () => ask(taskKey(one)) : pick(() => openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }))}><Stop size={16} />{t('停止')}</button>}
   </div>;
 }
 

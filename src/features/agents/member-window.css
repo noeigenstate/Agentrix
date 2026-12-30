@@ -40,6 +40,8 @@
 /* Waiting for the owner is the amber soft tag (.soft-tag, styles.css), as on the member's card. */
 .member-window-badge { --tone: var(--warning); }
 .member-window-actions { flex: none; display: flex; gap: 4px; }
+/* 停止 asks in its own place, ending where the button stood. */
+.member-window-stop > [role="group"] { display: flex; align-items: center; gap: 8px; min-height: var(--h-control); color: var(--text-2); font-size: 12px; white-space: nowrap; }
 
 /* State dots: running, waiting for the owner, starting (hollow), done, failed (square), a plain step (hollow grey). */
 .member-window-dot { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
@@ -85,6 +87,8 @@
 .member-window-tag.is-failed { color: var(--danger-text); }
 .member-window-tag:is(.is-running, .is-waiting, .is-done, .is-failed) { background: color-mix(in srgb, currentColor var(--tag-mix), transparent); }
 .member-window-sub { margin: 4px 0 0; color: var(--text-3); font-size: 12px; }
+/* Where the owner's stop of the task stands. */
+.member-window-stop-note { margin: 4px 0 0; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
 
 /* Stages: only the phases this run went through; the report drawn ahead as a hollow end point behind a dashed line. */
 .member-window-stages { display: grid; grid-template-columns: repeat(var(--stages, 4), minmax(0, 1fr)); margin: 16px 0 8px; padding: 0; list-style: none; }

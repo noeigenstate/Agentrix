@@ -4559,7 +4559,7 @@ test('a balance rejection’s notice has one 在控制台核对 button for the f
   const replied = await viewHtml(ev => [ev('session.state', { state: 'idle', reason: null }), user(ev), ev('turn.started', {}),
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: line } }, { itemId: 'a1' }),
     ev('limits.updated', { scopeId: 's', billingRoute: 'api', providerStatus: 'rejected', notice: notice({ resetsAtMs: when }) })]);
-  assert.equal(count(replied, line), 1, 'the reply and the notice are one sentence'); assert.equal(count(replied, '>在控制台核对</button>'), 1);
+  assert.equal(count(replied.replace(/ aria-label="[^"]*"/g, ''), line), 1, 'the reply and the notice are one sentence'); assert.equal(count(replied, '>在控制台核对</button>'), 1);
   assert.ok(replied.includes(`<p class="reading-status native-limit" role="status"><svg data-icon="Warning"></svg>约 ${words().clockWords(when)} 恢复</p>`), 'when it recovers is still told');
   const failed = await viewHtml(ev => [ev('session.state', { state: 'idle', reason: null }), user(ev), ev('turn.started', {}),
     ev('limits.updated', { scopeId: 's', billingRoute: 'api', providerStatus: 'rejected', notice: notice() }),

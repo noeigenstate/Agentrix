@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, FileText, Quotes } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { NativeToast } from '../native-session/NativeToast';
 import { keepsOwnMenu, linkPath, menuPlace, menuText, onReaderScroll, opensMenu, reachesAcross, selectedWithin } from './message-menu';
+import { focusedMessage, joinMessages, messageStart, moveMessage } from './message-focus.ts';
 import { isGeneratedPicture, isPicture } from './reply-links.ts';
 import { copyTold } from './useStickToBottom.ts';
 
@@ -68,13 +69,15 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
   // The right click a link's path is being found for: the next right click, or the card going away, voids it, so a late answer opens no menu.
   const asked = useRef(0);
   useEffect(() => () => { asked.current++; }, []);
+  const plain = !quote || !text;
+  useEffect(() => plain || !card.current ? undefined : joinMessages(card.current), [plain]);
   const open = (x: number, y: number, link?: string) => {
     const at = menuPlace(x, y, { width: window.innerWidth, height: window.innerHeight }, link ? 3 : 2);
     setPlace({ ...at, selected: card.current ? selectedWithin(card.current, window.getSelection()) : '', ...(link ? { link } : {}) });
   };
   // Told at once, as the menu goes; a copy that failed takes the note back and says why.
   const copy = (words: string) => copyTold(card, words, copied => setTold(copied ? t('已复制') : ''), onError, 2000);
-  if (!quote || !text) return <div data-reading-entry={id} className={className}>{children}</div>;
+  if (plain) return <div data-reading-entry={id} className={className}>{children}</div>;
   // The note sits where the session view shows its own, at the foot of the conversation.
   const noteArea = told ? card.current?.closest?.('.reading-scroll-area') : null;
   const across = () => !!card.current && reachesAcross(card.current, window.getSelection());
@@ -90,13 +93,19 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
     if (keepsOwnMenu(event.target)) return;
     event.preventDefault(); open(event.clientX, event.clientY);
   };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.target !== event.currentTarget || !opensMenu(event) || across()) return;
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (moveMessage(event.currentTarget, event)) { event.preventDefault(); return; }
+    if (!opensMenu(event) || across()) return;
     event.preventDefault();
     const box = event.currentTarget.getBoundingClientRect();
     open(box.left + 16, box.top + 16);
   };
-  return <div ref={card} data-reading-entry={id} className={className} tabIndex={0} aria-haspopup="menu" onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
+  const onFocus = (event: FocusEvent<HTMLElement>) => { if (event.target === event.currentTarget) focusedMessage(event.currentTarget); };
+  const start = messageStart(text);
+  // tabIndex is what a message begins with: message-focus.ts then keeps it on one message of the conversation, past React.
+  return <div ref={card} data-reading-entry={id} className={className} role="article" aria-label={start ? `${who}${t('：')}${start}` : who} tabIndex={0}
+    aria-haspopup="menu" onContextMenu={onContextMenu} onKeyDown={onKeyDown} onFocus={onFocus}>
     {children}
     {place && <MessageMenu place={place} text={text} who={who} quote={quote} onCopy={copy} onClose={() => setPlace(null)} />}
     {noteArea && createPortal(<NativeToast text={told} />, noteArea)}

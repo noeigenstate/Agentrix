@@ -28,3 +28,4 @@
 .guide-footer .button { flex: 1; height: 40px; }
 .guide-links { flex: none; display: flex; justify-content: center; gap: 24px; margin-top: 12px; }
 .guide-links .text-button { font-size: 12px; }
+.guide-starts { flex: none; margin: 12px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-3); }
