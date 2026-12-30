@@ -168,7 +168,7 @@ test('the settings’ controls end on one line from page to page, and the close 
 });
 
 test('a message in the settings stands in the dialog’s own corner, not over the chat input behind it', () => {
-  const box = settings.rule('.settings-dialog.settings-paned'), [width, height] = [box.width, box.height].map(size => /^min\((\d+px), calc\(100v[wh] - 40px\)\)$/.exec(size)[1]);
+  const box = settings.rule('.settings-dialog.settings-paned'), [width, height] = [box.width, box.height].map(size => /^min\((\d+px|max\(760px, 72vh\)), calc\(100v[wh] - 40px\)\)$/.exec(size)[1]);
   assertRule(styles, '.settings-dialog > .notice-toast', { right: `calc(max(20px, (100vw - ${width}) / 2) + var(--space-4))`, bottom: `calc(max(20px, (100vh - ${height}) / 2) + var(--space-4))` });
 });
 

@@ -18,6 +18,8 @@ export type LimitsPayload = {
   resetCredits?: { availableCount?: number | null } | null;
   // What the provider itself says about the allowance: whether it rejects, and the notice that a limit was reached (with when it recovers, when it says).
   providerStatus?: SharedLimits['providerStatus'] | null; notice?: SharedLimits['notice'];
+  // Paid credits go on covering the work after the included allowance is used up.
+  usingCredits?: boolean;
 };
 // What an agent is connected through right now (contract addendum 2): the API key, the subscription login, nothing running, or not known.
 export type ConnectionKind = 'api' | 'subscription' | 'none' | 'unknown';

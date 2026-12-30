@@ -722,10 +722,12 @@ function askTyped() {
     const { started, kept } = result.value;
     for (const [id, { returned = [], pictures, clip, ...typed }] of kept as Array<[string, typeof kept[number][1] & WithClip]>) if (!terminalGone(id)) {
       lookUp(id); hasPictures(id, [{ pictures, clip }, ...returned]);
-      if (isTold(id)) continue;
+      const lacks = [typed, ...returned].some(({ missing }) => missing);
+      // The page before may have had what main lacks: whether this one still has it, main hears now.
+      if (isTold(id)) { if (lacks) keepCopy(id, copyOf, false); continue; }
       typedBack.set(id, takenOut({ ...ended(typed), images: picturesOf({ pictures }), clip: clipOf({ clip }), started })); reachRevision(id, typed.revision); tellOf(id);
       const back = returned.map(draft => sentBefore(id, draft.room, keptDraft(draft)));
-      if (back.length) keep(id, ({ unsent }) => ({ unsent: [...back, ...unsent] })); else if (typed.reading) keepCopy(id, copyOf, false);
+      if (back.length) keep(id, ({ unsent }) => ({ unsent: [...back, ...unsent] })); else if (typed.reading || lacks) keepCopy(id, copyOf, false);
       catchUpAll(id); dropArrived(id);
     }
     tellAll(); tell();

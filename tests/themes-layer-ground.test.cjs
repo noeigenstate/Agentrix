@@ -58,7 +58,7 @@ test('a stuck member\'s last words are painted after the words around them', () 
 
 test('a menu\'s, a notice\'s and a window\'s shadow is a ring over its edge, so nothing but its plain colour lies under its words', () => {
   const css = readCss('src/shared/styles/styles.css'), select = readCss('src/shared/Select.css');
-  const menu = css.blocks.find(({ properties }) => properties['anchor-name']), ring = css.rule(`${menu.selector}::after`), name = menu.properties['anchor-name'];
+  const menu = css.blocks.find(({ properties }) => properties['anchor-name']?.startsWith('--raised')), ring = css.rule(`${menu.selector}::after`), name = menu.properties['anchor-name'];
   assert.equal(select.rule('.select-menu')['box-shadow'], undefined, 'a shadow drawn with the colour makes it no ground');
   assert.equal(select.rule('.select-menu::before'), undefined);
   assert.deepEqual([ring.content, ring.position, ring['z-index'], ring['pointer-events'], ring.background], ["''", 'fixed', '1', 'none', undefined]);

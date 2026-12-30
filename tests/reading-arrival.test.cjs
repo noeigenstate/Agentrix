@@ -1,11 +1,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { conversationView } = require('./helpers/conversation-view.cjs');
-const { elements } = require('./helpers/renderer-fixtures.cjs');
+const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const React = require('react');
-const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss } = require('./helpers/css-rules.cjs');
 const { advance, emptyArrival, turnEnter } = require('../src/features/reading/live-arrival.ts');
+const { applyEvents, emptyModel } = require('../src/features/native-session/native-model.ts');
+const { createEventStream } = require('../electron/shared/native-events.cjs');
 
 globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElementById: () => null };
 // What a conversation says of before its view opened comes a moment after the view (a resumed session is ready before its talk is read back): it is no news.
@@ -93,4 +95,41 @@ test('the line of a conversation on its way takes no room under the room’s ite
   assert.equal(rule('src/features/room/room-live.css', '.room-live ~ .reading-status.is-opening').margin, 'calc(var(--drop) - var(--step-space)) 0 calc(-1lh - var(--drop))');
   const layer = (file, selector) => Number(rule(file, selector)['z-index'] ?? 0);
   assert.ok(layer('src/features/reading/reading.css', '.reading-latest') >= layer('src/features/reading/reading-flow.css', '.reading-node'));
+});
+
+// The view of a session that goes on with an earlier talk, with what main says of it; where its working line stands: in the talk's last turn, or on its own under the sent message.
+function working(t) {
+  const fill = text => text, words = { t: fill, currentLanguage: () => 'zh' }, icons = { '@phosphor-icons/react': new Proxy({}, { get: () => none }) };
+  const REAL = /^\.{1,2}\/(?!.*\.(?:json|css)$)/, real = rendererLoader({ ...icons, './i18n': words }, REAL), { turnOpen, opensRound } = real('src/features/reading/result-round.ts');
+  const own = rendererLoader({ ...icons, './i18n': words, './feed-parts': { opensRound } }, REAL), use = name => own(`src/features/native-session/${name}.ts`);
+  const events = [], stream = createEventStream({ agent: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId: 'still', runtimeSessionId: 'rs1' }, event => events.push(event));
+  const parts = { turnOpen, blocks: entries => entries, latestResult: none, commandList: none, composerAria: () => ({}), isCommandDraft: () => false, TimelineStep() {}, WorkingLine() {}, PendingPromptEntries() {},
+    useCommandPalette: () => ({ keys: () => false, dismiss() {} }), useComposerHistory: () => ({ forget() {} }), useMentions: () => ({}), useVisibleTail: () => ({ earlier: 0, hasEarlier: false }),
+    useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }) }, Provider = () => {};
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: { nativeSession: {} } }) });
+  const view = hookHarness('src/features/native-session/NativeSessionView.tsx', { ...icons, './i18n': words, './feed-parts': parts, './TaskLine': { TaskLine() {} }, './action-text': { actionText: none },
+    './ConversationFeed': { ConversationDecorations: { Provider }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) },
+    './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './voice-input': { dictateInto: () => () => {}, voiceBoxChanged() {}, useVoice: () => ({}) },
+    './useNativeCommands.ts': { useNativeCommands: () => [] }, './useComposerActions.ts': { useComposerActions: () => ({}) }, './SwitchNotice': { asksChoice: () => false, asksMode: () => false },
+    ...Object.fromEntries(['VoiceButton', 'VoiceUndoBar', 'NativeRequestCard', 'NewConversationAsk', 'NativePanel', 'NativeToast', 'NativeCutOff', 'native-billing-link.ts'].map(name => [`./${name}`, {}])),
+    ...Object.fromEntries(['native-entries', 'native-notices', 'native-composer', 'native-pictures'].map(name => [`./${name}.ts`, use(name)])), './native-words': use('native-words') });
+  t.after(() => view.dispose());
+  const item = (kind, id, content = {}) => stream.publish('item.upsert', { kind, status: 'completed', content: { text: id, ...content } }, { itemId: id });
+  return { stream, item, ask: id => { stream.publish('input.receipt', { clientMessageId: id, status: 'queued' }); item('user-message', id, { clientMessageId: id }); },
+    begin: id => { stream.turn(`turn-${id}`); stream.publish('turn.started', { origin: 'user', clientMessageId: id }); },
+    line: () => { const entry = { model: applyEvents(emptyModel(), events).model }, handoff = { incoming: null, offer() {}, take: none };
+      const all = elements(view.render('NativeSession', { terminalId: 'still', projectId: 'p1', entry, handoff, onError() {}, onOpenLink() {} }).result);
+      return all.find(({ type }) => type === Provider).props.value.status ? 'in the turn' : all.some(({ type, props }) => type === parts.TimelineStep && props.state === 'running') ? 'under the message' : 'none'; } };
+}
+
+test('the working line of a round stays under the message that opened it until that is in the conversation; behind a running reply it stays in the reply', t => {
+  const { stream, item, ask, begin, line } = working(t);
+  item('user-message', 'before'); item('agent-message', 'an earlier answer'); stream.publish('session.state', { state: 'idle', reason: null });
+  assert.equal(line(), 'none');
+  begin('first'); ask('first');
+  assert.equal(line(), 'under the message', 'never in the earlier answer, which would move everything up and back');
+  stream.publish('input.receipt', { clientMessageId: 'first', status: 'consumed' });
+  assert.equal(line(), 'under the message');
+  item('agent-message', 'reply'); ask('second');
+  assert.equal(line(), 'in the turn');
 });

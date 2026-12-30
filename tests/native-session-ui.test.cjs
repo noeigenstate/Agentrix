@@ -2665,6 +2665,12 @@ test('a failed read says so, a window without the bridge shows no card, and limi
   const { limitLines } = load('features/agents/ApiUsage.tsx'), soon = Date.now() + 3600_000;
   assert.match(limitLines({ state: 'rate_limited', limitsById: { api: { primary: { usedPercent: 100, windowDurationMins: 60, resetsAtMs: soon } } } })[0], /^已限流，约 .+ 恢复$/);
   assert.deepEqual(limitLines({ ordinaryUsageAllowed: false }), ['已限流，恢复时间未知']);
+  const span = (usedPercent, hours) => ({ usedPercent, windowDurationMins: 60, resetsAtMs: Date.now() + hours * 3600_000 }), says = at => `已限流，约 ${words().clockWords(at)} 恢复`;
+  for (const fiveHours of [span(12, 3), span(100, 3), span(100, -2)]) {
+    const week = span(100, 72), limits = { ordinaryUsageAllowed: false, limitsById: { codex: { primary: fiveHours, secondary: week } } };
+    assert.equal(limitLines(limits)[0], says(week.resetsAtMs), 'the used-up week decides');
+    assert.doesNotMatch(limitLines({ ...limits, usingCredits: true }).join(), /已限流/, 'paid credits cover the work');
+  }
   assert.deepEqual(limitLines({ state: 'unavailable' }), ['暂时读不到']);
   assert.deepEqual(limitLines(null), ['未知']);
   assert.deepEqual(limitLines({ state: 'stale', limitsById: { a: { primary: { usedPercent: 5, windowDurationMins: 60, resetsAtMs: null } } } }), ['1 小时 · 已用 5% · 未知 重置', '数据可能已过期']);

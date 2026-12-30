@@ -315,6 +315,18 @@ test('a project waiting on the owner turns the tray to the alert icon on every s
   }
 });
 
+test('a question an earlier run of the app left open counts in the window title and the tray', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-mention-')), file = path.join(directory, 'owner-questions.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify([['p1:2', [{ id: 'old', at: 1, excerpt: 'Which one?' }]]]));
+  const sessions = new Map(), tray = fakeTray(), store = { projects: [{ id: 'p1', name: 'Demo', unread: 0, terminals: [{ id: 'p1:2' }] }], settings: { language: 'zh' } };
+  const winHost = createWindowHost({ process: { platform: 'win32' }, nativeImage: fakeNativeImage, path, root: '/app', sessions, store, window: fakeWindow(false), tray,
+    t: (s, v) => v ? s.replace(/\{(\w+)\}/g, (_, k) => v[k]) : s });
+  ownerDecisionsOf(sessions).keepIn({ file, has: () => true, closing: () => true, report: assert.fail });
+  winHost.updateIndicators();
+  assert.equal(tray.tips.at(-1), 'Kapelo · 1 个项目待查看');
+});
+
 test('native orchestrator across claude, codex, and agy marks mentionsOwner on live & replayed items, flashes the taskbar once only on live without a desktop notification, and clears on owner send', async () => {
   for (const agent of ['claude', 'codex', 'agy']) {
     const sessions = new Map();

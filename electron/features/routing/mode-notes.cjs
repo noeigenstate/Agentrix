@@ -111,7 +111,9 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   // A batch takes as long as its slowest role, and start_role refuses depends_on on a running role rather than queueing it:
   // a part starts with the parts it uses, and one owner of a shared registry file keeps parallel roles from overwriting it.
   + "Start parts with written interfaces and separate files together, without depends_on, each faking the others in its tests; "
-  + 'split batches or write a base first only when a brief needs earlier results. '
+  // A lead that wrote the shared base itself started its builders some 50 seconds later (task 10, four of six runs).
+  + (ownerWords ? "a shared base is one role's part of that start, never yours first; split batches only when a brief needs earlier results. "
+    : 'split batches or write a base first only when a brief needs earlier results. ')
   + `Give each shared registry, index or router one owner (you or a role); put its export names and what else roles share ${ownerWords ? 'once in shared' : 'in their briefs'}. `
   + 'Explore before dispatching only if the split needs it. '
   + 'In the shared group chat, after any other start, give each assigned role a line opening with @ and its name '
@@ -124,18 +126,19 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   // A local lead is woken soon after any role ends, so it can give remaining tasks to the idle roles; once the whole batch
   // has ended and no role runs, Agentrix runs the project's tests once and quotes the result in the wake.
   // A lead that wrote a large part itself while its roles ran kept the turn open and left the seats that ended waiting.
-  + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts; with no idle seat, do one part within (1) first. '
-    + 'Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once and end the turn. '
+  + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts. '
+    + 'Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
     + "At each handback, check its exports, error types, behaviour and findings against the owner's message and return "
-    + 'any mismatch; report only when every part of it was handed back. '
+    + 'any mismatch; report only when every part was handed back. '
     : 'Agentrix notifies you when a role ends or waits for input. ')
     + 'Follow GitHub Actions with watch_ci. ')
   + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing, "
   + 'run at most one command (the whole tests, any end-to-end check in it), no lookups before it and no other check, then report. '
   + 'Send one independent check only for a risk in (3) or when the owner asks, per risky part once it is back, several side by side; '
   + 'its brief: this change and those risks only. '
-  + "Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items. "
+  // A blocker proven by one check waited two minutes for the other check to end before its repair began.
+  + `Return to the builder ${ownerWords ? 'at once (await no other check) ' : ''}only what loses data, however rare, or breaks the owner's words; list all else as open items. `
   // Rechecks of repairs took most of the time of small tasks and only found ever rarer cases; optional fixes brought new faults.
   + (remote ? '' : 'A test of the finding proves its repair: waive_check. ')
   + 'In role_result, decide each needsDecision and continue or restart the role; do a needsApproval yourself if allowed, '

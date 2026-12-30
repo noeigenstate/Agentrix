@@ -1,4 +1,8 @@
 .system-load-spoken { position: fixed; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* It can stand for minutes in the place every message shares: it steps aside while another one shows. The others all come
-   after it in the shell (App.tsx), or in the settings there; asked of the page's body, every block added to a reply would restyle the page. */
-.system-load-notice:has(~ .notice-toast, ~ .settings-dialog > .notice-toast) { visibility: hidden; }
+/* It can stand for minutes, so it stands where nothing is pressed: in the title bar's empty stretch, between the tabs and the tools (.titlebar-space in styles.css). Under
+   the bar it would lie on the buttons of the cards and dialogs. 332px clears the tabs macOS draws itself over that stretch. One or two lines stay in the 40px bar; a third,
+   in a narrow window, ends at 51px, above the first button there (52px). Without a bar (full screen) it keeps to the top edge. The window can still be dragged by it.
+   Its anchor name leaves out --notice: the pop-up before an update stands above the message of that name, and would climb up here. */
+.notice-toast.system-load-notice { top: 1px; bottom: auto; left: max(332px, anchor(--titlebar-space left, 0px) + 8px); right: calc(anchor(--titlebar-space right, 0px) + 8px);
+  box-sizing: border-box; width: fit-content; max-width: none; min-height: 38px; margin-inline: auto; padding: 0 var(--space-1) 0 var(--space-3); gap: var(--space-2); anchor-name: --raised; }
+.system-load-notice > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; min-width: 0; line-height: 16px; }

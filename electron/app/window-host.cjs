@@ -37,7 +37,7 @@ function createWindowHost(host) {
 
   function updateIndicators() {
     const { store, window, tray, t } = host;
-    const unread = store.projects.filter(p => p.unread > 0 || decisions?.hasForProject(p)).length;
+    const unread = store.projects.filter(p => p.unread > 0 || decisions?.forProject([p.id, ...(p.terminals || []).map(({ id }) => id)])).length;
     if (window && !window.isDestroyed()) {
       const title = platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${APP_NAME}`;
       if (indicatorWindow !== window || lastTitle !== title) {

@@ -14,8 +14,8 @@ const HOUR = 60 * 60_000, HOURS = [0, 1, 2, 6, 12];
 // How long after each try that failed the next one waits; after the last the version is left to the owner.
 const RETRY_HOURS = [1, 6, 24];
 const retryAfter = (tries, now) => tries > RETRY_HOURS.length ? null : now + RETRY_HOURS[tries - 1] * HOUR;
-// What the owner is told of each blocker; every other one is work.
-const WAITS = { question: 'question', dialog: 'dialog', editor: 'unsaved', draft: 'unsaved', field: 'unsaved', dictation: 'unsaved', workspace: 'unsaved' };
+// What the owner is told of each blocker; every other one is work. picture: one of an unsent message that only the page has (typed-drafts.cjs unheld).
+const WAITS = { question: 'question', dialog: 'dialog', editor: 'unsaved', draft: 'unsaved', picture: 'picture', field: 'unsaved', dictation: 'unsaved', workspace: 'unsaved' };
 const waitFor = kind => ({ waitingFor: WAITS[kind] ?? 'work' });
 
 // The system's dialogs, and whether one is open.

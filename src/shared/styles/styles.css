@@ -56,7 +56,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* One of the app's other windows is on its way (AppMenu.tsx): the mark dims at once and breathes until the window shows. */
 .titlebar-brand[aria-busy="true"] .brand-mark { opacity: .45; animation: brand-waits .9s ease-in-out infinite alternate; }
 @keyframes brand-waits { to { opacity: 1; } }
-.titlebar-space { flex: 1; min-width: 24px; }
+.titlebar-space { flex: 1; min-width: 24px; anchor-name: --titlebar-space; }
 .titlebar-tools { display: flex; align-items: center; gap: 6px; margin-right: 8px; -webkit-app-region: no-drag; }
 .titlebar-tools input { -webkit-app-region: no-drag; }
 @media (max-width: 1000px) { .titlebar-tools .activity-toggle { display: none; } }
@@ -192,7 +192,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 .dropdown button:hover:not(:disabled) > span:last-child:not(:first-child) { color: var(--text-2); }
 
 /* Messages: the popup colour, the text in primary ink; the icon says what it is.
-   Place, one rule for every view: above the chat input, never over it. The conversation area ends where the input area begins (pictures, unsent
+   Place, one rule for every view: above the chat input, never over it (only the system usage notice, which can stay for minutes, stands in the
+   title bar: system-load-notice.css). The conversation area ends where the input area begins (pictures, unsent
    messages, the quote, the command list, then the box), so the message stands 56px above that edge: clear of everything below it and of the
    jump-to-latest button (12px up, 36px high). It grows up with the input area and keeps the box's right edge and at most its width. Several
    conversations on screen: the last one, in the bottom row. No chat input on screen: 56px above the window's bottom, 22px from its right. It never
@@ -214,7 +215,7 @@ kbd { padding: 1px 4px; border: 1px solid var(--hairline); border-radius: 4px; f
 /* In the settings it waits out the dialog's opening: a scaled dialog holds its fixed children, so it would first be placed by the dialog, not the window. */
 /* It stands in the dialog's own corner, 16px in (its size and 20px margin are in settings.css), not over the chat input behind it. */
 .settings-dialog > .notice-toast { animation-delay: var(--motion-dialog); animation-fill-mode: backwards;
-  right: calc(max(20px, (100vw - 1120px) / 2) + var(--space-4)); bottom: calc(max(20px, (100vh - 760px) / 2) + var(--space-4)); }
+  right: calc(max(20px, (100vw - 1120px) / 2) + var(--space-4)); bottom: calc(max(20px, (100vh - max(760px, 72vh)) / 2) + var(--space-4)); }
 /* The first role's notice (ProjectTerminals.tsx) stands until it is closed, so it takes a row of its own at the foot of its split, and what the split shows ends above it.
    At the head it would lie under the buttons that float there: a split's own, and the sub-agents' in a narrow window. */
 .terminal-split-body[data-noted] { display: flex; flex-direction: column; justify-content: flex-end; }

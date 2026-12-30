@@ -284,6 +284,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 
 .seats-tabs { display: flex; flex: none; gap: 4px; }
 .seats-tabs [aria-selected="true"], .seats-tabs [aria-selected="true"]:hover { background: var(--bg-selected); color: var(--text-1); }
+/* On the selected fill the third ink is 4.1:1. */
+.seats-tabs [aria-selected="true"] > .seats-tab-count { color: var(--text-2); }
 /* A narrower window leaves out what a tooltip also says: the reset button's word (still read out), then the room beside the words. */
 @media (max-width: 1240px) {
   .seats-reset-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

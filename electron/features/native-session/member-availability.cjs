@@ -82,14 +82,12 @@ function findExhaustedWindow(quota, { agent, model, now }) {
   if (!byId || typeof byId !== 'object') return null;
   let earliest = null;
   for (const bucket of quotaBuckets(byId, agent, model)) {
-    for (const slot of [bucket?.primary, bucket?.secondary]) {
-      if (!slot || !Number.isFinite(slot.usedPercent) || slot.usedPercent < 100) continue;
-      const reset = normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt);
-      if (reset !== null && reset <= now) continue;
-      if (!earliest || reset !== null && (earliest.resetsAt === null || reset < earliest.resetsAt)) {
-        earliest = { detail: 'quota_window_exhausted', resetsAt: reset };
-      }
-    }
+    const resets = [bucket?.primary, bucket?.secondary].filter(slot => slot && Number.isFinite(slot.usedPercent) && slot.usedPercent >= 100)
+      .map(slot => normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt)).filter(reset => reset === null || reset > now);
+    if (!resets.length) continue;
+    // A limit opens again once its last used-up window does.
+    const known = resets.filter(reset => reset !== null), reset = known.length ? Math.max(...known) : null;
+    if (!earliest || reset !== null && (earliest.resetsAt === null || reset < earliest.resetsAt)) earliest = { detail: 'quota_window_exhausted', resetsAt: reset };
   }
   return earliest;
 }

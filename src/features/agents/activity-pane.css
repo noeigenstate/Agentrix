@@ -81,9 +81,9 @@
 .activity-main .activity-call-rows li .activity-rate { min-width: 0; }
 .activity-calls .activity-call-head p > .activity-call-settings,
 .activity-main .activity-call-head p > .activity-call-settings { flex: 0 8 auto; }
-/* A model that has not replied yet keeps its hint in the text column. */
-.activity-call-rows li.activity-call-note { height: 24px; }
-.activity-call-rows li.activity-call-note p { font-size: 12px; line-height: 16px; color: var(--flow-faint); }
+/* A note (a model that has not replied yet, a call's facts) stands in the text column and wraps: one line of it is 24px high. */
+.activity-call-rows li.activity-call-note { height: auto; padding: var(--space-1) 0; }
+.activity-call-rows li.activity-call-note p { font-size: 12px; line-height: 16px; color: var(--flow-faint); white-space: normal; overflow-wrap: anywhere; }
 .activity-call-rows li.activity-call-note:hover::before { background: none; }
 .activity-call-rows li.is-idle p { color: var(--flow-faint); }
 .activity-call-rows li.is-step p { color: var(--flow-faint); }

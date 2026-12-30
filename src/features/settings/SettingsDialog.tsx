@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, Globe,
   MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
@@ -174,10 +175,15 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
     choose(next.id); dialog.current?.querySelector<HTMLElement>(`[data-settings-tab="${next.id}"]`)?.focus();
   };
   // A switch changes only which page shows: each page kept mounted is built again only when what it shows changes, so React skips the
-  // hidden ones. t() reads the language, so a page that takes no settings follows it; openImages only sets state and scrolls the pane.
+  // hidden ones. t() reads the language, so a page that takes no settings follows it; showImages only sets state, scrolls the pane and moves the focus.
   const language = settings.language, agentsShown = current.id === 'agents';
-  const openImages = () => { setProjectImages(true); pane.current?.scrollTo({ top: 0 }); };
-  const appearance = useMemo(() => appearanceRows({ settings: shown, update, uiZoom, openImages }), [shown, update, uiZoom]);
+  // The button pressed goes out of sight with its page: the focus goes at once to the one that leads back.
+  const showImages = (open: boolean) => {
+    flushSync(() => setProjectImages(open));
+    pane.current?.scrollTo({ top: 0 });
+    pane.current?.querySelector<HTMLElement>(open ? '[data-project-images-back]' : '[data-project-images-open]')?.focus();
+  };
+  const appearance = useMemo(() => appearanceRows({ settings: shown, update, uiZoom, openImages: () => showImages(true) }), [shown, update, uiZoom]);
   const terminal = useMemo(() => terminalRows({ settings: shown, update, localShell }), [shown, update, localShell]);
   const agentsPage = useMemo(() => <AgentsSettings agents={agents} onChange={onAgents} visible={agentsShown} />, [agents, onAgents, agentsShown, language]);
   // The window gives new functions each time it is drawn; the page calls the newest ones and is not drawn again for them.
@@ -217,7 +223,8 @@ export function SettingsDialog({ notice, settings, projects = [], projectId, uiZ
         <div className="settings-pane" ref={pane}>
       <section className="settings-section" id="settings-appearance" aria-label={t('外观')} hidden={current.id !== 'appearance' || projectImages}>{appearance}</section>
       <section className="settings-section" id="settings-project-images" aria-label={t('项目缩略图')} hidden={current.id !== 'appearance' || !projectImages}>
-        {projectImages && <><button type="button" className="text-button" data-project-images-back onClick={() => choose('appearance')}><ArrowLeft size={16} />{t('返回外观')}</button><ProjectImagesSettings projects={projects} /></>}
+        {projectImages && <><button type="button" className="text-button" data-project-images-back onClick={() => showImages(false)}>
+          <ArrowLeft size={16} />{t('返回外观')}</button><ProjectImagesSettings projects={projects} /></>}
       </section>
       <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>{terminal}</section>
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={!agentsShown}>{agentsPage}</section>

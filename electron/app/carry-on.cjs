@@ -73,7 +73,8 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   }
   function forget() { pending = null; removeFile(); }
 
-  const waitsForOwner = (id, s) => !!s?.needsInput || s?.nativeState === 'waiting' || !!ownerDecisionsOf(host.sessions).get(id);
+  // A question an earlier run of the app left open stops nothing: the work went on beside it.
+  const waitsForOwner = (id, s) => !!s?.needsInput || s?.nativeState === 'waiting' || ownerDecisionsOf(host.sessions).hasForProject({ id });
   // Only a turn of this start of the app counts: one the update itself cut off is in the history as interrupted too.
   function isStopped(id, { nativeRuntimeSessionId, activitySnapshot }) {
     if (stops.has(id) && [null, activitySnapshot?.turnId].includes(stops.get(id))) return true;

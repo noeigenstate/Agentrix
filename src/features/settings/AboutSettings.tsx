@@ -29,6 +29,7 @@ function waitLine(auto: NonNullable<AppUpdateState['auto']>, values: { version: 
     case 'work': return t('v{version} 已下载，等正在进行的工作结束后自动安装。', values);
     case 'question': return t('v{version} 已下载，等你回答完问题后自动安装。', values);
     case 'unsaved': return t('v{version} 已下载，等没保存或没说完的内容处理好后自动安装。', values);
+    case 'picture': return t('v{version} 已下载，但一条未发送消息里的图片没能保存，更新会丢掉它。发出这条消息或移除图片后自动安装。', values);
     case 'dialog': return t('v{version} 已下载，等打开的系统窗口关闭后自动安装。', values);
     case 'cancelled': return t('v{version} 的自动安装已取消。下次启动软件或有更新的版本时，会再自动安装。', values);
     case 'postponed': return t('v{version} 已推迟到 {time}，之后自动安装。', { ...values, time: moment(auto.until) });

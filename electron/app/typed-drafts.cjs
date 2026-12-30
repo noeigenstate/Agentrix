@@ -146,12 +146,17 @@ const savedDrafts = (file, report) => new Map(readRows(file, report).rows.filter
 function createTypedDrafts({ file, has, talked = () => false, loaded = () => true, report }) {
   const folder = path.join(path.dirname(file), 'typed-draft-pictures');
   // files: what lies in the folder, by name, with its size. held: the rows no terminal could be found for while the project list is unread, as they were written.
-  // hurt: the record was damaged, and its pictures are not set aside yet.
-  let kept = null, files = new Map(), held = [], hurt = false;
+  // hurt: the record was damaged, and its pictures are not set aside yet. stale: the record could be neither written nor removed, so it is an older one.
+  // unheld: the terminals with a picture the page has and the disk does not, as the page last said them: only that is lost with the page. One a draft says it lacks is gone already.
+  let kept = null, files = new Map(), held = [], hurt = false, stale = false;
+  const unheld = new Set();
   const named = () => new Set([...kept.values()].flatMap(namesIn));
   // A folder that leads elsewhere is somebody else's: nothing in it is read, written or removed, and a picture then counts as not kept.
   function isOwn() {
     try { return !fs.lstatSync(folder).isSymbolicLink(); } catch (error) { if (error.code !== 'ENOENT') report(error); return error.code === 'ENOENT'; }
+  }
+  function isOnDisk(name) {
+    try { return fs.lstatSync(path.join(folder, name)).size > 0; } catch { return false; }
   }
   // One that cannot be removed now goes with the next change or start.
   function sweep() {
@@ -177,12 +182,14 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     const rows = [...held, ...[...kept].slice(-MOST)], wanted = named();
     // On the disk for good before a picture of the record before goes.
     const flush = wanted.size > 0 || files.size > 0;
+    stale = false;
     try { if (rows.length) writeFileAtomic(file, JSON.stringify(rows), undefined, { flush }); else fs.rmSync(file, { force: true }); }
     catch (error) {
       report(error);
       // Older words are worse than none, unless words of other terminals go with them.
+      stale = true;
       if (held.length) return;
-      try { fs.rmSync(file, { force: true }); } catch (failed) { report(failed); return; }
+      try { fs.rmSync(file, { force: true }); stale = false; } catch (failed) { report(failed); return; }
     }
     sweep();
   }
@@ -252,12 +259,19 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     }
     if (had || holds) save();
   }
+  function keepOfPage(terminalId, typed) {
+    keep(terminalId, typed);
+    const own = isOwn(), row = read().has(terminalId) ? sound(typed) : {};
+    if (namesIn(row).some(name => !own || !files.has(name))) unheld.add(terminalId); else unheld.delete(terminalId);
+  }
   return {
     // started: when this app did, so the page knows a message replayed without its own time, which has the one it was read at.
     // With a terminal, the names of the pictures kept of it: the page offers one there was no room for again once there may be (draft-keep.ts).
     all: (terminalId, t = text => text) => terminalId !== undefined ? namesIn(read().get(terminalId) ?? {})
       : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed, t), talked: talked(id) }]) }),
-    keep,
+    keep: keepOfPage,
+    // Whether the end of the page would lose a picture of an unsent message. Another program may have removed or emptied one written here.
+    unheld: () => stale || [...unheld].some(id => read().has(id)) || (read(), [...named()].some(name => files.has(name) && !isOnDisk(name))),
     // Whether a message given back below still waits there: one the owner took into the box, sent again or discarded does not.
     // The page is told of the mark only what UNSURE says.
     stands: terminalId => !!read().get(terminalId)?.returned?.some(isGiven),

@@ -1961,6 +1961,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const spec = deps.nativeSpec(id, agent, resume, validateOnly, launch);
       // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.
       if (!validateOnly && spec && deps.startupErrors?.delete(id)) deps.broadcast?.();
+      // The owner starts a new conversation there: what the one before it asked is over. A pane at work refuses the start and keeps its own.
+      if (!validateOnly && spec && !resume && !deps.sessions.has(id)) ownerDecisionsOf(deps.sessions)?.clear(id);
       return spec;
     },
     conversationChanged(id, { thread }) {
@@ -2166,8 +2168,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         const decisions = ownerDecisionsOf(deps.sessions);
         if (!decisions) return;
         if (event.type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(event.payload?.state)) {
-          // A pane that is still open keeps what it has seen, so a question answered before the stop does not come back.
-          decisions.clear(id, { forget: !deps.sessions.get(id) });
+          decisions.endSession(id);
+          if (!deps.sessions.get(id)) decisions.stand(id, []);
           return;
         }
         if (event.type === 'item.upsert' && ['agent-message', 'plan'].includes(event.payload?.kind)

@@ -63,6 +63,6 @@ test('the Agent tab stands on the same line, with a team and without, and its fo
 });
 
 test('the panel is wider by what its gaps took, at both window widths', () => {
-  assertRule(files, '.focus-sidebar', { width: '300px', flex: '0 0 300px' });
-  assert.deepEqual(files.rule('.focus-sidebar', '@media (max-width: 1100px)'), { width: '264px', 'flex-basis': '264px' });
+  assertRule(files, '.focus-sidebar', { width: 'clamp(300px, 17vw, 420px)', flex: 'none' });
+  assert.deepEqual(files.rule('.focus-sidebar', '@media (max-width: 1100px)'), { width: '264px' });
 });

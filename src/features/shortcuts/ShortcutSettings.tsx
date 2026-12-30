@@ -33,8 +33,12 @@ export function ShortcutSettings({ settings, update }: { settings: Settings; upd
     window.agentrix.shortcutRecording(true);
     return () => window.agentrix.shortcutRecording(false);
   }, [recording]);
+  // Never disabled: pressed, it would drop the focus.
+  const changed = Object.keys(settings.shortcuts).length > 0;
+  const restore = () => { setRecording(null); setMessage(''); if (changed) update({ shortcuts: {} }); };
   return <section className="settings-section" id="settings-shortcuts" aria-label={t('键盘快捷键')}><div className="shortcut-settings">
-    <div className="update-heading"><span className="shortcut-note">{t('点击按键后按下新的组合；Esc 取消。')}</span><button type="button" className="text-button" disabled={!Object.keys(settings.shortcuts).length} onClick={() => { setRecording(null); setMessage(''); update({ shortcuts: {} }); }}>{t('恢复默认')}</button></div>
+    <div className="update-heading"><span className="shortcut-note">{t('点击按键后按下新的组合；Esc 取消。')}</span>
+      <button type="button" className="text-button" aria-disabled={!changed || undefined} onClick={restore}>{t('恢复默认')}</button></div>
     <div className="shortcut-list">{SHORTCUT_ACTIONS.map(action => <div className="shortcut-row" key={action.id}>
       <span>{t(action.label)}</span>
       <button type="button" className={`shortcut-key ${recording === action.id ? 'is-recording' : ''}`} aria-label={t('{action}的快捷键', { action: t(action.label) })} aria-pressed={recording === action.id}

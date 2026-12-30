@@ -1,11 +1,12 @@
 /* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is the left half of the workbench's one raised
    panel: it lies on the sidebar's layer, one step darker than the project beside it, with the panel radius, the soft lift and, in dark only, an edge; workbench.css
    joins it to the project, rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right.
+   It is 300px wide and grows with a window wider than about 1760px, up to 420px, for the folders beside the file names.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
    colour. Selection is a fill; the active tab's bar is the secondary text colour. */
-.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 300px; width: 300px; min-height: 0;
+.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: none; width: clamp(300px, 17vw, 420px); min-height: 0;
   border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
-@media (max-width: 1100px) { .focus-sidebar { width: 264px; flex-basis: 264px; } }
+@media (max-width: 1100px) { .focus-sidebar { width: 264px; } }
 /* Words, round marks and what stands at a row's right end keep 24px from both edges of the sidebar, in all three tabs: 8px here, 8px of a row's own margin and
    8px inside its fill. What scrolls or draws a line reaches back over these 8px, and a scroller always has
    its 6px scroll bar inside the gap (overflow-y: scroll; its track is not drawn), so the bar moves nothing. A reserved gutter would do the same but take no colour of its own. */

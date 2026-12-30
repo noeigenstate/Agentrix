@@ -572,6 +572,9 @@ app.whenReady()
     // A pane closed just before the last exit ends its conversation chain here, before reopening it clears the close mark.
     await rooms.recoverClosed(store.projects).catch(report);
     startupRestores = createStartupRestores(store);
+    // While the project list cannot be read, no pane is known, so the record is neither read nor written.
+    if (isWorkspaceLoaded(store)) ownerDecisionsOf(sessions).keepIn({ file: path.join(app.getPath('userData'), 'owner-questions.json'),
+      has: id => !!store.findTerminal(id), closing: () => quitting, report: error => console.error('Owner questions:', error) });
     if (abnormalExit.notice) store.warnings.push(abnormalExit.notice);
     void host.warmRoleNotices();
     const createProbes = runtimes => createModelProbes({

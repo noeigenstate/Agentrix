@@ -47,12 +47,19 @@ function windowsOf(limits: LimitsPayload | null | undefined, groupId?: string) {
   return (groupId === undefined ? Object.values(groups) : [groups[groupId]]).flatMap(entry => [entry?.primary, entry?.secondary]);
 }
 // That the provider says the limit is reached, with when it recovers; null when it does not say so. A notice of the provider's own (below) says it in
-// the provider's words, so this line is for a provider that gave only the status.
+// the provider's words, so this line is for a provider that gave only the status. Paid credits that go on covering the work are no stop.
 function reachedLine(limits: LimitsPayload) {
-  if (limits.notice) return null;
+  if (limits.notice || limits.usingCredits) return null;
   if (limits.state !== 'rate_limited' && limits.ordinaryUsageAllowed !== false && limits.providerStatus !== 'rejected') return null;
-  const resets = windowsOf(limits).flatMap(item => typeof item?.resetsAtMs === 'number' ? [item.resetsAtMs] : []);
-  return resets.length ? t('已限流，约 {time} 恢复', { time: clockWords(Math.min(...resets)) }) : t('已限流，恢复时间未知');
+  const at = recoversAt(limits);
+  return at === null ? t('已限流，恢复时间未知') : t('已限流，约 {time} 恢复', { time: clockWords(at) });
+}
+// A limit opens again once its last used-up window does; of several limits the first counts. Where no window is used up, the next to start over is the best guess.
+function recoversAt(limits: LimitsPayload) {
+  const now = Date.now(), groups = Object.values(limits.limitsById ?? {}).map(entry => [entry?.primary, entry?.secondary].flatMap(item => (item?.resetsAtMs ?? 0) > now ? [item!] : []));
+  const usedUp = groups.map(items => items.filter(item => (item.usedPercent ?? 0) >= 100)).filter(items => items.length);
+  const times = usedUp.length ? usedUp.map(items => Math.max(...items.map(item => item.resetsAtMs!))) : groups.flat().map(item => item.resetsAtMs!);
+  return times.length ? Math.min(...times) : null;
 }
 
 // A limit's lines: each window (how much is used, when it starts over) or, when the provider says so, that it is reached; what is not known says so.

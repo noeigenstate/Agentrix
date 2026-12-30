@@ -257,7 +257,8 @@ function conversationOf(view: ConversationView) {
   // A notice is a line of its own after the turn, so the working line under it is drawn after it too. So is the wait of a session that wakes with no message:
   // the round before it stays ended.
   const wakes = !!waitingFor && view.settled, last = entries.at(-1);
-  const statusInTurn = !wakes && turnOpen(entries) && !last?.notice && pending.prompts.every(prompt => pending.queued.has(prompt.id));
+  // While the message that opened the round is not in the conversation yet, no turn there is the round's: the line stands under that message from the start.
+  const statusInTurn = !wakes && turnOpen(entries) && !last?.notice && pending.prompts.every(({ id }) => pending.queued.has(id) && id !== model.opener);
   // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
   const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
     node: <PendingPromptEntries prompts={[message]} receipts={prompt => view.receipts.get(prompt.id)}

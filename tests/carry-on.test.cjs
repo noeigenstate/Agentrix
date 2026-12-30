@@ -217,6 +217,22 @@ test('nothing is written, and an older record goes, when the last conversation i
   }
 });
 
+test('a question an earlier run of the app left open does not keep the conversation from going on after the update', async t => {
+  const leftOpen = app => {
+    const file = path.join(folder(t), 'owner-questions.json');
+    fs.writeFileSync(file, JSON.stringify([[app.second, [{ id: 'old', at: 1, excerpt: 'Which one?' }]]]));
+    const decisions = ownerDecisionsOf(app.host.sessions);
+    decisions.keepIn({ file, has: () => true, closing: () => true, report: assert.fail });
+    assert.equal(decisions.get(app.second).excerpt, 'Which one?');
+  };
+  const before = await updated(t, {}, async app => { await app.work(app.second); leftOpen(app); });
+  assert.ok(before.record);
+  const app = await before.next();
+  leftOpen(app);
+  await app.pass();
+  assert.deepEqual(app.sent.map(({ id }) => id), [app.second]);
+});
+
 test('plain terminals never count, and an install called off leaves nothing', async t => {
   const app = await startApp(t, folder(t));
   await app.work(app.first);

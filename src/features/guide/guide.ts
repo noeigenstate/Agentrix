@@ -3,12 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "长对话刷新后还在", text: "一个对话超过约一千条消息后，刷新窗口不再变成空白，会直接显示最新的内容。", highlight: true },
-  { title: "撤销只管你在写的", text: "焦点在文件树或按钮上时按 Ctrl+Z，不会再改动编辑器里的文字。" },
-  { title: "图片也能还原", text: "在 Git 视图里可以保留、取消暂存或还原图片等二进制文件；新文件还原时进回收站。" },
-  { title: "冲突按钮更可靠", text: "合并冲突的一键按钮只在两边分得清时出现；分不清时会说明原因，请手动修改。" },
-  { title: "改名后仍可恢复", text: "文件或文件夹改名后，之前保留的版本仍能找到；一次保存最多 4 MB。" },
-  { title: "保存不改文件归属", text: "在服务器上保存文件后，文件仍属于原来的用户和组。" },
-  { title: "停止就是停止", text: "点停止后，成员的结果会等到你下一条消息再交给总指挥，不会让它自己又开始。" },
-  { title: "提示说得更明白", text: "消息或文件操作没成功时，会用日常的话说明原因和下一步。" },
+  { title: "没回答的问题不再丢", text: "总指挥或成员问你的问题，重启后仍会标出来，直到你回答为止。", highlight: true },
+  { title: "小卡片看得到问题", text: "总览里有四个或更多项目时，问题会一直显示在回答按钮上方。" },
+  { title: "额度恢复时间更准", text: "五小时和每周额度都用完时，用量面板显示真正能继续使用的时间。" },
+  { title: "系统提示不挡操作", text: "系统占用过高的提示移到了标题栏，不再盖住输入框和按钮。" },
+  { title: "自动更新不再卡住", text: "未发送消息里的图片已经不存在时，不会再一直拦住自动更新。" },
+  { title: "键盘操作更顺手", text: "在设置里用键盘切换选项或恢复默认后，焦点不再丢失。" },
+  { title: "大屏幕看得更多", text: "窗口较大时，设置窗口更高，文件和 Git 侧栏更宽，长路径更容易看清。" },
 ];

@@ -85,7 +85,8 @@ function useRuntimeSettings(projectId?: string) {
   }, [projectId, revision]);
   if (!bridge) return null;
 
-  // One change at a time, shown at once; a refused one puts back what was there and says why.
+  // One change at a time, shown at once; a refused one puts back what was there and says why. A setting's control is never disabled for it, which
+  // would drop the focus: it takes no other change until then.
   const send = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
     setBusy(true); setError(null);
     const result = await Promise.resolve().then(action).catch(failure);
@@ -96,6 +97,7 @@ function useRuntimeSettings(projectId?: string) {
   // Any accepted change of the path makes an earlier test result stale.
   const pathChanged = () => { setTest(null); usageChanged(); };
   const change = async (patch: Partial<NativeSettings>) => {
+    if (busy) return false;
     const before = settings;
     setSettings(current => current && { ...current, ...patch });
     const saved = await send(() => bridge.setSettings(patch));
@@ -154,7 +156,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   const statusText = keyStatus.error !== undefined ? t('读取失败') : saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存');
   const saveKey = () => {
     const secret = key;
-    if (!secret.trim()) return;
+    if (busy || !secret.trim()) return;
     setKey('');
     runtime.save(secret);
   };
@@ -164,8 +166,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   return <>
     <p className="agents-intro">{t('Claude 在应用自己的界面里运行，按「Claude 计费方式」计费：选 API 用保存的 API 密钥按量计费，密钥无效或余额用完时自动改用 Claude Code 自己的登录（Pro/Max 套餐）；选订阅始终用 Claude Code 自己的登录。')}</p>
     <label className="setting-row"><span><CreditCard size={19} /><span><b>{t('Claude 计费方式')}</b><small>{t('你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录，不受这里影响。')}</small></span></span>
-      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || confirmed === null || busy || testing}
-        options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) void setBilling(value); }} /></label>
+      <Select label={t('Claude 计费方式')} className={`runtime-select${busy ? ' is-saving' : ''}`} value={billing}
+        disabled={!settings || confirmed === null || testing} options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) void setBilling(value); }} /></label>
     {/* API chosen with no key saved: sessions run on the sign-in until one is, and the owner is sent to the key field. */}
     {billing === 'api' && saved === false && <p className="settings-note" role="status"><WarningCircle size={15} />
       <span>{t('选了 API，但还没有保存 API 密钥，现在用 Claude Code 自己的登录。')}</span>
@@ -176,7 +178,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     <p className="settings-note"><Info size={15} /><span>{t('你自己的 API 会话里运行的命令能读到密钥；这些命令产生的花费不计入 API 花费估算。')}</span></p>
     <div className="setting-row runtime-key-row"><span><Key size={19} /><span><b>{t('Anthropic API 密钥')}</b><small role="status">{statusText}</small></span></span>
       <span className="runtime-key">
-        <input ref={keyField} type="password" autoComplete="off" spellCheck={false} aria-label={t('Anthropic API 密钥')} placeholder={saved ? t('输入新的密钥以替换') : 'sk-ant-…'} value={key} disabled={busy || testing}
+        <input ref={keyField} type="password" autoComplete="off" spellCheck={false} aria-label={t('Anthropic API 密钥')}
+          placeholder={saved ? t('输入新的密钥以替换') : 'sk-ant-…'} value={key} disabled={testing} readOnly={busy}
           onChange={event => setKey(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) saveKey(); }} />
         <button type="button" className="button secondary small" disabled={busy || testing || !key.trim()} onClick={saveKey}>{t('保存')}</button>
         {saved && !asking && <button ref={clearButton} type="button" className="text-button" disabled={!confirmed || busy || testing} onClick={() => setAsking(true)}>{t('清除')}</button>}
@@ -211,7 +214,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
         options={AGY_PERMISSIONS.map(value => ({ value, label: t(value === 'full' ? '自动允许（默认）' : '先询问') }))}
         onChange={value => onAgyPermissions?.(agyPermissionOf(value))} /></label>
     <label className="setting-row starts-group"><span><ArrowCounterClockwise size={19} /><span><b>{t('额度用完时自动使用重置次数')}</b><small>{t('到达上限时自动用掉 1 次重置，用掉不能撤销')}</small></span></span>
-      <input type="checkbox" aria-label={t('额度用完时自动使用重置次数')} checked={settings?.codexAutoReset ?? false} disabled={!settings || busy} onChange={event => void setAutoReset(event.target.checked)} /></label>
+      <input type="checkbox" aria-label={t('额度用完时自动使用重置次数')} checked={settings?.codexAutoReset ?? false} disabled={!settings}
+        aria-disabled={busy || undefined} onChange={event => void setAutoReset(event.target.checked)} /></label>
     <label className="setting-row"><span><TreeStructure size={19} /><span><b>{t('允许 Claude Code 后台任务')}</b><small>{t('关闭时，Claude Code 不能把命令或助手放到后台；并行工作通过助手进行。下一次启动的会话生效。')}</small></span></span>
       <input type="checkbox" aria-label={t('允许 Claude Code 后台任务')} checked={claudeBackgroundTasks === true} disabled={!onClaudeBackgroundTasks} onChange={event => onClaudeBackgroundTasks?.(event.target.checked)} /></label>
     {error && <p className="form-error runtime-error" role="alert">{error}</p>}

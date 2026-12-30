@@ -167,13 +167,13 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /ownerMessage: true for each role that builds or checks part of the owner's spec; /);
     assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. /);
     assert.doesNotMatch(note, /only in the owner's turn|write the task into each brief/);
-    assert.match(note, /While roles run, write no large code: end the turn after the starts; with no idle seat, do one part within \(1\) first\. Agentrix wakes you/);
+    assert.match(note, /While roles run, write no large code: end the turn after the starts\. Agentrix wakes you/);
     assert.match(note, /At each handback, check its exports, error types, behaviour and findings against the owner's message and return any mismatch; /);
-    assert.match(note, /report only when every part of it was handed back\. /);
+    assert.match(note, /report only when every part was handed back\. /);
     assert.match(note, /A brief is 2-3 lines: only the part, its interfaces and exact allowed files, separate test files, no test commands, and forbids reading peers' files\./);
     assert.match(note, /start_role alone gets a helper\./);
     assert.match(note, /Agentrix wakes you as any role ends: /);
-    assert.match(note, /start remaining tasks on idle roles at once and end the turn\./);
+    assert.match(note, /start remaining tasks on idle roles at once\./);
     assert.doesNotMatch(note, /once when all have ended|held over 5 minutes/);
     // A clean batch's automatic test run stands in for the lead's one command.
     assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report if no \(3\) check is due\./);
@@ -201,7 +201,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /Delegate long investigations and commands; /);
     assert.match(note, /never wait or poll in a turn\./);
     assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
-    assert.match(note, /Return to the builder only what loses data, however rare, or breaks the owner's words; list all else as open items\./);
+    assert.match(note, /Return to the builder (?:at once \(await no other check\) )?only what loses data, however rare, or breaks the owner's words; list all else as open items\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {

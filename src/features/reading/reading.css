@@ -174,6 +174,8 @@
    columns take the width left; a long column is at least eight characters wide besides its padding (a wide table's notes were four lines of two
    characters), and a table that cannot fit so scrolls. */
 .reading-markdown :is(th, td) { min-width: calc(8em + 24px); padding: var(--space-2) var(--space-3); border: 0 solid var(--divider); border-bottom-width: 1px; overflow-wrap: break-word; }
+/* A narrow panel (a 1024px window beside the sidebar) has less space between the columns, so a fourth one still fits. */
+@container (max-width: 640px) { .reading-markdown :is(th, td) { min-width: calc(8em + 16px); padding-inline: var(--space-2); } }
 .reading-markdown :is(th, td):first-child { padding-left: 0; }
 .reading-markdown :is(th, td).is-short { min-width: 0; white-space: nowrap; }
 /* The last row says so to its cells, which read it: a rule that reaches from the last row into them has every new turn go through each reply there is. */

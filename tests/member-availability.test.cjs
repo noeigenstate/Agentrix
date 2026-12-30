@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   createMemberAvailability, withMemberPresence, LAUNCH_COOLDOWN_MS,
 } = require('../electron/features/native-session/member-availability.cjs');
+const { nextReset } = require('../electron/features/codex-app-server/account.cjs');
 
 const MINUTE = 60_000;
 
@@ -109,4 +110,24 @@ test('a used-up limit of one model pauses only the roles on that model, one of a
   assert.deepEqual(states('seven_day_opus_4_5'), ['offline', 'online', 'offline', 'online'], 'a limit named after a release counts for its family');
   assert.deepEqual(states('seven_day_oauth_apps'), ['online', 'online', 'online', 'online']);
   assert.deepEqual(states('five_hour'), ['offline', 'offline', 'offline', 'offline']);
+});
+
+test('with both windows of a limit used up, a role and a refused turn name the later reset, and a window that opened again is left out', () => {
+  const now = 1_700_000_000_000, soon = now + 60 * MINUTE, week = now + 5 * 24 * 60 * MINUTE;
+  const limits = (primary, secondary) => ({ limitsById: { codex: { limitId: 'codex',
+    primary: { usedPercent: primary[0], resetsAtMs: primary[1] }, secondary: { usedPercent: secondary[0], resetsAtMs: secondary[1] } } } });
+  let quota;
+  const availability = createMemberAvailability({ now: () => now, getInstallState: () => null, getModelCatalog: () => null,
+    getAccountState: () => null, getQuotaState: () => quota, onAvailabilityChange: () => {} });
+  for (const [primary, secondary, expected] of [
+    [[100, soon], [100, week], week],
+    [[100, soon], [40, week], soon],
+    [[20, soon], [100, week], week],
+    [[100, now - MINUTE], [100, week], week],
+  ]) {
+    quota = limits(primary, secondary);
+    assert.equal(availability.presence({ agent: 'codex', model: 'gpt-5.6' }).resetsAt, expected);
+    assert.equal(nextReset(quota, now), expected);
+  }
+  assert.equal(nextReset(limits([20, soon], [40, week]), now), null);
 });

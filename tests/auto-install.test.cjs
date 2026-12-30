@@ -351,7 +351,7 @@ function host(directory) {
     sessions: new Map([['s', shell], ['p', talk]]), nativeSessions: { atWork: () => false, isUnused: () => false, draftPanes: () => [] }, roomHost: { hasWaitingMail: () => false },
     ciWatch: { list: () => [] }, dialog: { anyOpen: () => false }, getEditorFile: () => null, AgentCalls: { forTerminal: () => null },
     endingNotes: async function () { return this.notes; }, openRoles: async function () { return this.roles; },
-    get typedDrafts() { return { all: () => ({ kept: this.drafts }) }; },
+    get typedDrafts() { return { all: () => ({ kept: this.drafts }), unheld: () => !!this.unheld }; },
     window: { webContents: { executeJavaScript: async () => page } } };
 }
 
@@ -372,13 +372,15 @@ test('each thing at work, open or unsaved holds a restart alone', async t => {
   ]) { const h = host(directory); change(h); assert.equal(await laterRestartBlocker(h), expected, String(change)); }
 });
 
-test('unsent words on the disk do not hold a restart, those that lack a picture do', async t => {
+test('unsent words on the disk do not hold a restart, nor does a picture that is gone everywhere; one only the window has does', async t => {
   const h = host(folder(t)), save = typed => fs.writeFileSync(h.draftsFile, JSON.stringify([['p', { quote: null, ...typed }]]));
   h.page.words = ['unsent']; h.drafts = [['p', { text: 'unsent' }]]; h.nativeSessions.draftPanes = () => ['p'];
   save({ text: 'unsent' });
   assert.equal(await laterRestartBlocker(h), null);
   save({ text: 'unsent', missing: 1 });
-  assert.equal(await laterRestartBlocker(h), 'draft');
+  assert.equal(await laterRestartBlocker(h), null);
+  h.unheld = true;
+  assert.equal(await laterRestartBlocker(h), 'picture');
 });
 
 test('words typed at the very last look are waited for until they are on the disk', async t => {

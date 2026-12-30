@@ -55,6 +55,10 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .setting-row input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .setting-row :is(input:not([type="checkbox"], [type="range"]), textarea):hover:not(:disabled, :focus-visible) { border-color: var(--border-hover); }
 .setting-row :is(input:not([type="checkbox"], [type="range"]), textarea):disabled { color: var(--text-3); cursor: not-allowed; }
+/* What saves keeps the focus, so it is not disabled meanwhile, but looks it. */
+.setting-row input[type="checkbox"][aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.setting-row :is(input[readonly], .select-trigger.is-saving) { color: var(--text-3); cursor: not-allowed; }
+.shortcut-settings .text-button[aria-disabled="true"] { color: var(--text-3); cursor: not-allowed; }
 .setting-row :is(input, textarea)::placeholder { color: var(--text-3); opacity: 1; }
 .setting-row input[type="range"] { accent-color: var(--text-1); }
 /* A note is a hint without a control: its words are a hint's, on the edge of the rows' words (its 15px icon in their 19px column). */
@@ -123,8 +127,9 @@ textarea::-webkit-resizer { border: solid transparent; border-width: 5px 6px 6px
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
 
-/* Settings as two panes: the categories on the left, the chosen one on the right. The dialog keeps one size, so moving between categories never makes it jump. */
-.settings-dialog.settings-paned { width: min(1120px, calc(100vw - 40px)); max-width: none; height: min(760px, calc(100vh - 40px)); max-height: none; overflow: visible; isolation: isolate; }
+/* Settings as two panes: the categories on the left, the chosen one on the right. The dialog keeps one size, so moving between categories never makes it jump;
+   on a tall screen it is taller. */
+.settings-dialog.settings-paned { width: min(1120px, calc(100vw - 40px)); max-width: none; height: min(max(760px, 72vh), calc(100vh - 40px)); max-height: none; overflow: visible; isolation: isolate; }
 /* Its parts reach the round corners, where their words need more than .dialog-content's flat ground. As in the member window (member-window.css), the dialog clips nothing: a
    square sheet lies 5px in, inside the corners, the page has one of its own, and the sidebar, the head and the page are clipped boxes that round the corners they reach. */
 .settings-paned::before, .settings-pane::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--bg-card); }

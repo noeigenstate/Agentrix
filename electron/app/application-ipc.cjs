@@ -330,14 +330,15 @@ async function askPage(window, script, ms = PAGE_LOOK_MS) {
   try { return await Promise.race([window.webContents.executeJavaScript(script), late]); } finally { clearTimeout(timer); }
 }
 
-// Whether the next start of the app has every unsent word: those main was given, and those the page shows, are all in the file, with their pictures, and nothing
-// attached to one is still being read: that would be cut off.
-function draftsKept({ typedDrafts, draftsFile, nativeSessions, report }, words) {
+// What of the unsent messages the next start of the app would lack. 'draft': words main was given or the page shows that are not in the file, or something
+// attached that is still being read and would be cut off. 'picture': one the page has and the disk could not take. A picture that is gone everywhere holds nothing.
+function unsentLost({ typedDrafts, draftsFile, nativeSessions, report }, words) {
   const { kept } = typedDrafts.all(), saved = savedDrafts(draftsFile, report);
   const draftsIn = ({ returned = [], ...box }) => [box, ...returned], drafts = [...saved.values()].flatMap(draftsIn), texts = new Set(drafts.map(({ text }) => text));
-  return kept.every(([id, { text, returned }]) => saved.get(id)?.text === text && saved.get(id).returned?.length === returned?.length)
-    && ![...drafts, ...kept.flatMap(([, typed]) => draftsIn(typed))].some(({ missing, reading }) => missing || reading)
+  const safe = kept.every(([id, { text, returned }]) => saved.get(id)?.text === text && saved.get(id).returned?.length === returned?.length)
+    && ![...drafts, ...kept.flatMap(([, typed]) => draftsIn(typed))].some(({ reading }) => reading)
     && (nativeSessions?.draftPanes() ?? []).every(id => saved.has(id)) && words.every(text => texts.has(text));
+  return !safe ? 'draft' : typedDrafts.unheld() ? 'picture' : null;
 }
 
 // Whether a text field of the settings holds something else than what is saved: it is saved only as the field is left.
@@ -362,8 +363,8 @@ async function laterRestartBlocker(host) {
     if (open) return 'dialog';
     if (dictating) return 'dictation';
     if (unsavedField(host.store, fields)) return 'field';
-    if (draftsKept(host, words) && !await attachingOnPage(host)) return null;
-    if (!more || look === DRAFT_LOOKS) return 'draft';
+    const lost = unsentLost(host, words) ?? (await attachingOnPage(host) ? 'draft' : null);
+    if (!lost || !more || look === DRAFT_LOOKS) return lost;
     more = await host.nextKeep();
   }
 }

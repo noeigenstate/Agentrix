@@ -162,7 +162,7 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     assert.match(note, /one start_role with toOwner: true and no brief, then end the turn without a word/, name);
     assert.match(note, /Start 2\+ parts with one start_roles, heaviest first\. ownerMessage: true for each role that builds or checks part of the owner's spec; /, name);
     assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. A brief is 2-3 lines: only the part, its interfaces and exact allowed files, separate test files, no test commands, and forbids reading peers' files\./, name);
-    assert.match(note, /Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once and end the turn\. A wake with/, name);
+    assert.match(note, /Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once\. A wake with/, name);
     assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report if no \(3\) check is due\. /, name);
   }
   for (const [name, note] of Object.entries(others)) {
@@ -216,9 +216,11 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.match(note, /^[^.]*\. Answer owner questions yourself\. /, name);
     assert.ok(note.length <= limit[name], `${name}: ${note.length} characters`);
     assert.match(note, /together, without depends_on, each faking the others in its tests; /, name);
-    assert.match(note, /split batches or write a base first only when a brief needs earlier results\. /, name);
+    assert.match(note, name === 'native' ? /a shared base is one role's part of that start, never yours first; split batches only when a brief needs earlier results\. /
+      : /split batches or write a base first only when a brief needs earlier results\. /, name);
     assert.match(note, /Give each shared registry, index or router one owner \(you or a role\); put its export names and what else roles share (once in shared|in their briefs)\. /, name);
     assert.equal(/once in shared/.test(note), name === 'native', name);
+    assert.equal(/Return to the builder at once \(await no other check\) only what loses data/.test(note), name === 'native', name);
     assert.match(note, /then report\. Send one independent check/, name);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\), no lookups before it and no other check, then report\./, name);
     assert.match(note, /Passing tests are not yet a release\. /, name);

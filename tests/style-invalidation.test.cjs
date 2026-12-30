@@ -85,8 +85,4 @@ test('the classes carry what the :has() rules did', () => {
   assertRule(workspace, '.project-panel.has-menu', { 'z-index': '20' });
   assertRule(workspace, '.project-slot > .project-panel[data-focus-flight]', { position: 'fixed', 'z-index': '50' });
   assertRule(bench, ':is(.app-shell.has-sidebar, .frame-warmup) > .workspace-layout::before', { 'box-shadow': 'var(--lift)' });
-  assertRule(readCss('src/features/resources/system-load-notice.css'), '.system-load-notice:has(~ .notice-toast, ~ .settings-dialog > .notice-toast)', { visibility: 'hidden' });
-  // That last one asks only what comes after the notice.
-  const app = fs.readFileSync(path.join(__dirname, '../src/App.tsx'), 'utf8'), at = part => app.lastIndexOf(part);
-  for (const later of ['{filePopup}', '{seatsHost}', '{!settingsOpen && errorToast}', '<SettingsDialog notice={errorToast}']) assert.ok(at(later) > at('{loadNotice}'), later);
 });

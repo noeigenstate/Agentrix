@@ -309,7 +309,7 @@ export type FilePageRequest = number | { byteStart: number } | { byteEnd: number
 type TextPage = { index: number; count: number; byteStart: number; byteEnd: number; encoding: string; bom: number; pageBytes: number };
 export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 'linux';
 // What the automatic install of a downloaded version does or waits for. installAt: only during the last 10 seconds, when it installs; 'idle': the 30 seconds before.
-export type AutoUpdateState = { installAt: number } | { waitingFor: 'idle' | 'work' | 'question' | 'unsaved' | 'dialog' | 'cancelled' } | { waitingFor: 'postponed'; until: number };
+export type AutoUpdateState = { installAt: number } | { waitingFor: 'idle' | 'work' | 'question' | 'unsaved' | 'picture' | 'dialog' | 'cancelled' } | { waitingFor: 'postponed'; until: number };
 // autoFailed: the automatic install of this version did not work. autoRetryAt: when it is tried again; without it the owner has to start it. checkedAt: when the last check got its answer.
 // restarting: the app is about to close for the update, so the window covers itself.
 export type AppUpdateState = {

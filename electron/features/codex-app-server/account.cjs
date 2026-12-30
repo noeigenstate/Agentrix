@@ -4,9 +4,9 @@ const time = value => count(value) !== null && Number.isSafeInteger(value * 1000
 
 // A turn's end says the same, so the page tells it once.
 const USAGE_SPENT = 'Codex 用量已达上限。请等额度恢复后重新发送，或换用其他模型。';
-// When the first used-up window opens again, or null.
-const nextReset = (limits, now) => Object.values(limits?.limitsById || {}).flatMap(bucket => [bucket.primary, bucket.secondary])
-  .filter(window => window?.usedPercent >= 100 && window.resetsAtMs >= now).map(window => window.resetsAtMs).sort((a, b) => a - b)[0] ?? null;
+// When the first limit opens again, which it does once its last used-up window has, or null.
+const nextReset = (limits, now) => Object.values(limits?.limitsById || {}).map(bucket => Math.max(...[bucket.primary, bucket.secondary]
+  .filter(window => window?.usedPercent >= 100 && window.resetsAtMs >= now).map(window => window.resetsAtMs))).filter(Number.isFinite).sort((a, b) => a - b)[0] ?? null;
 function restrictedLimits(previous, code, scopeId, now) {
   const line = code === 'credits_required' ? 'Codex 额度不足，需要补充额度后继续。' : code === 'spend_limit' ? USAGE_SPENT : 'Codex 请求受到限流。';
   return { scopeId, billingRoute: previous?.billingRoute || 'unknown', observedAtMs: now, state: 'unavailable', limitsById: previous?.limitsById || {},
