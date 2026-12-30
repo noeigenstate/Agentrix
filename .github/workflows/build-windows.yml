@@ -616,6 +616,15 @@ jobs:
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
           node scripts/upgrade-check.mjs --installer "release/Agentrix-Setup-$version-x64.exe" --from ${{ matrix.from }} ${{ matrix.mode }}
 
+      - name: Upload what the failed check saw
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-report-${{ matrix.from }}
+          path: ${{ runner.temp }}/upgrade-check-report
+          if-no-files-found: ignore
+          retention-days: 7
+
   macos:
     needs: reuse
     if: needs.reuse.outputs['run-id'] == '' && needs.reuse.outputs['windows-only'] != 'true'

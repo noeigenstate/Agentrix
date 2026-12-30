@@ -1,17 +1,16 @@
 // Proves on a fresh GitHub Windows runner that a published version upgrades to a new installer without losing anything:
 //   node scripts/upgrade-check.mjs --installer <path> --from <tag> [--all-users]
-// With --all-users the old version is installed for all users, and the rest runs without administrator rights.
+// With --all-users the old version is installed for all users, and the new installer runs without administrator rights.
 // It installs, starts and removes the app for the current user, so it refuses to run anywhere else.
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { askElevation, buildHelper, readMachine, rightsOf, runRestricted, stopElevation, terminalCommand } from './upgrade-check/all-users.mjs';
-import { ALL_USERS_ROUNDS, ROUNDS, alreadyThere, appRoots, installFolder, judge, listedDigest, ownEntries, readArguments, refusal, releaseFile,
+import { askElevation, askElevationRestricted, buildHelper, readMachine, restoreElevation, stopElevation, terminalCommand } from './upgrade-check/all-users.mjs';
+import { wait } from './upgrade-check/diagnose.mjs';
+import { ALL_USERS_ROUNDS, ROUNDS, alreadyThere, installFolder, judge, listedDigest, ownEntries, readArguments, refusal, releaseFile,
   sharedFolder, userFolder, verdict } from './upgrade-check/points.mjs';
-import { closeApp, endLeftovers, install, openFolder, readProcesses, readSystem, relaunched, withApp } from './upgrade-check/windows.mjs';
-import { waitFor } from './wait.mjs';
+import { closeApp, endLeftovers, install, installRestricted, openFolder, readProcesses, readSystem, relaunched, withApp } from './upgrade-check/windows.mjs';
 
 const UPDATER = ['--updated', '/S', '--force-run']; // As electron-updater's NsisUpdater starts it.
 const SETTINGS = { fontSize: 17, closeToTray: false, restoreSessions: false };
@@ -54,7 +53,7 @@ async function seed(folder, directory) {
   const encrypted = await withApp(folder, async (app, page) => {
     await openFolder(folder, projectFolder);
     await page.evaluate(settings => window.agentrix.settings(settings), SETTINGS);
-    await waitFor(() => {
+    await wait(() => {
       const { projects, settings } = readWorkspace();
       return projects.length === 1 && Object.entries(SETTINGS).every(([key, value]) => settings[key] === value);
     }, 'the old version saves the made-up project and settings');
@@ -111,41 +110,48 @@ async function run(options, results) {
   }
 }
 
-// The user's own temporary folder: what the administrator puts there can be read without administrator rights.
+// In the user's own temporary folder: what is put there can be read and started without administrator rights.
 const userDirectory = () => fs.mkdtempSync(path.join(process.env.LOCALAPPDATA, 'Temp', 'upgrade-check-'));
 
-// With administrator rights: installs the old version for all users, then hands over to this script without them.
-async function handOver(options) {
-  await requireFresh();
-  const directory = userDirectory();
+// The old version for all users; gives its folder.
+async function installShared(options, directory) {
   await install(await fetchOldInstaller(options, directory), ['/S', '/allusers']);
   const { entries } = await readSystem(), folder = sharedFolder(entries, process.env.ProgramFiles);
   if (!folder) throw new Error(`The old version did not install for all users: ${JSON.stringify(ownEntries(entries))}`);
   step(`Installed ${options.oldInstaller} for all users in ${folder}`);
+  return folder;
+}
+
+async function runAllUsers(options, results) {
+  await requireFresh();
+  const directory = userDirectory(), old = await installShared(options, directory);
   const helper = await buildHelper(directory), refused = await askElevation(helper);
   // Granted here, so that the later refusal is about the rights and not about the request.
   if (refused) throw new Error(`A request for administrator rights fails even with them: Windows error ${refused}.`);
-  await stopElevation();
-  step('Going on without administrator rights');
-  return runRestricted(helper, [process.execPath, fileURLToPath(import.meta.url), '--installer', options.installer, '--from', options.tag,
-    '--all-users', '--helper', helper]);
+  try {
+    await stopElevation();
+    results.push(...judge(ALL_USERS_ROUNDS.restricted, await askElevationRestricted(helper)));
+    if (results.some(point => !point.passed)) throw new Error('The installer could still get administrator rights, so the update would prove nothing.');
+    await updateShared({ ...options, directory, old, helper }, results);
+  } finally {
+    await restoreElevation();
+  }
 }
 
-async function runAllUsers({ installer, version, helper }, results) {
-  results.push(...judge(ALL_USERS_ROUNDS.restricted, { rights: await rightsOf(helper, process.pid), refused: await askElevation(helper) }));
-  if (results.some(point => !point.passed)) throw new Error('This process can still get administrator rights, so the update would prove nothing.');
-  const old = sharedFolder((await readSystem()).entries, process.env.ProgramFiles), programs = path.join(process.env.LOCALAPPDATA, 'Programs');
+// Only the installer runs without administrator rights: the check needs them to read and close the app that the runner's Explorer opens with them.
+async function updateShared({ installer, version, directory, old, helper }, results) {
+  const programs = path.join(process.env.LOCALAPPDATA, 'Programs');
   let folder;
   try {
-    const { encrypted, ...seeded } = await seed(old, userDirectory()), before = await readMachine(old, (await readSystem()).links);
+    const { encrypted, ...seeded } = await seed(old, directory), before = await readMachine(old, (await readSystem()).links);
     const look = async (processes, { links }) => ({ processes: [...processes, ...await readProcesses(old)], machine: await readMachine(old, links),
-      appRights: await Promise.all(appRoots(processes).map(({ pid }) => rightsOf(helper, pid))), terminal: await terminalCommand() });
+      terminal: await terminalCommand() });
     for (const round of [ALL_USERS_ROUNDS.moved, ALL_USERS_ROUNDS.again]) {
-      step(`Installing ${version} the way the updater does`);
-      await install(installer, UPDATER);
+      step(`Installing ${version} the way the updater does, without administrator rights`);
+      const installerRights = await installRestricted(helper, installer, UPDATER);
       folder ??= userFolder((await readSystem()).entries);
       if (!folder) throw new Error('The installer ended without an installation for this user.');
-      results.push(...judge(round, await observe(folder, encrypted, look), { folder, programs, version, before, ...seeded }));
+      results.push(...judge(round, { ...await observe(folder, encrypted, look), installerRights }, { folder, programs, version, before, ...seeded }));
     }
   } finally {
     for (const place of [old, folder]) if (place) await endLeftovers(place);
@@ -158,7 +164,6 @@ async function main() {
   const options = readArguments(process.argv.slice(2)), results = [];
   options.installer = path.resolve(options.installer);
   if (!fs.existsSync(options.installer)) throw new Error(`No installer at ${options.installer}.`);
-  if (options.allUsers && !options.helper) { process.exitCode = await handOver(options); return; }
   const [check, rounds] = options.allUsers ? [runAllUsers, ALL_USERS_ROUNDS] : [run, ROUNDS];
   const failure = await check(options, results).then(() => null, error => error.message);
   const { points, proven } = verdict(results, failure, rounds);

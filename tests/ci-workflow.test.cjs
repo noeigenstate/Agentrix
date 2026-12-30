@@ -359,7 +359,12 @@ test('the upgrade check updates each older version on its own runner, for a new,
   assert.equal(download.name, 'Agentrix-windows-x64');
   assert.equal(download['run-id'], "${{ needs.reuse.outputs['run-id'] || github.run_id }}");
   assert.ok(job.steps.some(step => step.run?.startsWith('npm ci --ignore-scripts')), 'the script needs js-yaml and playwright-core');
-  assert.match(job.steps.at(-1).run, /^node scripts\/upgrade-check\.mjs --installer "release\/Agentrix-Setup-\$version-x64\.exe" --from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
+  const [check, upload] = job.steps.slice(-2);
+  assert.equal(upload.if, 'failure()');
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with.path, '${{ runner.temp }}/upgrade-check-report');
+  assert.match(upload.with.name, /\$\{\{ matrix\.from \}\}/, 'one name per job');
+  assert.match(check.run, /^node scripts\/upgrade-check\.mjs --installer "release\/Agentrix-Setup-\$version-x64\.exe" --from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
 });
 
 test('release downloads the four pinned artifact IDs in one step and verifies their hashes and version', async () => {

@@ -16,14 +16,13 @@ export function refusal(env, platform) {
 }
 
 export function readArguments(argv) {
-  // --helper is the check's own: it names restricted.exe to the part that runs without administrator rights.
-  const { installer, from, helper, 'all-users': allUsers } = parseArgs({ args: argv, options: { installer: { type: 'string' }, from: { type: 'string' },
-    'all-users': { type: 'boolean', default: false }, helper: { type: 'string' } } }).values;
+  const { installer, from, 'all-users': allUsers } = parseArgs({ args: argv, options: { installer: { type: 'string' }, from: { type: 'string' },
+    'all-users': { type: 'boolean', default: false } } }).values;
   const version = new RegExp(String.raw`(?:^|[\\/])Agentrix-Setup-(${VERSION})-x64\.exe$`).exec(installer ?? '')?.[1];
   if (!version) throw new Error('--installer must be the path of an Agentrix-Setup-<version>-x64.exe.');
   const oldVersion = new RegExp(`^v(${VERSION})$`).exec(from ?? '')?.[1];
   if (!oldVersion) throw new Error('--from must be a release tag such as v1.2.3.');
-  return { installer, version, allUsers, helper, tag: from, oldInstaller: `Agentrix-Setup-${oldVersion}-x64.exe` };
+  return { installer, version, allUsers, tag: from, oldInstaller: `Agentrix-Setup-${oldVersion}-x64.exe` };
 }
 
 export const releaseFile = (tag, name) => `https://github.com/${REPOSITORY.owner}/${REPOSITORY.repo}/releases/download/${tag}/${name}`;
@@ -123,15 +122,16 @@ export const ROUNDS = {
   } },
 };
 
-// The check itself first: where Windows still gave it administrator rights, nothing after it would mean anything.
+// First a program started the way the installer will be: where Windows still gave it administrator rights, nothing after it would mean anything.
 const RESTRICTED = {
-  'The check runs without administrator rights and with medium integrity': ({ rights }) => [isPlain(rights), show(rights)],
+  'A program started as the installer will be has no administrator rights and medium integrity': ({ rights }) => [isPlain(rights), show(rights)],
   'Windows refuses it administrator rights when it asks': ({ refused }) =>
     [Number.isInteger(refused) && refused !== 0, refused ? `Windows error ${refused}` : 'they were granted'],
 };
 
 const own = link => !link.shared;
 const MOVED = {
+  'The installer itself ran without administrator rights and with medium integrity': ({ installerRights }) => [isPlain(installerRights), show(installerRights)],
   'The all-users copy, its HKLM keys and its links are as before the update': ({ machine }, { before }) => {
     const names = Object.keys(before), changed = [...new Set([...names, ...Object.keys(machine)])].filter(name => before[name] !== machine[name]);
     const seen = [/^HKLM:.*\\InstallLocation$/, /^HKLM:.*\\Uninstall\\.*\\UninstallString$/, /\\Agentrix\.exe$/i].every(kind => names.some(name => kind.test(name)));
@@ -142,10 +142,10 @@ const MOVED = {
     return [executable && found.length === 1 && isNewEntry(found[0], expected) && inside(expected.folder, expected.programs),
       `file ${executable ? 'present' : 'missing'}; ${showEntries(found)}`];
   },
-  'One window runs, from that folder and without administrator rights': ({ processes, appRights }, { folder }) => {
+  // Not its rights: the installer opens the app through Explorer, and the runner's Explorer has administrator rights itself.
+  'One window runs, from that folder': ({ processes }, { folder }) => {
     const roots = appRoots(processes);
-    return [roots.length === 1 && roots[0].window && samePath(roots[0].path, `${folder}\\Agentrix.exe`)
-      && appRights.length === 1 && isPlain(appRights[0]), `running: ${show(roots)}; rights: ${show(appRights)}`];
+    return [roots.length === 1 && roots[0].window && samePath(roots[0].path, `${folder}\\Agentrix.exe`), `running: ${show(roots)}`];
   },
   "The user's Start menu link starts the new copy": onlyNewLink('start menu', own),
   "The user's desktop link starts the new copy": onlyNewLink('desktop', own),

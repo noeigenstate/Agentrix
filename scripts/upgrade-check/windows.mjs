@@ -1,25 +1,16 @@
 // How upgrade-check.mjs reads Windows and runs installers and the installed app.
-import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { waitFor } from '../wait.mjs';
+import { runRestricted } from './all-users.mjs';
+import { reported, wait } from './diagnose.mjs';
 import { appRoots } from './points.mjs';
+import { exec, powershell } from './shell.mjs';
 
-export const exec = promisify(execFile);
-const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
 const INSTALL_LIMIT = 120_000, STATE_LIMIT = 45_000;
 
 // The app and its installers start as on a user's computer: without this repository's or the job's own switches.
 const appEnvironment = () => Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !/^(?:AGENTRIX_|ELECTRON_|NODE_OPTIONS$)/i.test(key)));
-
-export async function powershell(script, variables = {}) {
-  const { stdout } = await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command',
-    `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`],
-  { env: { ...process.env, ...variables }, windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
-  return JSON.parse(stdout);
-}
 
 export const readSystem = () => powershell(`
   $keys = 'HKCU:\\Software', 'HKLM:\\Software', 'HKLM:\\Software\\WOW6432Node' | ForEach-Object { $_ + '\\Microsoft\\Windows\\CurrentVersion\\Uninstall' }
@@ -44,17 +35,21 @@ export const readProcesses = folder => powershell(`
       window = [bool]($process -and $process.MainWindowHandle -ne 0) } })
   @{ found = $found } | ConvertTo-Json -Depth 4 -Compress`, { UPGRADE_CHECK_FOLDER: folder }).then(({ found }) => found);
 
-export const install = (installer, args) => exec(installer, args, { env: appEnvironment(), cwd: os.tmpdir(), timeout: INSTALL_LIMIT });
+const installing = run => reported('the installer ends', () => run({ env: appEnvironment(), cwd: os.tmpdir(), timeout: INSTALL_LIMIT }));
+export const install = (installer, args) => installing(options => exec(installer, args, options));
+// Without administrator rights; gives the rights the installer had.
+export const installRestricted = (helper, installer, args) =>
+  installing(options => runRestricted(helper, [installer, ...args], options)).then(({ rights }) => rights);
 
 // The app the installer started again, once its window shows; whatever was last seen when none does, for the point to judge.
 export async function relaunched(folder) {
   let processes = [];
-  await waitFor(async () => { processes = await readProcesses(folder); return appRoots(processes).some(item => item.window); }, 'the relaunched app shows its window', STATE_LIMIT)
+  await wait(async () => { processes = await readProcesses(folder); return appRoots(processes).some(item => item.window); }, 'the relaunched app shows its window', STATE_LIMIT)
     .catch(error => console.log(error.message));
   return processes;
 }
 
-const allEnded = folder => waitFor(async () => !(await readProcesses(folder)).length, 'the app ends after it was asked to quit', STATE_LIMIT);
+const allEnded = folder => wait(async () => !(await readProcesses(folder)).length, 'the app ends after it was asked to quit', STATE_LIMIT);
 
 // Closes the window as its owner would; the seeded settings make that quit the app instead of keeping it in the tray.
 export async function closeApp(folder, processes) {
@@ -67,9 +62,12 @@ export async function closeApp(folder, processes) {
 // Opens the installed app, gives it to `use`, and quits it the normal way.
 export async function withApp(folder, use) {
   const { _electron } = await import('playwright-core');
-  const app = await _electron.launch({ executablePath: path.join(folder, 'Agentrix.exe'), cwd: os.tmpdir(), env: appEnvironment(), timeout: STATE_LIMIT });
-  const page = await app.firstWindow({ timeout: STATE_LIMIT });
-  await page.waitForFunction(() => !!window.agentrix, null, { timeout: STATE_LIMIT });
+  const { app, page } = await reported('the opened app has its page', async () => {
+    const app = await _electron.launch({ executablePath: path.join(folder, 'Agentrix.exe'), cwd: os.tmpdir(), env: appEnvironment(), timeout: STATE_LIMIT });
+    const page = await app.firstWindow({ timeout: STATE_LIMIT });
+    await page.waitForFunction(() => !!window.agentrix, null, { timeout: STATE_LIMIT });
+    return { app, page };
+  });
   const result = await use(app, page);
   await app.evaluate(({ app: electronApp }) => electronApp.quit());
   await allEnded(folder);
@@ -84,5 +82,5 @@ export async function endLeftovers(folder) {
 }
 
 // `agentrix <folder>` while the app runs: a second launch hands the folder over and ends.
-export const openFolder = (folder, project) => exec(path.join(folder, 'Agentrix.exe'), [project],
-  { env: appEnvironment(), cwd: os.tmpdir(), timeout: STATE_LIMIT });
+export const openFolder = (folder, project) => reported('the second launch ends', () => exec(path.join(folder, 'Agentrix.exe'), [project],
+  { env: appEnvironment(), cwd: os.tmpdir(), timeout: STATE_LIMIT }));

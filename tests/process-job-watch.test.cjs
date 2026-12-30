@@ -41,7 +41,8 @@ else describe('the watcher of an update', { skip: process.platform !== 'win32', 
   const until = async done => { for (let n = 0; n < 800 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 25)); };
 
   before(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix watch 更新-'));
+    // Windows gives a program its long folder name; the temp folder may be named by the short one.
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix watch 更新-')));
     watcher = path.join(root, 'process-job.exe'); program = path.join(root, 'tool.exe');
     const compile = (out, ...sources) => execFileSync(path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
       ['/nologo', '/target:winexe', '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', `/out:${out}`,

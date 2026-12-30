@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const load = () => import('../scripts/upgrade-check/points.mjs');
 const loadAllUsers = () => import('../scripts/upgrade-check/all-users.mjs');
+const loadDiagnose = () => import('../scripts/upgrade-check/diagnose.mjs');
 
 const folder = 'C:\\Users\\made-up\\AppData\\Local\\Programs\\agentrix', exe = `${folder}\\Agentrix.exe`;
 const bin = `${folder}\\resources\\integration\\bin`;
@@ -108,7 +109,7 @@ const before = { [`${key}\\made-up\\InstallLocation`]: shared, [`${key}\\Microso
   [`${shared}\\Agentrix.exe`]: '10 bytes, 1', 'C:\\Users\\Public\\Desktop\\Kapelo.lnk': '5 bytes, 1' };
 const plain = { admin: false, integrity: 8192 };
 const movedExpected = { ...expected, programs: 'C:\\Users\\made-up\\AppData\\Local\\Programs', before };
-const movedFacts = (changes = {}) => facts({ entries: [sharedEntry, { ...entry, shared: false }], machine: { ...before }, appRights: [plain], terminal: `${bin}\\agentrix.cmd`,
+const movedFacts = (changes = {}) => facts({ entries: [sharedEntry, { ...entry, shared: false }], machine: { ...before }, installerRights: plain, terminal: `${bin}\\agentrix.cmd`,
   links: [...facts().links, ...facts().links.map(link => ({ ...link, shared: true, target: `${shared}\\Agentrix.exe` }))], ...changes });
 
 test('only an installation in Program Files with its entry in HKLM counts as one for all users', async () => {
@@ -122,7 +123,7 @@ test('only an installation in Program Files with its entry in HKLM counts as one
   assert.equal(readArguments([...args, '--all-users']).allUsers, true);
 });
 
-test('the update proves nothing unless the check has no administrator rights and is refused them', async () => {
+test('the update proves nothing unless the installer has no administrator rights and is refused them', async () => {
   const { ALL_USERS_ROUNDS, judge } = await load();
   const passed = facts => judge(ALL_USERS_ROUNDS.restricted, facts).map(point => point.passed);
   assert.deepEqual(passed({ rights: plain, refused: 1058 }), [true, true]);
@@ -141,7 +142,7 @@ test('all points hold after a good move to the user, and each broken state fails
     [/One entry/, { entries: [sharedEntry] }], [/One entry/, { executable: false }],
     [/One entry/, { entries: [{ ...sharedEntry, version: '2.0.0' }, { ...entry, version: '1.9.0' }] }],
     [/One window/, { processes: [root, { ...root, pid: 20, path: `${shared}\\Agentrix.exe` }] }], [/One window/, { processes: [] }],
-    [/One window/, { appRights: [{ admin: true, integrity: 12288 }] }],
+    [/installer itself/, { installerRights: { admin: true, integrity: 12288 } }], [/installer itself/, { installerRights: undefined }],
     [/Start menu/, { links: links.filter(link => link !== start) }], [/desktop link/, { links: links.map(link => link === desktop ? { ...link, target: `${shared}\\Agentrix.exe` } : link) }],
     [/new terminal/, { terminal: `${shared}\\resources\\integration\\bin\\agentrix.cmd` }], [/new terminal/, { terminal: '' }],
     [/project and settings/, { workspace: { projects: [], settings: { fontSize: 17 } } }], [/encrypted/, { opened: { version: '2.0.0', error: 'cannot decrypt' } }],
@@ -152,7 +153,7 @@ test('all points hold after a good move to the user, and each broken state fails
     assert.match(names[0], name);
   }
   // A look that found nothing before the update cannot show that nothing changed.
-  assert.equal(judge(ALL_USERS_ROUNDS.moved, movedFacts({ machine: {} }), { ...movedExpected, before: {} })[0].passed, false);
+  assert.match(judge(ALL_USERS_ROUNDS.moved, movedFacts({ machine: {} }), { ...movedExpected, before: {} }).find(point => !point.passed).name, /all-users copy/);
   const early = verdict(judged(), null, ALL_USERS_ROUNDS);
   assert.equal(early.proven, false);
   assert.match(early.points[0].evidence, /not reached/);
@@ -162,25 +163,40 @@ test('the all-users job is one more upgrade job, and both lists of required jobs
   const { parseWorkflow } = await import('../scripts/ci-preflight-core.mjs');
   const { jobs } = parseWorkflow(fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8')), check = jobs['upgrade-check'];
   assert.deepEqual(check.strategy.matrix.include.at(-1), { from: 'v1.7.5-beta.5', mode: '--all-users' });
-  assert.match(check.steps.at(-1).run, /--from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
+  assert.match(check.steps.at(-2).run, /--from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
   const lists = jobs.reuse.steps.find(step => step.id === 'select').env.REQUIRED_JOBS.match(/\[[^\]]+\]/g).map(list => JSON.parse(list));
   assert.equal(lists.length, 2);
   for (const list of lists) for (const { from } of check.strategy.matrix.include) assert.ok(list.includes(`Windows upgrade from ${from}`), from);
 });
 
-// `elevate` and stopElevation are never called here: on a user's computer they open a dialog and stop a service.
+test('a failed wait names each process with its parent, session and rights, and each window with its class', async () => {
+  const { processLine, windowLine } = await loadDiagnose();
+  const item = { pid: 10, name: 'Agentrix.exe', parent: 4, parentName: 'explorer.exe', session: 1, path: exe, command: `"${exe}" --updated`, rights: '{"admin":false}' };
+  assert.equal(processLine(item), `process 10 Agentrix.exe | parent 4 explorer.exe | session 1 | rights {"admin":false} | "${exe}" --updated`);
+  assert.match(processLine({ ...item, parentName: '', path: '', command: '' }), /parent 4 \(ended\).*path not readable$/);
+  assert.equal(windowLine({ pid: 10, title: 'Kapelo', kind: 'Chrome_WidgetWin_1' }), 'window of 10 | Chrome_WidgetWin_1 | "Kapelo"');
+});
+
+// The service that grants administrator rights and `elevate` are left alone here: on a user's computer that stops a service or opens a dialog. `screenshot` would picture the user's screen.
 test('the helper runs a program without administrator rights, and the look at the computer sees a changed file', { skip: process.platform !== 'win32' }, async t => {
-  const { buildHelper, readMachine, rightsOf, runRestricted } = await loadAllUsers();
+  const { buildHelper, commandLine, readMachine, rightsOf, runRestricted, windowsOf } = await loadAllUsers();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade check 检查-'));
   t.after(() => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
-  const helper = await buildHelper(directory), script = path.join(directory, 'child.cjs'), seen = path.join(directory, 'seen.json');
-  // The program looks at itself from a child of its own, as the check does, and leaves a file and an exit code.
-  fs.writeFileSync(script, `const [, , helper, seen] = process.argv;
-    require('node:fs').writeFileSync(seen, require('node:child_process').execFileSync(helper, ['rights', String(process.pid)]));
-    process.exitCode = 7;`);
-  assert.equal(await runRestricted(helper, [process.execPath, script, helper, seen]), 7);
-  assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), plain);
+  const helper = await buildHelper(directory), script = path.join(directory, 'child.cjs');
+  // The program looks at itself from a child of its own; what the helper read of it before it began must be the same.
+  fs.writeFileSync(script, `const [, , helper, code] = process.argv;
+    process.stdout.write(require('node:child_process').execFileSync(helper, ['rights', String(process.pid)]));
+    process.exitCode = Number(code);`);
+  const { rights, output } = await runRestricted(helper, [process.execPath, script, helper, '0']);
+  // As a user's own programs, it lets its logon session open what it creates: without that Chromium's sandboxed processes fail.
+  assert.deepEqual(rights, { ...plain, logon: true });
+  assert.deepEqual(JSON.parse(output), rights);
+  await assert.rejects(runRestricted(helper, [process.execPath, script, helper, '7']), { code: 7 });
+  // An NSIS installer takes only an unquoted /S for a silent one.
+  assert.equal(commandLine(['C:\\made up\\setup.exe', '--updated', '/S']), '"C:\\made up\\setup.exe" --updated /S');
   await assert.rejects(rightsOf(helper, 0));
+  for (const item of await windowsOf(helper)) assert.deepEqual(Object.values(item).map(value => typeof value), ['number', 'string', 'string']);
+  for (const { pid, parent, session } of await (await loadDiagnose()).readRelated()) assert.ok([pid, parent, session].every(Number.isInteger));
 
   const copy = path.join(directory, 'copy'), nested = path.join(copy, 'resources', 'app.asar'), link = path.join(directory, 'Kapelo.lnk');
   fs.mkdirSync(path.dirname(nested), { recursive: true });

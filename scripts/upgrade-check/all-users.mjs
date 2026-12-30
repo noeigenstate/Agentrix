@@ -1,9 +1,8 @@
-// What only the check of an installation for all users needs: a process without administrator rights, and a look at what must stay.
-import { spawn } from 'node:child_process';
+// What only the check of an installation for all users needs: an installer without administrator rights, and a look at what must stay.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec, powershell } from './windows.mjs';
+import { exec, powershell } from './shell.mjs';
 
 const COMPILER = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 const SOURCE = fileURLToPath(new URL('../../tests/fixtures/upgrade-restricted.cs', import.meta.url));
@@ -18,8 +17,24 @@ export async function buildHelper(directory) {
 
 const ask = (helper, ...args) => exec(helper, args, { windowsHide: true, timeout: HELPER_LIMIT }).then(({ stdout }) => JSON.parse(stdout));
 export const rightsOf = (helper, pid) => ask(helper, 'rights', String(pid));
+export const windowsOf = helper => ask(helper, 'windows');
+export const takeScreenshot = (helper, file) => ask(helper, 'screenshot', file);
+
+// As Node writes a command line: an NSIS installer does not know a quoted "/S". No part holds a quote.
+export const commandLine = parts => parts.map(part => /\s/.test(part) ? `"${part}"` : part).join(' ');
+
+// Runs a program without administrator rights until it ends; gives the rights it had and what it printed.
+export async function runRestricted(helper, command, options = { timeout: HELPER_LIMIT }) {
+  const { stdout } = await exec(helper, ['run', commandLine(command)], { windowsHide: true, ...options }), [rights] = stdout.split('\n', 1);
+  return { rights: JSON.parse(rights), output: stdout.slice(rights.length + 1) };
+}
+
 // The Windows error of a request for administrator rights, 0 when it was granted. On a user's computer this opens a dialog.
 export const askElevation = helper => ask(helper, 'elevate');
+export const askElevationRestricted = async helper => {
+  const { rights, output } = await runRestricted(helper, [helper, 'elevate']);
+  return { rights, refused: JSON.parse(output) };
+};
 
 // The service that answers every such request. Without it the request fails at once, where the runner would approve it.
 export const stopElevation = () => powershell(`
@@ -27,12 +42,10 @@ export const stopElevation = () => powershell(`
   if ((Get-Service -Name Appinfo).Status -ne 'Stopped') { throw 'The Appinfo service still runs.' }
   'true'`);
 
-// Runs a program without administrator rights, with this process's output, and gives its exit code. No argument holds a quote.
-export const runRestricted = (helper, command) => new Promise((resolve, reject) => {
-  const child = spawn(helper, ['run', command.map(part => `"${part}"`).join(' ')], { windowsHide: true, stdio: 'inherit' });
-  child.once('error', reject);
-  child.once('exit', code => resolve(code ?? 1));
-});
+// Manual is what Windows sets: a request starts it.
+export const restoreElevation = () => powershell(`
+  Set-Service -Name Appinfo -StartupType Manual; Start-Service -Name Appinfo
+  'true'`);
 
 const stamp = file => { const { size, mtimeMs } = fs.statSync(file); return `${size} bytes, ${mtimeMs}`; };
 
