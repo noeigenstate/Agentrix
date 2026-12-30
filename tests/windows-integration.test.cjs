@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { APP_ID, windowsAppId, windowsDisplayName, registerNotificationIdentity, repairShortcuts, refreshSearchIcons } = require('../electron/windows-integration.cjs');
+const { APP_ID, TEST_ID, windowsAppId, windowsDisplayName, registerNotificationIdentity, repairShortcuts, refreshSearchIcons } = require('../electron/windows-integration.cjs');
 
 test('development, portable and isolated test windows never reuse the installed application identity', () => {
   assert.equal(windowsAppId({ packaged: true, installed: true }), APP_ID);
@@ -11,7 +11,7 @@ test('development, portable and isolated test windows never reuse the installed 
   assert.notEqual(windowsAppId({ packaged: true, installed: false }), APP_ID);
   const testId = windowsAppId({ packaged: true, installed: true, profile: '/test/profile-a' });
   assert.notEqual(testId, APP_ID);
-  assert.equal(testId, `${APP_ID}.test`);
+  assert.equal(testId, TEST_ID);
   assert.equal(testId, windowsAppId({ packaged: false, profile: '/test/profile-b' }));
 });
 
@@ -36,8 +36,8 @@ function registry(values = {}) {
 const builds = [
   { build: { packaged: false }, id: `${APP_ID}.development`, name: 'Kapelo Dev' },
   { build: { packaged: true, installed: false }, id: `${APP_ID}.portable`, name: 'Kapelo Portable' },
-  { build: { packaged: false, profile: '/test/profile-a' }, id: `${APP_ID}.test`, name: 'Kapelo Test' },
-  { build: { packaged: true, installed: true, profile: '/test/profile-b' }, id: `${APP_ID}.test`, name: 'Kapelo Test' },
+  { build: { packaged: false, profile: '/test/profile-a' }, id: TEST_ID, name: 'Kapelo Test' },
+  { build: { packaged: true, installed: true, profile: '/test/profile-b' }, id: TEST_ID, name: 'Kapelo Test' },
   { build: { packaged: true, installed: true }, id: APP_ID, name: 'Kapelo' },
 ];
 
@@ -71,7 +71,7 @@ test('notification registration repairs only a missing or changed value', async 
   const icon = path.resolve('隔离 配置', 'shell-icons', 'agentrix-fixture.ico');
   for (const previous of [{ DisplayName: 'Electron', IconUri: icon }, { DisplayName: 'Kapelo Test' }, { DisplayName: 'Kapelo Test', IconUri: 'old.ico' }]) {
     const mock = registry({ ...previous });
-    await registerNotificationIdentity({ appUserModelId: `${APP_ID}.test`, displayName: 'Kapelo Test', icon, execFile: mock.execFile });
+    await registerNotificationIdentity({ appUserModelId: TEST_ID, displayName: 'Kapelo Test', icon, execFile: mock.execFile });
     assert.deepEqual(mock.values, { DisplayName: 'Kapelo Test', IconUri: icon });
     const writes = mock.calls.filter(call => call.args[0] === 'add');
     assert.equal(writes.length, 1);
@@ -84,7 +84,7 @@ test('isolated profiles update one shared test registry key', async () => {
   for (const profile of ['/test/profile-a', '/test/profile-b']) {
     await registerNotificationIdentity({ appUserModelId: windowsAppId({ profile }), displayName: 'Kapelo Test', icon: path.join(profile, 'shell-icons', 'agentrix.ico'), execFile: mock.execFile });
   }
-  assert.deepEqual([...new Set(mock.calls.map(call => call.args[1]))], [`HKCU\\Software\\Classes\\AppUserModelId\\${APP_ID}.test`]);
+  assert.deepEqual([...new Set(mock.calls.map(call => call.args[1]))], [`HKCU\\Software\\Classes\\AppUserModelId\\${TEST_ID}`]);
   assert.equal(mock.calls.filter(call => call.args[0] === 'add' && call.args[3] === 'DisplayName').length, 1);
   assert.equal(mock.values.IconUri, path.join('/test/profile-b', 'shell-icons', 'agentrix.ico'));
 });

@@ -5,12 +5,14 @@ const { execFile } = require('node:child_process');
 const { APP_NAME } = require('./shared/app-name.cjs');
 
 const APP_ID = 'local.projectgrid.desktop';
+// Explorer keeps the first icon it saw for an identity it holds links to: the test window's old one (`.test`) showed the old logo for good.
+const TEST_ID = `${APP_ID}.kapelo-test`;
 // The shortcut name up to 1.7.5-beta.2.
 const OLD_SHORTCUT = 'Agentrix.lnk';
 
 function windowsAppId({ packaged, installed, profile }) {
   // Profile directories isolate the single-instance lock; tests share one shell identity.
-  if (profile) return `${APP_ID}.test`;
+  if (profile) return TEST_ID;
   if (!packaged) return `${APP_ID}.development`;
   return installed ? APP_ID : `${APP_ID}.portable`;
 }
@@ -141,4 +143,4 @@ function pinnedLinks(programs) {
   });
 }
 
-module.exports = { APP_ID, windowsAppId, windowsDisplayName, registerNotificationIdentity, materializeIcon, repairShortcuts, refreshSearchIcons };
+module.exports = { APP_ID, TEST_ID, windowsAppId, windowsDisplayName, registerNotificationIdentity, materializeIcon, repairShortcuts, refreshSearchIcons };
