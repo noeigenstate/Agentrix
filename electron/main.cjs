@@ -258,9 +258,9 @@ const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCl
   adapters, inspectClaudeExecutable, claudeState, codexState, codexLocator, get claudeLocator() { return claudeLocator; },
   get agents() { return agents; }, get claudeRuntime() { return claudeRuntime; },
 });
-const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
+const { allowEditorClose, allowTeamClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
 const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = createCloseGuards({ app, dialog, getWindow: () => window,
-  sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; }, openRoles: ids => host.closeRoles.running(ids),
+  sessions, findProject, allowEditorClose, allowTeamClose, t, setQuitting: value => { quitting = value; }, openRoles: ids => host.closeRoles.running(ids),
   leaveWaiting: () => nativeSessions?.leaveWaiting(),
   ending: processesEndWithApp ? {
     list: processJob.list,
@@ -661,7 +661,8 @@ app.whenReady()
     const restart = registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, openOutside: processJob.openOutside, sessions, findProject, dashboard, interventions,
-      registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
+      registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast,
+      registerUpdatesIpc: deps => registerUpdatesIpc({ ...deps, allowTeamClose }), updateManager, updateStoreSettings,
       allowEditorClose, liveTerminalCount, endingNotes, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,

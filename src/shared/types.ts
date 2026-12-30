@@ -98,7 +98,9 @@ export type RolePermissionsNotice = { projectId: string; terminalId: string; mes
 type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; reading?: number; notRead?: number; unread?: string;
   stands?: 'before' | 'left' | 'restart'; nobody?: true; why?: Readonly<Record<string, string>>;
   // The same of each one who may have it already, empty where main gave no reason.
-  doubt?: Readonly<Record<string, string>> };
+  doubt?: Readonly<Record<string, string>>;
+  // The room's message they are, where a member may have it already: what the room says of that one settles it after a restart too. Records before 1.7.5-beta.13 have none.
+  room?: string };
 // The box and a message that waits are kept whole. pictures: a file each beside the record, data where the other side does not have it yet; targets: whom it goes to (none: the lead);
 // gone: the names of those it was for whom the team has no more.
 export type KeptPicture = { name: string; data?: string };
@@ -666,6 +668,9 @@ type Bridge = {
   editorDirty(dirty: boolean, id?: string, filename?: string): void;
   onEditorClose(callback: (id: string) => void): () => void;
   editorCloseResult(id: string, accepted: boolean): void;
+  // Unsaved team changes hold a quit as an unsaved file does; null takes the question back.
+  teamDirty?(dirty: boolean): void;
+  onTeamClose?(callback: (id: string | null) => void): () => void;
   closePreview(id: string): Promise<Result<void>>;
   openLink(id: string, target: string): Promise<Result<ProjectLocation>>;
   // The full path of the file or folder a link in the project names (an SSH project's on that computer); null for a web address.

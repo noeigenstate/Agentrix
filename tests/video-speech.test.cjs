@@ -52,6 +52,13 @@ test('why there is no speech is told, and nothing is read when it cannot be hear
   assert.deepEqual([(await hearVideo(file(), 5, true)).quiet, calls.length], ['no-audio', 0]);
 });
 
+test('a clip with music and no words is not one without sound', async t => {
+  const calls = speechWindow(t, { answer: () => ({ ok: false, error: '没有识别到文字，请靠近麦克风重试。' }) });
+  assert.deepEqual([await hearVideo(file(), 1, true), calls.length], [{ said: null, quiet: 'none' }, 1]);
+  speechWindow(t, { answer: () => ok(' ') });
+  assert.deepEqual(await hearVideo(file(), 1, true), { said: null, quiet: 'none' });
+});
+
 test('an abort ends the wait for the recognizer and sends no further piece', async t => {
   const stop = new AbortController(), calls = speechWindow(t, { sound: new Float32Array(60 * RATE).fill(.2), answer: () => { stop.abort(); return new Promise(() => {}); } });
   await assert.rejects(hearVideo(file(), 60, true, stop.signal), { name: 'AbortError' });

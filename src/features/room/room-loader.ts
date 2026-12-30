@@ -11,7 +11,7 @@ import { prependPage, roomParts, type RoomGroup } from './room-entries';
 import { roomKey } from './room-live';
 
 // done: the beginning was reached. stalled: the page asked for could not be read, and waits for the owner to ask again.
-export type RoomState = { groups: RoomGroup[]; loading: boolean; done: boolean; stalled: boolean; pages: number };
+export type RoomState = { groups: readonly RoomGroup[]; loading: boolean; done: boolean; stalled: boolean; pages: number };
 type History = (cursor: string | null, limit: number) => Promise<Result<RoomHistoryPage>>;
 // A retry's run returns the page request it starts, so a caller can wait for that request itself.
 type Timers = { set: (run: () => Promise<void>, ms: number) => unknown; clear: (timer: unknown) => void };
@@ -21,18 +21,19 @@ export const RETRY_MS = [1000, 2000, 4000, 8000, 16000];
 const systemTimers: Timers = { set: (run, ms) => setTimeout(() => void run(), ms), clear: timer => clearTimeout(timer as ReturnType<typeof setTimeout>) };
 const NONE: ReadonlySet<string> = new Set();
 
-// A page's groups: its earlier segments, then the current conversation's records it holds, without those the live room draws (by roomKey).
-export function pageGroups(page: RoomHistoryPage, live: ReadonlySet<string> = NONE): RoomGroup[] {
-  const entries = (page.activeEntries ?? []).filter(entry => !live.has(roomKey(entry.id)));
+// A page's groups: its earlier segments, then the current conversation's records it holds, without those the live room draws (by roomKey); all of them
+// where no live view is mounted (null).
+export function pageGroups(page: RoomHistoryPage, live: ReadonlySet<string> | null = NONE): RoomGroup[] {
+  const entries = (page.activeEntries ?? []).filter(entry => !live?.has(roomKey(entry.id)));
   return page.activeSegment && entries.length
-    ? [...page.segments, { segment: page.activeSegment, entries, switchAfter: null, active: true }] : page.segments;
+    ? [...page.segments, { segment: page.activeSegment, entries, switchAfter: null, ...(live ? { active: true } : { standalone: true }) }] : page.segments;
 }
 
-// live: the roomKeys of the entries the live room draws now.
+// live: the roomKeys of the entries the live room draws now, null where no live view is mounted. begin: what is shown until the first page replaces it.
 export function createRoomLoader(history: History, limit: number, onChange: (state: RoomState) => void, timers: Timers = systemTimers,
-  live: () => ReadonlySet<string> = () => NONE) {
+  live: () => ReadonlySet<string> | null = () => NONE, begin = EMPTY_ROOM) {
   // whole: the pages read whole, which what is shown of one that was not is put before; read: how many.
-  let whole: RoomState['groups'] = [], read = 0, state = EMPTY_ROOM, cursor: string | null = null, attempt = 0, timer: unknown = null, stopped = false;
+  let whole: RoomState['groups'] = [], read = 0, state = begin, cursor: string | null = null, attempt = 0, timer: unknown = null, stopped = false;
   const set = (next: Partial<RoomState>) => { state = { ...state, ...next }; onChange(state); };
   // A page that could not be read whole is asked again later; once the retries are spent, only the owner's next ask reads it.
   const again = (restart: boolean) => {

@@ -32,16 +32,30 @@ function actionsOf(t, bridge, { sessionId = 's1', terminalId = 't1' } = {}) {
   return { now, log };
 }
 
-test('/resume is the list’s for every CLI, and the "/" list offers it once and says where /new, /clear and /reset leave the old conversation', () => {
+test('/resume is the list’s for every CLI, and the "/" list offers it once and says where /clear leaves the old conversation', () => {
   for (const agent of ['claude', 'codex', 'agy']) {
     assert.deepEqual(composer.composerAction('/resume', agent), { kind: 'earlier' });
     assert.equal(composer.composerAction('/resume 3', agent), null);
   }
-  const line = name => ({ name, description: name, source: 'builtin' }), list = composer.withEarlier(['/new', '/clear', '/reset', '/compact', '/resume'].map(line));
-  assert.deepEqual(list.map(command => command.name), ['/new', '/clear', '/reset', '/compact', '/resume']);
-  for (const command of list.slice(0, 3)) assert.match(command.description, /保留在“以前的对话”里/);
-  assert.equal(list[3].description, '/compact');
-  assert.deepEqual(composer.withEarlier([]), []);
+  const line = (name, source = 'builtin') => ({ name, description: name, source }), rows = ['/new', '/clear', '/reset', '/compact', '/resume'].map(name => line(name));
+  const list = composer.shownCommands(rows, true);
+  assert.deepEqual(list.map(({ name, description }) => [name, description]),
+    [['/clear', '开始新的对话，当前对话保留在“以前的对话”里'], ['/compact', '压缩上下文'], ['/resume', '打开以前的对话']]);
+  assert.deepEqual(composer.shownCommands(rows, false).map(({ name }) => name), ['/clear', '/compact']);
+  assert.deepEqual(composer.shownCommands([], true), []);
+});
+
+test('the "/" list offers no other command of a CLI, all that the repository or the owner added, and a hidden one written in full does what it did', () => {
+  const line = (name, source = 'builtin') => ({ name, description: name, source });
+  const own = [line('/deploy', 'project'), line('/notes', 'skill'), line('/mine', 'user')];
+  const claude = [line('/goal'), line('/usage'), line('/context'), own[0], line('/loop'), line('/clear'), own[1], line('/compact'), own[2]];
+  assert.deepEqual(composer.shownCommands(claude, true).map(({ name }) => name), ['/clear', '/compact', '/resume', '/deploy', '/notes', '/mine']);
+  assert.deepEqual(composer.shownCommands(claude, true).slice(3), own);
+  const codex = ['/new', '/init', '/review', '/status', '/permissions'].map(name => line(name));
+  assert.deepEqual(composer.shownCommands(codex, true).map(({ name }) => name), ['/clear', '/resume', '/permissions']);
+  assert.deepEqual(composer.composerAction('/usage', 'claude'), { kind: 'panel', command: 'usage' });
+  assert.deepEqual(['/new', '/reset'].map(words => composer.composerAction(words)), [{ kind: 'new' }, { kind: 'new' }]);
+  assert.equal(composer.composerAction('/goal ship it'), null, 'a message, which the CLI takes as its command');
 });
 
 test('/resume empties the box and opens the list, the menu opens it only in its own terminal, and a main without it refuses', async t => {

@@ -13,7 +13,7 @@ const RESTARTING = new WeakMap();
 // By the panes of a project being removed: what tells its removal that a pane's conversation closed and its files go.
 const LEAVING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting, ending = null, openRoles = async () => 0,
-  leaveWaiting = () => null }) {
+  leaveWaiting = () => null, allowTeamClose = async () => true }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
   const labelOf = item => defaultAdapterOf(item.agent ?? item.nativeSpec?.agent)?.manifest.label;
@@ -72,7 +72,7 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
   }
 
   async function confirmQuit(clearPending) {
-    if (!await allowEditorClose()) return false;
+    if (!await allowEditorClose() || !await allowTeamClose()) return false;
     const notes = await endingNotes(), count = liveTerminalCount(), roles = ending?.roles();
     if (roles) notes.unshift(t('{count} 个角色正在做任务，退出会终止它们，做了一半的改动会留在文件里。', { count: roles }));
     if (!count && !notes.length) return closeForQuit(clearPending);

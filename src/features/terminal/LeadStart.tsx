@@ -317,7 +317,7 @@ export function LeadStart({
   return <div className={`reading-view lead-start${dropping ? ' is-dropping' : ''}`} data-voice-target={terminalId} {...area}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
-        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad standalone onError={onError} onOpenLink={onOpenLink} /></Suspense>
         {asked && <TimelineStep at={asked.at} kind="user" who={t('你')} mark={<UserAvatar />} enter="user">
           <div className="reading-user reading-pending is-sending"><UserMessage {...asked} projectId={projectId} onError={onError} /></div></TimelineStep>}
         {statusLine(notice, line, starting || queued, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal })}

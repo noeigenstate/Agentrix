@@ -129,6 +129,20 @@ test('routing IPC forwards saves and review actions with the exact contract argu
   assert.deepEqual(calls, [['project', 'terminal', true], ['project', 'p', config, null], ['p', 'keep', 'digest']]);
 });
 
+test('a Codex list without a Sol gives the default its own default model, else its first; a chosen model stays', () => {
+  const terra = { model: 'gpt-6.1-terra', efforts: ['low', 'medium'], defaultEffort: 'medium', fast: false }, luna = { ...terra, model: 'gpt-6.1-luna' };
+  const codex = { codex: true }, gone = { ...terra, model: 'gpt-6.1-sol', listed: false };
+  for (const [rows, model] of [[[gone, luna, { ...terra, isDefault: true }], terra.model], [[gone, luna, terra], luna.model]]) {
+    const models = catalog(codex, rows), defaults = defaultsFor(codex, models, ['orchestrator', 'developer']);
+    assert.deepEqual(defaults, { orchestrator: seat(model, 'medium'), developer: seat(model, 'medium') });
+    assert.deepEqual(leadOptions({}, 'codex', codex, models), seat(model, 'medium'));
+    const chosen = { orchestrator: seat('gpt-6.1-sol') };
+    assert.equal(effective(defaults, chosen).orchestrator.model, 'gpt-6.1-sol');
+    assert.equal(leadOptions(chosen, 'codex', codex, models).model, 'gpt-6.1-sol');
+  }
+  assert.equal(defaultsFor(codex, catalog(codex, [gone]), ['developer']).developer.model, 'gpt-6.1-sol', 'no list to take one from');
+});
+
 test('Codex defaults enable fast only when the selected catalog model declares fast support, and connectionSpec stays off', () => {
   const unsupported = catalog({ codex: true }, [{ model: 'gpt-6.2-sol', efforts: ['high'], fast: false }]);
   assert.deepEqual(defaultsFor({ codex: true }, unsupported, ['orchestrator', 'developer']), {

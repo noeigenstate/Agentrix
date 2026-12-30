@@ -150,11 +150,13 @@ function newestRecords(groups: readonly RoomGroup[], count: number): readonly Ro
 // waits above it and asks nothing. autoLoad: the owner has scrolled up from the end; only then does the top coming near ask page after page. At
 // the end (or on an empty view, whose top is always in view) only the first page is asked by itself, and the next ones by the button.
 // A page that stayed unreadable (stalled) is asked again only by the button, by scrolling up to the top anew, or when a paused view is shown again.
-export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, paused = false, onError, onOpenLink }: {
+// standalone: no live view of the pane is mounted (the start screen), so the history draws the newest messages too. It says that it draws none of them:
+// the live view of the conversation that opens draws them from its first moment, and that conversation's own history leaves them to it.
+export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, paused = false, standalone = false, onError, onOpenLink }: {
   projectId: string; terminalId: string; session: string | null; scroller: RefObject<HTMLElement | null>; held?: boolean; autoLoad?: boolean;
-  paused?: boolean; onError: (message: string) => void; onOpenLink?: (target: string) => void;
+  paused?: boolean; standalone?: boolean; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
-  const room = useRoomHistory(projectId, terminalId, session, paused), { more, loading, done, stalled, pages } = room;
+  const room = useRoomHistory(projectId, terminalId, session, paused, standalone), { more, loading, done, stalled, pages } = room;
   // The pages as read, with main's newest word on their records since (a receipt, a run's end, an answer); frozen while paused.
   const live = usePaneEntries(projectId, terminalId, paused), paneScope = JSON.stringify([projectId, terminalId, session]);
   const heldGroups = useRef<{ scope: string; room: readonly RoomGroup[]; live: ReadonlyMap<string, LiveEntry>; groups: readonly RoomGroup[] } | null>(null);
@@ -183,7 +185,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     if (hidden) { setUndrawn(Math.max(0, hidden - ROOM_PAGE)); return; }
     returned.current = false; more();
   };
-  useLayoutEffect(() => { if (!paused && !autoLoad && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [paused, autoLoad, total, hidden]);
+  useLayoutEffect(() => { if (!paused && !autoLoad && pages && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [paused, autoLoad, pages, total, hidden]);
   useEffect(() => {
     if (paused) { returned.current = true; return; }
     const resting = () => stalled && !hidden && !returned.current;
@@ -199,6 +201,11 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     observer.observe(edge);
     return () => observer.disconnect();
   }, [paused, held, autoLoad, loading, done, stalled, pages, hidden, more, scroller]);
+  // Drawn from the start with what the start screen had read, it is above the view at once: the place is held as for a page that lands later (keepPlace).
+  useLayoutEffect(() => {
+    const node = root.current, area = node?.parentElement;
+    if (node && area && total) area.scrollTop += node.offsetHeight;
+  }, []);
   const pausedRef = useRef(paused), placer = useRef<KeepPlace | null>(null);
   pausedRef.current = paused;
   useLayoutEffect(() => {
@@ -209,7 +216,8 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   }, [paneScope, scroller]);
   useLayoutEffect(() => { placer.current?.setPaused(paused); }, [paused]);
   // The scroller says that the history shows something (lead-start.css). Its own ref is not set yet when both are drawn at once.
-  const shows = groups.length > 0;
+  // Alone, records with nothing to draw (a message the lead's conversation holds) are no reason to take the start screen's mark away.
+  const shows = useMemo(() => standalone ? roomParts(groups).length > 0 : groups.length > 0, [standalone, groups]);
   useLayoutEffect(() => {
     const area = root.current?.parentElement;
     area?.classList.toggle('has-history', shows);
@@ -218,7 +226,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   // What the history holds (drawn, or loaded a page up), the live items leave to it: one entry is drawn once.
   const idsBySegment = useRef<{ scope: string; map: Map<string, CachedGroupIds> }>({ scope: paneScope, map: new Map() });
   if (idsBySegment.current.scope !== paneScope) idsBySegment.current = { scope: paneScope, map: new Map() };
-  const shownIds = useMemo(() => cachedHistoryIds(groups, idsBySegment.current.map), [groups]);
+  const shownIds = useMemo(() => standalone ? EMPTY_IDS : cachedHistoryIds(groups, idsBySegment.current.map), [standalone, groups]);
   const lastShown = useRef<{ projectId: string; terminalId: string; ids: readonly string[] } | null>(null);
   useEffect(() => {
     if (paused) return;

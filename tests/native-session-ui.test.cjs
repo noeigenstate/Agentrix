@@ -1819,8 +1819,8 @@ test('the box is the reading view’s: its aria says what is open over it, the c
   } finally { view.done(); }
 });
 
-const COMMANDS = [{ name: '/compact', description: 'Compact the conversation', source: 'builtin', view: 'reading' }, { name: '/review', description: 'Review', source: 'builtin', view: 'reading' },
-  { name: '/security-review', description: 'Security review', source: 'skill', view: 'reading' }, { name: '/resume', description: 'Resume', source: 'builtin', view: 'reading' }, { name: '/fix-issue', description: 'Fix', source: 'project', view: 'reading' }];
+const COMMANDS = [{ name: '/compact', description: 'Compact the conversation', source: 'builtin', view: 'reading' }, { name: '/review', description: 'Review', source: 'project', view: 'reading' },
+  { name: '/security-review', description: 'Security review', source: 'skill', view: 'reading' }, { name: '/resume', description: 'Resume', source: 'project', view: 'reading' }, { name: '/fix-issue', description: 'Fix', source: 'project', view: 'reading' }];
 
 test('"/" lists the session’s commands as the reading view does: the one named first, then those it begins, then those that contain it; ↑↓ choose and wrap, Tab completes, Esc closes', async () => {
   const reads = [], view = sessionView(idle, { commands: async (...args) => { reads.push(args); return { ok: true, value: COMMANDS }; } });

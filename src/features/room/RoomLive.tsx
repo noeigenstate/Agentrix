@@ -5,13 +5,13 @@
 // 重新发送 only where this window has no draft of it for that member and did not send it again; where the message itself is drawn elsewhere, RefusedLine says it).
 // The roles' talk among themselves is in their member windows (RoomTalk.tsx);
 // only its words that call the owner (@主人) are said here, as the role's own message, and one quiet line when a role woke an idle colleague to ask it.
-// A small card shows only the newest item in progress and a role's answers to the owner (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
+// A small card shows only the newest item in progress, a role's answers to the owner, and the owner's messages to members with a failed run one started (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { Bell, Robot, WarningCircle } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { copyTarget, deliveryTold, isPerson, isStart, isStranger, noteWay, personOf, ROOM_RETURNED, runOf, unlisted, wayTo,
   type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
-import type { Phase, RemoteRunView, RunView } from '../../shared/types';
+import type { Phase, RunView } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
 import { modelName } from '../../shared/model-name.ts';
@@ -183,28 +183,38 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
 
 // How a run that ended badly did: the room's own record says only that it failed (nothing at all of a run the owner started, which has no dispatch), so
 // why is read from the workspace, which has main's detail, else from the run's saved record, which outlives it and tells the role's words from main's.
-// Listened for only until the reason is known.
+// Listened for only until the reason is known. What was read of a run is kept for the window, so a view drawn anew says it from its first drawing. unread: a run
+// with no dispatch whose end nothing has told yet, neither a report nor a failure so far.
+type RunEnd = { failure: RunFailure | null; saved: { why: RunView['failure']; open: boolean; spoke: boolean } | null; read: boolean };
+const UNREAD: RunEnd = { failure: null, saved: null, read: false };
+const ends = new Map<string, RunEnd>();
 function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem) {
-  const [failure, setFailure] = useState<RunFailure | null>(null), [view, setView] = useState<RunView | RemoteRunView | null>(null);
-  const asked = dispatch ? dispatch.state === 'failed' : !!handback;
+  const [end, setEnd] = useState(() => ends.get(runId) ?? UNREAD), asked = dispatch ? dispatch.state === 'failed' : !!handback;
   useEffect(() => {
     const api = window.agentrix as Partial<Window['agentrix']> | undefined;
     if (!asked || !api) return;
     let live = true, off: (() => void) | undefined;
     const stop = () => { live = false; off?.(); };
-    const take = (workspace: Parameters<typeof failureIn>[0]) => { const found = live ? failureIn(workspace, runId) : null; if (found) { setFailure(found); off?.(); } };
+    const learn = (more: Partial<RunEnd>) => {
+      const known = { ...ends.get(runId) ?? UNREAD, ...more };
+      if (known.failure || known.saved) ends.set(runId, known);
+      setEnd(known);
+    };
+    const take = (workspace: Parameters<typeof failureIn>[0]) => { const found = live ? failureIn(workspace, runId) : null; if (found) { learn({ failure: found }); off?.(); } };
     off = api.onState?.(take);
     void api.getState?.().then(result => { if (result.ok) take(result.value); }, () => {});
-    void api.runView?.(projectId, runId).then(read => {
+    void api.runView?.(projectId, runId).then(view => {
       if (!live) return;
-      setView(read);
-      if (read && 'state' in read && read.state !== 'failed') off?.();
-    }, () => {});
+      const saved = view && 'state' in view ? view : null;
+      learn({ read: true, ...(saved && { saved: { why: saved.failure, open: leftOpenStep(saved), spoke: !!saved.report?.trim() } }) });
+      if (saved && saved.state !== 'failed') off?.();
+    }, () => { if (live) learn({ read: true }); });
     return stop;
   }, [projectId, runId, asked]);
-  const saved = view && 'state' in view ? view : null, why = failure ?? saved?.failure ?? null;
+  const { failure, saved, read } = end, why = failure ?? saved?.why ?? null;
+  const unread = asked && !dispatch && !read && !failure && !!(globalThis.window?.agentrix as Partial<Window['agentrix']> | undefined)?.runView;
   // Handed back with a step still open is no failure, whatever an older record of the room says.
-  return { failed: asked && !leftOpenStep(saved) && (dispatch?.state === 'failed' || !!why), why, spoke: saved ? !!saved.report?.trim() : null };
+  return { failed: asked && !saved?.open && (dispatch?.state === 'failed' || !!why), why, spoke: saved?.spoke ?? null, unread };
 }
 
 // A run that failed, and why in words where main says it.
@@ -226,12 +236,18 @@ function FailedRun({ item, name, end: { why, spoke }, team, projectId, onError }
     : <LastWords {...shared} words={spoke === false ? '' : report.words} names={report.names} own={spoke === true} />;
 }
 
+// A run in its box: one a message of the owner's started stays on a small card once it failed.
+function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
+  const { item } = props, end = useRunEnd(props.projectId, item);
+  // The report of a run the lead passed through answers the owner, as the lead's own reply would.
+  return <LiveBox item={item} mine={item.mine && end.failed} answer={!!item.handback && item.dispatch?.toOwner === true}><RunEntry {...props} end={end} /></LiveBox>;
+}
+
 // A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended, or the
 // conversation's note of the change when it was stopped midway. The lead's
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
-function RunEntry({ item, projectId, onError, paused, pauseSignal }: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
+function RunEntry({ item, end, projectId, onError, paused, pauseSignal }: { item: RunItem; end: ReturnType<typeof useRunEnd>; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
-  const end = useRunEnd(projectId, item);
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
@@ -242,7 +258,7 @@ function RunEntry({ item, projectId, onError, paused, pauseSignal }: { item: Run
       {item.question && <Question item={item} name={name} team={team} projectId={projectId} onError={onError} />}
     </TimelineStep>
       : <TimelineStep {...step} status={head} state={end.failed ? 'failed' : null} look={item.handback ? 'report' : undefined}>
-        {item.handback && end.failed ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
+        {item.handback && end.unread ? null : item.handback && end.failed ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
           : item.handback ? <RoomReport item={item} name={name} {...reportTo(item, team)} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />
           : <>{end.failed && end.why ? <RoomFailed reason={failureText(end.why)} /> : words && <p className="room-run-said">{t(words)}</p>}<Facts item={item} /></>}
       </TimelineStep>}
@@ -327,7 +343,7 @@ const sendAgain = (item: SayItem, failed: readonly DeliveryNote[], resend: Resen
 function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; resend: Resend } & Omit<Props, 'onError'>) {
   const team = useTeam(projectId), enter = useInsertEnter(), refused = notesOf(team, refusedBy(item, resend));
   const words = quoteExcerpt(ownWords(item.text)) || attachedName(splitNotes(item.text), item.imageCount, t);
-  return <div className="room-live is-say" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
+  return <div className="room-live is-say is-mine" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
     <TimelineStep at={item.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className="reading-user room-said">
       <UserMessage text={withQuote(words, '')} to={refused.map(({ name }) => name)} />
       <DeliveryNotes deliveries={refused} onResend={() => sendAgain(item, refused, resend, { projectId, terminalId }, team)} />
@@ -367,25 +383,32 @@ const asking = (item: LiveItem): item is TeamItem => item.kind === 'team' && ite
 type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Props;
 
 // The item arrives with the motion the feed gave it (InsertEnter), once, on its own box: the steps inside it take none.
-// Memoised: a push about one run draws that run again, never the other reports of a long room (useStableItems keeps their items the same objects).
-// language: the one it is drawn in, given only so that a new one draws every item again.
-const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal; language: string }) {
+// answer and mine: what shows on a small card beside the newest item in progress (room-live.css).
+function LiveBox({ item, answer, mine, children }: { item: LiveItem; answer?: boolean; mine?: boolean; children: ReactNode }) {
   const enter = useInsertEnter(), current = item.kind === 'run' && item.current;
-  // What answers the owner shows on a small card as the lead's own reply would: a role's answer to the owner's message, and the report of a run the lead
-  // passed through.
-  const answer = item.kind === 'run' ? !!item.handback && item.dispatch?.toOwner === true : item.kind === 'say' && item.speaker.kind === 'agent' && !!item.replyTo;
   // A change of the team that waits for the owner is where 需要你决定 goes (decisionAnchors, src/shared/owner-mention.ts).
   const asks = asking(item) ? item.change.changeId : undefined;
-  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}${asks ? ' is-asking' : ''}`}
+  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}${mine ? ' is-mine' : ''}${asks ? ' is-asking' : ''}`}
     data-room-entry={item.key} data-reading-entry={asks} data-enter={enter}>
-    <InsertEnter.Provider value={undefined}>
-      {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} paused={paused} pauseSignal={pauseSignal} />
-        : item.kind === 'wake' ? <WakeNote item={item} projectId={projectId} />
-        : item.kind === 'team' ? <TeamEntry item={item} projectId={projectId} terminalId={terminalId} />
-        : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} resend={resend} />}
-    </InsertEnter.Provider>
+    <InsertEnter.Provider value={undefined}>{children}</InsertEnter.Provider>
   </div>;
+}
+
+// Memoised: a push about one run draws that run again, never the other reports of a long room (useStableItems keeps their items the same objects).
+// language: the one it is drawn in, given only so that a new one draws every item again.
+const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal, still }: LiveItemProps
+  & { pauseSignal?: PauseSignal; language: string; still?: boolean }) {
+  const body = itemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal });
+  return still ? <InsertEnter.Provider value={undefined}>{body}</InsertEnter.Provider> : body;
 });
+function itemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal }) {
+  if (item.kind === 'run') return <RunBox item={item} projectId={projectId} onError={onError} paused={paused} pauseSignal={pauseSignal} />;
+  if (item.kind === 'wake') return <LiveBox item={item}><WakeNote item={item} projectId={projectId} /></LiveBox>;
+  if (item.kind === 'team') return <LiveBox item={item}><TeamEntry item={item} projectId={projectId} terminalId={terminalId} /></LiveBox>;
+  // A role's answer to the owner's message, or the owner's own message to members.
+  return <LiveBox item={item} answer={item.speaker.kind === 'agent' && !!item.replyTo} mine={item.speaker.kind === 'owner'}>
+    <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} resend={resend} /></LiveBox>;
+}
 
 export function RoomLiveItem(props: LiveItemProps) {
   return <LiveItemBody {...props} language={currentLanguage()} />;
@@ -440,6 +463,8 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
     ? elsewhere.filter(item => refusedBy(item, shownResend).length > 0) : [], [elsewhere, shownResend]));
   const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
   report.current = onError;
+  // What the pane held as this view began was on the screen before it (the start screen): it is no news, and enters with no motion.
+  const first = useRef<ReadonlySet<string> | null>(null), before = first.current ??= new Set(items.map(item => item.key));
   const tell = useMemo(() => (message: string) => report.current(message), []);
   // The messages the members' answers quote, by the id this window gave them.
   const quoted = useMemo(() => new Map(items.flatMap(item => item.kind === 'say' && item.replyTo ? [[roomKey(item.replyTo.entryId), item.replyTo.entryId] as const] : [])), [items]);
@@ -451,7 +476,7 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
     // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
-      language={language} /> })),
+      language={language} still={before.has(item.key)} /> })),
   sent, above, actions, alone, quoted, { projectId, onError: tell }),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
@@ -474,15 +499,23 @@ function useLeadReceipts(projectId: string, terminalId: string, onError: (messag
       ...(marks && { shown: (text: string) => leadShown(text, marks, t) }) } })] as const)), [leadRows, withdraw]);
 }
 
-// What a view takes from the room as it changes; nothing until there is something, so a view the room has nothing for is not drawn again for it.
+// What a view takes from the room as it changes, given once for each change; what it returns gives it at once (BeforePaint).
+// Nothing until there is something, so a view the room has nothing for is not drawn again for it.
 function useHanded<T>(value: T, some: boolean, hand: ((value: T) => void) | undefined, paused: boolean) {
   const handed = useRef<{ sent: boolean; last?: T; hand?: (value: T) => void }>({ sent: false });
-  useEffect(() => {
+  const give = () => {
     if (paused || !hand || !some && !handed.current.sent) return;
     if (handed.current.sent && Object.is(handed.current.last, value) && Object.is(handed.current.hand, hand)) return;
     handed.current = { sent: true, last: value, hand };
     hand(value);
-  }, [value, some, hand, paused]);
+  };
+  useEffect(give, [value, some, hand, paused]);
+  return give;
+}
+// Runs in the commit it is drawn in: handed over after the paint instead, the room would be gone from the conversation that just opened for a frame or more.
+function BeforePaint({ run }: { run: () => void }) {
+  useLayoutEffect(run);
+  return null;
 }
 
 // The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items to show and
@@ -493,7 +526,6 @@ export function RoomLiveSource({ projectId, terminalId, onError, onInserts, onRe
   const sent = useRoomSent(projectId, terminalId, paused);
   const inserts = useBuiltInserts(projectId, terminalId, onError, sent, resend, paused);
   const receipts = useLeadReceipts(projectId, terminalId, onError, sent);
-  useHanded(inserts, inserts.length > 0, onInserts, paused);
-  useHanded(receipts, receipts.size > 0, onReceipts, paused);
-  return null;
+  const giveInserts = useHanded(inserts, inserts.length > 0, onInserts, paused), giveReceipts = useHanded(receipts, receipts.size > 0, onReceipts, paused);
+  return <BeforePaint run={() => { giveInserts(); giveReceipts(); }} />;
 }

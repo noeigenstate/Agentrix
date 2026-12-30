@@ -9,8 +9,9 @@ import { modelName } from '../../shared/model-name.ts';
 import { inPlaceOf, roomKey, settledItems, type LiveEntry, type LiveItem } from './room-live';
 
 // active: the current conversation's older records (main's activeEntries), drawn after the earlier segments with no switch line; what the live room
-// holds of them is left to it (withLive).
-export type RoomGroup = RoomHistoryPage['segments'][number] & { active?: true };
+// holds of them is left to it (withLive). standalone: the same records where no live view is mounted (the start screen): the history draws all of them,
+// roles at work included, and what main pushes joins them as it does an earlier segment.
+export type RoomGroup = RoomHistoryPage['segments'][number] & { active?: true; standalone?: true };
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
 // to: the members an owner's message to the room went to, by name; deliveries: main's receipt for each, by name (the reading view's MessageEntry).
 export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[];
@@ -54,8 +55,8 @@ export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntr
 // A segment's records as parts: a feed runs while the same agent speaks, the owner's words join the feed they answer or open, and an input of
 // unconfirmed origin stands alone. The room's items of the segment (settledItems) stand between them by time, after the records of their own time.
 // The segment ends with the switch line to the next one, when main gave it.
-export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names?: TargetNames): RoomPart[] {
-  const parts: RoomPart[] = [], { items } = settledItems(entries);
+export function segmentParts({ segment, entries, switchAfter, standalone }: RoomGroup, names?: TargetNames): RoomPart[] {
+  const parts: RoomPart[] = [], { items } = settledItems(entries, standalone);
   let feed: Feed | null = null, next = 0;
   // The items said before a time (main puts a record with none first); with no time, all that are left.
   const said = (until: number | null) => {

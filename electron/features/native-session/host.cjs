@@ -45,7 +45,8 @@ function trimRoleInputs(known) {
   }
 }
 
-// given: notes a notice as written to a CLI whose saved conversation tells whether it was read (arrivals.cjs).
+// given: notes a notice as written to a CLI whose saved conversation tells whether it was read (arrivals.cjs), and given(false) that this writing came back
+// unread. That a turn began with it proves nothing there.
 function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered, given) {
   let state = inputs.get(s);
   if (!state) inputs.set(s, state = { byId: new Map(), active: new Set() });
@@ -56,7 +57,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
     callback?.(replay);
   };
   // A started turn takes over completion, but its prompt can still be refused. Keep the notice in flight until the receipt
-  // or the end of that turn. An uncertain interruption after start must never replay possibly executed work.
+  // or the end of that turn. An uncertain interruption after start must never replay possibly executed work: only a saved conversation without it allows that (given).
   const entry = {
     sessionKey: s.sessionKey,
     answered,
@@ -70,7 +71,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
     },
     settle(status, identified = true) {
       if (known.get(clientMessageId) !== entry) return;
-      if (status === 'rejected') entry.rejected = true;
+      if (status === 'rejected') { entry.rejected = true; given?.(false); }
       if (entry.retrying && status !== 'consumed') {
         if (status !== 'delivered' || entry.rejected || !entry.retrying.withdraw(true)) return;
         entry.retrying = null;
@@ -80,7 +81,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       if (entry.delivered && status === 'unknown') { entry.uncertain = true; return; }
       // The send can return its initial queued status after a delivery event.
       if (status === 'queued' || status === 'delivered') {
-        if (status === 'delivered' && !entry.delivered) { entry.delivered = true; given?.(); }
+        if (status === 'delivered' && !entry.delivered) { entry.delivered = true; given?.(true); }
         if (!entry.started || entry.delivered) queued?.add(entry);
         return;
       }
@@ -99,7 +100,9 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       }
     },
     // Its CLI is gone. A notice that was only written waits for the lead's return, and is looked up in the saved conversation then.
-    gone() { entry.settle(!entry.delivered ? 'unknown' : given && !entry.started ? 'lost' : 'consumed'); },
+    gone() { entry.settle(!entry.delivered ? 'unknown' : given ? 'lost' : 'consumed'); },
+    // An interrupted turn is over and nothing said whether the notice was read: it waits as well where the saved conversation can tell.
+    unproved() { entry.settle(given ? 'lost' : 'consumed'); return !!given; },
   };
   known.set(clientMessageId, finish ? entry : null);
   if (finish) active.add(entry);
@@ -114,7 +117,7 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
   if (type === 'input.receipt' && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(payload.status)) {
     const entry = pending.byId.get(payload.clientMessageId);
     entry?.settle(payload.status);
-    if (entry?.retrying) retried = true;
+    if (entry?.retrying?.again()) retried = true;
   }
   if (!pending.active.size) return retried;
   // A write alone may still be rejected. Only live output from this input's own turn proves the model saw it.
@@ -130,7 +133,7 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
   if (type === 'turn.completed') {
     for (const entry of [...pending.active]) {
       if (!entry.started || entry.retrying || entry.turnId !== turnId) continue;
-      // An interrupted or failed turn can still emit a rejection receipt for an unread notice; settle on idle if none arrives.
+      // An interrupted or failed turn can still emit a rejection receipt for an unread notice; settle on idle if none arrives (unproved).
       if (payload?.status === 'completed') entry.settle('consumed');
       else entry.uncertain = true;
     }
@@ -139,7 +142,7 @@ function settleRoleInput(pending, { type, payload, turnId, transport, replay }) 
     for (const entry of [...pending.active]) if (!entry.retrying) entry.gone();
   }
   if (!replay && type === 'session.state' && payload.state === 'idle') {
-    for (const entry of [...pending.active]) if (!entry.retrying && entry.uncertain) entry.settle('consumed');
+    for (const entry of [...pending.active]) if (!entry.retrying && entry.uncertain && entry.unproved()) retried = true;
   }
   return retried;
 }
@@ -243,36 +246,59 @@ function updateAnswers(pane, fresh, add) {
 }
 
 // The notices written to a CLI and not known as read: by the id each was written with, the names of its ends (noticeName). They are on the disk, so an app that
-// ends meanwhile still looks them up in the saved conversation before it tells them again.
+// ends meanwhile still looks them up in the saved conversation before it tells them again. `system`: a system notice nobody tells again after that (`lasts`),
+// kept from the moment it is accepted in a row of its own, under its name and with no names, as that is no writing.
+// `unsure`: the saved conversation was not read since. A row of an earlier version has no such mark, as its writing may have been refused.
+// `round`: the round (pendingFor) in which it came back with no word of having been read. An app start has none, so it may write again.
 const GIVEN_LIMIT = 256;
+// How many unsure writings count as told where the saved conversation cannot be read.
+const UNREADABLE_WRITINGS = 2;
 const givenFile = directory => path.join(directory, 'given.json');
 function readGiven(directory) {
   const saved = directory && readJson(givenFile(directory), null);
-  return new Map(Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && typeof row[0] === 'string' && Array.isArray(row[1])) : []);
+  const rows = Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && typeof row[0] === 'string' && Array.isArray(row[1])) : [];
+  // An earlier version keeps the row of an accepted notice without what it says.
+  return new Map(rows.filter(([, names, system]) => names.length || system).map(([clientMessageId, names, system, unsure]) => [clientMessageId, { names, system, unsure: unsure === true }]));
 }
 function saveGiven({ directory, given }) {
-  if (given.size) writeJson(givenFile(directory), [...given]);
+  if (given.size) writeJson(givenFile(directory), [...given].map(([clientMessageId, { names, system, unsure }]) => [clientMessageId, names, ...(system || unsure ? [system ?? null] : []), ...(unsure ? [true] : [])]));
   else fs.rmSync(givenFile(directory), { force: true });
 }
-function addGiven(pane, clientMessageId, names) {
-  pane.given.set(clientMessageId, names);
-  if (pane.given.size > GIVEN_LIMIT) pane.given.delete(pane.given.keys().next().value);
+function addGiven(pane, clientMessageId, names, system) {
+  pane.given.set(clientMessageId, { names, system, unsure: !system });
+  // The oldest writing goes first: the row of an accepted notice is the only copy of its text.
+  if (pane.given.size > GIVEN_LIMIT) pane.given.delete(([...pane.given].find(([, row]) => !row.system) ?? [...pane.given][0])[0]);
   saveGiven(pane);
 }
 // These ends are told: no writing of them is looked for any more.
 function dropGiven(pane, names) {
   let changed = false;
-  for (const [clientMessageId, held] of pane.given) {
-    const left = held.filter(name => !names.includes(name));
+  for (const name of names) if (pane.given.delete(name)) changed = true;
+  for (const [clientMessageId, row] of pane.given) {
+    const held = row.names, left = held.filter(name => !names.includes(name));
     if (left.length === held.length) continue;
     changed = true;
-    if (left.length) pane.given.set(clientMessageId, left); else pane.given.delete(clientMessageId);
+    if (left.length) pane.given.set(clientMessageId, { ...row, names: left }); else pane.given.delete(clientMessageId);
   }
   if (changed) saveGiven(pane);
+}
+// This writing came back unread, so it was none.
+function dropWriting(pane, clientMessageId) {
+  if (pane.given.delete(clientMessageId)) saveGiven(pane);
 }
 
 const roleBinding = s => ({ conversation: s.roleDeliveryId, key: s.sessionKey, scope: s.nativeSpec?.leadScope,
   pending: s.nativeSpec?.leadScopePending, bootstrap: s.bootstrapFile });
+
+// The conversation a system notice was accepted in: it is told in no other. `pending`: a session not bound yet may still be that one.
+const boundTo = (s, project) => project.kind === 'ssh' ? { scope: remoteScope(s, project) } : { binding: { ...roleBinding(s), pending: true } };
+function savedSystem({ system, scope, binding }) {
+  if (system?.lasts && (scope || binding.conversation)) return { key: system.key, text: system.text, scope, conversation: binding?.conversation, leadScope: binding?.scope };
+}
+function readSystem(project, { key, text, scope, conversation, leadScope }) {
+  if (![key, text, project.kind === 'ssh' ? scope : conversation].every(value => value && typeof value === 'string')) return;
+  return { project, system: { key, text, lasts: true }, ...(project.kind === 'ssh' ? { scope } : { binding: { conversation, scope: leadScope, pending: true } }) };
+}
 
 // The first binding can arrive during a read. Pin it to the original launch, then follow only that conversation across restarts.
 function sameConversation(binding, s) {
@@ -396,9 +422,15 @@ function createRoleDelivery(deps) {
   function pendingFor(id) {
     if (ends.has(id)) return ends.get(id);
     const directory = roleInputDirectory(deps, id);
-    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), given: new Map(), directory, order: 0 };
+    // round: counts the owner's turns and the session's starts, each a new occasion for a notice that waits.
+    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), given: new Map(), directory, order: 0, round: 0 };
     ends.set(id, pane);
     try { pane.given = readGiven(directory); } catch (error) { deps.report(error); }
+    const { project } = deps.store?.findTerminal?.(id) ?? {};
+    for (const { system } of project ? pane.given.values() : []) {
+      const notice = system && readSystem(project, system);
+      if (notice) holdSystem(id, notice);
+    }
     if (directory) {
       const file = path.join(directory, 'answered.json');
       try {
@@ -471,6 +503,11 @@ function createRoleDelivery(deps) {
     held.set(notice.system.key, notice);
     if (held.size > 32) held.delete(held.keys().next().value);
   }
+  // Its sender does not tell it again after an app restart, so it is on the disk before anything else can become of it.
+  function keepSystem(pane, s, notice) {
+    const saved = pane.directory && namesInputs(s.agent) && savedSystem(notice);
+    if (saved) addGiven(pane, noticeName(notice), [], saved);
+  }
   function releaseAbsent(id, pane) {
     const current = deps.sessions.get(id);
     if (current && current.status !== 'exited' && pane.held.size) return;
@@ -533,7 +570,13 @@ function createRoleDelivery(deps) {
     forgetSaved(notice);
     notice.release?.(false);
   }
+  // Lets go of what was kept of a written notice. One still on its way keeps it until its own receipt.
+  function forgetGiven(id, notice) {
+    const pane = ends.get(id), name = noticeName(notice);
+    try { if (!pane.sending.has(name)) dropGiven(pane, [name]); } catch (error) { deps.report(error); }
+  }
   function discardPrevious(id, notice) {
+    if (notice.system) forgetGiven(id, notice);
     for (const end of notice.members ?? [notice]) {
       end.onUndelivered?.();
       // A live end refused while another conversation owns the pane must not be
@@ -607,34 +650,62 @@ function createRoleDelivery(deps) {
     hold(id, { ...notice, release: undefined });
     return true;
   }
-  // Which of these ends the lead's saved conversation holds from an earlier writing, by name.
-  async function arrivedEnds(id, { given, sending }, ends) {
-    const names = new Set(ends.map(noticeName).filter(name => !sending.has(name)));
-    const written = [...given].filter(([, held]) => held.some(name => names.has(name)));
-    const saved = written.length ? await deps.nativeSessions?.savedInputs?.(id, written.map(([clientMessageId]) => clientMessageId)) : null;
-    return new Set(saved ? written.filter(([clientMessageId]) => saved.has(clientMessageId)).flatMap(([, held]) => held) : []);
+  // Which of these ends, by name, are told by an earlier writing (`arrived`): the lead's saved conversation holds it, or cannot be read after UNREADABLE_WRITINGS.
+  // `waits`: the others that came back unread in this round already, so they go again in the next.
+  async function arrivedEnds(id, pending, notices) {
+    const { given, sending } = pending, arrived = new Set(), waits = new Set(), written = new Map();
+    for (const name of notices.map(noticeName)) {
+      const rows = sending.has(name) ? [] : [...given].filter(([, row]) => row.names.includes(name));
+      if (rows.length) written.set(name, rows);
+    }
+    if (!written.size) return { arrived, waits };
+    const looked = new Map([...written.values()].flat()), saved = await deps.nativeSessions?.savedInputs?.(id, [...looked.keys()]);
+    for (const [name, rows] of written) {
+      const told = saved ? rows.some(([clientMessageId]) => saved.has(clientMessageId)) : rows.filter(([, row]) => row.unsure).length >= UNREADABLE_WRITINGS;
+      if (told) arrived.add(name); else if (rows.some(([, row]) => row.round === pending.round)) waits.add(name);
+    }
+    const unread = saved ? [...looked].filter(([clientMessageId, row]) => row.unsure && !saved.has(clientMessageId)) : [];
+    for (const [, row] of unread) row.unsure = false;
+    if (unread.length && ends.get(id) === pending) try { saveGiven(pending); } catch (error) { deps.report(error); }
+    return { arrived, waits };
+  }
+  const wasGiven = ({ given }, notice) => [...given.values()].some(row => row.names.includes(noticeName(notice)));
+  // A system notice written before is over where the saved conversation holds it, and where it no longer applies.
+  function systemOver(id, notice, arrived) {
+    const { system, release } = notice, read = arrived.has(noticeName(notice));
+    if (!read && !system.expired?.()) return false;
+    try {
+      if (read) (system.riskReceipt ?? system.taken)?.();
+      if (!read || deps.markRoleNotice?.(id, noticeKeyOf(notice)) !== false) forgetGiven(id, notice);
+    } catch (error) { deps.report(error); }
+    release?.(read);
+    return true;
   }
   // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
     const { project, release, system, members } = notice;
-    if (!s || system?.expired?.()) return release?.();
+    if (!s) return release?.();
     const id = s.terminalId, pending = pendingFor(id);
+    // One written before may have been read, so that is looked up before it is let go (systemOver).
+    if (system && !wasGiven(pending, notice) && system.expired?.()) return release?.();
     const remote = project.kind === 'ssh';
     if (!system) {
       notice.seq ??= ++pending.order;
       if (remote) notice.receivedAt ??= Date.now();
     }
-    if (!remote && !system && !acceptsLocalEnd(id, s, notice)) return;
+    if (!remote && (!system || notice.binding) && !acceptsLocalEnd(id, s, notice)) return;
     if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) {
       forgetSaved(notice);
+      if (system) forgetGiven(id, notice);
       return release?.(true);
     }
     if (holdOwnerStopped(id, s, notice)) return;
     if (remote && s.status === 'exited' || switching(id) || deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(id, notice);
-    if (remote && !system && !acceptsRemoteEnd(s, notice)) return;
+    if (remote && (!system || notice.scope) && !acceptsRemoteEnd(s, notice)) return;
     if ((!remote || system) && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) {
       // An acknowledged end has no next inbox event. Rejoin it with earlier batch members
       // when conductor mode returns, without releasing unrelated batches early.
+      if (system) forgetGiven(id, notice);
       if ((system || !s.bootstrapFile) && !notice.retry && !members && !notice.alone) return release?.();
       s.resumeWhenConductor = () => ends.get(id) === pending && flushRoleEnds(id, { batches: false });
       return hold(id, notice);
@@ -663,9 +734,11 @@ function createRoleDelivery(deps) {
       if (observed?.available !== false && !deps.roomHost.needsLeadNotice(notice.event.id)) return discardPrevious(id, notice);
     }
     // A result the lead already read is recorded as told. An end of another conversation is let go.
-    const told = system ? [notice] : [], arrived = !system && pending.given.size ? await arrivedEnds(id, pending, members ?? [notice]) : null;
+    const told = system ? [notice] : [], { arrived, waits } = pending.given.size ? await arrivedEnds(id, pending, members ?? [notice]) : {};
     if (arrived && changed()) return forward();
-    let read = false;
+    if (system && arrived && systemOver(id, notice, arrived)) return;
+    if (system && waits?.has(noticeName(notice))) return hold(id, notice);
+    let read = false, waiting = false;
     for (const end of system ? [] : members ?? [notice]) {
       const key = noticeKeyOf(end), runId = end.event.id;
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
@@ -690,15 +763,22 @@ function createRoleDelivery(deps) {
         read = true;
         continue;
       }
+      if (waits?.has(noticeName(end))) { waiting = true; continue; }
       told.push({ ...end, result, riskReceipt });
     }
     // A read result needs a separate wake only when no handback in the batch will start a turn.
-    if (!told.length) return read ? risks.resume(s, project) : undefined;
+    if (!told.length) {
+      if (waiting) hold(id, { ...notice, waitsIn: pending.round });
+      return read ? risks.resume(s, project) : undefined;
+    }
     if (!system && !members && !notice.alone && !remote && s.bootstrapFile && await batches.hold(s, told[0])) return;
     if (changed() || !deps.sessions.has(id)) return forward();
     if (holdOwnerStopped(id, s, notice)) return;
     if (switching(id)) return hold(id, notice);
-    return submit(s, notice, told, systemText, pending);
+    if (!waiting) return submit(s, notice, told, systemText, pending);
+    // Only the others of the batch go now, under an id of their own.
+    hold(id, { ...notice, waitsIn: pending.round, release: undefined });
+    return submit(s, { ...notice, retry: undefined }, told, systemText, pending);
   }
   function holdRetry(id, pending, notice, retry, names) {
     const retrying = { ...notice, retry, answered: undefined, release: undefined };
@@ -712,7 +792,13 @@ function createRoleDelivery(deps) {
       const next = pending.held.get(key) ?? pending.resuming.get((notice.event ?? notice.members[0].event).id);
       return next === retrying || !!retry && next?.retry === retry;
     };
-    return { current, withdraw(delivered) {
+    // Whether the lead's next idle moment sends it again: once in a round, so that a CLI which takes nothing is not tried without end.
+    const again = () => {
+      if (retrying.againIn === pending.round) return false;
+      retrying.againIn = pending.round;
+      return true;
+    };
+    return { current, again, withdraw(delivered) {
       if (!current()) return false;
       if (pending.held.get(key) === retrying) {
         pending.held.delete(key);
@@ -734,7 +820,9 @@ function createRoleDelivery(deps) {
     const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh), notice.note].filter(Boolean));
     const names = fresh.map(noticeName);
     for (const name of names) inFlight.add(name);
-    const clientMessageId = notice.retry ?? (system || members?.length > 1 ? deps.randomUUID() : (event ?? members[0].event).id);
+    const inputId = notice.retry ?? (system || members?.length > 1 ? null : (event ?? members[0].event).id);
+    // After an app restart the id can be that of an earlier writing, which keeps its own row.
+    const clientMessageId = inputId && !pending.given.has(inputId) ? inputId : deps.randomUUID();
     const local = !system && project.kind !== 'ssh', noted = system?.sent?.(s, clientMessageId);
     const answered = !system && pending.directory ? () => {
       if (ends.get(id) !== pending) return;
@@ -743,9 +831,13 @@ function createRoleDelivery(deps) {
         updateAnswers(pending, fresh, true);
       } catch (error) { deps.report(error); }
     } : undefined;
-    const given = !system && pending.directory && namesInputs(s.agent) ? () => {
+    const given = pending.directory && namesInputs(s.agent) ? written => {
       if (ends.get(id) !== pending) return;
-      try { addGiven(pending, clientMessageId, names); } catch (error) { deps.report(error); }
+      try {
+        if (!written) return dropWriting(pending, clientMessageId);
+        if (system) { Object.assign(notice, boundTo(s, project)); keepSystem(pending, s, notice); }
+        addGiven(pending, clientMessageId, names);
+      } catch (error) { deps.report(error); }
     } : undefined;
     const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId) => {
       for (const name of names) inFlight.delete(name);
@@ -762,11 +854,13 @@ function createRoleDelivery(deps) {
         }
         if (local) updateAnswers(pending, fresh, false);
         if (replay) {
+          const row = pending.given.get(clientMessageId);
+          if (row) row.round = pending.round;
           // The router remembers a rejected receipt by input id. A replay keeps the run id but needs another input id.
           return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
         }
       } catch (error) { deps.report(error); }
-    }, release, system ? undefined : pending.queued, answered, given);
+    }, release, system && !given ? undefined : pending.queued, answered, given);
     try {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
       // A refusal before admission names no input and has no cached receipt.
@@ -835,7 +929,8 @@ function createRoleDelivery(deps) {
           const skipped = fromDisk ? (pending.held.has(key) || pending.resuming.has(key) || pending.sending.has('finished:' + key)) : pending.held.get(key) !== notice;
           if (skipped) continue;
           await resumeHeld(id, pending, notice);
-          if (pending.held.has(key)) break;
+          // One that waits for the next round keeps nothing behind it.
+          if (pending.held.has(key) && pending.held.get(key).waitsIn !== pending.round) break;
         }
         if (ends.get(id) !== pending) return;
         const held = systems.get(id);
@@ -886,18 +981,21 @@ function createRoleDelivery(deps) {
     waiveCheck: risks.waiveCheck,
     stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts. `sent` runs as it is handed over
-    // and may return what follows its receipt; `taken` runs once the lead has it.
+    // and may return what follows its receipt; `taken` runs once the lead has it. `lasts`: its sender does not tell it again after an app restart.
+    // It belongs to the conversation it is accepted in.
     // While held notices go out it only joins them, for their next pass. It never returns that flush: the end being sent can be what
     // brings the notice (risks.resume in deliver), and the flush would then wait for itself.
     deliverSystemNotice(s, project, system = {}) {
       if (typeof system.key !== 'string' || !system.key) return;
-      const pending = s && ends.get(s.terminalId);
-      if (pending?.flushing) {
-        holdSystem(s.terminalId, { project, system });
+      if (!s) return;
+      const pending = pendingFor(s.terminalId), notice = { project, system, ...boundTo(s, project) };
+      try { if (system.lasts) keepSystem(pending, s, notice); } catch (error) { deps.report(error); }
+      if (pending.flushing) {
+        holdSystem(s.terminalId, notice);
         pending.flushAgain = true;
         return;
       }
-      return send(s, { project, system });
+      return send(s, notice);
     },
     async roleEnded(s, project, event, release, live = true) {
       const id = s?.terminalId, remote = project.kind === 'ssh', pending = remote && id ? pendingFor(id) : ends.get(id);
@@ -935,6 +1033,7 @@ function createRoleDelivery(deps) {
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.byId.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
+      const opens = event.type === 'session.state' && event.payload.state === 'starting' || event.type === 'turn.started' && event.payload.origin === 'user';
       if (settleRoleInput(inputs.get(s), event) && deps.sessions.get(s.terminalId) === s) {
         const pending = ends.get(s.terminalId);
         if (pending) pending.retryOnIdle = true;
@@ -944,6 +1043,8 @@ function createRoleDelivery(deps) {
         retireQueue(s, true);
         if (s.nativeSpec?.kind === 'ssh') retireQueue(s, false);
       }
+      // After what the last start left unread was let go, so that this one may write it again.
+      if (opens && !event.replay && deps.sessions.get(s.terminalId) === s && ends.has(s.terminalId)) ends.get(s.terminalId).round++;
       if (event.type === 'session.state' && event.payload.state === 'idle' && !event.replay
         && deps.sessions.get(s.terminalId) === s && ends.get(s.terminalId)?.retryOnIdle) {
         ends.get(s.terminalId).retryOnIdle = false;
@@ -978,7 +1079,7 @@ function createRoleDelivery(deps) {
       s?.completionWork?.notifications?.delete('agentrix-risk-check');
       if (project?.kind === 'ssh' || !s?.bootstrapFile || s.nativeSpec?.leadScopePending) return;
       retireQueue(s, false);
-      const held = ends.get(s.terminalId)?.held.size;
+      const held = ends.get(s.terminalId)?.held.size || systems.get(s.terminalId)?.size;
       const { hasRuns, hasLock } = leadRunState(s.bootstrapFile, s.terminalId, s);
       if (hasRuns || hasLock) {
         await watchBatches(s.terminalId, s.bootstrapFile, null, project);
@@ -1307,7 +1408,7 @@ function createNativeStartup(deps) {
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
     snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
-    has: no, isParked: no, isUnused: no, isOwnerStopped: no, savedInputs: async () => new Set(), awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
+    has: no, isParked: no, isUnused: no, isOwnerStopped: no, savedInputs: async () => null, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
     takesKept: no, keptFor: no, standsUnsent: no, leaveWaiting: none, waitingCount: () => 0,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
     register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,

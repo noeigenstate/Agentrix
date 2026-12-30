@@ -6,37 +6,52 @@ function editorPath(value, local = true, platform = process.platform) {
   return local && platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t, platform = process.platform }) {
-  let editorDirty = false, editorCloseRequest = null, editorFile = null;
-  function allowEditorClose() {
+const GIVE_UP_MS = 60000;
+
+// One thing the page may hold unsaved: whether it does, and the one question about letting it go, sent on `channel` and answered by its id.
+// withdraw: tells the page that nobody waits for its answer any more.
+function createQuestion({ getWindow, showWindow, send, randomUUID }, channel, withdraw = () => {}) {
+  let dirty = false, request = null;
+  function ask() {
     const window = getWindow();
-    if (!editorDirty || !window || window.isDestroyed()) return Promise.resolve(true);
-    if (editorCloseRequest) return editorCloseRequest.promise;
+    if (!dirty || !window || window.isDestroyed()) return Promise.resolve(true);
+    if (request) return request.promise;
     showWindow();
-    const id = randomUUID();
-    let resolve;
-    const promise = new Promise(done => { resolve = done; });
-    const timer = setTimeout(() => { if (editorCloseRequest?.id === id) { editorCloseRequest = null; resolve(false); } }, 60000);
+    const id = randomUUID(), { promise, resolve } = Promise.withResolvers();
+    const settle = accepted => { if (request?.id !== id) return; clearTimeout(timer); request = null; resolve(accepted); };
+    const timer = setTimeout(() => { settle(false); withdraw(); }, GIVE_UP_MS);
     timer.unref?.();
-    editorCloseRequest = { id, promise, resolve: accepted => { clearTimeout(timer); editorCloseRequest = null; resolve(accepted); } };
+    request = { id, promise, settle };
     try {
-      send('editor:request-close', id);
+      send(channel, id);
     } catch (error) {
-      if (editorCloseRequest?.id === id) editorCloseRequest.resolve(false);
+      settle(false);
       throw error;
     }
     return promise;
   }
+  return {
+    ask, isDirty: () => dirty, mark: value => { dirty = value === true; },
+    answer: (id, accepted) => { if (request?.id === id) request.settle(accepted === true); },
+    reset() { dirty = false; request?.settle(true); },
+  };
+}
 
-  // A crashed or reloaded page has no editor left: nothing unsaved remains, and a close it was asked about may go ahead.
+// The open file, asked about wherever it would go, and the team dialog's changes, asked about only as the app itself goes.
+function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t, platform = process.platform }) {
+  const page = { getWindow, showWindow, send, randomUUID };
+  const file = createQuestion(page, 'editor:request-close'), team = createQuestion(page, 'team:request-close', () => send('team:request-close', null));
+  let editorFile = null;
+
+  // A crashed or reloaded page has no editor and no team dialog left: nothing unsaved remains, and a close it was asked about may go ahead.
   function resetEditor() {
-    editorDirty = false;
     editorFile = null;
-    editorCloseRequest?.resolve(true);
+    file.reset();
+    team.reset();
   }
 
   function affectsEditor(id, paths, local = false) {
-    if (!editorDirty || editorFile?.id !== id) return false;
+    if (!file.isDirty() || editorFile?.id !== id) return false;
     const current = editorPath(editorFile.path, local, platform);
     if (!current) return false;
     return paths.some(value => {
@@ -53,10 +68,14 @@ function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t,
         buttons: [t('保存'), t('不保存'), t('取消')], defaultId: 0, cancelId: 2 });
       return ['save', 'discard', 'cancel'][result.response] || 'cancel';
     });
-    listen('editor:dirty', (value, id, filename) => { editorDirty = value === true; editorFile = editorDirty && typeof id === 'string' && typeof filename === 'string' ? { id, path: filename } : null; });
-    listen('editor:close-result', (id, accepted) => { if (editorCloseRequest?.id === id) editorCloseRequest.resolve(accepted === true); });
+    listen('editor:dirty', (value, id, filename) => {
+      file.mark(value);
+      editorFile = file.isDirty() && typeof id === 'string' && typeof filename === 'string' ? { id, path: filename } : null;
+    });
+    listen('team:dirty', team.mark);
+    listen('editor:close-result', (id, accepted) => { file.answer(id, accepted); team.answer(id, accepted); });
   }
-  return { allowEditorClose, affectsEditor, getEditorFile: () => editorFile, registerEditorIpc, resetEditor };
+  return { allowEditorClose: file.ask, allowTeamClose: team.ask, affectsEditor, getEditorFile: () => editorFile, registerEditorIpc, resetEditor };
 }
 
 module.exports = { createEditorGuard, editorPath };

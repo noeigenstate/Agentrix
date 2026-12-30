@@ -2,7 +2,7 @@ import { memo, startTransition, useEffect, useRef, useState, type ComponentProps
 import { createPortal } from 'react-dom';
 import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree,
   ClockCounterClockwise } from '@phosphor-icons/react';
-import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
+import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { askEarlier, nativeBridge } from '../native-session/native-bridge.ts';
 import { nativeShown, nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
@@ -95,6 +95,14 @@ export function placeMenu(node: HTMLDivElement | null) {
     overflowY: height > place.maxHeight ? 'auto' : '', transformOrigin: `${place.fromLeft ? 'left' : 'right'} ${place.up ? 'bottom' : 'top'}` });
 }
 
+// The terminal whose box the card shows in use, as ProjectTerminals draws it: among the panes on screen (a small card's are its running agents and its
+// conversations without a terminal), else the one its start box stands for.
+function terminalShown(terminals: ProjectTerminal[], expanded: boolean, pickedId: string | null, talks: (id: string) => boolean) {
+  const running = visibleTerminals(terminals, expanded);
+  return terminalInUse(terminals.filter(terminal => running.includes(terminal) || !terminal.sessionId && talks(terminal.id)), pickedId)
+    ?? terminals.find(terminal => !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited')) ?? terminals[0];
+}
+
 // The ids of every project with this card one place earlier or later among the cards that show (a search hides the others), as a drag to that place
 // orders them; null at either end. The order is read from the grid's slots, which stand in the order the grid is drawn in.
 function movedOrder(card: HTMLElement | null, step: -1 | 1): string[] | null {
@@ -170,7 +178,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const activeTerminalId = useActiveTerminal(project.id);
   const terminals = visibleTerminals(project.terminals, focused);
   const first = terminals[0];
-  const currentTerminal = terminalInUse(terminals, activeTerminalId);
+  const currentTerminal = useNativeValue(all => terminalShown(project.terminals, focused, activeTerminalId, id => all.has(id) && nativeShown(all.get(id))));
   const multiple = terminals.length > 1;
   // 重启当前项目 restarts the panes that run; with none there is nothing to offer.
   const restartable = project.terminals.some(terminal => terminal.status !== 'stopped');

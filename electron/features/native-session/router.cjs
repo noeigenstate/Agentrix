@@ -585,12 +585,12 @@ function createRouter({
       } while (record.settleAgain);
     } catch (error) { recordDiagnostic('history_unavailable', record, { error }); } finally { record.settling = false; }
   }
-  // Those of these ids, as they were sent, that the pane's saved conversation has. One that cannot be read proves nothing.
+  // Those of these ids, as they were sent, that the pane's saved conversation has; null where it cannot be read, which proves nothing.
   async function savedInputs(id, ids) {
     const record = sessions.get(id);
     if (!record) return new Set();
     try { return await savedIds(record.runtime, ids); }
-    catch (error) { recordDiagnostic('history_unavailable', record, { error }); return new Set(); }
+    catch (error) { recordDiagnostic('history_unavailable', record, { error }); return null; }
   }
   // What no CLI has read as the app ends, in the order it was sent. An automatic update sends by itself what no session had (keepOver), so that is not among it then.
   const goesOut = () => !!pause && !pause.asked;

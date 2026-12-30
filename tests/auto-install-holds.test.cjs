@@ -149,16 +149,15 @@ test('a kept message whose conversation does not open by itself is among the uns
   assert.deepEqual([shown(), next.kept()], [[['p', 'my first request', [image]], ['p', '!ls', undefined]], []]);
   next.deliver(); await settle();
   assert.deepEqual([next.sent, next.commands], [[], []]);
-  // One with a conversation goes there where this start opens it, and to the box where it does not; a full box takes none.
+  // One with a conversation goes there where this start opens it, and to the box where it does not, however many are there.
   next.turnHold.hold(); void next.write('second').catch(() => {}); await next.router.close();
   const third = await start(t, directory), box = third.host.typedDrafts, one = { text: 'x', quote: null };
   third.held.returnUnopened(() => true, box.giveBack);
   assert.deepEqual(third.kept(), ['second']);
   const full = { ...one, revision: 1, returned: Array.from({ length: 10 }, () => ({ ...one, id: randomUUID() })) };
   box.keep('p', full); third.held.returnUnopened(() => false, box.giveBack);
-  assert.deepEqual([third.kept(), box.all().kept[0][1].returned.length], [['second'], 10]);
-  box.keep('p', { ...one, revision: 2 }); third.held.returnUnopened(() => false, box.giveBack);
-  assert.deepEqual([third.kept(), box.all().kept[0][1].text, box.all().kept[0][1].returned[0].text], [[], 'x', 'second']);
+  const { text, returned } = box.all().kept[0][1];
+  assert.deepEqual([third.kept(), text, returned.length, returned.at(-1).text], [[], 'x', 11, 'second']);
 });
 
 test('an install that is given up lets everything go on at once, and only once', async t => {

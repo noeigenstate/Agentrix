@@ -314,19 +314,22 @@ export function takeHeld(send: Sent) {
   if (back) takeUnsent(send.terminalId, back.id);
 }
 function recordOf(terminalId: string, session: string, { from, why, doubt, waits, first, notRead, unread, stands, gone, unchecked, ...draft }: Draft,
-  ways: readonly string[], roomId: string = crypto.randomUUID()): Sent {
+  ways: readonly string[], roomId: string = crypto.randomUUID(), messageId: string = crypto.randomUUID()): Sent {
   lookUp(terminalId);
-  const send: Sent = { terminalId, showing: showingOf(terminalId), session, draft, messageId: crypto.randomUUID(), roomId,
+  const send: Sent = { terminalId, showing: showingOf(terminalId), session, draft, messageId, roomId,
     ways: new Map(ways.map(way => [way, 'pending'])), answered: new Set() };
   if (!terminalGone(terminalId)) sends.set(terminalId, [...sendsOf(terminalId).filter(other => lives(other)), send]);
   return send;
 }
 // A draft of a send as main's words leave it: for those of its ways alone that refused it or may not have it, in the order it went out to them; none for nobody.
+// Of one an earlier start left, whoever the team has no more (gone) comes back on none, and one left for nobody else is for nobody, never for the lead.
 function standing(send: Sent, { doubt: _, ...draft }: Draft, of: readonly string[], why: Reasons = {}, doubt: Reasons = {}): Draft | null {
   const on = (...states: string[]) => [...send.ways].flatMap(([way, state]) => of.includes(way) && states.includes(state) ? [way] : []), ways = on('refused', 'unknown');
-  const targets = send.draft.targets.filter(target => ways.includes(wayOf(target))).map(target => draft.targets.find(other => wayOf(other) === wayOf(target)) ?? target);
+  const { gone, nobody, ...rest } = draft, targets = send.draft.targets.filter(target => ways.includes(wayOf(target)))
+    .flatMap(target => draft.targets.find(other => wayOf(other) === wayOf(target)) ?? (gone ? [] : target));
+  const those = !gone ? draft : ways.length > targets.length ? { ...rest, gone, ...(!targets.length && { nobody: true as const }) } : rest;
   const doubted = on('unknown').filter(way => doubt[way]).map(way => [way, doubt[way]]);
-  return ways.length ? { ...draft, from: { send, ways }, targets, why: Object.fromEntries(on('refused').map(way => [way, why[way] ?? ''])),
+  return ways.length ? { ...those, from: { send, ways }, targets, why: Object.fromEntries(on('refused').map(way => [way, why[way] ?? ''])),
     ...(doubted.length && { doubt: Object.fromEntries(doubted) }) } : null;
 }
 // Of two reasons for one refusal the one that says more stays, whichever came first: a sentence, then a code, then the one that says no more than the refusal.
@@ -374,13 +377,14 @@ export function hearLead(terminalId: string, toldOf: (messageId: string) => Told
   for (const send of sendsOf(terminalId)) { const told = toldOf(send.messageId); if (told) settle(send, LEAD, told, { reason: whyOf(send.messageId) }); }
   dropArrived(terminalId);
 }
-// A message of an earlier start keeps its id and its doubt, and has no send here. Main found it in the agent's own saved conversation: it arrived. Once the owner
+// A message of an earlier start keeps its id and its doubt, and has a send here only where a member may have it too (sentBefore). Main found it in the agent's own saved conversation: it arrived. Once the owner
 // made anything else of it the doubt is gone from it, and it is theirs. For members who may lack it, it stays. What the box held may not be in its place yet (placeTyped).
 function dropArrived(terminalId: string) {
-  const hasArrived = ({ id, from, doubt }: Draft) => !from && doubt?.[LEAD] !== undefined && receipts.get(terminalId)?.[id] === 'consumed';
+  const hasArrived = ({ id, from, doubt }: Draft) => doubt?.[LEAD] !== undefined && receipts.get(terminalId)?.[from?.send.messageId ?? id] === 'consumed';
   const back = typedBack.get(terminalId);
   if (back && !back.placed && hasArrived(typedDraft(back))) placeTyped(terminalId, []);
   for (const draft of everyDraft(terminalId).filter(hasArrived)) {
+    if (draft.from) { settle(draft.from.send, LEAD, 'taken'); continue; }
     const { doubt, ...rest } = draft, { [LEAD]: _, ...others } = doubt!, left = Object.keys(others).length > 0;
     swapDraft(terminalId, draft, left || draft.why ? { ...rest, ...(left && { doubt: others }), targets: draft.targets.filter(({ lead }) => !lead) } : null);
   }
@@ -411,13 +415,26 @@ export function bringBack({ terminalId, messageId, text, images = [], quote, mis
   }
 }
 const hearReturned = (event: Event) => bringBack((event as CustomEvent<RoomReturned>).detail);
+// A message an earlier start left that a member may have (room): it is that send of the room's again, under the ids it went out with, so main's words settle it as they
+// do any other. They may be here already, and are taken once the draft is in its place (catchUpAll).
+// One message can have several unsent entries, each a send of its own by the entry's id: one made again takes the place of its own alone.
+function sentBefore(terminalId: string, room: string | undefined, draft: Draft): Draft {
+  const { why = {}, doubt = {} } = draft, ways = [...new Set([...Object.keys(why), ...Object.keys(doubt)])];
+  if (!room || !Object.keys(doubt).some(way => way !== LEAD)) return draft;
+  sends.set(terminalId, sendsOf(terminalId).filter(({ messageId }) => messageId !== draft.id));
+  const send = recordOf(terminalId, '', draft, ways, room, draft.id);
+  for (const way of ways) { send.ways.set(way, Object.hasOwn(doubt, way) ? 'unknown' : 'refused'); send.answered.add(way); }
+  return { ...draft, from: { send, ways } };
+}
+const catchUpAll = (terminalId: string) => everyDraft(terminalId).forEach(({ from }) => { if (from) catchUp(from.send); });
 // The runs a draft was kept for, with nobody known for them, are somebody's now (RUNS_KNOWN): it goes to those members from then on, and is the one way to send them
 // the message again. Where the window has it in hand for them already, or main says they have it, nothing is left to keep. A chosen copy's number may be known only now too.
 function recognise() {
   for (const terminalId of [...held.keys()]) if (everyDraft(terminalId).some(draft => numbered(draft) !== draft)) keep(terminalId, () => ({}));
   for (const terminalId of [...held.keys()]) for (const draft of everyDraft(terminalId)) {
     const { from, nobody, ...known } = draft;
-    if (!from || !nobody || from.ways.some(way => isStranger(namedNow(way)))) continue;
+    // One whose members are known and gone from the team, or cannot be read, is no such draft.
+    if (!from || !nobody || draft.gone || from.ways.some(way => !isStranger(way) || isStranger(namedNow(way)))) continue;
     const { send } = from, { nobody: _, ...sent } = send.draft, others = everyDraft(terminalId).flatMap(other => other !== draft && other.from?.send.roomId === send.roomId ? rolesOf(other.from) : []);
     const inHand = [...draftsOf(terminalId).again.get(send.roomId) ?? [], ...others], left = from.ways.filter(way => !inHand.some(name => isPerson(name, way)));
     send.ways = new Map(left.map(way => [way, 'refused'])); send.draft = { ...sent, targets: left.map(way => copyTarget([], { runId: way.slice(STRANGER.length) })) };
@@ -500,11 +517,7 @@ export const mayHaveArrived = isDoubted;
 // messages: the refused ones a session's conversation shows as cards, none of them a send of this window; whyOf: why each came back. They go with the conversation: once another session
 // is drawn in the terminal they wait among the unsent drafts, and a lead that has not answered by then is not sure to have the sends of the one before.
 export function keepCards(terminalId: string, sessionId: string, messages: readonly ReturnedCard[], whyOf: (messageId: string) => string = () => '') {
-  // Every session drawn comes by here, so the room is heard before anything is sent. Adding the same listener again adds nothing.
-  window.addEventListener?.(ROOM_TOLD, hearRoom);
-  window.addEventListener?.(ROOM_RETURNED, hearReturned);
-  window.addEventListener?.(CONVERSATION_LEFT, leftBehind);
-  window.addEventListener?.(RUNS_KNOWN, recognise);
+  listen();
   if (terminalGone(terminalId)) return;
   const before = cards.get(terminalId);
   cards.set(terminalId, { sessionId, messages, whyOf });
@@ -658,9 +671,14 @@ function recall(terminalId: string) {
   askTyped();
   lookUp(terminalId);
 }
+// The room is heard before any draft or send is in its place, whichever view is drawn: the start screen may read it first, and once. Adding the same listener again adds nothing.
+function listen() {
+  const heard = [[ROOM_TOLD, hearRoom], [ROOM_RETURNED, hearReturned], [CONVERSATION_LEFT, leftBehind], [RUNS_KNOWN, recognise]] as const;
+  for (const [event, hear] of heard) globalThis.window?.addEventListener?.(event, hear);
+}
 function lookUp(terminalId: string) {
   if (looked.has(terminalId)) return;
-  looked.add(terminalId);
+  looked.add(terminalId); listen();
   if (held.has(terminalId) || terminalGone(terminalId)) return;
   const copy = readCopy<KeptCopy>(terminalId);
   if (!copy) return;
@@ -671,6 +689,8 @@ function lookUp(terminalId: string) {
   const drafts = { ...NONE, box: draft(copy.box), unsent: copy.unsent.map(draft), hidden: new Set(copy.hidden), again: new Map(copy.again), alone: new Set(copy.alone) };
   sends.set(terminalId, back.filter(({ left }) => !left)); held.set(terminalId, { ...drafts, rooms: roomsOf(drafts) }); revisions.set(terminalId, copy.revision); recalled.add(terminalId);
   if ([copy.box, ...copy.unsent].some(({ reading }) => reading)) keepCopy(terminalId, copyOf, false);
+  // What the room said before is taken next: a card being drawn looks here, and must not have others drawn meanwhile.
+  queueMicrotask(() => sendsOf(terminalId).forEach(catchUp));
 }
 // A message main kept, whole. Its members go by the names they had until the team is read, which says who of them is still there (nameTargets).
 const keptTarget = ({ seat, name, lead, copy }: KeptTarget): MentionTarget => ({ ...(copy ? copyTarget([], copy) : unlisted(seat)), seat, name, ...(lead && { lead }) });
@@ -682,12 +702,12 @@ function clipOf({ clip }: WithClip): KeptClip | undefined {
   const { pictures, ...facts } = clip, images = picturesOf({ pictures });
   return { ...facts, images, ...(images.length < pictures.length && { missing: pictures.length - images.length }) };
 }
-function keptDraft({ pictures, targets, clip, ...kept }: ReturnedDraft & WithClip): Draft {
+function keptDraft({ pictures, targets, clip, room: _, ...kept }: ReturnedDraft & WithClip): Draft {
   const draft = ended(kept), whole = { ...draft, images: picturesOf({ pictures }) };
   // One main had carries its files' note in its words; one of the page's has them beside.
   return { ...blankDraft(), kept: true, ...(clip || draft.files ? takenOut({ ...whole, clip: clipOf({ clip }) }) : { ...whole, ...apart(whole) }), ...keptFor(targets) };
 }
-const typedDraft = ({ at, talked, started, placed, revision, targets, ...draft }: TypedBack): Draft => numbered({ ...blankDraft(), ...draft, ...keptFor(targets) });
+const typedDraft = ({ at, talked, started, placed, revision, targets, room: _, ...draft }: TypedBack): Draft => numbered({ ...blankDraft(), ...draft, ...keptFor(targets) });
 // The app was started again: what the box held and was not sent before, and the messages refused, are all there is, and main has them. A page loaded again has its own copy, which has
 // them too unless that page ended before they came. Until they are here main is told nothing that would replace them (draft-keep.ts).
 let askedTyped = false;
@@ -704,8 +724,9 @@ function askTyped() {
       lookUp(id); hasPictures(id, [{ pictures, clip }, ...returned]);
       if (isTold(id)) continue;
       typedBack.set(id, takenOut({ ...ended(typed), images: picturesOf({ pictures }), clip: clipOf({ clip }), started })); reachRevision(id, typed.revision); tellOf(id);
-      if (returned.length) keep(id, ({ unsent }) => ({ unsent: [...returned.map(keptDraft), ...unsent] })); else if (typed.reading) keepCopy(id, copyOf, false);
-      dropArrived(id);
+      const back = returned.map(draft => sentBefore(id, draft.room, keptDraft(draft)));
+      if (back.length) keep(id, ({ unsent }) => ({ unsent: [...back, ...unsent] })); else if (typed.reading) keepCopy(id, copyOf, false);
+      catchUpAll(id); dropArrived(id);
     }
     tellAll(); tell();
   }, () => { askedTyped = false; });
@@ -724,9 +745,10 @@ export function placeTyped(terminalId: string, messages: readonly { at: number; 
     typedBack.delete(terminalId);
     keep(terminalId, () => placed || isBlank(box) ? { box: blankDraft() } : {});
   } else if (!placed) {
-    const draft = typedDraft(back), here = isBlank(box);
+    const draft = sentBefore(terminalId, back.room, typedDraft(back)), here = isBlank(box);
     if (here) typedBack.set(terminalId, { ...back, placed: draft }); else typedBack.delete(terminalId);
     keep(terminalId, now => here ? { box: draft } : withAside(now, [{ ...draft, kept: true }]));
+    catchUpAll(terminalId);
   }
 }
 

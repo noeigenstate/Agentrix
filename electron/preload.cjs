@@ -359,6 +359,9 @@ contextBridge.exposeInMainWorld('agentrix', {
   editorDirty: (dirty, id, filename) => ipcRenderer.send('editor:dirty', dirty, id, filename),
   onEditorClose: callback => listen('editor:request-close', callback),
   editorCloseResult: (id, accepted) => ipcRenderer.send('editor:close-result', id, accepted),
+  // Unsaved team changes, asked about before the app goes and answered with editorCloseResult; null takes the question back.
+  teamDirty: dirty => ipcRenderer.send('team:dirty', dirty),
+  onTeamClose: callback => listen('team:request-close', callback),
   closePreview: id => ipcRenderer.invoke('project:preview-close', id),
   openLink: (id, target) => ipcRenderer.invoke('project:open-link', id, target),
   linkPath: (id, target) => ipcRenderer.invoke('project:link-path', id, target),

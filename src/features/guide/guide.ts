@@ -3,7 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "第一条消息就能带附件", text: "对话还没开始时，也能在输入框里添加图片、视频和文件，小卡片里也可以。对话开始后，它们会和第一条消息一起发出。", highlight: true },
-  { title: "第一条消息不会丢", text: "对话正在启动时，如果软件更新、退出或重新加载，第一条消息会留在“未发送的消息”里，由你决定要不要再发。" },
-  { title: "可能已送达会一直提醒", text: "可能已经送达的消息，退出软件后仍会保留，并继续提醒你，免得重复发送。" },
+  { title: "斜杠命令更精简", text: "输入“/”时只列出常用的几条命令和项目自己的技能，说明用界面语言。其他命令完整输入后照样能用。", highlight: true },
+  { title: "刷新后新模型还在", text: "Claude Code 或 Codex 更新后，刷新模型列表会询问已安装的版本，新模型不再变成“不在最新列表”。" },
+  { title: "退出前会先问", text: "团队与模型里有未保存的修改时，退出软件或安装更新会先问一次。" },
+  { title: "给成员的消息自动核对", text: "可能已送达成员的消息，重启后会自动核对：已收到的从未发送里消失，被拒绝的会写明原因。" },
+  { title: "给总指挥的通知不丢", text: "总指挥的程序中断时，还没读到的测试结果和提醒会在恢复后再告诉它一次。" },
+  { title: "语音进对的输入框", text: "小卡片里有多个终端时，菜单里的语音输入会写进卡片正在显示的输入框。" },
+  { title: "视频声音说明更准", text: "只有音乐、没有人说话的视频不再显示“没有声音”。" },
 ];

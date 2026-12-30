@@ -14,8 +14,7 @@ const isBlankBox = ({ text, quote, revision: _revision, at: _at, ...more }) => !
 // OURS: a picture's file, or what a write of one that never ended left (atomic-write.cjs); nothing else in the folder is touched.
 // PICTURE_ROOM: the bytes the pictures of all terminals take at most: three of the largest a message takes. One with no room is left out, and its message says how many it lacks.
 // MAX_LENGTH: the longest message a CLI is sent (features/native-session/validate.cjs), with the `!` of a command: one that came back is kept whole. What the page types is kept up to its own limit.
-// MOST_GIVEN: how many messages wait in a pane at most as main gives one back; one more stays in main's own record.
-const MOST = 20, MOST_GIVEN = 10, MAX_LENGTH = 262_145, PICTURE_ROOM = 32_000_000, NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const MOST = 20, MAX_LENGTH = 262_145, PICTURE_ROOM = 32_000_000, NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const OURS = new RegExp(`${NAME.source.slice(0, -1)}(?:\\.${NAME.source.slice(1, -1)}\\.tmp)?$`);
 // The pictures a message may take to a CLI (features/native-session/validate.cjs).
 const isPicture = data => typeof data === 'string' && data.length <= 10 * 1024 * 1024 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data);
@@ -37,11 +36,11 @@ const isAimed = ({ targets, gone }) => isListOf(targets, isTarget) && isListOf(g
 const isWhy = why => why === undefined || !!why && Object.values(why).every(reason => typeof reason === 'string');
 // missing: how many of its pictures or files are gone. reading: how many videos, pictures or files of it are being read now, as the page says it.
 // notRead: how many of them had not been read whole as the app or the page ended; unread: what was said of those, or of one that failed; stands: why a message that was
-// to go did not (KeptWords, src/shared/types.ts). These three stay until the owner sees to them, and hold nothing up.
+// to go did not (KeptWords, src/shared/types.ts, which has `room` too). These three stay until the owner sees to them, and hold nothing up.
 const isNumber = number => number === undefined || Number.isSafeInteger(number) && number > 0;
 const isSaid = words => words === undefined || typeof words === 'string' && words.length <= MAX_LENGTH;
 const isWhole = draft => (draft.id === undefined || typeof draft.id === 'string') && isWhy(draft.doubt) && isListOf(draft.pictures, isNamed) && (draft.clip === undefined || isClip(draft.clip)) && areFiles(draft.files) && isAimed(draft)
-  && isWhy(draft.why) && [draft.missing, draft.reading, draft.notRead].every(isNumber) && [draft.unread, draft.stands].every(isSaid);
+  && isWhy(draft.why) && [draft.missing, draft.reading, draft.notRead].every(isNumber) && [draft.unread, draft.stands, draft.room].every(isSaid);
 const isMessage = draft => isTyped(draft) && typeof draft.id === 'string';
 // How many pictures a message lacks without this video: the sheets, which are what goes with it.
 const sheetsOf = clip => Math.max(1, (Array.isArray(clip?.pictures) ? clip.pictures.length : 0) - 1);
@@ -49,12 +48,12 @@ const sheetsOf = clip => Math.max(1, (Array.isArray(clip?.pictures) ? clip.pictu
 // something, are for nobody until the owner chooses, never for the lead.
 function mended(draft) {
   if (isWhole(draft)) return draft;
-  const { id, pictures, clip, files, targets, gone, why, doubt, missing, reading, notRead, unread, stands, ...words } = draft, aimed = isAimed(draft);
+  const { id, pictures, clip, files, targets, gone, why, doubt, room, missing, reading, notRead, unread, stands, ...words } = draft, aimed = isAimed(draft);
   const partsOf = (list, isSound) => Array.isArray(list) ? list.filter(isSound) : [], countOf = list => Array.isArray(list) ? list.length : list === undefined ? 0 : 1;
   const own = partsOf(pictures, isNamed), named = partsOf(files, isFile).slice(0, MOST_FILES), film = isClip(clip);
   const lost = countOf(pictures) - own.length + countOf(files) - named.length + (film || clip === undefined ? 0 : sheetsOf(clip)) + (isNumber(missing) ? missing ?? 0 : 0);
   // A doubt that cannot be read is still one.
-  return { ...(typeof id === 'string' && { id }), ...words, ...(doubt !== undefined && { doubt: isWhy(doubt) ? doubt : { '': '' } }), ...(own.length && { pictures: own }), ...(film && { clip }), ...(named.length && { files: named }), ...(aimed && { ...(targets && { targets }), ...(gone && { gone }) }),
+  return { ...(typeof id === 'string' && { id }), ...words, ...(doubt !== undefined && { doubt: isWhy(doubt) ? doubt : { '': '' } }), ...(room && isSaid(room) && { room }), ...(own.length && { pictures: own }), ...(film && { clip }), ...(named.length && { files: named }), ...(aimed && { ...(targets && { targets }), ...(gone && { gone }) }),
     ...(why && isWhy(why) && { why }), ...(lost && { missing: lost }), ...(reading && isNumber(reading) && { reading }),
     ...(notRead && isNumber(notRead) && { notRead }), ...(unread && isSaid(unread) && { unread }), ...(stands && isSaid(stands) && { stands }), ...(!(aimed && targets?.length) && { nobody: true }) };
 }
@@ -289,7 +288,6 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
         kept.set(terminalId, { ...before, returned: returned.map(draft => draft === known ? { ...rest, waited: 'unsure', ...(more && { doubt: more }) } : draft) }); save();
         return !!savedDrafts(file, report).get(terminalId)?.returned?.some(draft => draft.id === id);
       }
-      if (others.length >= MOST_GIVEN) return false;
       const pictures = fitting(roomBeside(named()))(images).map(data => ({ name: randomUUID(), data })), missing = lost + images.length - pictures.length;
       const draft = { id, text: command ? `!${text}` : text, quote: null, waited: unsure ? 'unsure' : true, ...(pictures.length && { pictures }), ...(missing && { missing }) };
       keep(terminalId, { ...box, returned: [...others, draft] });

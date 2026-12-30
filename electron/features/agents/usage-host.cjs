@@ -198,25 +198,31 @@ function createModelProbes(host) {
   const probeDirectory = path.join(app.getPath('userData'), 'model-probe');
   fs.mkdirSync(probeDirectory, { recursive: true });
   // Whether a live session answered. One that tells its provider's rows as they came gives them in `rows`, for the catalog to merge;
-  // the catalog hears any other's while they are read.
+  // the catalog hears any other's while they are read. Only a session that still runs the installed program is asked.
   const liveModels = async family => {
     const runtimes = seatModelRuntimes[family] ?? new Set();
     for (const runtime of runtimes) {
+      const current = () => runtime.runsInstalled?.() !== false;
+      if (!current()) continue;
       try {
-        if (!runtime.reportedModels) { await runtime.models(); return { rows: null }; }
-        const rows = await runtime.reportedModels();
+        const rows = runtime.reportedModels ? await runtime.reportedModels() : (await runtime.models(), null);
+        // An update may have come while it answered.
+        if (!current()) continue;
+        if (!rows) return { rows };
         if (rows.length && runtimes.has(runtime)) return { rows };
       } catch { /* A closing runtime is not a catalog source. */ }
     }
     return null;
   };
-  return Object.fromEntries(adapters().map(({ manifest: { id, install }, modelProbe }) => [id, async () => {
+  // `started` is told as a read starts the CLI itself, which no session answered.
+  return Object.fromEntries(adapters().map(({ manifest: { id, install }, modelProbe }) => [id, async ({ started } = {}) => {
     const installed = () => agents.getState()[id]?.installed === true;
     if (!modelProbe || install.commands && !installed()) return null;
+    const start = () => { started?.(); return modelProbe(host, probeDirectory, installed); };
     const live = await liveModels(id);
     if (live) return live.rows;
     const gate = seatModelRuntimes[id]?.probeGate;
-    if (!gate) return modelProbe(host, probeDirectory, installed);
+    if (!gate) return start();
     const slot = gate.enter({ agent: id, cwd: probeDirectory, env: (host.process ?? process).env });
     try {
       if (slot.wait) {
@@ -225,7 +231,7 @@ function createModelProbes(host) {
         const answered = gate.closed ? { rows: null } : await liveModels(id);
         if (answered) return answered.rows;
       }
-      return gate.closed ? null : await modelProbe(host, probeDirectory, installed);
+      return gate.closed ? null : await start();
     } finally { slot.release(); }
   }]));
 }

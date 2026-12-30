@@ -101,7 +101,7 @@ test('polls serially with stepped backoff and wakes the lead strictly once on co
   assert.deepEqual([...new Set(delays)], [15_000, 30_000, 60_000]);
   assert.equal(completion.wakes.length, 1);
   const [{ terminalId, owner, notice }] = completion.wakes;
-  assert.deepEqual([terminalId, owner, notice.key], ['pane-1', project, 'ci:' + watchId]);
+  assert.deepEqual([terminalId, owner, notice.key, notice.lasts], ['pane-1', project, 'ci:' + watchId, true]);
   assert.match(notice.text, /^\[Agentrix\] CI watch aaaaaaa completed: passed 1, failed 1, skipped 0; failed: CI \(unit\)/);
   assert.ok(!notice.text.includes('\n') && notice.text.length < 1000);
   assert.deepEqual(completion.watch.list(), []);

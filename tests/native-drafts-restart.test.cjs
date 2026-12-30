@@ -22,23 +22,34 @@ function pageStorage() {
   return { getItem: key => held.get(key) ?? null, removeItem: key => { held.delete(key); }, setItem: (key, value) => { held.set(key, value); } };
 }
 // The app as it starts: main's record read from the disk anew, and a page whose card of the terminal was drawn. read: its conversation was, with these messages.
-async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), has = () => true, messages = [], read = true, receipts } = {}) {
+// cards: the conversation view was drawn before the room was read; heard: the page's listeners to the room's words.
+async function startApp(t, file, { id = 't1', sessionStorage = pageStorage(), has = () => true, messages = [], read = true, receipts, room, cards = true } = {}) {
   const errors = [], main = createTypedDrafts({ file, has, report: error => errors.push(error) });
-  let closed, answer;
+  let closed, answer, push;
   const nativeSession = { typedDrafts: () => (answer = Promise.resolve({ ok: true, value: structuredClone(main.all()) })),
     keepTyped: (...args) => main.keep(...structuredClone(args)), onDraftsClosed: listener => { closed = listener; } };
-  const window = Object.assign(new EventTarget(), { sessionStorage, agentrix: { nativeSession } });
+  const window = Object.assign(new EventTarget(), { sessionStorage, agentrix: { nativeSession,
+    room: { onEntries: listener => { push = listener; return () => {}; }, entries: async () => ({ ok: true, value: { entries: room, conversation: 'A' } }) } } });
+  const heard = new Set(), listen = window.addEventListener.bind(window);
+  window.addEventListener = (type, listener, ...more) => { if (type === 'agentrix:room-told') heard.add(listener); listen(type, listener, ...more); };
   stubGlobals(t, { window });
-  const hooks = { ...require('react'), useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}] };
+  const hooks = { ...require('react'), useCallback: run => run, useEffect: run => { run(); }, useRef: current => ({ current }), useState: value => [value, () => {}],
+    useMemo: make => make(), useSyncExternalStore: (_, now) => now() };
   const load = rendererLoader({ react: hooks, './native-store.ts': { resolveSwitch: () => null, useNativeEntry: () => receipts && { model: { receipts } }, takeHandoff: () => null } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
   const drafts = load('src/features/native-session/draft-handoff.ts'), { workspaceShown } = load('src/shared/workspace-gone.ts');
+  // The room is read as the card is drawn (before main's answer) or by a later push.
+  const drawCards = () => drafts.keepCards(id, 'rs1', []);
+  const readRoom = async entries => { room = entries; load('src/features/room/useRoomLive.ts').useRoomLive('p1', id); await settle(); };
+  if (room) { if (cards) drawCards(); await readRoom(room); }
   drafts.useHandoff(id, null, null);
   await answer;
   const place = (said = messages) => drafts.placeTyped(id, said);
   if (read) place();
-  return { main, drafts, errors, place, close: terminalId => closed(terminalId), leave: () => window.dispatchEvent(new Event('pagehide')), box: () => drafts.draftsOf(id).box,
+  return { main, drafts, errors, place, drawCards, readRoom, heard, told: (...entries) => push({ projectId: 'p1', terminalId: id, conversation: 'A', entries }),
+    team: (...seats) => drafts.nameTargets(id, seats.map(seat => ({ seat, name: seat, running: [], lastRunId: null }))), close: terminalId => closed(terminalId), leave: () => window.dispatchEvent(new Event('pagehide')), box: () => drafts.draftsOf(id).box,
     shown: (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(each => ({ id: each })) }]) };
 }
+const settle = async () => { for (let step = 0; step < 20; step++) await Promise.resolve(); };
 const send = ({ drafts }) => { const { box } = drafts.draftsOf('t1'); drafts.emptyBox('t1'); return drafts.sendOut('t1', 'rs1', box); };
 
 test('after a restart of the app the box has its words, quote, pictures and members back, and no message set aside', async t => {
@@ -227,4 +238,112 @@ test('one that does not wait is taken back and those that wait still go; those b
   drafts.setAside('t1', [{ ...drafts.blankDraft(), id: 'older', text: 'older' }, ...['one', 'two'].map(id => ({ ...drafts.blankDraft(), id, text: id, waits: [] }))]);
   drafts.takeUnsent('t1', 'older'); assert.deepEqual(waits(), [['one', true, undefined], ['two', true, undefined]]);
   drafts.takeUnsent('t1', 'one'); assert.deepEqual(waits(), [['two', false, 'before'], ['older', false, undefined]]);
+});
+
+// Main's record of a message in its room: each member's word, with why.
+const said = (id, words) => ({ id, conversation: 'A', roomId: 't1', segmentId: 's1', turnId: null, at: 1, speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: 'maybe' }],
+  deliveries: Object.entries(words).map(([seat, status]) => ({ target: seat.startsWith('run:') ? { runId: seat.slice(4) } : { seat }, runId: null, status, ...(status === 'failed' && { reason: 'was stopped' }) })) });
+const member = seat => ({ seat, name: seat }), LEADER = { seat: 'lead', name: 'lead', lead: true }, COPY = { seat: 'backend#2', name: 'backend #2', copy: { runId: 'two', of: 'backend', title: 'x' } };
+// A message in doubt for all of these, as a quit leaves it on the disk; boxed: it was in the box again.
+async function doubted(t, targets, boxed) {
+  const file = folder(t), app = await startApp(t, file), ways = targets.map(app.drafts.wayOf), sent = app.drafts.sendOut('t1', 'rs1', { ...app.drafts.blankDraft(), text: 'maybe', quote, targets }, ways);
+  for (const way of ways) app.drafts.answerSend(sent, way, 'unknown');
+  if (boxed) app.drafts.takeUnsent('t1', app.drafts.draftsOf('t1').unsent[0].id);
+  return { file, sent };
+}
+const listed = ({ drafts }) => { const { box, unsent } = drafts.draftsOf('t1');
+  return [...box.text ? [box] : [], ...unsent].map(({ text, quote: of, targets, why = {}, doubt = {} }) => [text, of, targets.map(drafts.wayOf), why, Object.keys(doubt)]); };
+
+test('after a restart the room settles each member’s doubt by itself, in the list and in the box, whichever is read first, and what is settled stays so at the next start', async t => {
+  const targets = [member('backend'), member('frontend'), COPY];
+  for (const boxed of [false, true]) for (const early of [true, false]) {
+    const { file, sent } = await doubted(t, targets, boxed), words = said(sent.roomId, { backend: 'delivered', frontend: 'failed', 'run:two': 'unknown' });
+    const app = await startApp(t, file, { room: early ? [words] : [] }), name = `boxed: ${boxed}, early: ${early}`;
+    if (!early) { assert.deepEqual(listed(app), [['maybe', quote, ['backend', 'frontend', 'run:two'], {}, ['backend', 'frontend', 'run:two']]], name); app.told(words); app.told(words); }
+    const left = [['maybe', quote, ['frontend', 'run:two'], { frontend: 'was stopped' }, ['run:two']]];
+    assert.deepEqual([listed(app), app.drafts.mayHaveArrived([app.box(), ...app.drafts.draftsOf('t1').unsent].find(({ text }) => text))], [left, true], name);
+    // The room itself offers who refused it, so only the doubt is kept on; it is settled at any later start.
+    const next = await startApp(t, file, { room: [] });
+    assert.deepEqual(listed(next), [['maybe', quote, ['run:two'], {}, ['run:two']]], name);
+    next.told(said(sent.roomId, { 'run:two': 'delivered' }));
+    assert.deepEqual([listed(next), onDisk(file)], [[], ''], name);
+  }
+});
+
+test('the room settles a doubt whichever view reads it first, before or after the drafts are in place, with no conversation view yet, over a restart and a reload', async t => {
+  for (const boxed of [false, true]) for (const reload of [false, true]) for (const early of [true, false]) {
+    const { file, sent } = await doubted(t, [member('backend'), member('frontend')], boxed), sessionStorage = pageStorage(), name = `boxed: ${boxed}, reload: ${reload}, early: ${early}`;
+    if (reload) await startApp(t, file, { sessionStorage });
+    const words = [said(sent.roomId, { backend: 'delivered', frontend: 'failed' })], app = await startApp(t, file, { sessionStorage, cards: false, ...(early && { room: words }) });
+    if (!early) { assert.deepEqual(listed(app)[0][4], ['backend', 'frontend'], name); await app.readRoom(words); }
+    await settle();
+    const left = [['maybe', quote, ['frontend'], { frontend: 'was stopped' }, []]];
+    assert.deepEqual(listed(app), left, name);
+    app.drawCards(); app.drawCards(); app.told(...words);
+    assert.deepEqual([listed(app), app.heard.size], [left, 1], name);
+  }
+});
+
+test('two unsent entries of one message are each settled by the room, in the box or listed, over a restart and a reload, before or after the box is in place', async t => {
+  for (const place of ['first in the box', 'second in the box', 'both listed']) for (const reload of ['none', 'placed', 'unplaced']) for (const [one, other] of [['backend', 'frontend'], ['frontend', 'backend']]) {
+    const file = folder(t), first = await startApp(t, file, { room: [] }), { drafts } = first, sessionStorage = pageStorage(), name = [place, reload, one].join();
+    const { roomId } = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), text: 'maybe', quote, targets: [member('backend'), member('frontend')] }, ['backend', 'frontend']);
+    const take = () => drafts.takeUnsent('t1', drafts.draftsOf('t1').unsent.at(-1).id);
+    first.told(said(roomId, { backend: 'unknown' })); take(); first.told(said(roomId, { frontend: 'unknown' }));
+    if (place === 'both listed') drafts.setAside('t1', [{ ...drafts.blankDraft(), text: 'another' }]);
+    if (place !== 'first in the box') take();
+    if (reload !== 'none') await startApp(t, file, { sessionStorage, read: reload === 'placed' });
+    const app = await startApp(t, file, { sessionStorage }), ways = () => listed(app).filter(([text]) => text === 'maybe').map(([, , to, , doubt]) => [to, doubt]);
+    assert.deepEqual(ways().sort(), [[['backend'], ['backend']], [['frontend'], ['frontend']]], name);
+    await app.readRoom([said(roomId, { [one]: 'delivered', [other]: 'unknown' })]);
+    assert.deepEqual(ways(), [[[other], [other]]], name);
+    app.told(said(roomId, { [other]: 'delivered' })); assert.deepEqual(ways(), [], name);
+  }
+});
+
+test('of a message to the lead and a member each is settled by its own record, in either order, over a reload too', async t => {
+  for (const leadFirst of [true, false]) for (const boxed of [false, true]) {
+    const { file, sent } = await doubted(t, [LEADER, member('backend')], boxed), receipts = {}, sessionStorage = pageStorage();
+    await startApp(t, file, { room: [], sessionStorage });
+    const app = await startApp(t, file, { room: [], receipts, sessionStorage });
+    const lead = () => { receipts[sent.messageId] = 'consumed'; app.drafts.hearLead('t1', () => null); }, room = () => app.told(said(sent.roomId, { backend: 'delivered' }));
+    (leadFirst ? lead : room)();
+    assert.deepEqual(listed(app), [['maybe', quote, [leadFirst ? 'backend' : ''], {}, [leadFirst ? 'backend' : '']]]);
+    (leadFirst ? room : lead)();
+    assert.deepEqual([listed(app), onDisk(file)], [[], '']);
+  }
+});
+
+test('a doubt nobody can settle stays with its warning: of beta.11 and beta.12, with a room id that cannot be read, or of a message the room does not know; the owner’s own changes make it theirs', async t => {
+  for (const change of [row => { delete row.room; }, row => { row.room = 1; }, () => {}]) {
+    const { file, sent } = await doubted(t, [member('backend')]), rows = JSON.parse(onDisk(file));
+    assert.equal(rows[0][1].returned[0].room, sent.roomId);
+    change(rows[0][1].returned[0]); fs.writeFileSync(file, JSON.stringify(rows));
+    for (let start = 0; start < 2; start++) assert.deepEqual(listed(await startApp(t, file, { room: [said('another', { backend: 'delivered' })] })), [['maybe', quote, ['backend'], {}, ['backend']]]);
+  }
+  const { file, sent } = await doubted(t, [member('backend')], true), app = await startApp(t, file, { room: [] });
+  assert.deepEqual([...app.drafts.draftsOf('t1').rooms], [[sent.roomId, ['backend']]], 'the room offers no second way to send it');
+  app.drafts.writeBox('t1', { text: 'other words' }); app.told(said(sent.roomId, { backend: 'delivered' }));
+  assert.deepEqual(listed(app), [['other words', quote, ['backend'], {}, []]]);
+  assert.equal(JSON.parse(onDisk(file))[0][1].room, undefined);
+});
+
+test('a member in doubt the team has no more stays named and off the message, and one that is left alone in it leaves it for nobody, never for the lead', async t => {
+  for (const [first, left] of [['backend', [[], ['gone'], true]], ['gone', [['backend'], undefined, undefined]]]) for (const again of [false, true]) {
+    const { file, sent } = await doubted(t, [member('backend'), member('gone')]);
+    let app = await startApp(t, file, { room: [] }); app.team('lead', 'backend');
+    if (again) { app = await startApp(t, file, { room: [] }); app.team('lead', 'backend'); }
+    app.told(said(sent.roomId, { [first]: 'delivered' }));
+    const [{ targets, gone, nobody }] = app.drafts.draftsOf('t1').unsent;
+    assert.deepEqual([targets.map(({ seat }) => seat), gone, nobody], left);
+    app.told(said(sent.roomId, { backend: 'delivered', gone: 'delivered' }));
+    assert.deepEqual([listed(app), onDisk(file)], [[], '']);
+  }
+});
+
+test('any number of messages in doubt leaves room for one main gives back', t => {
+  const main = createTypedDrafts({ file: folder(t), has: () => true, report: assert.fail }), row = id => ({ id, text: id, quote: null });
+  main.keep('t1', { text: '', quote: null, revision: 1, returned: Array.from({ length: 12 }, (_, index) => ({ ...row(`m${index}`), doubt: { [index % 2 ? '' : 'backend']: 'why' } })) });
+  assert.equal(main.giveBack({ terminalId: 't1', message: { clientMessageId: 'back', text: 'back' } }), true);
+  assert.deepEqual([main.all().kept[0][1].returned.length, main.stands('t1')], [13, true]);
 });

@@ -133,7 +133,8 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
       ...summaryFields(entry.lastResult),
       ...(reason ? { reason } : {}),
     };
-    const notice = { key: 'ci:' + entry.watchId, text: ciWatchEndText(result) };
+    // The watch is gone with the app, so nothing here tells its result a second time.
+    const notice = { key: 'ci:' + entry.watchId, text: ciWatchEndText(result), lasts: true };
     try { void Promise.resolve(wakeLead?.(entry.terminalId, entry.project, notice)).catch(report); }
     catch (error) { report(error); }
   }

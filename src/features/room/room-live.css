@@ -2,8 +2,10 @@
    the role's own message with one quiet line of facts. */
 .room-live { display: flex; flex-direction: column; min-width: 0; }
 /* A small card shows only the newest role in progress, and of it only the role's line: not the role's words or its question. A role's answer to the
-   owner's own message and a passed-through run's report (.is-answer) are the owner's to read, shown as the lead's reply is. */
+   owner's own message and a passed-through run's report (.is-answer) are the owner's to read, shown as the lead's reply is. The owner's own messages to
+   members, who refused one, and a failed run one started (.is-mine) show as this window's own bubble of them does: after a restart only the room has them. */
 .project-panel:not(.is-focused) .room-live:not(.is-current, .is-answer) { display: none; }
+.project-panel:not(.is-focused) .room-live.is-mine { display: flex; }
 .project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question) { display: none; }
 
 .room-run-said { margin: 0; color: var(--text-1); }

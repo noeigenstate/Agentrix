@@ -515,6 +515,56 @@ test('router.applyRouting mid-output rejects unread Claude role notice and resen
   assert.deepEqual(reports, []);
 });
 
+for (const readable of [true, false]) {
+  test(`a notice whose every turn fails without a word of it is written once for each turn of the owner (saved conversation ${readable ? 'without it' : 'unreadable'})`, async t => {
+    const cwd = makeTempDir(t, 'agx-repeat-'), fake = fakeSdk({ auto: false }), marked = new Set(), sessions = new Map();
+    const project = { id: 'p1', kind: 'local', path: cwd };
+    const pane = { terminalId: 't1', projectId: 'p1', agent: 'claude', nativeStructured: true, sessionKey: 'sk-1', sessionId: 'sess-1', roleDeliveryId: 'conv-1' };
+    sessions.set('t1', pane);
+    let router;
+    const host = createNativeHost({
+      sessions, directory: cwd, store: { findTerminal: () => ({ project, record: {} }) }, routing: { seatsInfo: () => ({ conductor: true }) }, randomUUID, report: assert.ifError,
+      hasRoleNotice: (_id, key) => marked.has(key.id), markRoleNotice: (_id, key) => { marked.add(key.id); return true; },
+      get nativeSessions() { return router; },
+    });
+    const claude = { facts: () => [], usage: { summary: () => ({}) }, create: (spec, emit) => createClaudeSession(spec, emit, {
+      loadSdk: async () => ({ ...fake.sdk, getSessionMessages: async () => { if (!readable) throw new Error('unreadable'); return []; } }),
+      resolveExecutable: async () => process.execPath, credentials: { read: () => null }, usage: { record: () => ({ snapshot: {}, deltaUsdMicros: 0 }) } }) };
+    let idles = 0;
+    router = createRouter({ claude, settings: { get: () => ({}) }, settleLeadSwitch: id => host.flushRoleEnds(id),
+      resolveSpec: id => ({ projectId: 'p1', terminalId: id, cwd, agent: 'claude', owner: 'gui', kind: 'local', env: { PATH: '', HOME: cwd, CLAUDE_CONFIG_DIR: path.join(cwd, 'claude') } }),
+      emit: e => { if (e.type === 'session.state' && e.payload.state === 'idle') idles++; host.roleInputEvent(pane, e); } });
+    t.after(() => router.close());
+    const { runtimeSessionId } = await router.start('t1', { agent: 'claude' });
+    pane.nativeRuntimeSessionId = runtimeSessionId;
+    const answer = async more => { const before = idles; fake.emit({ type: 'result', uuid: randomUUID(), queued_turn_count: 0, total_cost_usd: 0, modelUsage: {}, ...more }); await waitFor(() => idles > before, 'the turn is over', SOON); await flushTicks(); };
+    const say = async (id, count) => {
+      await router.send('t1', runtimeSessionId, { clientMessageId: id, text: 'go on' }, 'owner');
+      await waitFor(() => fake.inputs.length >= count, `${id} is written`, SOON);
+      await answer({ user_message_uuid: id, user_message_uuids: [id], subtype: 'success', terminal_reason: 'completed' });
+    };
+    const notices = () => fake.inputs.filter(({ message }) => JSON.stringify(message).includes('CI watch')).length;
+    await say('m1', 1);
+    await host.deliverSystemNotice(pane, project, { key: 'ci:9', text: '[Agentrix] CI watch 1234567 completed.', lasts: true });
+    await waitFor(() => notices() === 1, 'the notice is written', SOON);
+    const fails = () => answer({ is_error: true, subtype: 'error_during_execution' });
+    for (let step = 0; step < 4; step++) await fails();
+    await host.flushRoleEnds('t1');
+    assert.deepEqual([notices(), marked.has('ci:9')], [1, false], 'a failure alone writes nothing');
+    await say('m2', 2);
+    await waitFor(() => notices() === 2, 'it goes with the owner', SOON);
+    for (let step = 0; step < 4; step++) await fails();
+    await host.flushRoleEnds('t1');
+    assert.deepEqual([notices(), marked.has('ci:9')], [2, !readable], 'told only where nobody can look');
+    await say('m3', 3);
+    if (!readable) { await host.flushRoleEnds('t1'); assert.equal(notices(), 2); return; }
+    await waitFor(() => notices() === 3, 'it goes with the owner again', SOON);
+    const { uuid } = fake.inputs.findLast(({ message }) => JSON.stringify(message).includes('CI watch'));
+    await answer({ user_message_uuid: uuid, user_message_uuids: [uuid], subtype: 'success', terminal_reason: 'completed' });
+    assert.equal(marked.has('ci:9'), true, 'a completed turn is the proof');
+  });
+}
+
 for (const mode of ['provider_limit', 'path_changed', 'provider_limit_uncertain']) {
   test(`role notice on ${mode}: provably unread is resent once when ready, uncertain stays consumed`, async t => {
     const fake = fakeSdk({ auto: false, interruptResult: false });

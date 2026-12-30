@@ -26,7 +26,7 @@ export type WithClip = { clip?: Omit<KeptClip, 'images'> & { pictures: KeptPictu
 // typed: what main kept of the box, until it finds its place (draft-handoff.ts placeTyped).
 // Its pictures are here as every draft's are.
 export type TypedWords = Omit<TypedDraft, 'returned' | 'pictures'> & { images: string[]; clip?: KeptClip };
-type Copy = { box: Kept; unsent: readonly Kept[]; sends: readonly { roomId: string; messageId: string; ways: ReadonlyArray<readonly [string, string]> }[]; revision: number; typed?: TypedWords };
+type Copy = { box: Kept; unsent: readonly Kept[]; sends: readonly { roomId: string; messageId: string; left?: true; ways: ReadonlyArray<readonly [string, string]> }[]; revision: number; typed?: TypedWords };
 type Read = (terminalId: string) => Copy;
 // The entry of each picture of a terminal's drafts, by the picture; one with no room has a name here and none in LIST.
 const pictures = new Map<string, Map<string, string>>();
@@ -47,13 +47,14 @@ const roomLeft = (all: Listed) => PICTURE_ROOM - Object.values(all).flatMap(Obje
 // MESSAGE_ROOM: the longest message there is, with the `!` of a command. One an earlier start left, or one that was sent and waits (kept), may be that long, and main keeps it whole.
 const TYPED_ROOM = 100_000, MESSAGE_ROOM = 262_145;
 // What a message that came back is kept with: why, by who refused it ('': the lead), and doubt, by who may have it. Main's word on a send is gone by the next start, so
-// the doubt is said here. Null for one that is not kept: a refused "!" line may have run before its call failed, and what the room recorded as refused by its members is offered there again.
-function wordOf(terminalId: string, { text, from, why = {}, doubt = {} }: Kept, sends: Copy['sends']): Pick<ReturnedDraft, 'why' | 'doubt'> | null {
+// the doubt is said here, with the room's message by which a member's is settled then (room). Null for one that is not kept: a refused "!" line may have run before its call failed, and what the room recorded as refused by its members is offered there again.
+function wordOf(terminalId: string, { text, from, why = {}, doubt = {} }: Kept, sends: Copy['sends']): Pick<ReturnedDraft, 'why' | 'doubt' | 'room'> | null {
   const send = from && sends[from.send], refused = Object.entries(why), unsure = !send ? Object.entries(doubt)
     : send.ways.flatMap(([way, state]) => state === 'unknown' && from.ways.includes(way) ? [[way, doubt[way] ?? '']] : []);
   if (!refused.length && !unsure.length) return {};
   const left = text.startsWith('!') ? [] : send && wordsOn(terminalId, send.roomId) ? refused.filter(([way]) => !way) : refused;
-  return left.length || unsure.length ? { ...(left.length && { why: Object.fromEntries(left) }), ...(unsure.length && { doubt: Object.fromEntries(unsure) }) } : null;
+  return left.length || unsure.length ? { ...(left.length && { why: Object.fromEntries(left) }), ...(unsure.length && { doubt: Object.fromEntries(unsure) }),
+    ...(send && !send.left && unsure.some(([way]) => way) && { room: send.roomId }) } : null;
 }
 // The id a draft has on the disk: of one the lead may have, that of the message it was, which main knows it by, also where main kept the same message itself.
 const idOnDisk = ({ id, from }: Pick<Kept, 'id' | 'from'>, sends: Copy['sends']) =>
@@ -98,8 +99,8 @@ export function hasPictures(terminalId: string, drafts: ReadonlyArray<{ pictures
 }
 function typedIn(terminalId: string, { box, unsent, sends, revision, typed: before }: Copy): TypedDraft | null {
   const said = whole(terminalId, box, sends), returned = unsent.flatMap((draft): Waiting | [] => (draft.why || draft.kept) && whole(terminalId, draft, sends) || []);
-  const wordsOf = ({ id, text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why, doubt }: Words & { id?: string }): Words & { id?: string } =>
-    ({ text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why, ...(doubt && { id, doubt }) });
+  const wordsOf = ({ id, text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why, doubt, room }: Words & { id?: string }): Words & { id?: string } =>
+    ({ text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why, ...(doubt && { id, doubt, ...(room && { room }) }) });
   const waits = before && saysAny(before) ? wordsOf(before) : null;
   if (said && waits) returned.push({ id: crypto.randomUUID(), ...waits });
   const words = said ? wordsOf(said) : waits;

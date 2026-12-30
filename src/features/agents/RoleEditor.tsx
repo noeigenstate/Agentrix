@@ -253,6 +253,8 @@ type EditorProps = {
   catalog: SeatModel[]; models: SeatMap; close: () => void; save: (id: string, value: RoleConfig) => void;
   // What the dialog says about model lists that could not be read.
   listNotes?: ReactNode;
+  // The app is about to go and asks about unsaved changes, from: what had the focus then; onDirty tells whether the editor holds any.
+  quit?: { keep: () => void; discard: () => void; from: HTMLElement | null }; onDirty?: (dirty: boolean) => void;
 };
 type Shown = 'name' | 'description';
 type Form = {
@@ -338,16 +340,20 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
   return { form, setForm, setValue, locked, sources, errors: shown as typeof errors, team, changed, blocker, copyFrom, submit, kept };
 }
 
-function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<HTMLDivElement | null>) {
-  const [discard, setDiscard] = useState(false);
+function useEditorClose(dirty: boolean, { close, quit, onDirty }: EditorProps, fieldset: RefObject<HTMLDivElement | null>) {
+  const [closing, setClosing] = useState(false), asked = !!quit, discard = closing || asked;
   const prompt = useRef<HTMLDivElement>(null), previous = useRef<HTMLElement | null>(null);
+  useEffect(() => { onDirty?.(dirty); return () => onDirty?.(false); }, [dirty]);
   const requestClose = () => {
+    if (asked) return;
     if (!dirty) { close(); return; }
     if (discard) return;
     previous.current = document.activeElement as HTMLElement | null;
-    setDiscard(true);
+    setClosing(true);
   };
-  const keep = () => setDiscard(false);
+  const keep = () => { setClosing(false); quit?.keep(); };
+  // The app may still stay after this answer: the editor goes only when it is closed itself.
+  const leave = () => { if (!quit) { close(); return; } setClosing(false); quit.discard(); };
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') { event.stopPropagation(); if (discard) keep(); else requestClose(); return; }
     if (event.key !== 'Tab') return;
@@ -359,12 +365,13 @@ function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<H
     (event.shiftKey ? last : first).focus();
   };
   useEffect(() => {
+    if (quit && !closing) previous.current = quit.from;
     if (discard) { prompt.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }); return; }
     const target = previous.current?.isConnected ? previous.current : fieldset.current?.querySelector<HTMLElement>('input, button');
     target?.focus({ preventScroll: true });
     previous.current = null;
   }, [discard]);
-  return { requestClose, discard, keep, keys, prompt };
+  return { requestClose, discard, keep, leave, keys, prompt };
 }
 
 function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; props: EditorProps }) {
@@ -409,7 +416,7 @@ export function RoleEditor(props: EditorProps) {
   const fieldset = useRef<HTMLDivElement>(null);
   const editor = useEditor(props, fieldset);
   const { form, locked, errors, team } = editor, { value } = form, definition = value.definition;
-  const { requestClose, discard, keep, keys, prompt } = useEditorClose(editor.changed, props.close, fieldset);
+  const { requestClose, discard, keep, leave, keys, prompt } = useEditorClose(editor.changed, props, fieldset);
   const setDefinition = (next: Partial<RoleDefinition>, field?: Shown) => editor.setValue({ ...value, definition: { ...definition, ...next } }, field);
   const touch = (field: Shown) => () => editor.setForm(previous => previous.touched.includes(field) ? previous : { ...previous, touched: [...previous.touched, field] });
   const shownName = locked && existing ? roleName(existing) : value.name ?? '';
@@ -441,7 +448,7 @@ export function RoleEditor(props: EditorProps) {
         <SharedRules />
         {!locked && form.tried > 0 && team && <p role="status" className="seats-role-error">{routingError(team)}</p>}
       </div>
-      <EditorFooter editor={editor} close={props.close} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />
+      <EditorFooter editor={editor} close={leave} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />
     </div>
   </div>;
 }

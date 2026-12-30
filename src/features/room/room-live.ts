@@ -32,10 +32,10 @@ type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
 // stopped midway, a change of task with nothing handed back; decision: the question main recorded for the lead with a handback that leaves decisions
-// (its first decision's words), said in the report rather than as a question.
+// (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it.
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; decision: Said<'role-question'> | null; stop: Of<'run-stop'> | null;
-  speaker: RoomAgentSpeaker | null; others: number; current: boolean };
+  speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); deliveries: main's receipt for each,
 // by the same seat; images: the previews the record keeps, imageCount: how many pictures the message had, imagesOmitted: no preview of them was kept.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
@@ -143,12 +143,16 @@ const stopOf = ({ runId, seat, title, startedAt, endedAt }: Of<'dispatch'>, chan
 const decisionOf = ({ handback, question }: RunItem) => handback && handback.block.needsDecision > 0 && question?.block.awaiting === 'lead'
   && question.at != null && handback.at != null && question.at >= handback.at ? question : null;
 
+// The runs the owner's messages to members started, by main's receipts; one a message only reached is still the lead's.
+const ownerRuns = (entries: readonly LiveEntry[]): ReadonlySet<string> => new Set(entries.flatMap(({ speaker, deliveries = [] }) => speaker.kind === 'owner'
+  ? deliveries.flatMap(({ status, runId }) => isStart(status) && runId ? [runId] : []) : []));
+
 // A run's parts as one item. Its question shows while the run waits (or, for a run with no dispatch line, until it hands back); a handback or a stop
 // ends it. A stopped run is a change of task even in a record from before main told the two apart: the empty report kept for it gives only its files.
-function runItems(entries: readonly LiveEntry[]): RunItem[] {
+function runItems(entries: readonly LiveEntry[], mine = ownerRuns(entries)): RunItem[] {
   const runs = new Map<string, RunItem>();
   const runOf = (runId: string) => runs.get(runId) ?? runs.set(runId, { kind: 'run', key: `run:${runId}`, at: null, runId, seat: null, dispatch: null, lead: null,
-    question: null, handback: null, decision: null, stop: null, speaker: null, others: 0, current: false }).get(runId)!;
+    question: null, handback: null, decision: null, stop: null, speaker: null, others: 0, current: false, ...(mine.has(runId) && { mine: true as const }) }).get(runId)!;
   for (const entry of entries) {
     const block = liveBlock(entry), speaker = agentOf(entry.speaker);
     if (!block || block.kind === 'role-talk' || block.kind === 'team-change') continue;
@@ -289,16 +293,17 @@ export function failureIn({ projects }: Workspace, runId: string): RunFailure | 
 }
 
 // Every item of a pane, in time order (one with no time last).
-export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
+export function liveItems(entries: Iterable<LiveEntry>, mine?: ReadonlySet<string>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
-  return [...onePerRole(runItems(sorted)), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime);
+  return [...onePerRole(runItems(sorted, mine)), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime);
 }
 
 // The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which
-// stays live with its line at work and clock until it ends. ids: the entries they come from, which the live items then leave to the history.
-export function settledItems(entries: readonly LiveEntry[]): { items: LiveItem[]; ids: string[] } {
+// stays live with its line at work and clock until it ends (standalone: no live view is there to draw it, so it is an item too). ids: the entries they
+// come from, which the live items then leave to the history.
+export function settledItems(entries: readonly LiveEntry[], standalone = false): { items: LiveItem[]; ids: string[] } {
   const said = entries.filter(entry => liveBlock(entry));
-  const going = new Set(runItems(said).filter(inProgress).map(run => run.runId));
+  const going = new Set(standalone ? [] : runItems(said).filter(inProgress).map(run => run.runId));
   const settled = said.filter(entry => { const block = liveBlock(entry)!; return !('runId' in block) || !going.has(block.runId); });
-  return { items: liveItems(settled), ids: settled.map(entry => entry.id) };
+  return { items: liveItems(settled, ownerRuns(entries)), ids: settled.map(entry => entry.id) };
 }

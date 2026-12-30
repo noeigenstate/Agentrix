@@ -6,7 +6,7 @@ Monitors remote GitHub Actions CI runs in the background for a local conductor p
 - `electron/features/ci-watch/**`
 
 ## Interface
-- `createCiWatch` (`electron/features/ci-watch/index.cjs`) — manages deduplicated per-terminal background CI watches (`watch`, `cancel`, `cancelTerminal`, `cancelProject`, `list`, `dispose`) with stepped backoff polling and single-shot wakeup delivery via injected `syncCi` and `wakeLead`.
+- `createCiWatch` (`electron/features/ci-watch/index.cjs`) — manages deduplicated per-terminal background CI watches (`watch`, `cancel`, `cancelTerminal`, `cancelProject`, `list`, `dispose`) with stepped backoff polling and single-shot wakeup delivery via injected `syncCi` and `wakeLead`. Its notice is marked `lasts`: the native session host keeps it over an app restart from the moment it accepts it, until the conversation it belongs to has read it.
 
 ## May import
 - `electron/features/agents/lead-runs.cjs` (formats the single-line `[Agentrix] CI watch ...` completion notice via `ciWatchEndText`)

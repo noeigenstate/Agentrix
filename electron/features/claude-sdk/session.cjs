@@ -1034,9 +1034,11 @@ function createClaudeSession(spec, emit, dependencies) {
     await waitWithin(task, spec.rpcTimeoutMs || 8000);
     if (!stopped) throw new Error('interrupt_timeout');
   }
-  function unknownInput(ids = sent.keys()) {
-    tellConsumed();
-    for (const id of ids) if (pendingInput(id)) receipt(id, 'unknown');
+  // The query's stream is over. A text still in this session's own queue never left the app and comes back as not sent; one handed to
+  // Claude Code may have been read. A role's stays unknown either way: its run resumes with what is unread, but not with what came back.
+  const givesBack = spec.owner !== 'dispatch';
+  function settleLost(reason) {
+    settleInterrupted([...sent.keys()], new Set(), givesBack, reason);
   }
   function rejectDeferred(items, reason) {
     for (const item of items) if (sent.get(item.clientMessageId) === 'queued') receipt(item.clientMessageId, 'rejected', reason);
@@ -1192,7 +1194,7 @@ function createClaudeSession(spec, emit, dependencies) {
     publish('error', { code, message, retryable: false, willRetry: false, stage: 'runtime' });
     requests.cancel();
     if (run.afterDrop?.length) rejectDeferred(run.afterDrop.splice(0), message);
-    unknownInput();
+    settleLost(message);
     if (turnId) endTurn({ ...turnResult({}, { interrupted: !!run.interruptedInputs }), ...(!run.interruptedInputs && { message }) });
     setState(next, code);
   }
@@ -1409,7 +1411,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (turnId || spec.owner !== 'dispatch') {
           closed = true;
           streamFailure(run, 'disconnected', 'sdk_failed', endedWords(null, outputOf(run)));
-        } else { normalize.flushPending(); normalize.settleTools('unknown'); unknownInput(); requests.cancel(); setState('stopped'); }
+        } else { normalize.flushPending(); normalize.settleTools('unknown'); settleLost(); requests.cancel(); setState('stopped'); }
       }
     } catch (error) {
       // close()/idle retirement may reject iteration with AbortError. Its accounting was already settled above.
@@ -1423,7 +1425,9 @@ function createClaudeSession(spec, emit, dependencies) {
             deferred = run.afterDrop?.splice(0) || [];
             idle = !deferred.length;
             requests.cancel();
-            settleInterrupted(run.interruptedInputs, new Set(), !!run.dropQueue, UNSENT.stopped);
+            // What was sent after the stop waits in the same queue. What goes on in the next query (deferred) is no part of this end.
+            const going = new Set(deferred.map(item => item.clientMessageId));
+            settleInterrupted([...sent.keys()].filter(id => !going.has(id)), new Set(), run.dropQueue || givesBack, run.dropQueue ? UNSENT.stopped : whyUnsent());
           } else {
             const failure = startupFailure(error, outputOf(run)), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
             failed(code, failure, run);

@@ -4807,5 +4807,19 @@
   "第一条消息不会丢": "Your first message is kept",
   "对话正在启动时，如果软件更新、退出或重新加载，第一条消息会留在“未发送的消息”里，由你决定要不要再发。": "If the app updates, quits or reloads while a conversation is starting, your first message is kept in the list of unsent messages, and you decide whether to send it again.",
   "可能已送达会一直提醒": "The delivery warning stays",
-  "可能已经送达的消息，退出软件后仍会保留，并继续提醒你，免得重复发送。": "A message that may have been delivered is now kept when you quit, and its warning stays, so you do not send it twice by mistake."
+  "可能已经送达的消息，退出软件后仍会保留，并继续提醒你，免得重复发送。": "A message that may have been delivered is now kept when you quit, and its warning stays, so you do not send it twice by mistake.",
+  "斜杠命令更精简": "A short slash list",
+  "输入“/”时只列出常用的几条命令和项目自己的技能，说明用界面语言。其他命令完整输入后照样能用。": "Typing / now offers only the few commands you need and your project’s own skills, in the language of the app. The others still work when you type them in full.",
+  "刷新后新模型还在": "New models stay listed",
+  "Claude Code 或 Codex 更新后，刷新模型列表会询问已安装的版本，新模型不再变成“不在最新列表”。": "After Claude Code or Codex is updated, refreshing the model lists asks the installed version, so a new model no longer shows as “Not in the latest list”.",
+  "退出前会先问": "Asks before you lose changes",
+  "团队与模型里有未保存的修改时，退出软件或安装更新会先问一次。": "If you have unsaved changes under Team & models, quitting the app or installing an update now asks first.",
+  "给成员的消息自动核对": "Member messages settle",
+  "可能已送达成员的消息，重启后会自动核对：已收到的从未发送里消失，被拒绝的会写明原因。": "A message to a member that may have been delivered is checked after a restart. It leaves the unsent list if it arrived, and shows the reason if it was refused.",
+  "给总指挥的通知不丢": "No notice gets lost",
+  "总指挥的程序中断时，还没读到的测试结果和提醒会在恢复后再告诉它一次。": "If the Orchestrator’s program stops before reading a test result or a reminder, it is told once more when it is back.",
+  "语音进对的输入框": "Voice goes to the right box",
+  "小卡片里有多个终端时，菜单里的语音输入会写进卡片正在显示的输入框。": "In a small card with several terminals, voice input from the menu now goes into the box the card shows.",
+  "视频声音说明更准": "Clearer words on video sound",
+  "只有音乐、没有人说话的视频不再显示“没有声音”。": "A video with music but no speech is no longer labeled as having no sound."
 }

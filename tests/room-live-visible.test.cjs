@@ -17,14 +17,22 @@ const live = load('src/features/room/room-live.ts'), view = load('src/features/r
 before(() => load('src/shared/i18n.ts').applyLanguage('zh'));
 afterEach(() => { delete globalThis.window; });
 
-const speaker = agent => ({ kind: 'agent', role: 'role', seatId: 'qa', seatName: 'qa', agent, model: null, modelVerified: false, runId: 'r' });
+// The run drawn: one of its own for each drawing, since the window keeps how a run ended.
+let run = 'r', runs = 0;
+const speaker = agent => ({ kind: 'agent', role: 'role', seatId: 'qa', seatName: 'qa', agent, model: null, modelVerified: false, runId: run });
 const entry = (id, at, who, block, extra) => ({ id: `s:room:${id}`, roomId: 't', segmentId: 's', turnId: null, at, speaker: who, provenance: 'runtime_event', blocks: [block], ...extra });
+// The owner's message to a member with main's receipt, for the run it started or reached.
+const ownerSaid = (id, status, extra) => entry(id, 0, { kind: 'owner' }, { kind: 'text', text: '看下按钮' },
+  { targets: [{ seat: 'qa' }], deliveries: [{ target: { seat: 'qa' }, runId: run, status }], ...extra });
 const now = value => ({ then: done => { done(value); return now(value); } });
-function draw({ agent = 'claude', state = 'failed', summary = '我先跑测试。', needsDecision = 0, calls = null, saved = null, dispatched = true, end = true } = {}) {
-  const workspace = { projects: [{ terminals: [{ agentUsage: { calls: calls ? [{ items: [{ id: 'dispatch:r', ...calls }] }] : [] } }] }] };
-  globalThis.window = { agentrix: { getState: () => now({ ok: true, value: workspace }), onState: () => () => {}, runView: () => now(saved) } };
-  const [item] = live.liveItems([...dispatched ? [entry('dispatch:r', 1, speaker(agent), { kind: 'dispatch', runId: 'r', seat: 'qa', title: '跑测试', state, readOnly: true, startedAt: 1, endedAt: 9 })] : [],
-    ...end ? [entry('handback:r', 9, speaker(agent), { kind: 'handback', runId: 'r', summary, changedFiles: 0, checks: { passed: 0, failed: 0 }, needsDecision })] : []]);
+// The run's record while main has not answered.
+const UNREAD = {};
+function draw({ agent = 'claude', state = 'failed', summary = '我先跑测试。', needsDecision = 0, calls = null, saved = null, dispatched = true, end = true, asked = null, again = false } = {}) {
+  if (!again) run = `r${++runs}`;
+  const workspace = { projects: [{ terminals: [{ agentUsage: { calls: calls ? [{ items: [{ id: `dispatch:${run}`, ...calls }] }] : [] } }] }] };
+  globalThis.window = { agentrix: { getState: () => now({ ok: true, value: workspace }), onState: () => () => {}, runView: () => saved === UNREAD ? new Promise(() => {}) : now(saved) } };
+  const item = live.liveItems([...asked ? [ownerSaid('m', asked)] : [], ...dispatched ? [entry(`dispatch:${run}`, 1, speaker(agent), { kind: 'dispatch', runId: run, seat: 'qa', title: '跑测试', state, readOnly: true, startedAt: 1, endedAt: 9 })] : [],
+    ...end ? [entry(`handback:${run}`, 9, speaker(agent), { kind: 'handback', runId: run, summary, changedFiles: 0, checks: { passed: 0, failed: 0 }, needsDecision })] : []]).find(({ kind }) => kind === 'run');
   return renderToStaticMarkup(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
 }
 const savedRun = (reason, report, extra) => ({ runId: 'r', state: reason ? 'failed' : 'done', failure: reason && { reason, detail: null }, report, ...extra });
@@ -42,6 +50,37 @@ test('a role’s answer to the owner’s message shows on a small card; its repo
   assertRule(readCss('src/features/room/room-live.css'), '.project-panel:not(.is-focused) .room-live:not(.is-current, .is-answer)', { display: 'none' });
 });
 
+test('the owner’s messages to members show on a small card with their state, and a failed run one started; the roles’ other work does not', () => {
+  const css = readCss('src/features/room/room-live.css'), at = selector => css.blocks.findIndex(block => block.selector === selector);
+  const small = '.project-panel:not(.is-focused) .room-live', hidden = `${small}:not(.is-current, .is-answer)`;
+  assertRule(css, `${small}.is-mine`, { display: 'flex' });
+  assert.ok(at(`${small}.is-mine`) > at(hidden), 'as specific as the rule that hides, so it stands after it');
+  const [message] = live.liveItems([ownerSaid('m', 'waiting')]);
+  const html = renderToStaticMarkup(React.createElement(view.RoomLiveItem, { item: message, projectId: 'p', terminalId: 't', onError() {} }));
+  assert.match(html, /^<div class="room-live is-say is-mine"/);
+  assert.match(html, /看下按钮.*role="status"/s, 'with its delivery state');
+  const failed = { dispatched: false, saved: savedRun('error', '我先跑测试。') };
+  for (const status of ['started', 'resumed']) assert.match(draw({ ...failed, asked: status }), /^<div class="room-live is-run is-mine"/, status);
+  assert.match(draw({ ...failed, asked: 'started', saved: savedRun(null, '我先跑测试。') }), /^<div class="room-live is-run"/, 'one that did not fail');
+  assert.match(draw({ ...failed, dispatched: true, asked: 'delivered' }), /^<div class="room-live is-run"/, 'a run of the lead’s the message only reached');
+  assert.match(draw(failed), /^<div class="room-live is-run"/, 'a run no message of the owner’s started');
+});
+
+test('who refused a message drawn elsewhere shows on a small card with 重新发送, and a message this window still draws has no second copy', () => {
+  let push;
+  globalThis.window = Object.assign(new EventTarget(), { agentrix: { room: { onEntries: listener => { push = listener; return () => {}; } } } });
+  const resend = { recorded: new Map(), send() {} };
+  const Inserts = () => view.useRoomInserts('p', 'here', () => {}, resend).map(({ key, node }) => React.createElement(React.Fragment, { key }, node));
+  const shown = () => renderToStaticMarkup(React.createElement(Inserts));
+  shown();
+  push({ projectId: 'p', terminalId: 'here', entries: [ownerSaid('both', 'failed', { withLead: true }), ownerSaid('alone', 'failed')] });
+  const html = shown();
+  assert.equal(html.match(/<div class="room-live is-say is-mine"/g)?.length, 2, 'the line of the first, the second itself');
+  assert.equal(html.match(/重新发送/g)?.length, 2);
+  assert.equal(html.match(/看下按钮/g).length, 2, 'each message once');
+  assert.equal(live.withoutSent(live.liveItems([ownerSaid('alone', 'failed')]), [{ messageId: 'alone' }]).length, 0, 'the own bubble stands for the room’s copy');
+});
+
 test('a failed run says why, and what the role said last is its last words, not a report', () => {
   for (const agent of ['claude', 'codex']) {
     const html = draw({ agent, calls: { failure: { reason: 'error', exitCode: 1, detail: 'credits_required' } }, saved: savedRun('error', '我先跑测试。') });
@@ -55,6 +94,22 @@ test('a failed run says why, and what the role said last is its last words, not 
   assert.deepEqual([reasonOf(later), lastWords.test(later)], ['失败 · 出错退出', true], 'from the saved record once the call left the workspace');
   assert.match(draw({ dispatched: false, saved: savedRun('error', '我先跑测试。') }), /is-failed/, 'a run the owner started has no dispatch');
   assert.equal(reasonOf(draw({ end: false, saved: savedRun('capacity', null) })), '失败 · 模型满载', 'nothing handed back at all');
+});
+
+test('a run whose end is not read yet says nothing of it; read once, every later view says it from its first drawing', () => {
+  const run = { dispatched: false, asked: 'started' }, first = draw({ ...run, saved: UNREAD });
+  assert.match(first, /room-who/, 'whose run it is');
+  assert.doesNotMatch(first, /我先跑测试。|@总指挥|is-failed|room-failed|is-mine/, 'neither a report nor a failure');
+  const failure = { reason: 'error', exitCode: 1, detail: 'credits_required' };
+  draw({ ...run, saved: savedRun('error', '我先跑测试。'), calls: { failure } });
+  const anew = draw({ ...run, saved: UNREAD, again: true });
+  assert.equal(reasonOf(anew), '失败 · 出错退出（代码 1） · 额度已用完');
+  assert.match(anew, lastWords);
+  assert.match(anew, /^<div class="room-live is-run is-mine"/);
+  draw({ ...run, saved: savedRun(null, '我先跑测试。') });
+  assert.match(draw({ ...run, saved: UNREAD, again: true }), /【@总指挥】我先跑测试。/);
+  assert.match(draw({ ...run, saved: null }), /【@总指挥】我先跑测试。/, 'main knows no such run: what it said is all there is');
+  assert.match(draw({ saved: UNREAD }), /is-failed/, 'main’s record of the run says that it failed');
 });
 
 test('main’s own sentence is said once and never as the role’s words', () => {

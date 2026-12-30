@@ -48,15 +48,15 @@ function mixed(sound: AudioBuffer, from: number) {
   return samples;
 }
 
+const isHeard = (samples: Float32Array) => samples.some(value => Math.abs(value) > HEARD);
 async function transcribed(samples: Float32Array, signal?: AbortSignal) {
-  if (!samples.some(value => Math.abs(value) > HEARD)) return '';
   const result = await abortable(window.agentrix.transcribe(wavFromSamples(samples)), signal);
   if (result.ok) return typeof result.value === 'string' ? result.value : result.value.text;
   if (result.error === NO_WORDS) return '';
   throw new Error(result.error);
 }
 
-// sound: whether the clip has a sound track. A clip whose sound holds no words reads like one without sound.
+// sound: whether the clip has a sound track. A silent track reads like none; one with sound but no words in it, such as music, does not.
 export async function hearVideo(file: File, seconds: number, sound: boolean, signal?: AbortSignal,
   onProgress: (share: number) => void = () => {}): Promise<Heard> {
   const silent = (quiet: Heard['quiet']): Heard => ({ said: null, quiet });
@@ -68,13 +68,14 @@ export async function hearVideo(file: File, seconds: number, sound: boolean, sig
     if (!voice.value.ready) return silent('no-model');
     const bytes = await abortable(file.arrayBuffer(), signal);
     const decoded = await abortable(new OfflineAudioContext(1, 1, RATE).decodeAudioData(bytes), signal), parts: string[] = [];
+    let heard = false;
     for (let from = 0; from < decoded.length;) {
       const stretch = mixed(decoded, from), end = pieceEnd(stretch);
-      parts.push(await transcribed(stretch.subarray(0, end), signal));
+      const piece = stretch.subarray(0, end);
+      if (isHeard(piece)) { heard = true; parts.push(await transcribed(piece, signal)); }
       from += end; onProgress(Math.min(1, from / decoded.length));
     }
-    const said = joinSpeech(parts);
-    return said ? { said, quiet: 'none' } : silent('no-audio');
+    return { said: joinSpeech(parts) || null, quiet: heard ? 'none' : 'no-audio' };
   } catch (error) {
     if (signal?.aborted) throw error;
     return silent('failed');

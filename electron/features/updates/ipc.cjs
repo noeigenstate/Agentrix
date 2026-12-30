@@ -17,7 +17,8 @@ function interruptionText(work, notes, t) {
 const workCount = work => work.reduce((sum, { roles, answering }) => sum + roles + answering, 0);
 
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [],
-  endingNotes = () => [], setQuitting, holdTurns = () => () => {}, waitingCount = () => 0, coverMs = 0, unsettled = () => false }) {
+  endingNotes = () => [], setQuitting, holdTurns = () => () => {}, waitingCount = () => 0, coverMs = 0, unsettled = () => false,
+  allowTeamClose = async () => true }) {
   let installingUpdate = false, markedQuitting = false, installEpoch = 0, releaseTurns = null;
   // The lock. restarting: the window was told to cover itself, covered: it has. starting: the installer was asked to start. leaving: the app closes for good.
   // stayed: tells the automatic install that the app is still here after its installer was ready.
@@ -120,7 +121,7 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   }
   // The owner said yes to what they were told of: only what came after it, work included, stops the install.
   async function agreeAsked(current, holdNow, coverNow) {
-    if (!await allowEditorClose() || !current() || !await confirmRestart() || !current()) return false;
+    if (!await allowEditorClose() || !current() || !await allowTeamClose() || !current() || !await confirmRestart() || !current()) return false;
     const stands = await coverNow();
     if (!current()) return false;
     if (!stands) throw new Error('窗口没有及时响应，这次没有安装更新，请再试一次。');

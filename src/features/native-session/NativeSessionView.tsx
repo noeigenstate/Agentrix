@@ -2,7 +2,7 @@
 // data; the view is the reading view's own: the conversation is native-entries.ts's ConversationEntry[] drawn by ConversationFeed, with the same
 // scroll, working line, result card and message box. Only what a terminal session does not have is added at the end of the timeline: the requests
 // waiting on the owner and the question about a run-mode change.
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type MouseEvent,
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type ComponentType, type KeyboardEvent, type MouseEvent,
   type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
@@ -38,7 +38,7 @@ import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, requestImages, roomMessages, runningStep, sentMessages, shellRound, type NativePending, type Recipients,
   type SentMessage } from './native-entries.ts';
-import { composerAction, withEarlier, type ListLine } from './native-composer.ts';
+import { composerAction, shownCommands, type ListLine } from './native-composer.ts';
 import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
@@ -62,8 +62,17 @@ import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReas
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
 // Both are skipped while their props stay the same: typing in the box or the session's own news redraws neither.
-const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: memo(module.RoomHistory) })));
-const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: memo(module.RoomLiveSource) })));
+// The code comes ahead, in the window's first idle moment. React's lazy suspends on its first render also with the code in, and holds back what it then shows for
+// some 300 ms, in which the room the start screen showed was gone: so what is loaded is mounted itself. A view keeps the one it mounted with.
+function ahead<P extends object>(read: () => Promise<ComponentType<P>>) {
+  let ready: ComponentType<P> | null = null;
+  const load = () => read().then(component => { ready = memo(component) as unknown as ComponentType<P>; return { default: ready }; });
+  const Lazy = lazy(load) as unknown as ComponentType<P>;
+  return { load, now: () => ready ?? Lazy };
+}
+const roomHistory = ahead(() => import('../room/RoomHistory').then(module => module.RoomHistory));
+const roomLiveSource = ahead(() => import('../room/RoomLive').then(module => module.RoomLiveSource));
+if (typeof requestIdleCallback === 'function') requestIdleCallback(() => { for (const { load } of [roomHistory, roomLiveSource]) load().catch(() => {}); });
 // So does the list of earlier conversations: it is seldom opened.
 const EarlierConversations = lazy(() => import('./EarlierConversations').then(module => ({ default: module.EarlierConversations })));
 
@@ -396,6 +405,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const takeCommand = () => { if (walk.current === null) edit(''); else settle(); commanded.current.left = draftsOf(terminalId).box; };
   const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
   // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
+  const [{ RoomHistory, RoomLiveSource }] = useState(() => ({ RoomHistory: roomHistory.now(), RoomLiveSource: roomLiveSource.now() }));
   const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]), [receipts, setReceipts] = useState(NO_RECEIPTS);
   const input = useRef<HTMLTextAreaElement>(null), scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
   const caret = useRef<number | null>(null);
@@ -468,10 +478,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     setDraft: (_, place) => bring(place), input, onRecall: () => actions.forget() });
   // Model routing owns /model, /effort and /fast in a native session, so its list never offers them.
   const listed = useNativeCommands(terminalId, sessionId, open && text.startsWith('/'), model.session?.state);
-  const commands: readonly ListLine[] = useMemo(() => {
-    const offered = listed.filter(command => !isRoutingCommand(command.name));
-    return nativeBridge()?.openHistory ? withEarlier(offered) : offered;
-  }, [listed, currentLanguage()]);
+  const commands: readonly ListLine[] = useMemo(() => shownCommands(listed.filter(command => !isRoutingCommand(command.name)), !!nativeBridge()?.openHistory),
+    [listed, currentLanguage()]);
   const palette = useCommandPalette({ id: terminalId, commands, draft: text, blocked: !open, recalled: recall.recalled, showEmpty: false, menu: actions.menu,
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });

@@ -277,6 +277,8 @@ class RoutingStore {
     this.projectPaths = new Map();
     // The CLIs whose version changed since their list was last read, and each version whose list was asked for in this run.
     this.staleLists = new Map(); this.askedLists = new Set();
+    // Each read of a list that a program started for it answers, and the version that was installed then.
+    this.freshReads = new WeakMap();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: this.versionedProbes(modelProbes, freshProbes), now, report, changed: () => this.publish(null) });
     try {
       if (fs.statSync(guideFile).size > MAX_BYTES) throw new Error('Routing guide is too large.');
@@ -363,17 +365,43 @@ class RoutingStore {
     this.persistOptions();
   }
 
-  // Whatever asks for the list of a CLI that changed asks its new program (`freshProbes`), never a session that still runs the one before.
+  // Refresh, and whatever asks for a list that is not the installed version's, asks a program started for it (`freshProbes`), never an
+  // open session.
   versionedProbes(probes, freshProbes) {
-    return Object.fromEntries(Object.entries(probes).map(([id, probe]) => [id, async () => {
-      const version = this.staleLists.get(id);
-      if (!version) return probe();
+    return Object.fromEntries(Object.entries(probes).map(([id, probe]) => [id, async (refresh = false) => {
+      const read = this.modelCatalog.pending.get(id), version = this.cliVersion(id) ?? this.staleLists.get(id);
+      const started = () => { if (read) this.freshReads.set(read, this.cliVersion(id)); };
+      if (!refresh && (!version || this.options.listVersions?.[id] === version)) return probe({ started });
       this.staleLists.delete(id);
-      this.askedLists.add(`${id} ${version}`);
+      if (version) this.askedLists.add(`${id} ${version}`);
+      started();
       const rows = await freshProbes[id]();
-      this.saveListVersion(id, version);
+      if (version) this.saveListVersion(id, version);
       return rows;
     }]));
+  }
+
+  // The same catalog, asked for this CLI alone.
+  readList(id, refresh) {
+    const { probes } = this.modelCatalog;
+    return Object.assign(Object.create(this.modelCatalog), { probes: { [id]: () => probes[id](refresh) } }).refresh('manual');
+  }
+
+  // Refresh shares an open read only when a program of the installed version answers it. Any other read ends first, so one process runs.
+  async refreshList(id) {
+    const { pending } = this.modelCatalog;
+    for (let read = pending.get(id); read; read = pending.get(id)) {
+      await read;
+      if (this.closed || this.freshReads.get(read) === this.cliVersion(id)) return;
+    }
+    await this.readList(id, true);
+  }
+
+  refreshLists() {
+    return Promise.all(Object.keys(this.modelCatalog.probes).map(id => {
+      const read = this.refreshList(id);
+      return adapterOf(id).manifest.models.catalogBackground ? void read.catch(this.report) : read;
+    }));
   }
 
   // Asked with every state main tells, so a list that had to wait for a role's start or an open read is read soon after.
@@ -382,8 +410,7 @@ class RoutingStore {
     const { probes, pending } = this.modelCatalog;
     for (const id of this.staleLists.keys()) {
       if (!probes[id] || pending.has(id)) continue;
-      // The same catalog, asked for this CLI alone.
-      Object.assign(Object.create(this.modelCatalog), { probes: { [id]: probes[id] } }).refresh('manual').catch(this.report);
+      this.readList(id).catch(this.report);
     }
   }
 
@@ -543,8 +570,13 @@ class RoutingStore {
 
   observeModels(family, rows) { this.modelCatalog.accept(family, rows); }
 
+  // A session runs the program that was installed as it opened. After an update its list says nothing of the installed one.
   trackModelRuntime(runtime, { family, local, runtimes }) {
-    return trackModelRuntime(runtime, { local, runtimes, observe: rows => this.observeModels(family, rows) });
+    const installed = () => this.cliVersion?.(family) ?? null, opened = installed();
+    runtime.runsInstalled = () => opened !== null && opened === installed();
+    return trackModelRuntime(runtime, { local, runtimes, observe: rows => {
+      if (installed() === null || runtime.runsInstalled()) this.observeModels(family, rows);
+    } });
   }
 
   serverChecks(project) {
@@ -579,7 +611,7 @@ class RoutingStore {
     const project = this.getProjects().find(p => p.id === id);
     const remote = this.remoteCatalog(project);
     await Promise.all([
-      this.modelCatalog.refresh(reason, { waitForBackground: false }),
+      reason === 'manual' ? this.refreshLists() : this.modelCatalog.refresh(reason, { waitForBackground: false }),
       remote?.refresh(reason),
       this.checkServer(project),
       project && this.getUsedSeatsAsync ? this.getUsedSeatsAsync(project).catch(() => []) : null,

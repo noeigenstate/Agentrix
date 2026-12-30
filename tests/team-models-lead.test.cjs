@@ -43,7 +43,8 @@ function sessionView(t, terminalId) {
     './NativeToast': { NativeToast, fastFallbackText: running => `runs ${running}` }, './NativeCutOff': {}, './native-billing-link.ts': {},
     './useNativeCommands.ts': { useNativeCommands: () => [] }, './useComposerActions.ts': { useComposerActions: () => actions }, './SwitchNotice': { asksChoice: none, asksMode: none },
     './native-entries.ts': { nativeEntries, nativePending: () => ({ prompts: [], queued: new Set(), lost: new Set() }), runningStep: none, sentTexts: () => [], shellRound: none },
-    './native-notices.ts': { toldOnce: () => () => true, isNotice: none }, './native-composer.ts': { composerAction: none }, './native-pictures.ts': { MAX_PICTURES: 4 },
+    './native-notices.ts': { toldOnce: () => () => true, isNotice: none },
+    './native-composer.ts': { composerAction: none, shownCommands: commands => commands }, './native-pictures.ts': { MAX_PICTURES: 4 },
     './native-words': new Proxy({}, { get: (_all, name) => name === 'turnFacts' ? () => ({}) : none }) });
   t.after(() => { harness.dispose(); if (saved) Object.defineProperty(globalThis, 'window', saved); else delete globalThis.window; });
   const draw = (props = {}) => elements(harness.render('NativeSession', { terminalId, projectId: 'p1', entry: { model: now }, onError() {}, onOpenLink() {},

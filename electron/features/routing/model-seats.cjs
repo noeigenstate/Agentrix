@@ -154,11 +154,10 @@ const high = (model, models) => ({ model, effort: effortRuledOut('high', models.
 function providerDefault({ id, models: { fallback, preferred, fastDefault } }, rows) {
   // A row's `available` follows the last read of the list, which moves no default.
   const choices = rows.filter(row => row.listed !== false && agentOfModel(row.model) === id);
-  if (!fallback) {
-    const row = choices.find(row => row.isDefault) ?? choices[0];
-    return row ? { model: row.model, effort: row.defaultEffort ?? row.efforts?.[0] ?? 'high' } : null;
-  }
-  let model = fallback, bestVersion;
+  const own = choices.find(row => row.isDefault) ?? choices[0];
+  if (!fallback) return own ? { model: own.model, effort: own.defaultEffort ?? own.efforts?.[0] ?? 'high' } : null;
+  // A list without the preferred family gives its own default: the fallback is not in it.
+  let model = preferred && own ? own.model : fallback, bestVersion;
   if (preferred) for (const row of choices) {
     const match = preferred.exec(localModel(row.model));
     if (!match) continue;

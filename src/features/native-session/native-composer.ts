@@ -40,12 +40,20 @@ export function composerAction(words: string, agent: AgentProvider = 'claude'): 
   return { kind: 'option', option: 'permissions', value: option[2]?.trim() ?? '' };
 }
 
-// The "/" list where main can go back to an earlier conversation: /resume opens the list of them, and what begins a new one says where the old one stays.
-export function withEarlier(commands: readonly ListLine[]): readonly ListLine[] {
-  if (!commands.length) return commands;
-  const kept = t('开始新的对话，当前对话保留在“以前的对话”里');
-  return [...commands.filter(({ name }) => name !== '/resume').map(command => (NEW.test(command.name) ? { ...command, description: kept, source: 'builtin' as const } : command)),
-    { name: '/resume', description: t('打开以前的对话'), source: 'builtin' }];
+// The "/" list: the few commands of the CLI worth a line, said in the window's language, then what the repository or the owner added. The CLI's other
+// commands are not offered, since most have their own place in the window or no use here; written in full they still work.
+// earlier: main can go back to an earlier conversation, so /resume opens the list of them and /clear says where the old one stays.
+export function shownCommands(commands: readonly ListLine[], earlier: boolean): readonly ListLine[] {
+  const known = (test: (name: string) => boolean) => commands.find(({ name, source }) => source === 'builtin' && test(name));
+  const line = (name: string, description: string): ListLine => ({ name, description, source: 'builtin' });
+  const clear = known(name => NEW.test(name)), permissions = known(name => name === '/permissions');
+  return [
+    ...clear ? [line('/clear', earlier ? t('开始新的对话，当前对话保留在“以前的对话”里') : clear.description)] : [],
+    ...known(name => name === '/compact') ? [line('/compact', t('压缩上下文'))] : [],
+    ...earlier && commands.length ? [line('/resume', t('打开以前的对话'))] : [],
+    ...permissions ? [permissions] : [],
+    ...commands.filter(({ name, source }) => source !== 'builtin' && !NEW.test(name) && !(earlier && name === '/resume')),
+  ];
 }
 
 export const optionPatch = (option: 'permissions', value: string) => option === 'permissions' && isCodexPermissions(value) ? { permissions: value } : null;

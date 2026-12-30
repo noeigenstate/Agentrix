@@ -125,3 +125,58 @@ test('a conversation that opens while the first use looks for a microphone is th
   const asked = v.toggle('t1'); box.leave(); v.module.dictateInto('t1', none); look.resolve(); await asked;
   assert.equal(v.recording(), 't1');
 });
+
+// The menu of a small card beside the real grid of the same card: `shows` is the terminal whose box the grid draws in use, `choose` the menu's voice entry.
+function smallCard(t, v) {
+  stubGlobals(t, { ResizeObserver: class { observe() {} disconnect() {} } });
+  Object.assign(v.document, { removeEventListener() {} });
+  const shared = new Map(), state = { terminals: [], picked: null }, blank = new Proxy({}, { get: () => none }), LeadStart = () => null, mocks = {
+    '@phosphor-icons/react': blank, './i18n': { t: text => text }, './voice-input': v.module, './LeadStart': { LeadStart }, './active-terminal': { useActiveTerminal: () => state.picked },
+    './native-store.ts': { useNativeValue: select => select(shared), nativeShown: entry => !!entry?.shown, nativeTells: () => false, ensureNativeSession() {} },
+    './draft-handoff.ts': { useHandoff: () => ({}) }, './useProjectReorder': { useReorder: () => ({}) }, './split-tools.ts': { watchSplitEdges: none },
+    './TerminalPane': {}, './NativePathNote': {}, './NativeToast': {}, './NativeSessionView': {}, './ActivityPane': {}, './SubagentChip': {}, './ProjectImageDialog': {},
+    './IconButton': { IconButton: none }, './time': {}, './shortcuts': { shortcut: none }, './card-tab.ts': { skipUnseenInCard: () => none } };
+  const card = hookHarness('src/features/workspace/ProjectPanel.tsx', { ...mocks, './ProjectTerminals': { ProjectTerminals: none } });
+  const grid = hookHarness('src/features/terminal/ProjectTerminals.tsx', mocks);
+  stubGlobals(t, {}, () => { card.dispose(); grid.dispose(); });
+  const props = () => ({ project: { id: 'p', name: 'P', path: '/p', kind: 'local', status: 'shell', lastCompletedAt: null, terminals: state.terminals }, focused: false });
+  const draw = () => elements(card.render('ProjectPanel', { ...props(), index: 0, hidden: false, onFocus: () => assert.fail('it expands nothing'), onAction: none,
+    onError: message => v.errors.push(message) }).result);
+  const shows = () => {
+    const nodes = elements(grid.render('ProjectTerminals', { ...props(), activeId: state.picked }).result), box = nodes.find(node => node.type === LeadStart);
+    return box ? box.props.terminalId : nodes.find(node => node.props.className?.includes('is-active-terminal'))?.props['data-terminal-id'];
+  };
+  const entry = () => {
+    if (!draw().some(node => node.props.role === 'menu')) draw().find(node => node.props.label === '{name} 的更多操作').props.onClick();
+    return draw().find(node => node.props.role === 'menuitem' && [node.props.children].flat().some(child => ['语音输入', '结束录音并插入'].includes(child)));
+  };
+  return { shared, shows, entry, show: (terminals, picked = null) => Object.assign(state, { terminals, picked }), choose: async () => { entry()?.props.onClick(); await settle(); } };
+}
+const pane = (id, patch) => ({ id, title: id, sessionId: `s-${id}`, status: 'shell', cliActive: false, ...patch });
+const talk = id => pane(id, { sessionId: null, nativeRuntimeSessionId: `rs-${id}` }), cli = id => pane(id, { cliActive: true }), shell = id => pane(id, { ownerShell: true });
+
+test('the voice entry of a small card records into the box the card shows, whichever terminal was chosen last', async t => {
+  const cases = { 'a conversation beside a command line, chosen': [[cli('A'), talk('B')], 'B', 'B'], 'the first of them, with none chosen': [[talk('A'), cli('B')], null, 'A'],
+    'a conversation, with the hidden shell chosen last': [[shell('A'), talk('B')], 'A', 'B'], 'not started yet, with the shell chosen last': [[shell('A'), pane('B', { sessionId: null })], 'A', 'B'],
+    'ended, so its box starts it again': [[shell('A'), pane('B', { status: 'exited' })], null, 'B'],
+    'only a plain shell': [[shell('A')], 'A', 'A'], 'a command line': [[shell('A'), cli('B')], 'A', 'B'] };
+  for (const [name, [terminals, picked, wanted]] of Object.entries(cases)) {
+    const v = await voice(t), card = smallCard(t, v);
+    for (const { id, nativeRuntimeSessionId } of terminals) if (nativeRuntimeSessionId) card.shared.set(id, { shown: true });
+    card.show(terminals, picked); assert.equal(card.shows(), wanted, name);
+    // Only the box on screen takes words by itself; a command line has none and takes a paste.
+    if (!terminals.find(({ id }) => id === wanted).cliActive) v.module.dictateInto(wanted, none);
+    await card.choose(); assert.deepEqual([v.recording(), v.errors], [wanted, []], name);
+  }
+});
+
+test('the voice entry follows the box as the card changes it, and a recording under way keeps the box it began in', async t => {
+  const v = await voice(t), card = smallCard(t, v), words = [];
+  for (const id of ['A', 'B']) { card.shared.set(id, { shown: true }); v.module.dictateInto(id, text => { words.push([id, text]); }); }
+  card.show([talk('A'), talk('B')], 'A'); card.entry(); card.show([talk('A'), talk('B')], 'B');
+  await card.choose(); assert.equal(v.recording(), 'B');
+  card.show([talk('A'), talk('B')], 'A'); await card.choose();
+  assert.deepEqual([card.shows(), v.recording(), v.errors.length], ['A', 'B', 1], 'choosing it for another box says that one still records');
+  card.show([talk('A'), talk('B')], 'B'); assert.ok(card.entry().props.children.includes('结束录音并插入'));
+  await card.choose(); await v.say('hello'); assert.deepEqual(words, [['B', 'hello']]);
+});

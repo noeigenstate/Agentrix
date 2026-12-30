@@ -8,7 +8,7 @@ import type { Result } from '../../shared/types';
 import { onWorkspaceGone, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { asHeld, bySeat, entryKey, liveItems, mergePacket, paneKey, paneTerminal, runTalk, toldBy, usable, type LiveEntry, type LiveItem, type RoomEntriesPacket,
   type SayItem, type SeatDelivery, type TalkMessage } from './room-live';
-import { forgetShown, historyShown, roomKey, subscribeShown } from './room-shown';
+import { forgetRead, forgetShown, historyShown, roomKey, subscribeShown } from './room-shown';
 
 export type RoomLiveApi = {
   onEntries(listener: (packet: RoomEntriesPacket) => void): () => void;
@@ -142,6 +142,7 @@ function follow(projectId: string, terminalId: string) {
 const NEW_CONVERSATION = 'agentrix:new-conversation';
 function left(event: Event) {
   const { terminalId } = (event as CustomEvent<{ terminalId: string }>).detail, mine = (key: string) => paneTerminal(key) === terminalId;
+  forgetRead(new Set([terminalId]));
   for (const key of [...asked.keys()]) if (mine(key)) asked.delete(key);
   const gone = [...panes].filter(([key, pane]) => mine(key) && pane.size);
   if (!gone.length) return;

@@ -543,15 +543,18 @@ function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }
     if (active && (active === document.body || active.matches(':disabled'))) dialog.current?.focus({ preventScroll: true });
   });
   // Closing with an unsaved draft asks once, inline.
-  const close = () => {
-    if (!slow && (!hasDrafts || discardShown)) { leave(); return; }
+  const close = () => { if (!slow && (!hasDrafts || discardShown)) leave(); else ask(); };
+  const ask = () => {
     if (discardShown) return;
     stay();
-    const panel = dialog.current, active = document.activeElement;
-    beforeDiscard.current = panel && active !== panel && panel.contains(active) ? active as HTMLElement : null;
+    beforeDiscard.current = focused();
     setDiscarding(true);
   };
-  return { nowOpen, setNowOpen, paletteOpen, setPaletteOpen, nowBox, nowButton, paletteButton, folds, setFolds, dialog, keepButton, close };
+  const focused = () => {
+    const panel = dialog.current, active = document.activeElement;
+    return panel && active !== panel && panel.contains(active) ? active as HTMLElement : null;
+  };
+  return { nowOpen, setNowOpen, paletteOpen, setPaletteOpen, nowBox, nowButton, paletteButton, folds, setFolds, dialog, keepButton, close, ask, focused };
 }
 
 const ITEMS = ':is([role="menuitemradio"], [role="menuitem"]):not(:disabled)';
@@ -904,6 +907,40 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
   return { visible, open: () => setOpened(true), close, raw, toggle: () => setRaw(!raw), busy, refreshed, act };
 }
 
+// The app is about to quit or to install an update: main asks once about what is not saved here (editor-guard.cjs) and waits for the answer. The dialog's own
+// question asks it, or that of the role editor open over it. Either answer only takes the question away: a later one can still keep the app, and the changes with it.
+function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<typeof usePanels>, roles: ReturnType<typeof useRoleActions>, clear: () => void) {
+  const bridge = (): Window['agentrix'] | undefined => window.agentrix;
+  const [editorDirty, setEditorDirty] = useState(false), [asked, setAsked] = useState(false), pending = useRef<string | null>(null), from = useRef<HTMLElement | null>(null);
+  const unsaved = draft.hasDrafts || editorDirty, shown = asked && (!!roles.editor || draft.discardShown);
+  const answer = (accepted: boolean) => {
+    const id = pending.current;
+    pending.current = null;
+    setAsked(false);
+    if (id !== null) bridge()?.editorCloseResult(id, accepted);
+  };
+  const settle = (accepted: boolean) => { answer(accepted); draft.setDiscarding(false); };
+  const keep = () => settle(false), discard = () => settle(true);
+  const hear = useRef((_id: string | null) => {});
+  hear.current = id => {
+    if (id === null) { if (pending.current === null) return; pending.current = null; keep(); return; }
+    pending.current = id;
+    if (!unsaved) { answer(true); return; }
+    from.current = panels.focused();
+    setAsked(true);
+    clear();
+    if (!roles.editor) panels.ask();
+  };
+  useEffect(() => { bridge()?.teamDirty?.(unsaved); }, [unsaved]);
+  useEffect(() => {
+    const api = bridge(), off = api?.onTeamClose?.(id => hear.current(id));
+    return () => { off?.(); answer(false); api?.teamDirty?.(false); };
+  }, []);
+  // Whatever else takes the question away, a save or another change, is no leave to go.
+  useEffect(() => { if (asked && !shown) answer(false); }, [asked, shown]);
+  return { shown, keep, discard, from: from.current, setEditorDirty };
+}
+
 function useDialogState(props: SeatsDialogProps) {
   const [memoryUnsaved, setMemoryUnsaved] = useState(false);
   const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved, memoryUnsaved };
@@ -929,8 +966,11 @@ function useDialogState(props: SeatsDialogProps) {
   const reorder = useReorder(!!draft.config.conductor && tab === 'team' && !review.visible, draft.scope, draft.team,
     ids => { roles.arrange(ids); return Promise.resolve(); }, ROLE_CARDS);
   const selection = useTeamSelection(draft, panels, tab === 'team' && !review.visible);
-  const { dialog, nowOpen, nowButton, paletteOpen, paletteButton, setNowOpen, setPaletteOpen, close } = panels;
+  const { dialog, nowOpen, nowButton, paletteOpen, paletteButton, setNowOpen, setPaletteOpen } = panels;
   const { menu, closeMenu } = popup;
+  const quit = useQuitQuestion(draft, panels, roles, () => { popup.setMenu(null); setNowOpen(false); if (selection.asking) selection.cancel(); });
+  // While the app waits for an answer, closing the dialog is none: it takes the question away and nothing else.
+  const close = quit.shown ? quit.keep : panels.close;
   const { discardShown, setDiscarding } = draft;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
@@ -955,7 +995,7 @@ function useDialogState(props: SeatsDialogProps) {
   };
   // An open role editor holds the focus: the rest of the dialog rests.
   const covered = !!roles.editor;
-  return { props, source, draft, switches, panels, popup, edits, drag, reorder, selection, tab, switchTab, keys, roles, review, shown, choose, covered,
+  return { props, source, draft, switches, panels: { ...panels, close }, quit, popup, edits, drag, reorder, selection, tab, switchTab, keys, roles, review, shown, choose, covered,
     memoryCount, setMemoryCount, setMemoryUnsaved };
 }
 export type DialogState = ReturnType<typeof useDialogState>;
@@ -1083,7 +1123,7 @@ function DialogStrip({ state }: DialogPart) {
   const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave,
     hasDrafts, memoryUnsaved, dirty, blocked, saveAndClose, batch, config, leadMoves } = state.draft;
   const problem = state.source.notice?.kind === 'error' ? state.source.notice.text : outdated ? changedText(info, scope) : null;
-  const { keepButton } = state.panels;
+  const { keepButton } = state.panels, { quit } = state;
   const english = currentLanguage() === 'en';
   const refused = refusal && `${refusal.seat ? seatName(refusal.seat) + roleColon() : ''}${routingError(refusal)}`;
   const movedText = moved.map(({ seat, from, to }) =>
@@ -1107,12 +1147,12 @@ function DialogStrip({ state }: DialogPart) {
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={16} aria-hidden="true" /><span>{refused}</span></div>}
       {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '有改动还没保存')}><Warning size={16} aria-hidden="true" />
-        <span>{(!slow || hasDrafts) && t(slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
+        <span>{(!slow || hasDrafts) && t(quit.shown || slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
           {!slow && memoryUnsaved && t('团队记忆里写到一半的内容，请先到「团队记忆」里保存。')}
           {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
-        {!slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
-        <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button>
-        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button></div>}
+        {!quit.shown && !slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
+        <button type="button" className="seats-btn" data-discard onClick={quit.shown ? quit.discard : leave}>{t(slow && !quit.shown ? '直接关闭' : '放弃修改')}</button>
+        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow && !quit.shown ? '继续等' : '继续编辑')}</button></div>}
       {batch?.reset && <div className="seats-banner" role="status" data-reset-notice><span>{t('草稿已恢复默认设置')}</span>
         <button type="button" className="seats-btn" data-reset-undo onClick={state.roles.undo}>
           <ArrowCounterClockwise size={16} aria-hidden="true" />{t('撤回恢复默认')}</button></div>}
@@ -1141,7 +1181,8 @@ function DialogWork({ state }: DialogPart) {
     {tab === 'library' ? <RoleLibrary state={state} /> : <TeamRoster state={state} />}
     {editor ? <RoleEditor key={JSON.stringify([editor.id, !!editor.existing])} {...editor} roles={draft.roles} taken={roles.taken}
       listNotes={adapters().map(({ manifest: { id } }) => <ListNote key={id} state={state} family={id} />)}
-      catalog={state.source.catalog} models={draft.working} close={roles.close} save={roles.save} />
+      catalog={state.source.catalog} models={draft.working} close={roles.close} save={roles.save}
+      quit={state.quit.shown ? state.quit : undefined} onDirty={state.quit.setEditorDirty} />
       : tab === 'team' && <div className="seats-role-editor-body seats-column"><DetailsColumn state={state} /></div>}
   </div>;
 }
