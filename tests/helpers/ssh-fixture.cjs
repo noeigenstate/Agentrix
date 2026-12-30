@@ -16,7 +16,7 @@ Module._load = (request, ...rest) => {
 };
 const { Server, utils } = require('ssh2');
 Module._load = _load;
-const { listDirectory, readProjectFile, saveProjectFile, resolveProjectPath } = require('../../electron/project-files.cjs');
+const { listDirectory, readProjectFile, saveProjectFile, fileRevision, resolveProjectPath } = require('../../electron/project-files.cjs');
 const { readGitRaw } = require('../../electron/project-git.cjs');
 
 function deadline(promise, milliseconds, message) {
@@ -212,7 +212,7 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
             if (message.op === 'stat') {
               const filename = await resolveProjectPath(local, message.path);
               const info = await fs.stat(filename);
-              return { size: info.size, file: info.isFile(), directory: info.isDirectory(), realPath: path.relative(await fs.realpath(project), filename).replace(/\\/g, '/') };
+              return { size: info.size, revision: fileRevision(info), file: info.isFile(), directory: info.isDirectory(), realPath: path.relative(await fs.realpath(project), filename).replace(/\\/g, '/') };
             }
             if (message.op === 'read') {
               const filename = await resolveProjectPath(local, message.path);

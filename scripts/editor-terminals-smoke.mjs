@@ -156,9 +156,14 @@ try {
   await editor.fill('conflicting draft');
   await fs.writeFile(path.join(project.path, 'other.txt'), 'external update');
   await page.keyboard.press('Control+s');
-  await page.getByText(/文件已被其他程序修改/).waitFor();
+  // The question about the two versions lies over the window: cancelled, nothing is written or lost; leaving asks it again.
+  const conflict = page.locator('.save-conflict'), choose = async name => { await conflict.getByRole('button', { name, exact: true }).click(); await conflict.waitFor({ state: 'detached' }); };
+  await conflict.waitFor(); await page.screenshot({ path: path.join(output, 'file-conflict.png') });
+  await choose('取消');
+  assert.deepEqual([await fs.readFile(path.join(project.path, 'other.txt'), 'utf8'), await editor.inputValue()], ['external update', 'conflicting draft']);
+  await page.getByRole('treeitem', { name: 'page.html', exact: true }).click();
+  await conflict.waitFor(); await choose('用磁盘上的版本');
   assert.equal(await fs.readFile(path.join(project.path, 'other.txt'), 'utf8'), 'external update');
-  await answer(1); await page.getByRole('treeitem', { name: 'page.html', exact: true }).click();
   await page.getByRole('button', { name: '源码', exact: true }).click();
   await editor.fill('<h1>Edited HTML</h1>'); await page.keyboard.press('Control+s');
   await waitFor(async () => (await fs.readFile(path.join(project.path, 'page.html'), 'utf8')).includes('Edited HTML'), 'HTML source save');

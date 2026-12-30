@@ -258,5 +258,10 @@ try {
   assert.deepEqual(errors, []);
   console.log('PASS: project entry and return preserve F11 fullscreen; the app menu still enters and exits fullscreen');
   console.log(`PASS: project shortcuts cycle message-box/card focus with renewed ring and HUD in both views; removed sidebar/manual-finish/VS Code actions, local folder/browser retained, SSH root/nested/symlink/Markdown directories stay internal (a terminal link in the open project shows its folder in the file list) and protect drafts. Screenshots: ${output}`);
-} catch (error) { if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {}); throw error; }
+} catch (error) {
+  // Told at once: a draft still open asks as the window closes, and Playwright’s own error about that would end this script first.
+  console.error(error);
+  if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
+  throw error;
+}
 finally { if (app) await app.close(); await ssh.close(); }
