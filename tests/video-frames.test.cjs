@@ -206,7 +206,7 @@ async function openPage(dir) {
   const { chromium, _electron } = require('playwright-core');
   if (githubActions(process.env)) {
     const browser = await chromium.launch({ executablePath: browserPath, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
-    return { page: await browser.newPage(), memory: async () => null, close: () => browser.close() };
+    return { page: await browser.newPage(), memory: null, close: () => browser.close() };
   }
   fs.writeFileSync(path.join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron'); app.setPath('userData', ${JSON.stringify(path.join(dir, 'profile'))});
     app.whenReady().then(() => new BrowserWindow({ width: 500, height: 300, webPreferences: { backgroundThrottling: false } }).loadURL('about:blank'));`);
@@ -221,12 +221,13 @@ test('Chromium reads clips it recorded itself, with sound and without, standing 
   t.after(async () => { await close(); closeServer(); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   await page.goto(url);
   const read = async (name, soundOnly = false) => {
-    const before = await memory(), reading = page.evaluate(measure, soundOnly);
-    let most = before, done = false; void reading.finally(() => { done = true; });
-    while (!done) most = Math.max(most, await memory());
+    const reading = page.evaluate(measure, soundOnly), tabMB = [];
+    let done = false; void reading.finally(() => { done = true; }).catch(() => {});
+    // Each answer comes from the other process. Without one to ask, a loop here would keep everything else from running, the end of the read included.
+    while (memory && !done) tabMB.push(await memory());
     const result = await reading;
     const { took, gap, pieces, bytes } = result;
-    t.diagnostic(JSON.stringify({ name, took, gap, pieces, bytes, sheets: result.sheets?.map(sheet => sheet.length), tabMB: [before, most, await memory()] }));
+    t.diagnostic(JSON.stringify({ name, took, gap, pieces, bytes, sheets: result.sheets?.map(sheet => sheet.length), tabMB: memory && [tabMB[0], Math.max(...tabMB), await memory()] }));
     return result;
   };
   await page.evaluate(record, { type: 'video/webm;codecs=vp8,opus', width: 1920, height: 1080, seconds: 11, sound: true });
