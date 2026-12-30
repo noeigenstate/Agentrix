@@ -1,5 +1,7 @@
 // A quoted message travels as Markdown "> " lines before the words of the next message, so the CLI receives plain text.
 // The quote is a gist of the message, never all of it: bounded in lines and characters, cut with "…".
+import { splitNotes } from '../../shared/message-notes.ts';
+
 export const QUOTE_LINES = 6;
 export const QUOTE_CHARS = 400;
 
@@ -20,9 +22,9 @@ export function splitQuote(text: string): { quote: string | null; who: string | 
   return { quote: quoted.slice(who === null ? 0 : 1).join('\n'), who, rest: lines.slice(count).join('\n').replace(/^\s*\n/, '') };
 }
 
-// The words a message is known by: its own, else, where it is nothing but "> " lines that name nobody, those.
+// The words a message is known by, never a note: its own, else, where it is nothing but "> " lines that name nobody, those.
 export function ownWords(text: string) {
-  const { quote, who, rest } = splitQuote(text);
+  const { quote, who, rest } = splitQuote(splitNotes(text).text);
   return rest.trim() || who !== null ? rest : quote ?? rest;
 }
 

@@ -100,7 +100,7 @@ function hostOf(app, directory, { agent, conductor }) {
 }
 
 // One start of the app on a folder. Leaving it without quit() is a crash.
-async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [] } = {}) {
+async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [], keeps = false, ended: died = false, closedAt } = {}) {
   let time = Date.now(), wall = 0, timers = [];
   const app = { clock: () => ++time, opening, sent: [], clis: new Map(), alerts: [], reports: [], store: new WorkspaceStore(path.join(directory, 'workspace.json')) };
   const { store } = app, file = path.join(directory, 'carry-on.json');
@@ -113,20 +113,22 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
   const setTimer = (run, ms) => { const timer = { run, at: wall + ms }; timers.push(timer); return timer; };
   const heldMessages = createHeldMessages({ file: path.join(directory, 'held-messages.json'), has: id => !!store.findTerminal(id), threadOf: id => store.findTerminal(id)?.record.restore?.threadId ?? null,
     report: error => app.reports.push(error), setTimer });
-  const host = hostOf(app, directory, { agent, conductor }), cli = provider(app), carryOn = createCarryOn({ host, file, version, argv, now: () => wall,
+  const host = hostOf(app, directory, { agent, conductor }), cli = provider(app);
+  const carryOn = createCarryOn({ host, heldMessages, file, version, argv, keeps, ended: died, closedAt, now: () => wall,
     report: error => app.reports.push(error), setTimer,
     clearTimer: timer => { timers = timers.filter(item => item !== timer); } });
   host.rememberNativeInput = carryOn.hearOwner(host.rememberNativeInput);
   const options = host.nativeRouterOptions(directory, cli, cli, { agy: cli });
-  host.nativeSessions = createRouter({ ...options, heldMessages, claude: cli, settings: { get: () => ({}) }, reconnectOptions: { delays: [0] }, now: app.clock });
+  host.nativeSessions = carryOn.hearStops(createRouter({ ...options, heldMessages, claude: cli, settings: { get: () => ({}) }, reconnectOptions: { delays: [0] }, now: app.clock }));
   const [first, second] = [store.projects[0].id, store.projects[0].terminals[0].id];
   let ended = false;
   const end = async () => { if (!ended) { ended = host.quitting = true; await host.nativeSessions.close(); } };
   t.after(end);
-  Object.assign(app, { host, carryOn, first, second, quit: end, waiting: () => timers.length,
+  Object.assign(app, { host, carryOn, heldMessages, first, second, quit: end, waiting: () => timers.length,
     record: () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null,
     open: id => host.nativeSessions.start(id, { agent, resume: !!store.findTerminal(id).record.restore?.threadId }),
     say: (id, text = 'work') => host.nativeSessions.send(id, host.sessions.get(id).nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner'),
+    stop: (id, options) => host.nativeSessions.interrupt(id, host.sessions.get(id).nativeRuntimeSessionId, options),
     async work(id, status) { await app.say(id); app.clis.get(id).finish(status); },
     async pass(ms = SECOND) {
       for (const until = wall + ms; ;) {
@@ -279,7 +281,7 @@ async function wroteAsItClosed(t, { command = false, pane = 'second' } = {}) {
   const record = before.record();
   assert.equal(record.terminalId, before.second);
   await before.quit();
-  return { record, next: more => startApp(t, directory, { version: '1.1.0', ...more }) };
+  return { directory, record, next: more => startApp(t, directory, { version: '1.1.0', ...more }) };
 }
 
 test('what the owner sent there while the installer started goes first and alone, and once its turn has ended the notice follows, once', async t => {
@@ -443,4 +445,178 @@ test('a record that cannot be taken off the disk is not told, and a damaged one 
   const again = await before.next();
   await again.pass(10 * MINUTE);
   assert.deepEqual([again.sent.length, again.record()], [0, null]);
+});
+
+// An app that keeps what a sudden end would leave, both conversations at work, the second one last; `change` is what happens then. Nothing of it is closed: it was killed.
+async function killed(t, change = () => {}, options = {}) {
+  const directory = folder(t), app = await startApp(t, directory, { keeps: true, ...options });
+  await app.work(app.first); await app.say(app.second);
+  await change(app);
+  await app.pass();
+  return { directory, app, next: more => startApp(t, directory, { ...options, keeps: true, ended: true, ...more }) };
+}
+const roleOf = (seat, more) => { const id = randomUUID(); return { id: `dispatch:${id}`, key: id, dispatch: true, done: false, seat, startedAt: Date.now(), ...more }; };
+
+test('an app that ended without a quit tells the conversation that worked last once, with the roles that were cut off', async t => {
+  const roles = [roleOf('backend/api'), roleOf('tester', { done: true }), roleOf('Bad\nseat'), roleOf('tester', { roomOwner: true })];
+  const before = await killed(t, app => { app.host.sessions.get(app.second).calls = { local: true, calls: new Map(roles.map(call => [call.key, call])), openDispatch: () => ({ count: 2 }) }; });
+  assert.equal(before.app.record(), null, 'nothing is told in the start it was kept in');
+  const app = await before.next();
+  assert.equal(app.record().terminalId, app.second);
+  await app.pass();
+  assert.deepEqual([app.sent.length, app.sent[0].id, app.record()], [1, app.second, null]);
+  const { text } = app.sent[0];
+  assert.ok(text.startsWith(`[Agentrix] Kapelo closed unexpectedly and is open again. Roles cut off: backend/api (${roles[0].key}), Role (${roles[2].key}). Go on with the unfinished work`), text);
+  assert.ok(isNoticeText(text) && !/[\r\n]/.test(text), 'one line, known again as the app\'s own in a history');
+  app.clis.get(app.second).finish();
+  await app.pass(10 * MINUTE);
+  assert.equal(app.sent.length, 1);
+  assert.deepEqual([...before.app.reports, ...app.reports], []);
+});
+
+test('a quit the owner calls off again changes nothing of what is kept', async t => {
+  const before = await killed(t, async app => {
+    app.host.quitting = true; await app.pass(3 * SECOND); app.host.quitting = false;
+    app.clis.get(app.second).finish(); await app.say(app.first);
+  }), app = await before.next();
+  await app.pass();
+  assert.equal(app.sent[0].id, app.first);
+});
+
+test('without a role at work none is named, and a quit, an update, or a start that keeps nothing leaves nothing of it', async t => {
+  const app = await (await killed(t)).next();
+  await app.pass();
+  assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo closed unexpectedly and is open again\. Go on with /);
+  assert.ok(isNoticeText(app.sent[0].text));
+  for (const [why, change, options] of [['a quit', () => {}, { ended: false }],
+    ['the owner stopped it', app => app.host.nativeSessions.interrupt(app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId), {}],
+    ['it keeps nothing', () => {}, { keeps: false }]]) {
+    const next = await (await killed(t, change, options.keeps === false ? options : {})).next(options);
+    await next.pass(10 * MINUTE);
+    assert.deepEqual([next.sent.length, next.record()], [0, null], why);
+    assert.ok(options.keeps !== false || !fs.existsSync(path.join(next.host.directory, 'carry-on-open.json')));
+  }
+  const updating = await (await killed(t, async app => { app.carryOn.installing(true); await app.pass(5 * SECOND); })).next({ version: '1.1.0' });
+  await updating.pass();
+  assert.match(updating.sent[0].text, /updated from 1\.0\.0 to 1\.1\.0/, 'an app that is ended as it closes for an update was updated');
+});
+
+test('an app that ends again before it has told anybody tells it at the next start, once', async t => {
+  const before = await killed(t), again = await before.next({ restore: false }), app = await before.next();
+  await again.pass(0); await app.pass();
+  assert.deepEqual([again.sent.length, app.sent.length], [0, 1]);
+});
+
+test('a message no CLI had taken is among the unsent ones after a sudden end, once, and its conversation waits for the owner', async t => {
+  let onDisk;
+  const before = await killed(t, async app => {
+    app.clis.get(app.second).finish(); app.answer = () => ({ status: 'queued' }); 
+    app.onSend = () => { onDisk = JSON.parse(fs.readFileSync(path.join(app.host.directory, 'carry-on-open.json'), 'utf8')).waiting.map(({ message }) => message.text); };
+    await app.say(app.second, 'wait for this'); });
+  assert.deepEqual(onDisk, ['wait for this'], 'it is on the disk before its session has it');
+  const back = [], app = await before.next({ restore: false });
+  app.heldMessages.readStanding(() => back.length > 0);
+  app.heldMessages.returnUnopened(() => true, row => { back.push(row); return true; });
+  assert.deepEqual(back.map(({ terminalId, unsent, unsure, message }) => [terminalId, unsent, unsure, message.text]), [[app.second, true, true, 'wait for this']]);
+  await app.open(app.second);
+  await app.pass(10 * MINUTE);
+  assert.deepEqual([app.sent.length, app.record()], [0, null]);
+  const later = await before.next({ ended: false });
+  later.heldMessages.returnUnopened(() => true, row => { back.push(row); return true; });
+  assert.equal(back.length, 1);
+});
+
+test('the owner\'s Stop is on the disk at once, by any way, and only until the owner goes on', async t => {
+  const session = app => [app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId], cases = {
+    'a stop': [app => app.stop(app.second), 0],
+    'a stop its CLI has not answered': [app => { app.clis.get(app.second).interrupt = () => new Promise(() => {}); void app.stop(app.second); }, 0],
+    'a stop of the reply alone': [app => app.stop(app.second, { keepQueue: true }), 0],
+    'the session closed': [app => { void app.host.nativeSessions.stop(...session(app)); }, 0],
+    'a stop of what goes on after the turn': [app => { app.clis.get(app.second).finish(); return app.stop(app.second); }, 0],
+    'a message taken back': [app => app.stop(app.second, { takeBack: randomUUID() }), 1],
+    'a stop of a session that is gone': [app => assert.throws(() => app.host.nativeSessions.interrupt(app.second, randomUUID())), 1],
+    'new words after it': [async app => { await app.stop(app.second); await app.say(app.second); await app.pass(); }, 1],
+  };
+  for (const [why, [change, sent]] of Object.entries(cases)) {
+    const directory = folder(t), before = await startApp(t, directory, { keeps: true });
+    await before.work(before.first); await before.say(before.second); await before.pass();
+    await change(before);
+    const app = await startApp(t, directory, { keeps: true, ended: true });
+    await app.pass(10 * MINUTE);
+    assert.equal(app.sent.length, sent, why);
+  }
+  const told = await (await killed(t)).next(), system = { clientMessageId: randomUUID(), text: 'a role ended' };
+  await told.host.nativeSessions.send(...session(told), system, 'system');
+  told.clis.get(told.second).interrupt = () => new Promise(() => {});
+  void told.stop(told.second);
+  assert.equal(told.record(), null, 'nor does the next start tell what this one had not yet');
+});
+
+const waitingOf = async t => {
+  const before = await killed(t, async app => { app.clis.get(app.second).finish(); app.answer = () => ({ status: 'queued' }); await app.say(app.second, 'wait for this'); });
+  return { ...before, held: path.join(before.directory, 'held-messages.json'), open: path.join(before.directory, 'carry-on-open.json') };
+};
+const givenBack = app => { const back = []; app.heldMessages.returnUnopened(() => true, row => { back.push(row.message.text); return true; }); return back; };
+
+test('a damaged or locked record of kept messages loses none that waits', async t => {
+  for (const damaged of ['[{"terminalId":', '{}', '[null]']) {
+    const { next, held } = await waitingOf(t);
+    fs.writeFileSync(held, damaged);
+    const app = await next({ restore: false });
+    await app.pass(3 * SECOND);
+    assert.deepEqual(givenBack(app), ['wait for this'], damaged);
+  }
+  const { next, held } = await waitingOf(t), { renameSync } = fs;
+  const locked = t.mock.method(fs, 'renameSync', (from, to) => { if (to === held) throw Object.assign(new Error('locked'), { code: 'EIO' }); return renameSync(from, to); });
+  const app = await next({ restore: false });
+  await app.pass(3 * SECOND);
+  locked.mock.restore();
+  assert.deepEqual(givenBack(await next({ restore: false })), ['wait for this'], 'it stays for the start after that');
+});
+
+test('what a sudden end would leave is flushed to the disk, and written only when it has changed', async t => {
+  const { writeFileSync } = fs, writes = [];
+  t.mock.method(fs, 'writeFileSync', (file, text, options) => { if (String(file).includes('carry-on-open.json')) writes.push(options.flush); return writeFileSync(file, text, options); });
+  const { app } = await killed(t);
+  await app.pass(MINUTE);
+  assert.ok(writes.length > 0 && writes.length < 5 && writes.every(Boolean), String(writes));
+});
+
+const HOUR = 60 * MINUTE;
+test('the conversation goes on by itself within 24 hours of the closure alone; later, or after Setup, its messages come back and nothing is sent', async t => {
+  for (const [closedAt, sent] of [[-23 * HOUR, 1], [-25 * HOUR, 0], [null, 0]]) {
+    const app = await (await killed(t)).next({ closedAt });
+    await app.pass(10 * MINUTE);
+    assert.deepEqual([app.sent.length, app.record(), app.carryOn.goesOn()], [sent, null, sent === 1], String(closedAt));
+    const waits = await (await waitingOf(t)).next({ restore: false, closedAt });
+    assert.deepEqual(givenBack(waits), ['wait for this']);
+  }
+  const twice = await killed(t), file = path.join(twice.directory, 'carry-on.json');
+  await twice.next({ restore: false, closedAt: -23 * HOUR });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).closedAt, -23 * HOUR, 'a start that tells nobody does not begin the hours again');
+  assert.equal((await twice.next({ closedAt: null })).record(), null, 'Setup ends what an earlier start had not told');
+});
+
+test('an update opened again after 24 hours goes on with nothing by itself, and a message kept for it comes back', async t => {
+  const before = await wroteAsItClosed(t), app = before.record, directory = folder(t);
+  for (const name of ['workspace.json', 'held-messages.json']) fs.copyFileSync(path.join(before.directory, name), path.join(directory, name));
+  fs.writeFileSync(path.join(directory, 'carry-on.json'), JSON.stringify({ ...app, closedAt: app.closedAt - 25 * HOUR }));
+  const late = await startApp(t, directory, { version: '1.1.0' });
+  const back = givenBack(late);
+  await late.pass(10 * MINUTE);
+  assert.deepEqual([back, late.sent.length, late.record()], [[KEPT], 0, null]);
+});
+
+test('an interrupted turn is not continued at the start either once the conversation may not go on by itself', async t => {
+  const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
+  for (const [goesOn, continued] of [[true, 1], [false, 0]]) {
+    const store = new WorkspaceStore(path.join(folder(t), 'workspace.json')), project = folder(t), calls = [];
+    store.add(project, 'Work');
+    const { id } = store.projects[0];
+    store.setRestore(id, { terminal: true, codex: true, agent: 'codex', nativeTransport: 'codex-app-server', threadId: randomUUID(), interrupted: true });
+    const host = { store, fs, path, adapterOf, legacyRestoreAgent: 'codex', restorePlans: new Map(), startupErrors: new Map(), report: assert.fail, broadcast() {}, goesOn: () => goesOn,
+      nativeSessions: { start: async () => ({ runtimeSessionId: 'r' }), continueInterrupted: async () => { calls.push(id); } } };
+    await createTerminalLifecycle(host).restoreTerminal(id);
+    assert.deepEqual([calls.length, store.findTerminal(id).record.restore.interrupted === true], [continued, goesOn]);
+  }
 });

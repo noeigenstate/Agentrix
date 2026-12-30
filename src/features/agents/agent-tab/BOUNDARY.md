@@ -18,7 +18,7 @@ Shows the selected terminal's Orchestrator, current step and prompt history in t
 - `src/features/agents/action-text.ts`
 - `src/features/agents/lead-state.ts` and `src/features/agents/routing-store.ts`
 - `src/features/native-session/native-store.ts`
-- `src/shared/elapsed-clock.ts`
+- `src/shared/elapsed-clock.ts` and `src/shared/message-notes.ts` (a prompt's words without the notes of its attachments)
 - `src/shared/i18n.ts`
 - `src/shared/lead-routing-notices.ts` (the active automatic switch failure for the selected terminal's conversation)
 - `src/shared/model-name.ts`

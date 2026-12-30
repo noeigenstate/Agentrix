@@ -3,6 +3,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { loadPreload } = require('./helpers/load-with-stubs.cjs');
+const { registerApplicationIpc } = require('../electron/app/application-ipc.cjs');
+const { createTypedDrafts } = require('../electron/app/typed-drafts.cjs');
+const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
 
 const quote = { who: '前端', excerpt: 'the plan' }, picture = (letter, size = 8) => 'data:image/png;base64,' + letter.repeat(size);
 const BACKEND = { seat: 'backend', name: '后端', model: 'm', agent: 'codex', running: [], lastRunId: null, billing: 'codex' };
@@ -229,4 +236,36 @@ test('full or missing storage leaves the drafts alone: words before pictures, a 
   assert.deepEqual([first.all(), kept.held.size], [[['words', [], 0, false]], 0]);
   const none = page(t, undefined); none.drafts.writeBox('t1', { text: 'typed' }); none.leave();
   assert.equal(none.all()[0][0], 'typed');
+});
+
+// Main's own handlers behind preload's bridge, the wire between them a copy.
+function wired(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-keep-')), handlers = new Map(), noop = () => {}, frame = { url: 'agentrix://app/index.html' }, webContents = { mainFrame: frame };
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const typedDrafts = createTypedDrafts({ file: path.join(dir, 'typed-drafts.json'), has: () => true, report: assert.fail }), event = { sender: webContents, senderFrame: frame };
+  const known = { typedDrafts, createIpcAdapter, window: { webContents }, report: assert.fail, t: text => text, sessions: new Map(), store: { projects: [], settings: {} }, roomHost: null, rooms: null,
+    ipcMain: { handle: (name, run) => handlers.set(name, run), on: (name, run) => handlers.set(name, run) } };
+  registerApplicationIpc(new Proxy(known, { get: (host, key) => key in host ? host[key] : key === 'devUrl' ? '' : noop }));
+  const call = (name, ...args) => handlers.get(name)(event, ...structuredClone(args));
+  let bridge;
+  loadPreload('electron/preload.cjs', { webUtils: {}, contextBridge: { exposeInMainWorld: (_name, value) => { bridge ??= value; } },
+    ipcRenderer: { on: noop, removeListener: noop, send: call, invoke: async (...args) => structuredClone(await call(...args)) } });
+  return { typedDrafts, nativeSession: bridge.nativeSession };
+}
+test('main answers the page with the names of the pictures it kept, so one it had no room for is given again once another goes', async t => {
+  const { typedDrafts, nativeSession } = wired(t), asked = [], answers = [];
+  const load = rendererLoader({}, REAL), keep = load('src/features/native-session/draft-keep.ts');
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { sessionStorage: storage() }) });
+  keep.keepWith({ keepTyped: (id, typed) => { asked.push(typed.pictures.map(({ name, data }) => [name, !!data])); const answer = nativeSession.keepTyped(id, typed); answers.push(answer); return answer; } });
+  keep.tellAll();
+  const large = ['A', 'B', 'C'].map(letter => picture(letter, 10_000_000)), late = picture('D', 4_000_000), read = () => ({ box, unsent: [], sends: [], revision: 1 });
+  let box = { id: 'd', text: 'look', quote: null, images: [], targets: [] };
+  const say = async images => { box = { ...box, images }; keep.keepCopy('t1', read, false); await Promise.all(answers); for (let step = 0; step < 10; step++) await null; await Promise.all(answers); };
+  await say([...large, late]);
+  const names = asked[0].map(([name]) => name);
+  assert.deepEqual(await answers[0], { ok: true, value: names.slice(0, 3) }, 'the names of those kept, not the one without room');
+  assert.deepEqual((await nativeSession.typedDrafts()).value.kept.map(([id, { missing }]) => [id, missing]), [['t1', 1]], 'without a terminal: every kept draft');
+  await say([...large.slice(1), late]);
+  assert.deepEqual(typedDrafts.all().kept[0][1].pictures.map(({ data }) => data[data.length - 1]), ['B', 'C', 'D']);
+  assert.equal(typedDrafts.all().kept[0][1].missing, undefined);
 });

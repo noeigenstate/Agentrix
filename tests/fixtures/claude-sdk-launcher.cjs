@@ -21,7 +21,12 @@ public class FakeProvider {
     var p = Process.Start(new ProcessStartInfo(Environment.GetEnvironmentVariable("AGENTRIX_FAKE_NODE"), command) {
       UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
     });
-    var input = new Thread(() => { try { string line; while ((line = Console.ReadLine()) != null) p.StandardInput.WriteLine(line); p.StandardInput.Close(); } catch {} });
+    // Byte for byte: read as text, a message is taken for the system's own encoding and loses Chinese characters.
+    var input = new Thread(() => { try {
+      Stream from = Console.OpenStandardInput(), to = p.StandardInput.BaseStream; var part = new byte[65536]; int count;
+      while ((count = from.Read(part, 0, part.Length)) > 0) { to.Write(part, 0, count); to.Flush(); }
+      to.Close();
+    } catch {} });
     input.IsBackground = true; input.Start();
     var errors = new Thread(() => { try { p.StandardError.BaseStream.CopyTo(Console.OpenStandardError()); } catch {} });
     errors.IsBackground = true; errors.Start();

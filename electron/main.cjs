@@ -34,10 +34,11 @@ const { registerWindowContents, registerWindowLifecycle, windowPlace, setShortcu
 const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
+const { createAttachedFiles } = require('./app/attached-files.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
 const { createMemberAvailability, withMemberPresence } = require('./features/native-session/member-availability.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
-const { createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
+const { createAbnormalExit, REOPENED_FLAG, createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
 const { registerTerminalIpc, detachTerminalViews } = require('./features/terminal/ipc.cjs');
 const { registerNativeIpc } = require('./features/terminal/native-ipc.cjs');
@@ -329,7 +330,7 @@ const host = {
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
   isStartupRestore, startRestored,
-  createNativeSessions: options => createNativeSessions({ ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
+  createNativeSessions: options => carryOn.hearStops(createNativeSessions({ ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore })),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerRoleStarts({ control: options.control, processBudget });
@@ -380,8 +381,15 @@ host.readLeadRoles = async (...args) => {
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host), createSshView(host));
-const carryOn = createCarryOn({ host, file: path.join(app.getPath('userData'), 'carry-on.json'), version: app.getVersion() });
-host.rememberNativeInput = carryOn.hearOwner(host.rememberNativeInput);
+const abnormalExit = createAbnormalExit({ file: path.join(app.getPath('userData'), 'open-app.json'), profile: app.getPath('userData'), installed, processJob, attached: processesEndWithApp,
+  args: app.isPackaged ? [] : process.argv.slice(1).filter(arg => arg !== REOPENED_FLAG) });
+process.once('exit', abnormalExit.leave);
+const carryOn = createCarryOn({ host, heldMessages, file: path.join(app.getPath('userData'), 'carry-on.json'), version: app.getVersion(),
+  keeps: abnormalExit.enabled, ended: abnormalExit.ended, closedAt: abnormalExit.closedAt });
+host.goesOn = carryOn.goesOn;
+const attachedFiles = createAttachedFiles({ profile: app.getPath('userData'), findProject, remoteFor: id => remoteFor(id), send,
+  waiting: () => [...sessions.keys()].flatMap(id => heldMessages.unsent(id)).map(({ text }) => text).join('\n') });
+host.rememberNativeInput = attachedFiles.hearInput(carryOn.hearOwner(host.rememberNativeInput));
 const wakeLead = (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice);
 host.ciWatch = createCiWatch({ report, wakeLead,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd) });
@@ -535,6 +543,7 @@ const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routin
   remoteImages: (room, images) => uploadRemoteImages(room.terminalId, images),
   stashImages: (room, runId, refId, images, options) => stashBrokerImages(room.terminalId, runId, refId, images, options),
   clearImages: (room, runId, refId) => clearBrokerImages(room?.terminalId, runId, refId) });
+roomHost.send = attachedFiles.hearRoom(roomHost.send);
 host.roomHost = roomHost;
 const { openInitial, takeLaunchProject } = registerLaunchRequests({
   app, t, report, broadcast, showWindow, get store() { return store; }, get projectImageAuto() { return projectImageAuto; },
@@ -563,6 +572,7 @@ app.whenReady()
     // A pane closed just before the last exit ends its conversation chain here, before reopening it clears the close mark.
     await rooms.recoverClosed(store.projects).catch(report);
     startupRestores = createStartupRestores(store);
+    if (abnormalExit.notice) store.warnings.push(abnormalExit.notice);
     void host.warmRoleNotices();
     const createProbes = runtimes => createModelProbes({
       app, path, fs, seatModelRuntimes: runtimes, agents, adapters, processBudget, spawn: require('node:child_process').spawn, codexExecutable, report,
@@ -638,6 +648,7 @@ app.whenReady()
     registerAppProtocols({ protocol, root, electronNet, previewResources, t });
     const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
     registerCliUpdatesIpc({ handle, cliUpdates });
+    attachedFiles.register(handle);
     handle('routing:team-change', teamEdits.answer);
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
     listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
@@ -677,9 +688,10 @@ app.whenReady()
       enabled: () => store.settings.autoUpdate && !process.env.AGENTRIX_DATA_DIR,
       windowPlace: () => { const stood = windowPlace(window); return stood && { ...stood, front: window.isFocused() }; } });
     registerAutoInstallIpc({ handle, autoInstall });
+    const openAs = autoInstall.openAs ?? abnormalExit.openAs;
     const windowStartup = {
       // One the owner had in front comes back there, without the focus: with no windows listed it is put behind none.
-      openAs: autoInstall.openAs, desktopCapturer: autoInstall.openAs?.front ? { getSources: async () => [] } : desktopCapturer,
+      openAs, desktopCapturer: openAs?.front ? { getSources: async () => [] } : desktopCapturer,
       store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
@@ -697,6 +709,8 @@ app.whenReady()
       get updatesIpc() { return updatesIpc; }, get attentionTimer() { return attentionTimer; },
     };
     openMainWindow(windowStartup, shellIcon);
+    // The main window closes only as the app quits, and once it has closed nothing holds that up any more.
+    for (const event of ['closed', 'session-end']) window.on(event, abnormalExit.leave);
     // Windows shuts down without a before-quit.
     window.on('session-end', () => nativeSessions?.leaveWaiting());
     window.webContents.prependListener('did-finish-load', () => stateBroadcaster.reset());
@@ -707,6 +721,7 @@ app.whenReady()
       return { action: 'deny' };
     });
     await loadMainWindow(windowStartup);
+    void abnormalExit.watch();
     for (const project of store.projects) projectImageAuto.enqueue(project);
     updateIndicators();
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
@@ -726,6 +741,7 @@ app.whenReady()
     heldMessages.start(() => nativeSessions);
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => {
+    abnormalExit.leave();
     dialog.showErrorBox(t('Kapelo 无法启动'), t(String(error?.stack || error)));
     app.exit(1);
   });

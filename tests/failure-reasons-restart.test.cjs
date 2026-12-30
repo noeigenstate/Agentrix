@@ -96,10 +96,10 @@ test('one that some of its members may have got is not kept, one the room keeps 
   assert.deepEqual([said(draft), draft.targets.map(({ seat, name }) => [seat, name]), more], [['for a member', null, 0, undefined, undefined, [WHY]], [['backend', '后端']], []]);
 });
 
-test('the newest ten of a terminal are kept; a record of an earlier version is read as it was, and a damaged message takes no other with it', async t => {
+test('every refused message of a terminal is kept; a record of an earlier version is read as it was, and a damaged message takes no other with it', async t => {
   const file = folder(t), app = await startApp(t, file);
   for (let index = 0; index < 12; index++) app.refuse({ text: `refused ${index}` });
-  assert.deepEqual((await startApp(t, file)).unsent().map(({ text }) => text), Array.from({ length: 10 }, (_, index) => `refused ${index + 2}`));
+  assert.deepEqual((await startApp(t, file)).unsent().map(({ text }) => text), Array.from({ length: 12 }, (_, index) => `refused ${index}`));
   const older = { text: 'older', quote: null, revision: 3, at: 1 }, good = { id: 'r1', text: 'good', quote: null, why: { '': WHY } };
   for (const [row, listed] of [[older, []], [{ ...older, returned: [{ id: 'r0', text: 1 }, good, null] }, ['good']], [{ ...older, returned: 'x' }, []]]) {
     fs.writeFileSync(file, JSON.stringify([['t1', row]]));
@@ -313,7 +313,7 @@ test('a message kept by an earlier version loads as it was; one whose picture fi
   assert.deepEqual((await startApp(t, file)).unsent().map(draft => [...said(draft), draft.targets, draft.gone]), [['older', quote, 0, 2, true, [WHY], [], undefined]]);
   fs.mkdirSync(folderOf(file), { recursive: true }); fs.writeFileSync(path.join(folderOf(file), uuid(1)), '\0\0');
   row([keptAs('r1', 'damaged', [{ name: uuid(1) }, { name: uuid(2) }]), keptAs('r2', 'elsewhere', [{ name: '../typed-drafts.json' }])]);
-  assert.deepEqual((await startApp(t, file)).unsent().map(({ text, images, missing }) => [text, images, missing]), [['damaged', [], 2]]);
+  assert.deepEqual((await startApp(t, file)).unsent().map(({ text, images, missing }) => [text, images, missing]), [['damaged', [], 2], ['elsewhere', [], 1]]);
   assert.ok(fs.existsSync(file));
 });
 

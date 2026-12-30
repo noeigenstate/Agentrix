@@ -17,6 +17,7 @@
     "tests/affected-tests.test.cjs"
   ],
   "globalTests": [
+    "tests/abnormal-exit.test.cjs",
     "tests/about-channel.test.cjs",
     "tests/about-settings-wait.test.cjs",
     "tests/affected-tests.test.cjs",
@@ -27,6 +28,9 @@
     "tests/app-host-audit.test.cjs",
     "tests/app-name.test.cjs",
     "tests/app-shortcuts.test.cjs",
+    "tests/attached-files-ssh.test.cjs",
+    "tests/attached-files.test.cjs",
+    "tests/attachments-guard.test.cjs",
     "tests/auto-update-ui.test.cjs",
     "tests/bench-regrade.test.cjs",
     "tests/bench-report.test.cjs",
@@ -61,6 +65,7 @@
     "tests/file-clipboard-words.test.cjs",
     "tests/file-conflict-large.test.cjs",
     "tests/file-edit.test.cjs",
+    "tests/file-message.test.cjs",
     "tests/file-operations.test.cjs",
     "tests/file-overwrite-receipt.test.cjs",
     "tests/file-read-only.test.cjs",
@@ -92,6 +97,7 @@
     "tests/member-stop.test.cjs",
     "tests/memory-fixture-isolation.test.cjs",
     "tests/message-diagnostics.test.cjs",
+    "tests/message-files.test.cjs",
     "tests/message-focus.test.cjs",
     "tests/missing-folder-words.test.cjs",
     "tests/mode-speed-check.test.cjs",
@@ -127,6 +133,7 @@
     "tests/release-notes.test.cjs",
     "tests/res-seen.test.cjs",
     "tests/role-editor-latest.test.cjs",
+    "tests/room-send-attachments.test.cjs",
     "tests/round-seen.test.cjs",
     "tests/seat-ticked-model.test.cjs",
     "tests/select.test.cjs",
@@ -161,6 +168,10 @@
     "tests/usage-level.test.cjs",
     "tests/usage-plan-limits.test.cjs",
     "tests/user-avatar.test.cjs",
+    "tests/video-draft.test.cjs",
+    "tests/video-frames.test.cjs",
+    "tests/video-message.test.cjs",
+    "tests/video-speech.test.cjs",
     "tests/voice-corrector.test.cjs",
     "tests/voice-motion.test.cjs",
     "tests/voice-runtime.test.cjs",
@@ -629,7 +640,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "cb699d9521c09ffe93501984f0c7c91f479b6abe38ad9182015929a04df3a47b",
+      "digest": "4e1af2d6402f98bd7bb03776c6cee2f565b80606b3485c707aeb2455c70f06ab",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -643,7 +654,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "fb1bb74c7e50fc587257e6140eb17bdaaa2ca12c75668015454c6c34c6f23cd0",
+      "digest": "5c8eeb3476a3f69018bdbfb1f6cf80421db339930e2a8289609091e711a0b303",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"

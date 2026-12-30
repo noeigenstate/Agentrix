@@ -12,9 +12,13 @@
 //                           starts `watch` with the same arguments and its own input as a child of Explorer; prints its pid once it is ready,
 //                           then waits until it has the caller's `go` line from that input: only then the app may quit
 //   watch ...               waits for `go` and the app's end, installs, and sees to it that an app is open again; only `update` starts it
+//   guard <app pid> <app start, ms> <profile folder> <guid> <mark> <run> <not before, ms> <program> [args]
+//                           waits for the app's end and opens it again when the mark still names this run: it ended without a quit
 // Exit codes: 0 done, 1 failed (message on stderr), 2 the program of `start` or the installer of `update` was refused (its Windows
 // error on stderr), 3 another watcher is at work. `watch`, once ready: 0 an app holds the lock, 4 the app did not end, nothing
 // installed, 5 nothing could be started, 6 Windows is shutting down, nothing installed. 7 at any time before `go`: its input ended.
+// `guard`: 0 it was a quit, or an app is open, 3 an update, Setup or an uninstall is at work (the mark says `setup` for the last two), 5 it could not be opened, 6 Windows is
+// shutting down, 8 it opened too often and stays closed.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -90,6 +94,7 @@ partial class ProcessJob {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr process, uint exitCode);
     [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
     [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out long time);
+    [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr least, IntPtr most);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, ref ProcessBasic data, int size, IntPtr used);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, IntPtr data, int size, out int used);
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
@@ -148,6 +153,7 @@ partial class ProcessJob {
 
     // A Windows file time as JavaScript counts.
     static long Milliseconds(long time) { return time / 10000 - 11644473600000; }
+    static long FileTime(long milliseconds) { return (milliseconds + 11644473600000) * 10000; }
 
     static long Created(IntPtr process) {
         long created, exited, kernel, user;
@@ -168,7 +174,7 @@ partial class ProcessJob {
 
     // A pid is a child of `parent` only when it started after it: Windows keeps naming the pid of a parent long gone.
     static IntPtr OpenChild(int pid, long parentCreated) {
-        IntPtr process = OpenProcess(Terminate | SetQuota | QueryLimited, false, pid);
+        IntPtr process = OpenProcess(Terminate | SetQuota | QueryLimited | Synchronize, false, pid);
         if (process == IntPtr.Zero) return process;
         if (Created(process) >= parentCreated) return process;
         CloseHandle(process);
@@ -648,6 +654,87 @@ partial class ProcessJob {
         return false;
     }
 
+    // How long what the app had started may take to go: its job has already ended it.
+    const int GoneMs = 30000;
+
+    static int Guard(string[] args) {
+        Adjust();
+        string profile = args[3], guid = args[4], mark = args[5], run = args[6], program = args[8];
+        int pid = int.Parse(args[1]);
+        long startedAt = long.Parse(args[2]), notBefore = long.Parse(args[7]);
+        // As in `watch`: no folder of the app is held, and the terminals of the next one keep Ctrl+C.
+        Environment.CurrentDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        SetConsoleCtrlHandler(IntPtr.Zero, false);
+        IntPtr app = IntPtr.Zero;
+        // Of an app that is gone before this point the mark tells as much.
+        try { app = OpenMain(Synchronize | QueryLimited, pid, startedAt); } catch (Exception) { }
+        // The memory its own start took goes back to Windows for the days it only waits.
+        SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+        if (app != IntPtr.Zero) WaitForSingleObject(app, Timeout.Infinite);
+        if (!Names(mark, run)) return 0;
+        var left = new List<IntPtr>();
+        Descendants(pid, FileTime(startedAt), ParentsOfAll(), left);
+        if (!left.TrueForAll(process => WaitForSingleObject(process, GoneMs) == 0)) return 5;
+        if (GetSystemMetrics(ShuttingDownMetric) != 0) return 6;
+        if (MutexExists(UpdateMutex)) return 3;
+        // They end an open app themselves: that is no accident, and the next start does not take it for one.
+        if (MutexExists(guid) || Uninstalls(Path.GetDirectoryName(program))) {
+            Say(mark, run, "setup");
+            return 3;
+        }
+        if (Milliseconds(DateTime.UtcNow.ToFileTimeUtc()) < notBefore) {
+            Say(mark, run, "stayed");
+            return 8;
+        }
+        return Opens(program, String.Join(" ", Array.ConvertAll(new List<string>(args).GetRange(8, args.Length - 8).ToArray(), Quote)), profile) ? 0 : 5;
+    }
+
+    // A virus scanner can hold a file for a moment.
+    static bool Names(string mark, string run) {
+        for (int tries = 0; ; tries++, Thread.Sleep(50)) {
+            try { return File.ReadAllText(mark).Contains(run); }
+            catch (FileNotFoundException) { return false; }
+            catch (IOException) { if (tries == 40) return false; }
+        }
+    }
+
+    // A word for the next start in place of the run.
+    static void Say(string mark, string run, string word) {
+        for (int tries = 0; Names(mark, run); tries++, Thread.Sleep(50)) {
+            try { File.WriteAllText(mark, File.ReadAllText(mark).Replace(run, word)); }
+            catch (IOException) { if (tries == 40) throw; }
+        }
+    }
+
+    static void Descendants(int parent, long parentCreated, List<KeyValuePair<int, int>> all, List<IntPtr> found) {
+        foreach (var row in all) {
+            if (row.Value != parent || row.Key == parent) continue;
+            IntPtr child = OpenChild(row.Key, parentCreated);
+            if (child == IntPtr.Zero) continue;
+            found.Add(child);
+            Descendants(row.Key, Created(child), all, found);
+        }
+    }
+
+    static bool MutexExists(string name) {
+        Mutex found;
+        try { if (!Mutex.TryOpenExisting(name, out found)) return false; } catch (UnauthorizedAccessException) { return true; }
+        found.Dispose();
+        return true;
+    }
+
+    // An uninstaller holds no mutex. It works from a copy of itself in the temp folder, which is told the folder it is for.
+    static bool Uninstalls(string folder) {
+        foreach (var row in ParentsOfAll()) {
+            IntPtr process = OpenProcess(QueryLimited, false, row.Key);
+            if (process == IntPtr.Zero) continue;
+            string line = CommandLine(process);
+            CloseHandle(process);
+            if (line.IndexOf("_?=" + folder, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        }
+        return false;
+    }
+
     [STAThread]
     static int Main(string[] args) {
         try {
@@ -660,6 +747,7 @@ partial class ProcessJob {
             else if (command == "under" && args.Length > 3) return Under(int.Parse(args[1]), long.Parse(args[2]), new List<string>(args).GetRange(3, args.Length - 3).ToArray());
             else if (command == "update" && args.Length > 8) return Update(args);
             else if (command == "watch" && args.Length > 8) return Watch(args);
+            else if (command == "guard" && args.Length > 8) return Guard(args);
             else if (command == "start" && args.Length > 1) return Start(new List<string>(args).GetRange(1, args.Length - 1).ToArray());
             else throw new Exception("Unknown command.");
             return 0;

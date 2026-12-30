@@ -6,7 +6,84 @@ const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { isReadOnly, workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
+const { inboxLeft } = require('../features/team/inbox.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
+
+// What each way to a role takes with one message, as its other end checks it again: the inbox of a running role (features/team/inbox.cjs: a text of 4000 characters, and
+// pictures of half a file every later message shares), a server's worker (integration/remote-worker.py: the pictures of one SSH frame) and the start of a role here, whose
+// brief and folder are files already (features/agents/dispatch-memory.cjs roomImages; the brief has room left of what a role's prompt may be, native-session/worker.cjs).
+// chars: the text with the words around it. encoded: of the pictures as data URLs; raw: as files.
+const MB = 1024 * 1024;
+const INBOX_ROOM = { chars: 4000, pictures: 8, encoded: 2 * MB, raw: Infinity };
+const SERVER_ROOM = { chars: 4000, pictures: 4, encoded: 5_600_000, raw: 4 * MB };
+const START_ROOM = { chars: 100_000, pictures: 8, encoded: 12 * MB, raw: Infinity };
+// Kept free of pictures: the text of this message and of about twenty more at full length (4000 characters, 12 KB).
+const TEXT_RESERVE = MB / 4;
+const IMAGE_HEAD = /^data:image\/(png|jpeg|webp);base64,/;
+
+function ownerText(messageId, text) {
+  return `[Agentrix] 主人 @你（message_id=${messageId}）：\n${text}\n\n请用 reply_owner 回答后继续手上的工作。`;
+}
+
+// What the inbox of a running role takes now. Where it cannot be read, the write itself accepts or refuses the message.
+async function inboxRoom({ id, cwd }) {
+  try { return { ...INBOX_ROOM, encoded: Math.min(INBOX_ROOM.encoded, inboxLeft(await locateTeam(cwd), id) - TEXT_RESERVE) }; }
+  catch { return INBOX_ROOM; }
+}
+
+// The message as its way takes it: the first pictures that fit go as pictures, each other one, and a text that is too long, as a file the message names.
+// save(name, data): puts a file where the role can open it and answers its path there. Nothing has been sent when it fails.
+async function fitMessage({ text, messageId, images }, room, save) {
+  let fit = 0, { encoded, raw } = room;
+  for (const image of images) {
+    encoded -= image.length; raw -= Buffer.byteLength(image.slice(image.indexOf(',') + 1), 'base64');
+    if (fit === room.pictures || encoded < 0 || raw < 0) break;
+    fit++;
+  }
+  const put = (name, data) => save(`owner-${messageId}-${name}`, data), lines = [];
+  for (const [index, image] of images.slice(fit).entries()) {
+    const [head, type] = IMAGE_HEAD.exec(image), number = fit + index + 1;
+    lines.push(`第 ${number} 张图片：${await put(`picture-${number}.${type === 'jpeg' ? 'jpg' : type}`, Buffer.from(image.slice(head.length), 'base64'))}`);
+  }
+  const note = lines.length ? `\n\n主人这条消息的以下图片放在文件里，请逐个打开看：\n${lines.join('\n')}` : '', kept = images.slice(0, fit);
+  if (text.length + note.length <= room.chars) return { text: text + note, images: kept };
+  const file = await put('message.md', Buffer.from(text));
+  return { text: ownerText(messageId, `主人这条消息较长，全文在下面的文件里。请先完整读完，再按它做：\n${file}`) + note, images: kept };
+}
+
+async function writeFile(folder, name, data) {
+  const file = path.join(folder, name);
+  await fs.writeFile(file, data, { mode: 0o600 });
+  return file;
+}
+// Beside the brief of a running role. Where that folder is unknown or gone the file gets one of its own, cleared away as an ended role's is.
+async function saveBesideRole(integrationDir, run, name, data) {
+  const folder = run.artifacts?.folder;
+  if (folder && await fs.stat(folder).then(stat => stat.isDirectory(), () => false)) return writeFile(folder, name, data);
+  const { createRoleArtifacts, stampRoleArtifacts } = require(path.join(integrationDir, 'role-artifacts.cjs')), own = await createRoleArtifacts();
+  const file = await writeFile(own.folder, name, data);
+  await stampRoleArtifacts(own, 'ended');
+  return file;
+}
+
+// The same on the server of an SSH project, where files attached to a message lie (integration/remote-worker.py): a picture is cleared away there after a week.
+// offline: there is no connection, so the message can wait for one.
+const CHUNK = 256 * 1024;
+async function uploadToServer(remote, name, data) {
+  if (!remote || remote.closed || !remote.connected) throw Object.assign(new Error('SSH 连接已断开，消息尚未发送。请先重新连接后再发。'), { offline: 'ssh' });
+  const extension = /\.(png|jpg|webp)$/.exec(name)?.[1], ask = (op, fields) => remote.request(op, fields, { timeout: 15000 });
+  let transfer;
+  try {
+    ({ id: transfer } = await ask(extension ? 'image-start' : 'file-start', { ...(extension ? { extension } : { name }), size: data.length }));
+    for (let offset = 0; offset < data.length; offset += CHUNK) await ask('upload-chunk', { transfer, offset, data: data.subarray(offset, offset + CHUNK).toString('base64') });
+    const { path: file } = await ask('upload-finish', { transfer });
+    if (typeof file !== 'string' || !file.startsWith('/')) throw new Error('The server named no file.');
+    return file;
+  } catch (error) {
+    if (transfer) void ask('upload-cancel', { transfer }).catch(() => {});
+    throw Object.assign(new Error(error.code === 'ssh_worker_outdated' ? '服务器上的 Kapelo 组件版本过旧，请重新连接 SSH 后再试。' : '文件上传中断，消息未发出，请重连后再试。'), { cause: error });
+  }
+}
 
 const RESUME_SESSION = /^[A-Za-z0-9][\w-]{0,159}$/;
 
@@ -357,7 +434,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages,
       stashBrokerImages, clearBrokerImages, now, translate });
     if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
-    const { previous, messageId, text, images = [], includeBackground } = request;
+    const { previous, messageId, includeBackground } = request;
     const cwd = previous?.cwd ?? room.cwd;
     let readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : EVERY_FILE;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
@@ -383,6 +460,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
       ELECTRON_RUN_AS_NODE: '1', AGENTRIX_ROOM_OWNER_MESSAGE_ID: messageId };
     let binding, result, team, admitted = false, registered = false;
     try {
+      const { text, images } = await fitMessage({ text: request.text, messageId, images: request.images ?? [] }, START_ROOM, (name, data) => writeFile(artifacts.folder, name, data));
       if (images.length) await fs.writeFile(path.join(artifacts.folder, 'room-images.json'), JSON.stringify(images), { flag: 'wx', mode: 0o600 });
       await fs.writeFile(brief, `${text}\n\n${ownerInstructions(readOnly)}`
         + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : ''), { mode: 0o600 });
@@ -431,4 +509,4 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
   };
 }
 
-module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName, missingCli, authFailure, permissionFailure, startFailure, remoteLaunchFailure };
+module.exports = { createRoomLaunch, ownerText, fitMessage, saveBesideRole, uploadToServer, inboxRoom, SERVER_ROOM, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName, missingCli, authFailure, permissionFailure, startFailure, remoteLaunchFailure };

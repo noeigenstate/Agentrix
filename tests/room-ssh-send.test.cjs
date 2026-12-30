@@ -838,24 +838,17 @@ test('SSH stopAndResume requires settled ended executionExited receipt and resum
   });
 });
 
-test('SSH images validate count, raw 4 MiB total, and MIME/magic bytes with contract Chinese messages', async t => {
+test('SSH images over 4 or over raw 4 MiB in total go as files the brief names; a wrong MIME or magic bytes is refused', async t => {
+  const started = [], launches = [];
+  const start = op => async data => { started.push([op, data.size]); return { id: `${op}:${started.length}` }; };
   const f = sshFixture(t, {
-    handlers: { 'dispatch-launch': async data => ({ status: 'started', runId: data.runId }) },
+    handlers: {
+      'room-image-start': start('picture'), 'image-start': start('file'), 'upload-chunk': async () => ({ ok: true }),
+      'upload-finish': async ({ transfer }) => transfer.startsWith('file') ? { path: `/tmp/${transfer.replace(':', '-')}.png` } : { imageId: randomUUID() },
+      'dispatch-writers': async () => ({ git: true, writers: [] }),
+      'dispatch-launch': async data => { launches.push(data); return { status: 'started', runId: data.runId }; },
+    },
   });
-  const png = makePng();
-
-  // Over 4 images -> rejected before recording or uploading.
-  await assert.rejects(
-    f.host.send(f.project.id, f.terminalId, { text: '五张图', images: [png, png, png, png, png], targets: [{ seat: 'backend' }] }),
-    /远程项目的角色每次最多发送 4 张图片。/,
-  );
-
-  // Over 4 MiB raw total -> rejected before recording or uploading.
-  const halfPlusOne = makePng(2 * 1024 * 1024);
-  await assert.rejects(
-    f.host.send(f.project.id, f.terminalId, { text: '超四兆', images: [halfPlusOne, halfPlusOne], targets: [{ seat: 'backend' }] }),
-    /远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。/,
-  );
 
   // Unsupported MIME (GIF) and spoofed MIME (PNG header with JPEG bytes).
   await assert.rejects(
@@ -868,6 +861,18 @@ test('SSH images validate count, raw 4 MiB total, and MIME/magic bytes with cont
     /只支持发送 PNG、JPEG 或 WebP 格式的图片。/,
   );
   assert.equal(f.requests.length, 0);
+
+  // The fifth image, and the one that takes the raw total over 4 MiB, are files; the ones before them stay pictures.
+  const png = makePng(), half = makePng(2 * 1024 * 1024);
+  for (const [seat, images, pictures] of [['design', [png, png, png, png, png], 4], ['docs', [half, half], 1]]) {
+    started.length = launches.length = 0;
+    const { deliveries: [item] } = await f.host.send(f.project.id, f.terminalId, { text: '看图', images, targets: [{ seat }] });
+    assert.equal(item.status, 'started');
+    const sizes = images.map(image => Buffer.from(image.split(',')[1], 'base64').length);
+    assert.deepEqual(started.toSorted(), sizes.map((size, i) => [i < pictures ? 'picture' : 'file', size]).toSorted());
+    assert.equal(launches[0].imageIds.length, pictures);
+    assert.match(JSON.stringify(launches[0]), new RegExp(`第 ${images.length} 张图片：/tmp/file-\\d\\.png`));
+  }
 });
 
 test('SSH multi-target send uploads once for Codex/agy with 256 KiB chunks and stashes locally for Claude without server upload', async t => {

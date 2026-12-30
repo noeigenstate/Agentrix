@@ -32,6 +32,7 @@ import { endedReplies, lastSaid, ownerShell, provesAny } from './reply-lead.ts';
 import { asksByReply, splitAnswer, type AsksByReply } from './answer-parts.ts';
 import { foldWhenFree, isNote, openOnJump, sawEnd, wasAnswer, wasCut, type ReaderPlace } from './round-notes.ts';
 import { quotedAsks, ReplyQuote } from './ReplyQuote';
+import { splitNotes } from '../../shared/message-notes.ts';
 import { FileCards, previewable } from './FileCards';
 import { MemoryLines } from './MemoryLine';
 import { replyFiles } from './reply-files';
@@ -381,17 +382,17 @@ const NoticeLine = memo(function NoticeLine({ entry, enter }: { entry: Conversat
 const Reply = memo(AssistantReply);
 
 // Your message, or a planner's or Agentrix's on your side of the rail.
-const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, enter, onError }: {
-  entry: ConversationEntry; lead: string | null; members: readonly TeamName[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
+const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, enter, projectId, onError }: {
+  entry: ConversationEntry; projectId: string; lead: string | null; members: readonly TeamName[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
 }) {
   const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner';
   const words = readable(entry.text || ''), text = speaker.kind === 'system' ? shownMarks(words) : words;
   const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
   return <TimelineStep at={entry.at} kind="user" who={who} detail={speaker.detail} latest={latest} mark={mark} enter={enter}>
-    <Message id={entry.id} text={entry.omitted ? undefined : text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
+    <Message id={entry.id} text={entry.omitted ? undefined : splitNotes(text).text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
       {entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
       <UserMessage text={text} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
-        to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} />
+        to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} projectId={projectId} onError={onError} />
       {(entry as MessageEntry).deliveries?.length ? <DeliveryNotes deliveries={(entry as MessageEntry).deliveries!} members={members} /> : null}</Message>
   </TimelineStep>;
 });
@@ -683,7 +684,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
       {decorations?.frame?.before}
       {placed.interleave(turns.map((turn, index) => {
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser}
-          enter={turnEnter(arrival, turn.entry.id)} onError={report} />;
+          enter={turnEnter(arrival, turn.entry.id)} projectId={projectId} onError={report} />;
         if (turn.kind === 'notice') return <NoticeLine key={turn.entry.id} entry={turn.entry} enter={turnEnter(arrival, turn.entry.id)} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         const words = turn.blocks.filter(block => block.kind === 'message').at(-1), said = words && blockKey(words);

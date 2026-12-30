@@ -51,6 +51,8 @@ const load = makeLoader({
   '../voice/voice-input': { dictateInto: () => () => {}, useVoice: () => ({ recording: null }), voiceBoxChanged: () => {} },
   '../voice/VoiceButton': { VoiceButton: ({ disabled, name }) => React.createElement('button', { type: 'button', className: 'icon-button voice-button', disabled, 'aria-label': `语音输入 ${name}` }) },
   '../voice/VoiceUndoBar': { VoiceUndoBar: () => null },
+  // Reading a video and opening a file need a browser and main (tests/video-*.test.cjs, tests/file-message.test.cjs).
+  './video-frames.ts': { isVideo: () => false, readVideo: async () => {} }, './open-attached': { openAttached: async () => {} },
 });
 const routingCommand = load('shared/routing-command.ts');
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -1337,11 +1339,11 @@ test('a message the runtime queued keeps the time it was sent from here, pending
   assert.equal(nativeEntries(delivered, [{ ...sent[0], at: 9000 }])[0].at, 5000, 'the earlier of the two');
 });
 
-test('a picture pasted or dropped joins the next message, and pictures alone can be sent; what the runtime would refuse is refused first, with the reason', async () => {
+test('a picture pasted or dropped joins the next message, and pictures alone can be sent; what the runtime takes as no picture goes as a file', async () => {
   const sends = [], view = sessionView(idle, { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } });
   const reader = globalThis.FileReader;
   globalThis.FileReader = class { readAsDataURL(file) { setImmediate(() => { this.result = `data:${file.type};base64,${file.body}`; this.onload(); }); } };
-  const file = (type, body = 'AAAA', size = 4) => ({ type, body, size });
+  const file = (type, body = 'AAAA', size = 4) => ({ type, body, size, name: `${body}.${type.slice(6)}` });
   const attached = () => elements(view.tree()).find(node => node.type === view.parts.UserImages)?.props.images;
   const sendButton = () => elements(view.tree()).find(node => node.type === 'button' && /reading-send/.test(node.props.className ?? ''));
   const paste = (items, text = '') => { const prevented = []; view.box().props.onPaste({ clipboardData: { getData: () => text, items }, preventDefault: () => prevented.push(true) }); return prevented.length; };
@@ -1349,6 +1351,8 @@ test('a picture pasted or dropped joins the next message, and pictures alone can
   const root = () => elements(view.tree()).find(node => node.props?.['data-native-session']).props;
   const drop = (files, types = ['Files']) => { const prevented = [], dataTransfer = { types, files }; root().onDrop({ dataTransfer, preventDefault: () => prevented.push(true) }); return prevented.length; };
   const error = () => elements(view.tree()).find(node => node.props?.role === 'alert')?.props.children;
+  const chips = () => elements(view.tree()).find(node => node.type?.name === 'FileChips').props, adding = () => chips().adding.map(({ name }) => name);
+  const stopAdding = () => chips().adding.forEach(read => chips().onStop(read));
   try {
     assert.equal(sendButton().props.disabled, true, 'nothing to send yet');
     assert.equal(paste([item(file('image/png'))], 'copied words'), 0, 'a paste with words is the box’s own');
@@ -1357,15 +1361,16 @@ test('a picture pasted or dropped joins the next message, and pictures alone can
     await settle(); view.tree();
     assert.deepEqual(attached(), ['data:image/png;base64,AAAA']);
     assert.equal(sendButton().props.disabled, false, 'a picture alone can be sent');
-    paste([item(file('image/gif'))]); await settle();
-    assert.deepEqual([attached().length, error()], [1, '只能附加 PNG、JPEG 或 WebP 图片。'], 'a format the runtime refuses is refused before it is attached');
+    paste([item(file('image/gif', 'G'))]); await settle();
+    assert.deepEqual([attached().length, error(), adding()], [1, undefined, ['G.gif']], 'a format the runtime takes as no picture goes as a file');
     paste([item(file('image/webp', 'W', 6 * 1024 * 1024))]); await settle();
-    assert.deepEqual([attached().length, error()], [1, '图片太大（超过 5 MB），请压缩后再附加。']);
+    assert.deepEqual([attached().length, error(), adding()], [1, undefined, ['G.gif', 'W.webp']], 'so does one over 5 MB');
     assert.equal(drop([file('image/jpeg', 'BBBB')]), 1, 'the drop is taken so the window does not open the file'); await settle(); view.tree();
-    assert.deepEqual([attached(), error()], [['data:image/png;base64,AAAA', 'data:image/jpeg;base64,BBBB'], undefined], 'a drop adds to the pictures and clears the earlier error');
+    assert.deepEqual([attached(), error()], [['data:image/png;base64,AAAA', 'data:image/jpeg;base64,BBBB'], undefined], 'a drop adds to the pictures');
     assert.equal(drop([], ['text/plain']), 0, 'a drag that carries no file is left alone');
     drop([file('image/png', 'C'), file('image/png', 'D'), file('image/png', 'E')]); await settle(); view.tree();
-    assert.deepEqual([attached().length, error()], [4, '最多附加 4 张图片，请先移除一张。'], 'four pictures at most');
+    assert.deepEqual([attached().length, error(), adding()], [4, undefined, ['G.gif', 'W.webp', 'E.png']], 'four pictures at most, the fifth goes as a file');
+    stopAdding(); await settle();
     view.press(); await settle(); view.tree();
     assert.equal(sends.length, 1, 'Enter with only pictures sends them');
     assert.deepEqual([sends[0][3], sends[0][4].length], ['', 4], 'pictures alone need no words');
@@ -2204,7 +2209,7 @@ test('why a switch failed wraps in the path note and is never cut', () => {
 });
 
 // ---- guards -------------------------------------------------------------------------------------------------------------------------
-test('the native view writes to no terminal, never expands a project, and reaches the main process only through the bridge file', () => {
+test('the native view writes to no terminal, never expands a project, and reaches the main process only through the bridge file and what takes attachments', () => {
   const folder = 'src/features/native-session';
   const files = fs.readdirSync(path.join(src, 'features/native-session')).filter(file => /\.tsx?$/.test(file));
   const forbidden = ['writeTerminal', 'startTerminal', 'closeTerminal',
@@ -2214,7 +2219,7 @@ test('the native view writes to no terminal, never expands a project, and reache
   for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden.filter(name => !allowed(file).includes(name))), [], file);
   const windowBridge = node => ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
     && node.expression.text === 'window' && node.name.text === 'agentrix';
-  assert.deepEqual(files.filter(file => sourceNodes(folder + '/' + file, windowBridge).length), ['native-bridge.ts']);
+  assert.deepEqual(files.filter(file => sourceNodes(folder + '/' + file, windowBridge).length), ['attached-files.ts', 'native-bridge.ts', 'video-speech.ts']);
 });
 
 test('interventions have no planner relay sender or mounted renderer listener', () => {
@@ -3071,7 +3076,7 @@ test('a message sent while a mark is still checked waits for the answer, goes on
   assert.deepEqual([card.talks.length, card.shown(view)[0]], [1, 'again, and more'], 'words written meanwhile are the owner’s to send');
 });
 
-test('a picture taken off or attached while a mark is still checked keeps the message in the box, a refused one with its reason; one being read before goes along', async t => {
+test('a picture taken off or attached while a mark is still checked keeps the message in the box, one that cannot be read with its reason; one being read before goes along', async t => {
   const card = switchCard(t), view = card.open('rs1'), all = { ok: true, value: TEAM };
   const check = async () => { const read = Promise.withResolvers(); card.members = () => read.promise; await card.mark(view, 'frontend'); return read; };
   const unmark = async () => { view.find(node => node.type === view.parts.MentionTargets).props.onRemove('frontend'); await card.draw(view); };
@@ -3082,8 +3087,8 @@ test('a picture taken off or attached while a mark is still checked keeps the me
   await unmark(); read = await check(); await card.post(view, 'look'); await card.picture(view, 'A'); await answer(read);
   assert.deepEqual([card.talks, card.shown(view)], [[], ['look', ['backend', 'frontend'], null, [PICTURE('A')]]]);
   await unmark(); read = await check(); await card.post(view);
-  const large = { type: 'image/png', size: 50 * 1024 * 1024 };
-  view.box().props.onPaste({ clipboardData: { getData: () => '', items: [{ kind: 'file', type: large.type, getAsFile: () => large }] }, preventDefault() {} });
+  const broken = { type: 'image/png', size: 4 }; // no FileReader here reads it
+  view.box().props.onPaste({ clipboardData: { getData: () => '', items: [{ kind: 'file', type: broken.type, getAsFile: () => broken }] }, preventDefault() {} });
   await card.draw(view); const reason = alertOf(view); assert.ok(reason); await answer(read);
   assert.deepEqual([card.talks, alertOf(view)], [[], reason]);
   await unmark(); const reading = Promise.withResolvers(); await card.picture(view, 'B', reading.promise);
@@ -5285,17 +5290,18 @@ test('words dictated while ↑ shows a sent message go to the draft under it, wh
   document.activeElement = null;
 });
 
-test('pictures dropped at once are counted together, and one that joins never clears the error of another', async () => {
+test('pictures dropped at once are counted together, those still being read too, and the ones past the fourth go as files', async () => {
   const view = sessionView(idle, {}), reader = globalThis.FileReader;
   globalThis.FileReader = class { readAsDataURL(file) { Promise.resolve().then(() => { this.result = `data:${file.type};base64,${file.body}`; this.onload(); }); } };
   const drop = (...files) => elements(view.tree()).find(node => node.props?.['data-native-session']).props.onDrop({ preventDefault() {},
-    dataTransfer: { types: ['Files'], files: files.map(([body, type = 'image/png']) => ({ type, body, size: 4 })) } });
-  const state = () => [elements(view.tree()).find(node => node.type === view.parts.UserImages)?.props.images.length, elements(view.tree()).find(node => node.props?.role === 'alert')?.props.children];
+    dataTransfer: { types: ['Files'], files: files.map(([body, type = 'image/png']) => ({ type, body, name: body, size: 4 })) } });
+  const state = () => [elements(view.tree()).find(node => node.type === view.parts.UserImages)?.props.images.length, elements(view.tree()).find(node => node.props?.role === 'alert')?.props.children,
+    elements(view.tree()).find(node => node.type?.name === 'FileChips').props.adding.map(({ name }) => name)];
   try {
     drop(['A', 'image/gif']); drop(['B']); await settle(); await settle();
-    assert.deepEqual(state(), [1, '只能附加 PNG、JPEG 或 WebP 图片。']);
+    assert.deepEqual(state(), [1, undefined, ['A']]);
     drop(['C'], ['D']); drop(['E'], ['F']); await settle(); await settle();
-    assert.deepEqual(state(), [4, '最多附加 4 张图片，请先移除一张。'], 'the picture left out is told');
+    assert.deepEqual(state(), [4, undefined, ['A', 'F']]);
   } finally { globalThis.FileReader = reader; view.done(); }
 });
 

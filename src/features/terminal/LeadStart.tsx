@@ -10,7 +10,7 @@ import { heldFirstMessage, keepDraft, moveWords, returnFirstMessage, sendDraft, 
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
-import { draftsOf, fitsPane, isUnsure, leaveTyping, paneWords, readPane, settlePane, takeInPane, typedOf, watchDrafts, wayOf } from '../native-session/draft-handoff.ts';
+import { attachedWords, draftsOf, fitsPane, isUnsure, leaveTyping, paneWords, readPane, settlePane, takeInPane, typedOf, watchDrafts, wayOf } from '../native-session/draft-handoff.ts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { PlacedWords } from '../native-session/composer-text.ts';
@@ -168,7 +168,8 @@ function returnedRows(terminalId: string, unsent: ReturnType<typeof draftsOf>['u
   const words: UnsentWords = { t, lead, wayOf, labelOf: target => memberLabel(target, t), unsure: draft => isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复'),
     missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
     reasonOf: (kept, to) => returnedWords(kept, to.lead ? agent : to.name) ?? (to.unknown ? null : unexplained(to.lead ? agent : '')) };
-  return unsent.map((draft): UnsentRow => ({ id: draft.id, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, null), about: aboutUnsent(draft, words), why: whyUnsent(draft, words),
+  return unsent.map((draft): UnsentRow => ({ id: draft.id, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, null),
+    about: [aboutUnsent(draft, words), attachedWords(draft, t)].filter(Boolean).join(' · '), why: whyUnsent(draft, words),
     waiting: !fitsPane(draft) && t('对话开始后可以取回'), take: fitsPane(draft) ? () => take(draft.id) : undefined }));
 }
 

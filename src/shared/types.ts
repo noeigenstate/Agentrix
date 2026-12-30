@@ -89,15 +89,19 @@ export type AgentIntervention = { id: string; callId: string; text: string; at: 
 export type AgentUsage = { provider: string | null; context: { used: number; window: number } | null; round: AgentTokens | null; total: AgentTokens | null; limits: { minutes: number | null; percent: number; resetsAt: number | null }[]; limitsAt?: number | null; limitsFrom?: string | null; resets?: { left: number | null; total: number | null } | null; resetQuery?: { state: 'loading' | 'ready' | 'unavailable' | 'error'; reason?: string; at?: number }; calls?: AgentCall[]; model?: string | null; rate?: TokenRate | null };
 export type RolePermissionsNotice = { projectId: string; terminalId: string; message: string };
 
-// The words typed in a message box and not sent (electron/app/typed-drafts.cjs). missing: how many pictures were with them; nobody: they were for members, whom the
+// The words typed in a message box and not sent (electron/app/typed-drafts.cjs). missing: how many pictures were with them;
+// reading: how many videos, pictures and files of them are being read now; notRead: how many were as the app or the page ended, until the owner attaches again; unread: what is said
+// of those by name, or of one that could not be read; stands: why a message that was to go by itself did not: one before it did not go, the conversation was left, or the app or
+// the page ended; nobody: they were for members, whom the
 // owner has to name again; why: main's reason for each one who refused them, where they are a message that came back; revision: how often the terminal's drafts had
 // changed; returned: the messages that wait among the unsent ones, the oldest first; at: when words of an earlier start were kept, as long as they are not in the box.
-type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; nobody?: true; why?: Readonly<Record<string, string>> };
+type KeptWords = { text: string; quote: { who: string; excerpt: string } | null; missing?: number; reading?: number; notRead?: number; unread?: string;
+  stands?: 'before' | 'left' | 'restart'; nobody?: true; why?: Readonly<Record<string, string>> };
 // The box and a message that waits are kept whole. pictures: a file each beside the record, data where the other side does not have it yet; targets: whom it goes to (none: the lead);
 // gone: the names of those it was for whom the team has no more.
 export type KeptPicture = { name: string; data?: string };
 export type KeptTarget = { seat: string; name: string; lead?: true; copy?: RoomCopy };
-type KeptWhole = KeptWords & { pictures?: KeptPicture[]; targets?: KeptTarget[]; gone?: string[] };
+type KeptWhole = KeptWords & { pictures?: KeptPicture[]; files?: AttachedFile[]; targets?: KeptTarget[]; gone?: string[] };
 export type ReturnedDraft = KeptWhole & { id: string };
 export type TypedDraft = KeptWhole & { revision: number; returned?: ReturnedDraft[]; at?: number };
 export type ProjectTerminal = {
@@ -208,6 +212,8 @@ export type TerminalPaste = { id: string; sessionId: string; text: string; lineB
 export type TerminalReply = TerminalView & { seq: number; needsAck?: boolean };
 // size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
+// A file or folder that goes with a message: where the agent finds it, on its own computer. size: null for a folder.
+export type AttachedFile = { name: string; size: number | null; path: string; folder?: true };
 export type RemoteDownload = { savedTo: string; bytes: number; cancelled?: false } | { cancelled: true };
 export type FileProgress = {
   projectId: string; text: string; operation?: 'copy' | 'paste' | 'upload' | 'download';
@@ -686,6 +692,10 @@ type Bridge = {
   // A copy of a generated picture to where the reader picks in a save dialog: the path written, null when dismissed.
   saveImageAs(file: string, projectId?: string): Promise<Result<string | null>>;
   agentDocument(projectId: string, file: string): Promise<Result<{ content: string; truncated: boolean }>>;
+  // A file or folder the owner handed over, for a message; pasted: its name and bytes, for one without a path. id: any new one, for its progress and cancel.
+  attachFile(terminalId: string, id: string, file: File, pasted?: { name: string; bytes: ArrayBuffer }): Promise<Result<AttachedFile>>;
+  cancelAttach(id: string): Promise<Result<void>>;
+  onAttachProgress(callback: (progress: { id: string; share: number }) => void): () => void;
   saveImage(terminalId: string, bytes: ArrayBuffer, type: string): Promise<Result<string>>;
   clipboardImage(terminalId: string): Promise<Result<string | null>>;
   fileCard(id: string, file: string): Promise<Result<FileCard>>;

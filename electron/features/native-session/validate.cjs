@@ -114,13 +114,25 @@ const recipients = value => ids(value.seats) && typeof value.withLead === 'boole
 // Why a draft came back, by whom it was for: '' is the lead, a role goes by its seat or its run.
 const validReasons = why => object(why) && Object.keys(why).length <= 100
   && Object.entries(why).every(([who, reason]) => (who === '' || id(who)) && text(reason, 2000));
+// The video of a draft as the window has it: main reads nothing in it, but its pictures are pictures.
+const QUIET = ['none', 'no-audio', 'no-model', 'failed', 'too-long'];
+const validClip = clip => exact(clip, ['name', 'seconds', 'width', 'height', 'poster', 'sheets', 'path', 'said', 'quiet']) && text(clip.name, undefined, true)
+  && [clip.seconds, clip.width, clip.height].every(value => Number.isFinite(value) && value >= 0) && Array.isArray(clip.sheets) && clip.sheets.length <= 4
+  && validImages([clip.poster, ...clip.sheets]) && [clip.path, clip.said].every(value => value === null || text(value, undefined, true)) && QUIET.includes(clip.quiet);
+const validFile = file => exact(file, ['name', 'size', 'path', 'folder']) && text(file.name) && text(file.path) && (file.size === null || count(file.size))
+  && (file.folder === undefined || file.folder === true);
 function validRoomDraft(draft) {
-  return exact(draft, ['key', 'text', 'quote', 'seats', 'withLead', 'runs', 'resendOf', 'images', 'missingImages', 'box', 'unsure', 'why'])
+  return exact(draft, ['key', 'text', 'quote', 'clip', 'files', 'seats', 'withLead', 'runs', 'resendOf', 'images', 'missingImages', 'reading', 'stands', 'box', 'unsure', 'why'])
     && id(draft.key) && text(draft.text, undefined, true)
     && (draft.quote === undefined || exact(draft.quote, ['who', 'excerpt']) && [draft.quote.who, draft.quote.excerpt].every(value => text(value, undefined, true)))
+    && (draft.clip === undefined || validClip(draft.clip))
+    && (draft.files === undefined || Array.isArray(draft.files) && draft.files.length <= 10 && draft.files.every(validFile))
     && recipients(draft) && (draft.runs === undefined || ids(draft.runs)) && (draft.unsure === undefined || exact(draft.unsure, ['seats', 'withLead']) && recipients(draft.unsure))
     && (draft.resendOf === undefined || id(draft.resendOf)) && Array.isArray(draft.images) && validImages(draft.images)
-    && (draft.missingImages === undefined || count(draft.missingImages)) && (draft.box === undefined || typeof draft.box === 'boolean')
+    && (draft.missingImages === undefined || count(draft.missingImages))
+    // So many of its videos, pictures or files are not read whole; stands: why it did not go.
+    && (draft.reading === undefined || count(draft.reading) && draft.reading > 0) && (draft.stands === undefined || text(draft.stands, 200))
+    && (draft.box === undefined || typeof draft.box === 'boolean')
     && (draft.why === undefined || validReasons(draft.why));
 }
 function validHandoff(answer) {

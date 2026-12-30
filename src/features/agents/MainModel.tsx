@@ -10,6 +10,7 @@ import { actionText } from './action-text';
 import { CALL_STATES, ModelHead, effortWord, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
+import { splitNotes } from '../../shared/message-notes.ts';
 import { routedLead } from '../../shared/lead-routing-notices.ts';
 import { leadState } from './lead-state.ts';
 import { followSeats } from './routing-store.ts';
@@ -168,7 +169,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   function promptTask(prompt: (typeof prompts)[number]) {
     const active = prompt.state === 'working' && activity === 'working', waiting = prompt === working && activity === 'waiting';
     return task(active ? CALL_STATES.running.icon : <Circle size={14} aria-hidden="true" />, active ? 'is-working' : waiting ? 'is-idle' : 'is-queued',
-      t(active ? '处理中' : waiting ? '等待你确认' : prompt.state === 'delivered' ? '已送达' : held), prompt.summary, prompt.text, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
+      t(active ? '处理中' : waiting ? '等待你确认' : prompt.state === 'delivered' ? '已送达' : held), prompt.summary, splitNotes(prompt.text).text || prompt.summary, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
   }
   return <section className="activity-card activity-main agent-team-group" aria-label={t('主模型')}>
     <h4>{seats?.conductor === false ? t('主模型') : currentLanguage() === 'en' ? t('Agent 面板 · 总指挥') : t('总指挥')}</h4>
@@ -185,7 +186,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
       {!prompts.length && !background && (activity === 'complete' || activity === 'interrupted') && (ended
         ? task(activity === 'complete' ? <CheckCircle size={14} weight="fill" aria-hidden="true" />
           : failedEnd ? <WarningCircle size={14} aria-hidden="true" /> : <Circle size={14} aria-hidden="true" />,
-          activity === 'complete' ? 'is-done' : 'is-idle', state, ended.summary, ended.text,
+          activity === 'complete' ? 'is-done' : 'is-idle', state, ended.summary, splitNotes(ended.text).text || ended.summary,
           activity === 'complete' && endedAt ? resetTime(endedAt) : '')
         : <li className="is-idle"><span className="activity-row-icon">{failedEnd ? <WarningCircle size={14} aria-hidden="true" />
           : <Circle size={14} aria-hidden="true" />}</span><p>{state}</p><span /></li>)}

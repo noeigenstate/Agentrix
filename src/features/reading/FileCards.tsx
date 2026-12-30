@@ -63,6 +63,14 @@ export function FileCards({ projectId, files, renderMarkdown, onError, quiet = f
   </div>;
 }
 
+// Standalone local images open by absolute path; images on a project share open through its file boundary.
+// A Markdown file outside the project is read as a document; pages and videos resolve their own preview folder.
+export function showCard(projectId: string, shown: Card) {
+  if (shown.kind === 'image' && !shown.remote && /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(shown.path)) return showPopup({ kind: 'image', path: shown.path });
+  if (shown.kind === 'markdown' && shown.outside) return showPopup({ kind: 'document', projectId, path: shown.path });
+  showPopup({ kind: 'file', projectId, path: shown.path });
+}
+
 function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved, onFailed, compact }: { projectId: string; file: string; renderMarkdown: (text: string) => ReactNode;
   onError: (message: string) => void; quiet: boolean; onResolved: (file: string, card: Card) => void;
   onFailed: (file: string) => void; compact: boolean }) {
@@ -96,20 +104,13 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved,
   const name = file.split(/[\\/]/).pop() || file;
   const kind = card?.kind ?? (/\.html?$/i.test(file) ? 'html' : /\.(?:md|markdown|mdx)$/i.test(file) ? 'markdown' : /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file) ? 'image' : 'video');
   const Icon = kind === 'html' ? FileHtml : kind === 'video' ? FilmStrip : kind === 'image' ? ImageIcon : FileText;
-  // Standalone local images open by absolute path; images on a project share open through its file boundary.
-  // A Markdown file outside the project is read as a document; pages and videos resolve their own preview folder.
-  const show = (shown: Card) => {
-    if (shown.kind === 'image' && !shown.remote && /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(shown.path)) return showPopup({ kind: 'image', path: shown.path });
-    if (shown.kind === 'markdown' && shown.outside) return showPopup({ kind: 'document', projectId, path: shown.path });
-    showPopup({ kind: 'file', projectId, path: shown.path });
-  };
   // A click before the card loaded still resolves through the main process, never the raw agent path.
   const open = async () => {
-    if (card) { show(card); return; }
+    if (card) { showCard(projectId, card); return; }
     if (failed) { onError(t(failed)); return; }
     try {
       const result = await window.agentrix.fileCard(projectId, file);
-      if (result.ok) { setCard(result.value); show(result.value); }
+      if (result.ok) { setCard(result.value); showCard(projectId, result.value); }
       else onError(t(result.error));
     } catch { onError(t('无法预览此文件。')); }
   };

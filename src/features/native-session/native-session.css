@@ -37,6 +37,7 @@
   color: var(--text-2); }
 /* The words keep room to read: in a narrow card the way on goes under them instead of squeezing them, and two ways (a failed session whose conversation is
    known) go together. No :has() here: one with a sibling in it made the page weigh the style of every message again at each new word of a reply. */
+.native-ended + .reading-outbox { margin-top: 12px; }
 .native-ended > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .native-ended > div { display: flex; flex-wrap: wrap; gap: 12px; }
 

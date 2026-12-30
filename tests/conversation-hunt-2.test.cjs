@@ -97,6 +97,7 @@ function sessionView(t, id, { said = [], team = TEAM } = {}) {
   };
   view.marks = () => view.all.find(({ type }) => type === parts.MentionTargets)?.props;
   view.pictures = () => view.all.find(({ type }) => type === parts.UserImages)?.props.images.length ?? 0;
+  view.adding = () => view.all.find(({ type }) => type?.name === 'FileChips').props.adding.map(({ name }) => name);
   view.room = inserts => { view.all.find(({ props }) => props.onInserts).props.onInserts(inserts); view.draw(); };
   view.press = async (key, caret = 0) => { node.setSelectionRange(caret, caret); view.box.onKeyDown({ key, nativeEvent: {}, currentTarget: node, timeStamp: 1000, preventDefault() {} }); await settle(); return view.draw(); };
   view.type = value => { Object.assign(node, { value, selectionStart: value.length, selectionEnd: value.length }); view.box.onChange({ target: { value } }); return view.draw(); };
@@ -199,17 +200,21 @@ test('a highlight across messages keeps the browser’s copy menu, by the mouse 
 });
 
 // ── 4. Several pictures pasted at once ──
-test('pictures pasted at once are all attached up to four, and those left out are told by name or place with the reason', async t => {
+test('pictures pasted at once are all attached up to four, the others go as files, and those that cannot be read are told by name or place', async t => {
   const reader = globalThis.FileReader;
-  globalThis.FileReader = class { readAsDataURL(file) { Promise.resolve().then(() => { this.result = `data:${file.type};base64,${file.body}`; this.onload(); }); } };
+  globalThis.FileReader = class { readAsDataURL(file) { Promise.resolve().then(() => { if (file.body === 'bad') { this.onerror(); return; } this.result = `data:${file.type};base64,${file.body}`; this.onload(); }); } };
   t.after(() => { globalThis.FileReader = reader; });
   const view = sessionView(t, 'pictures'), id = 'pictures', file = (body, name = 'image.png', type = 'image/png', size = 4) => ({ body, name, type, size });
   const paste = async (...files) => { view.box.onPaste({ clipboardData: { getData: () => '', items: files.map(each => ({ kind: 'file', type: each.type, getAsFile: () => each })) }, preventDefault() {} }); await settle(); view.draw();
-    return [view.pictures(), ...view.alerts()]; };
-  assert.deepEqual(await paste(file('A'), file('B'), file('C')), [3]);
-  assert.deepEqual(await paste(file('D'), file('E'), file('F')), [4, '没有附加：第 2 张、第 3 张。最多附加 4 张图片，请先移除一张。']);
+    return [view.pictures(), view.adding(), ...view.alerts()]; };
+  assert.deepEqual(await paste(file('A'), file('B'), file('C')), [3, []]);
+  assert.deepEqual(await paste(file('D'), file('E'), file('F')), [4, ['2 个文件']]);
   drafts.writeBox(id, { images: [] });
   assert.deepEqual(await paste(file('G', 'g.gif', 'image/gif'), file('H', 'h.png'), file('I', 'i.webp', 'image/webp', 6 * 1024 * 1024), file('J', 'j.pdf', 'application/pdf'), file('K', 'k.jpg', 'image/jpeg')),
-    [2, '没有附加：g.gif、j.pdf。只能附加 PNG、JPEG 或 WebP 图片。\n没有附加：i.webp。图片太大（超过 5 MB），请压缩后再附加。'], 'one that cannot go takes no place of one that can');
-  assert.deepEqual(await paste(file('L', 'l.gif', 'image/gif')), [2, '只能附加 PNG、JPEG 或 WebP 图片。'], 'one alone needs no name');
+    [2, ['2 个文件', '3 个文件']], 'one that goes as a file takes no place of a picture');
+  drafts.writeBox(id, { images: [] });
+  const added = ['2 个文件', '3 个文件'];
+  assert.deepEqual(await paste(file('bad', 'l.png'), file('M', 'm.png')), [1, added, '没有附加：l.png。无法读取这张图片。']);
+  assert.deepEqual(await paste(file('bad'), file('N'), file('bad')), [2, added, '没有附加：第 1 张、第 3 张。无法读取这张图片。']);
+  assert.deepEqual(await paste(file('bad')), [2, added, '无法读取这张图片。'], 'one alone needs no name');
 });

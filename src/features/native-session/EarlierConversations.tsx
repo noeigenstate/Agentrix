@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { WarningCircle, X } from '@phosphor-icons/react';
 import { currentLanguage, t } from '../../shared/i18n';
+import { excerptShown } from '../../shared/message-notes.ts';
 import { knownTime, relativeTime } from '../../shared/time';
 import type { NativeHistorySession } from '../../shared/types';
 import { nativeBridge, type NativeAgent } from './native-bridge.ts';
@@ -82,7 +83,7 @@ export function EarlierConversations({ agent, terminalId, sessionId, onOpen, onC
       </header>
       <div className="native-panel-body earlier-body">
         {rows.length > 0 && <ul className="earlier-list">{rows.map(({ id, title: name, at }) => {
-          const words = name?.trim() || t('未命名对话'), used = knownTime(at), day = used && new Date(used);
+          const words = excerptShown(name?.trim() ?? '', t) || t('未命名对话'), used = knownTime(at), day = used && new Date(used);
           return <li key={id}><button type="button" className="earlier-row" onClick={() => onOpen(id)}><span title={words}>{words}</span>
             {day && <time dateTime={day.toISOString()} title={day.toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN')}>{relativeTime(used, now)}</time>}</button></li>;
         })}</ul>}

@@ -138,13 +138,18 @@ test('a raw English failure never reaches the owner', async () => {
   assert.equal((await f.send()).reason, '角色未能收到消息。');
 });
 
-test('pictures over a member’s limit are refused with their size and the limit', async () => {
-  const f = room(), running = await f.send({ images: [picture(1.7 * MB)] });
-  assert.equal(running.status, 'failed');
-  assert.match(running.reason, /1\.7 MB.*最多 1\.5 MB/);
+test('pictures over a member’s limit go as files its message names, and one that cannot be saved says so in the owner’s words', async () => {
+  const inbox = [], saved = [];
+  const f = room({ async intervene(_pane, _call, text, _id, images) { inbox.push({ text, images }); return { status: 'delivered' }; },
+    async saveFile(_room, run, name, data) { saved.push([run.id, data.length]); return `/files/${name}`; } });
+  assert.equal((await f.send({ images: [picture(1.7 * MB)] })).status, 'delivered');
+  assert.deepEqual([inbox[0].images, saved], [[], [['run-a', Math.ceil(1.7 * MB / 3) * 3]]]);
+  assert.match(inbox[0].text, /第 1 张图片：\/files\/owner-[\da-f-]{36}-picture-1\.png/);
   f.state.runs = [];
-  await assert.rejects(f.send({ images: Array(3).fill(picture(3.5 * MB)) }), /10\.5 MB.*最多 9 MB/);
-  assert.equal((await f.send({ images: [picture(3.5 * MB)] })).status, 'started', 'within the limit it goes');
+  assert.equal((await f.send({ images: Array(3).fill(picture(3.5 * MB)) })).status, 'started');
+  assert.equal(f.launched[0].images.length, 3, 'a start gets them all and sorts them itself');
+  const full = room({ async saveFile() { throw new Error('ENOSPC: no space left'); } }), item = await full.send({ images: [picture(1.7 * MB)] });
+  assert.deepEqual([item.status, item.reason, full.written, full.revoked], ['failed', '角色未能收到消息。', [], ['run-a']]);
 });
 
 test('a role stopped while it waited for the computer says so, and one that never started keeps its own words', async t => {
@@ -185,11 +190,13 @@ async function local(t, { pushControl, receipt = async () => null } = {}) {
   function open({ gone = false } = {}) {
     const memory = createMainMemory({ userData }), pushed = [], findTerminal = id => id === 'pane' ? { project } : null;
     const session = { terminalId: 'pane', sessionId: 'lead', sessionKey: 'key', agent: 'claude', nativeRuntimeSessionId: 'segment', cliProviderId: 'thread' };
-    const calls = session.calls = new AgentCalls({ local: false }), sessions = new Map([['pane', session]]), deps = { sessions, store: { findTerminal }, callsOf: () => calls, report: assert.fail };
+    const calls = session.calls = new AgentCalls({ local: false }), sessions = new Map([['pane', session]]);
+    // What is still at work once the app is closed finds its folder gone.
+    const report = error => { if (!closed) assert.fail(error); }, deps = { sessions, store: { findTerminal }, callsOf: () => calls, report };
     const intake = createDispatchIntake(deps);
     const interventions = createInterventions({ resolve: intake.resolveIntervention, facts: createRunFacts({ memory, projectOf: () => project }),
       pushControl: (...args) => pushControl?.(app, ...args) });
-    const host = deps.roomHost = createRoomHost({ memory, report: assert.fail, intervene: interventions.interveneRoom, readReceipt: receipt,
+    const host = deps.roomHost = createRoomHost({ memory, report, intervene: interventions.interveneRoom, readReceipt: receipt,
       history: { pendingDirectory: path.join(userData, 'room-pending'), context: () => ({ project, cwd, terminalId: 'pane', segmentId: 'segment', segmentIds: ['segment'],
         session, lead: { kind: 'agent', role: 'lead' } }) },
       routing: () => ({ seatsInfo: () => ({ lead: 'lead', conductor: true, effective: { dev: { model: 'gpt-test' } },
@@ -326,7 +333,7 @@ test('a server’s own refusal is never an unknown delivery', async () => {
 const UNREAD = '角色结束前未收到消息，请再发一次。', UNSURE = /^角色意外结束，不能确定.*再决定是否重发。$/;
 for (const restarted of [false, true]) test(`a helper that is gone settles what it left queued by what its inbox proves (app started again: ${restarted})`, async t => {
   const f = await local(t);
-  let app = f.open();
+  let app = f.open(), lost;
   const read = await f.send(app);
   await f.inbox.take();
   const unread = await f.send(app);
@@ -336,11 +343,12 @@ for (const restarted of [false, true]) test(`a helper that is gone settles what 
     f.team.release(f.runId);
     app = f.open({ gone: true });
     await app.host.refreshRoom('project', 'pane');
-  } else void app.lose();
+  } else lost = app.lose();
   await until(() => app.told(read.messageId)?.status === 'unknown' && app.told(unread.messageId)?.status === 'failed');
   assert.match(app.told(read.messageId).reason, UNSURE);
   assert.equal(app.told(unread.messageId).reason, UNREAD);
   const count = app.pushed.length;
+  await lost;
   await app.host.refreshRoom('project', 'pane');
   assert.equal(app.pushed.filter(entry => entry.deliveries).length, app.pushed.slice(0, count).filter(entry => entry.deliveries).length, 'said once');
 });

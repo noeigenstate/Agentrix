@@ -1,6 +1,7 @@
 // The messages of a conversation as one Tab stop (roving tabindex): Tab reaches one of them, the arrows, Home and End go from message to message, and the
 // links and buttons inside keep their own stops. Written on the elements themselves, so moving draws no message again. The stop is the newest message until
 // the reader goes to another, and again once the focus leaves the conversation: a small card shows its end, and the newest message is never folded away.
+import { excerptWords } from '../../shared/message-notes.ts';
 import { ownWords, plainExcerpt } from './message-quote.ts';
 
 const MESSAGES = '[data-reading-entry][aria-haspopup="menu"]', FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
@@ -56,6 +57,6 @@ export function moveMessage(card: HTMLElement, { key, shiftKey, ctrlKey, altKey,
 const READ = 2000, START = 60;
 /** How a message's words begin, on one plain line, for its accessible name; a long message is not read whole for it. */
 export function messageStart(text: string) {
-  const words = plainExcerpt(ownWords(text.slice(0, READ)));
+  const words = plainExcerpt(ownWords(excerptWords(text.slice(0, READ))));
   return words.length > START ? `${words.slice(0, START).replace(/[\ud800-\udbff]$/, '').trimEnd()}…` : words;
 }

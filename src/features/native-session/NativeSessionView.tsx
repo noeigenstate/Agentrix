@@ -6,7 +6,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
   type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
-import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop, Warning } from '@phosphor-icons/react';
+import { ArrowDown, CircleNotch, Image as ImageIcon, Paperclip, PaperPlaneRight, Stop, Warning } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { currentLanguage, t } from '../../shared/i18n';
@@ -19,10 +19,11 @@ import { VoiceButton } from '../voice/VoiceButton';
 import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, markedWords, memberLabel, MentionPalette, missedWords, MentionTargets,
-  OwnerDecisionLine, pastedPicture,
+  localFilePath, OwnerDecisionLine, pastedPicture,
   ownWords, PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
+import { splitNotes } from '../../shared/message-notes.ts';
 import type { LeadReceipts } from '../room/RoomLive';
 import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, runOf, type RoomMember } from '../../shared/room-types.ts';
 import { resourceWords } from '../../shared/project-state.ts';
@@ -31,8 +32,8 @@ import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, goOnTyping, hearLead, heldSends, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
-  leadMessageOf, leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, placeTyped, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeHeld,
-  takeOut, takeUnsent, typedOf, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+  leadMessageOf, leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, placeTyped, restoreDrafts, reviseDraft, sendOut, sendTurnsBy, setAside, standFor, takeHeld,
+  takeOut, takeUnsent, typedOf, waitTurn, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, requestImages, roomMessages, runningStep, sentMessages, shellRound, type NativePending, type Recipients,
@@ -42,7 +43,7 @@ import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
 import { NativeCutOff } from './NativeCutOff';
-import { MAX_PICTURES, readPictures } from './native-pictures.ts';
+import { isPicture, MAX_PICTURES, readPictures } from './native-pictures.ts';
 import { dismissNative, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
@@ -51,8 +52,14 @@ import { NativePanel } from './NativePanel';
 import { NewConversationAsk } from './NewConversationAsk';
 import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
+import { MAX_FILES, takeFiles } from './attached-files';
+import { apart, attachedWords, together } from './draft-clip.ts';
+import { beginRead, countRead, offeredFile, offerFile, readsNow, readsOf, stopRead, videoRead, watchReads } from './draft-reads.ts';
+import { FileChips } from './FileChips';
+import { isVideo, readVideo } from './video-frames.ts';
+import { VideoChip } from './VideoChip';
 import { useNativeCommands } from './useNativeCommands.ts';
-import { aboutUnsent, picturesLost, unsentList, whomLost, whyUnsent, type UnsentRow, type UnsentWords } from './unsent-list.ts';
+import { aboutUnsent, picturesLost, readsLost, unsentList, whomLost, whyUnsent, type UnsentRow, type UnsentWords } from './unsent-list.ts';
 import { asksChoice, asksMode, ModeQuestion, SwitchLine, SwitchQuestion } from './SwitchNotice';
 import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReason, knownCause, moveTarget, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalReason, refusalWords,
   returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
@@ -250,6 +257,7 @@ function conversationOf(view: ConversationView) {
   const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
     node: <PendingPromptEntries prompts={[message]} receipts={prompt => view.receipts.get(prompt.id)}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} missing={prompt => pending.missing.get(prompt.id)} resendBlocked={!open || !hasContent(message)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
+    projectId={projectId} onError={view.onError}
     queuedNote={queuedNote(view.transport)}
     unconfirmedNote={pending.lost.has(message.id) ? t('未送达：{reason}', { reason: view.whyCard(message.id) }) : undefined}
     lead={speaker.lead} members={speaker.members} onSendNow={view.sendNow}
@@ -289,14 +297,16 @@ function conversationOf(view: ConversationView) {
   </ConversationDecorations.Provider>;
 }
 
-// A draft's words as a message carries them, under its quote, and a message's words as a draft has them, its quote apart: one of the owner's names who said it,
-// and a "> " line that names nobody is words they wrote.
+// A draft's words as a message carries them, under its quote, and a message's words with its quote apart, its notes still under them: one of the owner's names who said it, and a "> " line that names nobody is words they wrote.
 const quoted = ({ quote, text }: Pick<Draft, 'quote' | 'text'>) => withQuote(quote?.excerpt, text, quote?.who);
-const unquoted = (words: string) => { const { quote, who, rest } = splitQuote(words); return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: words, quote: null }; };
+function unquoted(message: string) {
+  const { quote, who, rest } = splitQuote(message);
+  return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: message, quote: null };
+}
 const TALK_WAIT_MS = 10_000;
 // The owner's messages of a conversation, each as its draft had it.
 const ownerSaid = (entries: readonly ConversationEntry[]) =>
-  entries.flatMap(({ role, internal, at, text }) => role === 'user' && !internal && text ? [{ at, text: unquoted(text).text.trim() }] : []);
+  entries.flatMap(({ role, internal, at, text }) => role === 'user' && !internal && text ? [{ at, text: splitNotes(unquoted(text).text).text.trim() }] : []);
 
 // The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn. unnamed: the team has to
 // be read for whom one of them goes to. What is drawn is always the newest, but a key that only changes ordinary words (type) asks for no drawing here: the box shows
@@ -324,7 +334,8 @@ const seatsOf = ({ targets }: Draft) => JSON.stringify(targets.map(wayOf));
 // changed and main's word on that send still leaves it to the same ones.
 function restoreSend(terminalId: string, before: Draft) {
   const now = draftOf(terminalId, before.id), { from, why } = before;
-  if (!now || now.from || !from || now.text !== before.text || now.quote !== before.quote || now.images !== before.images || seatsOf(now) !== seatsOf(before)) return;
+  if (!now || now.from || !from || now.text !== before.text || now.quote !== before.quote || now.images !== before.images
+    || now.clip !== before.clip || now.files !== before.files || seatsOf(now) !== seatsOf(before)) return;
   if (!from.ways.every(way => ['refused', 'unknown'].includes(from.send.ways.get(way) ?? ''))) return;
   const whole = { targets: now.targets, from, why };
   reviseDraft(terminalId, before.id, () => whole);
@@ -374,7 +385,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const { drafts, type, typedBefore, unnamed } = useDrafts(terminalId, handoff);
-  const { box, unsent, hidden, rooms, alone } = drafts, { images: carried, quote } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
+  const { box, unsent, hidden, rooms, alone } = drafts, { images: carried, quote, clip, files } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
   // A sent message ↑ brought is shown over the draft's own words and marks, which stay until it is edited or sent.
   const [brought, drawWalked] = useState<Walked | null>(null), walked = brought?.text ?? null, text = walked ?? box.text, walk = useRef<Walked | null>(null);
   const whom = brought?.to ?? box, { targets } = whom;
@@ -388,7 +399,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const pressAt = useRef(0), commanded = useRef<{ at: number; left: Draft | null }>({ at: 0, left: null });
   const takeCommand = () => { if (walk.current === null) edit(''); else settle(); commanded.current.left = draftsOf(terminalId).box; };
   const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
-  // A file is being dragged over the view (the box takes it as a picture).
+  // A file is being dragged over the view (the box takes it as a picture, a video or a file).
   const [dropping, setDropping] = useState(false);
   // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
   const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]), [receipts, setReceipts] = useState(NO_RECEIPTS);
@@ -584,7 +595,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     return told !== 'refused';
   };
   // A message for the lead alone that does not come from the box, sent as it is and recorded as any other.
-  const tellLead = (draft: Draft) => post(sendOut(terminalId, sessionId, draft), draft.text, draft.images);
+  const tellLead = (draft: Draft) => { const { text: value, images } = together(draft); return post(sendOut(terminalId, sessionId, draft), value, images); };
   // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages, read as
   // the box reads its words: a command does what it does from the box, and a message refused waits among the unsent drafts. One that comes under a session
   // already open goes at once.
@@ -629,32 +640,43 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const ways = standFor(terminalId, messageId, to.map(wayOf)), roles = to.filter(target => ways.includes(wayOf(target)));
     if (gone.length || roles.length) setError(gone.length ? missedWords(gone) : null);
     if (!roles.length) return;
-    const draft = { ...blankDraft(), ...words, images: [...message.images], targets: roles };
-    await talk(sendOut(terminalId, sessionId, draft, ways, messageId), message.text, draft.images, roles);
+    const draft = { ...blankDraft(), ...apart({ text: words.text, images: [...message.images] }), quote: words.quote, targets: roles };
+    await talk(sendOut(terminalId, sessionId, draft, ways, messageId), message.text, [...message.images], roles);
   });
   const resendable = useMemo(() => ({ recorded: rooms, alone, send: resendRoom }), [rooms, alone, resendRoom]);
   // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " and the roles' marks before the words, as
   // the box showed them: the lead's message is the send's one message), and the marked roles get it through main's room at once, even while the lead
   // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
-  // Pictures alone are a message too.
+  // Pictures, a video or files alone are a message too.
   // A mark main has not answered for yet is waited for first, the draft still in the box: not borne out, or once the draft is changed or the box shut, nothing
   // goes. The newest press alone counts. Words ↑ brought stay over the draft until then, so the draft is there again whenever nothing goes.
-  // waits: the unsent drafts that go by themselves, each until its turn comes or the owner takes it back; lastWait: when the last of them has gone.
-  const waits = useRef(new Map<string, object>()), lastWait = useRef<Promise<void> | null>(null);
-  const waitTurn = (id: string, read?: Promise<void>) => {
-    const mine = {}, before = lastWait.current;
-    let release = () => {};
-    const gone = lastWait.current = new Promise<void>(resolve => { release = resolve; });
-    waits.current.set(id, mine);
-    return { turn: Promise.all([before, read]).then(() => { const still = waits.current.get(id) === mine; if (still) waits.current.delete(id); return still; }),
-      leave: () => { if (lastWait.current === gone) lastWait.current = null; release(); } };
-  };
-  const openNow = useRef(sendable), newestSend = useRef<{ dropped?: true } | null>(null);
+  // goesTo: where a message goes now (undefined: to this session), null while it can go nowhere.
+  const openNow = useRef(sendable), goesTo = open ? undefined : move?.to ?? null, newestSend = useRef<{ dropped?: true } | null>(null);
   useLayoutEffect(() => { openNow.current = sendable; return () => { openNow.current = false; }; }, [sendable]);
+  // What was sent and the reply to it are shown at once, even when the owner had scrolled up to read; refused by everybody, the view goes back to where they were
+  // reading (called with what this gives), unless they have moved it since (as the view is, not as it was last drawn: a refusal can come before that).
+  // One for the CLI the session moves to is shown over the box, so the view stays where it is.
+  const follow = (to: Sent['move']) => { if (!to) toBottom(); };
+  const placeToKeep = (to: Sent['move']) => {
+    const readingAt = stuck || to ? undefined : scroller.current?.scrollTop;
+    return () => { if (readingAt === undefined || !following()) return; hold(); scroller.current?.scrollTo({ top: readingAt, behavior: 'instant' }); };
+  };
+  // Sends a draft that is in no box and no list any more, to all it is for.
+  const goOut = async (draft: Draft, to: Sent['move'], goBack: () => void) => {
+    const { quote: of, targets: marks } = draft, value = draft.text.trim(), lead = marks.some(target => target.lead), roles = marks.filter(target => !target.lead);
+    const words = quoted({ quote: of, text: value });
+    const marked = quoted({ quote: of, text: leadMarked(lead ? [...marks.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
+    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(wayOf)];
+    offerFile(draft.id, null);
+    const { images: pictures, text: noted } = together(draft, words), sending = sendOut(terminalId, sessionId, draft, ways, undefined, to);
+    follow(to);
+    const going = [ways.includes(LEAD) && post(sending, together(draft, marked).text, pictures), roles.length > 0 && talk(sending, noted, pictures, roles, lead)];
+    if (!(await Promise.all(going)).some(Boolean)) goBack();
+  };
   // Everything is read from the box as it is at the press, not as it was drawn: a second Enter before the next drawing finds it empty.
   const send = async () => {
     const shown = textNow(), value = shown.trim(), { box: inBox } = draftsOf(terminalId);
-    if (!(value || inBox.images.length) || !sendable) return;
+    if (!(value || inBox.images.length || inBox.clip || inBox.files.length) || !sendable) return;
     const at = pressAt.current, { at: ranAt, left } = commanded.current;
     if (left === inBox && at - ranAt <= DOUBLE_PRESS_MS) { commanded.current.left = null; return; }
     const action = composerAction(value, kind);
@@ -663,43 +685,35 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (action) { commanded.current = { at, left: null }; void actions.run(action, value); return; }
     // The line over the box says it (whom).
     if ((walk.current?.to ?? inBox).nobody) return;
-    // What was sent and the reply to it are shown at once, even when the owner had scrolled up to read; refused by everybody, the view goes back to
-    // where they were reading, unless they have moved it since (as the view is, not as it was last drawn: a refusal can come before that).
-    // One for the CLI the session moves to is shown over the box, so the view stays where it is.
-    const to = open ? undefined : move?.to ?? undefined, follow = () => { if (!to) toBottom(); };
-    const readingAt = stuck || to ? undefined : scroller.current?.scrollTop;
-    const goBack = () => { if (readingAt === undefined || !following()) return; hold(); scroller.current?.scrollTo({ top: readingAt, behavior: 'instant' }); };
+    const to = open ? undefined : move?.to ?? undefined, goBack = placeToKeep(to);
     const press: { dropped?: true } = newestSend.current = {}, asked = inBox;
     const proof = walk.current?.to ? walk.current.proof : asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
     if (proof) {
-      const attached = reads.current.get(asked.id), pasted = pastes.current;
-      follow();
+      const running = readsOf(asked.id), pasted = pastes.current;
+      follow(to);
       const borne = await proof, now = draftsOf(terminalId).box;
       if (newestSend.current !== press) return;
       // A picture the box was already reading goes with it; one attached or taken off since is a change like any other.
       const changed = press.dropped || now.id !== asked.id || now.text !== asked.text || textNow() !== shown || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
-        || pastes.current !== pasted || asked.images.some(picture => !now.images.includes(picture));
-      if (!borne || !openNow.current || attached?.failed || changed) { goBack(); return; }
+        || pastes.current !== pasted || !!asked.clip && now.clip !== asked.clip || asked.images.some(picture => !now.images.includes(picture))
+        || asked.files.some(file => !now.files.includes(file));
+      if (!borne || !openNow.current || running.some(read => read.failed) || changed) { goBack(); return; }
     }
     // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
     if (walk.current !== null) write({ text: walk.current.text, ...walk.current.to });
-    const { box: draft } = draftsOf(terminalId), lead = draft.targets.some(target => target.lead), roles = draft.targets.filter(target => !target.lead);
-    const words = quoted({ quote: draft.quote, text: value });
-    const marked = quoted({ quote: draft.quote, text: leadMarked(lead ? [...draft.targets.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
-    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(wayOf)], reading = reads.current.get(draft.id);
-    // A picture still being read goes with the message it was attached to, which waits for it among the unsent ones, and stays there when it cannot be read
-    // or the owner took it back meanwhile. The messages sent after it wait there too, so none overtakes it.
-    const wait = reading || lastWait.current ? waitTurn(draft.id, reading && attaching.current) : null;
-    if (wait) setAside(terminalId, [draft]);
-    emptyBox(terminalId); settle(); setError(null);
-    const still = wait && await wait.turn, whole = !wait ? draft : still && !reading?.failed ? takeOut(terminalId, draft.id) : undefined;
-    if (!whole) { wait?.leave(); redraw(count => count + 1); return; }
-    const pictures = whole.images, sending = sendOut(terminalId, sessionId, whole, ways, undefined, to);
-    follow();
-    const going = [ways.includes(LEAD) && post(sending, marked, pictures), roles.length > 0 && talk(sending, words, pictures, roles, lead)];
-    wait?.leave();
-    if (!(await Promise.all(going)).some(Boolean)) goBack();
+    const { box: draft } = draftsOf(terminalId), waits = waitTurn(terminalId);
+    if (!waits) emptyBox(terminalId);
+    settle(); setError(null);
+    if (!waits) await goOut(draft, to, goBack);
   };
+  // A message whose turn has come (draft-handoff.ts): the session can have moved on since, so it goes where one goes now, and waits for the owner where none can.
+  const takeTurn = useSteady((id: string) => {
+    const draft = goesTo !== null && takeOut(terminalId, id);
+    if (draft) { void goOut(draft, goesTo, placeToKeep(goesTo)); return; }
+    reviseDraft(terminalId, id, ({ images, clip: film, files: named }) => ({ unread: images.length || film || named.length
+      ? t('附件已经读完，但现在不能发送。请取回后再发。') : t('现在不能发送，请取回后再发。') }));
+  });
+  useLayoutEffect(() => sendTurnsBy(terminalId, takeTurn), [terminalId, takeTurn]);
   const voiceInput = useRef({ writable, edit, walked });
   voiceInput.current = { writable, edit, walked };
   // The draft in the box when a dictation began: the words are its own, also when another one, or a sent message ↑ brought, is shown by the time they are recognized.
@@ -737,30 +751,78 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   }, [terminalId, sessionId]);
   // Any change of the box that dictation did not make (typing, sending, taking a message back) ends the offer to restore the raw words.
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
-  // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
-  // Reads run one after another, so each counts the pictures the ones before it added; an error goes when the owner attaches again, not when another read ends well.
-  // reads: how many are on their way for each draft, and whether one went wrong since the owner last attached to it. pastes: how often the owner did.
-  const attaching = useRef<Promise<void>>(Promise.resolve()), reads = useRef(new Map<string, { left: number; failed: boolean }>()), pastes = useRef(0);
-  // each: several came at once, and each one left out is told.
-  const attach = (files: File[], each = false) => {
-    wakeUp();
-    const id = holdBox(terminalId), mine = reads.current.get(id) ?? { left: 0, failed: false };
-    setError(null); pastes.current++;
-    if (draftOf(terminalId, id)?.unread) reviseDraft(terminalId, id, () => ({ unread: undefined }));
-    mine.left++; mine.failed = false; reads.current.set(id, mine);
-    attaching.current = attaching.current.then(async () => {
-      const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0), each);
-      if (!--mine.left) reads.current.delete(id);
-      if (problem) mine.failed = true;
-      // What went wrong is said at the draft, wherever it is by now.
-      reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES), ...(problem && { unread: problem }) }));
-    });
+  // A picture pasted, dropped or picked joins the ones that go with the next message; one the runtime would not take as a picture, or past the fourth, goes as a file.
+  // Everything attached is read by the window (draft-reads.ts), so it goes on whatever becomes of this view. pastes: how often the owner attached something.
+  const pastes = useRef(0);
+  // A message takes one video, whose read goes on by itself (draft-reads.ts): the pictures do not wait for it, and stay when it fails. It can go as a plain file then.
+  const alsoUnread = (id: string, words: string) => reviseDraft(terminalId, id, ({ unread }) => ({ unread: unread ? `${unread}\n${words}` : words }));
+  const attachVideo = (id: string, [file, ...others]: File[]) => {
+    const { name } = file;
+    if (draftOf(terminalId, id)?.clip || videoRead(id)) { alsoUnread(id, t('一条消息只能附一个视频，请先移除已附的视频。')); return; }
+    beginRead(id, { kind: 'video', name, lost: t('视频“{name}”没有读完，请重新附加。', { name }) },
+      async (signal, onProgress) => readVideo(file, { signal, onProgress, path: await localFilePath(projectId, file) }),
+      (read, reason) => {
+        reviseDraft(terminalId, id, () => read ? { clip: read } : {});
+        if (reason && draftOf(terminalId, id)) { alsoUnread(id, t('没有附加：{which}。{reason}', { which: name, reason })); offerFile(id, file); }
+      });
+    // The copy a reload leaves has it from now on.
+    reviseDraft(terminalId, id, () => ({}));
+    if (others.length) alsoUnread(id, t('一条消息只能附一个视频，这次只附加了“{name}”。', { name }));
   };
-  const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const first = pastedPicture(event.clipboardData);
-    const files = first ? [...event.clipboardData.items].flatMap(item => (item === first || item.kind === 'file') && item.getAsFile() || []) : [];
-    if (!files.length) return;
-    event.preventDefault(); attach(files, true);
+  // Pictures, or files and folders, which go to where the agent can open them. Those of a kind attached before go first, so each batch counts what is there by then; what
+  // could be added stays when the rest could not. take: adds what it can to the draft, and says what is wrong with the rest.
+  const readInto = (id: string, kind: 'pictures' | 'files', given: File[], take: (signal: AbortSignal, onProgress: (share: number) => void) => Promise<string | null>) => {
+    const count = given.length, name = count === 1 ? given[0].name : kind === 'files' ? t('{count} 个文件', { count }) : t('{count} 张图片', { count });
+    const before = readsOf(id).filter(read => read.kind === kind).map(({ done }) => done);
+    beginRead(id, { kind, count, name, lost: t('“{name}”没有添加完，请重新附加。', { name }) }, async (signal, onProgress) => {
+      await Promise.all(before);
+      const problem = await take(signal, onProgress);
+      if (problem) throw new Error(problem);
+    }, (_, reason) => { reviseDraft(terminalId, id, () => ({})); if (reason) alsoUnread(id, reason); });
+    reviseDraft(terminalId, id, () => ({}));
+  };
+  const attachFiles = (id: string, given: File[]) => readInto(id, 'files', given, async (signal, onProgress) => {
+    const { files: taken, error: problem } = await takeFiles(terminalId, given, MAX_FILES - (draftOf(terminalId, id)?.files.length ?? 0), { signal, onProgress });
+    if (!signal.aborted) reviseDraft(terminalId, id, ({ files: had }) => ({ files: [...had, ...taken.filter(({ path }) => !had.some(file => file.path === path))] }));
+    return problem;
+  });
+  const attachPictures = (id: string, given: File[], each: boolean) => readInto(id, 'pictures', given, async () => {
+    const { pictures, error: problem } = await readPictures(given, MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0), each);
+    reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES) }));
+    return problem;
+  });
+  // The owner's answer to the offer of a video that could not be read; what was said of it goes with it.
+  const answerOffer = (attached: boolean) => {
+    const file = offeredFile(box.id);
+    offerFile(box.id, null); write({ unread: undefined });
+    if (file && attached) { pastes.current++; attachFiles(box.id, [file]); }
+    input.current?.focus();
+  };
+  // each: several came at once, and each one left out is told.
+  const attach = (given: File[], each = false) => {
+    wakeUp();
+    const id = holdBox(terminalId), coming = countRead(readsOf(id).filter(({ kind }) => kind === 'pictures')), room = MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0) - coming;
+    const videos = given.filter(isVideo), pictured = given.filter(file => !videos.includes(file) && isPicture(file)).slice(0, Math.max(0, room));
+    const plain = given.filter(file => !videos.includes(file) && !pictured.includes(file));
+    setError(null); pastes.current++; offerFile(id, null);
+    reviseDraft(terminalId, id, () => ({ unread: undefined, notRead: undefined }));
+    if (videos.length) attachVideo(id, videos);
+    if (plain.length) attachFiles(id, plain);
+    if (pictured.length) attachPictures(id, pictured, each);
+  };
+  // Copied files may come with their names as words, and are attached. Copied words may come with a picture of them, and the words are what is pasted.
+  const pasteFiles = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const { clipboardData } = event, first = pastedPicture(clipboardData);
+    const given = [...clipboardData.items ?? []].flatMap(item => (item === first || item.kind === 'file') && item.getAsFile() || []);
+    if (!given.length || !first && given.every(({ type }) => type.startsWith('image/'))) return;
+    event.preventDefault(); attach(given, true);
+  };
+  const picker = useRef<HTMLInputElement>(null), picked = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = [...event.target.files ?? []];
+    // The same file can be picked again.
+    event.target.value = '';
+    if (files.length && writable) attach(files, true);
+    input.current?.focus();
   };
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
   const dragOver = (event: DragEvent) => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = writable ? 'copy' : 'none'; setDropping(writable); } };
@@ -809,7 +871,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The message box and the dictation's listener are drawn again only when something they show changes, never for a piece of a reply: their handlers keep one identity.
   const heard = useSteady((value: string) => { offer(); voiceBoxChanged(terminalId, value); }), changed = useSteady((event: ChangeEvent<HTMLTextAreaElement>) => typed(event.target.value));
   const pressed = useSteady(onKeyDown), focused = useSteady(() => { enter(); mentions.focused(); }), blurred = useSteady(leave);
-  const pasted = useSteady((event: ClipboardEvent<HTMLTextAreaElement>) => { enter(); pasteImage(event); });
+  const pasted = useSteady((event: ClipboardEvent<HTMLTextAreaElement>) => { enter(); pasteFiles(event); });
   const selected = useSteady(() => { if (textNow().includes('@')) mentions.trackCaret(); }), dictating = useSteady(() => { wakeUp(); dictated.current = holdBox(terminalId); });
   const aria = composerAria(palette, mentions), listener = useMemo(() => <DictationStart terminalId={terminalId} onStart={dictating} />, [terminalId, dictating]);
   const words = useMemo(() => <BoxWords terminalId={terminalId} walked={walked} input={input} onTyped={heard}>
@@ -817,7 +879,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       {...fullHint} onChange={changed} onFocus={focused} onBlur={blurred} onKeyDown={pressed} onSelect={selected} onPaste={pasted} />
   </BoxWords>, [terminalId, walked, text, writable, agent, hint, currentLanguage(), JSON.stringify([aria, fullHint])]); // eslint-disable-line react-hooks/exhaustive-deps -- by value
   // An unsent draft returns to the box whole, by the owner's click; what the box holds then takes its place among the unsent ones.
-  const take = (id: string) => { waits.current.delete(id); takeUnsent(terminalId, id); settle(); };
+  const take = (id: string) => { takeUnsent(terminalId, id); settle(); };
 
   // The working line and a request card speak as the conversation's turns do: the lead's role and the model's mark. The same speaker while what
   // names it stays, so the conversation is not made again for it.
@@ -858,7 +920,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(ownWords(words)); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !textNow()) edit(prefill); input.current?.focus(); });
   const retry = useSteady((request: string) => {
-    if (!latest?.asks.some(ask => ask.imagesOmitted)) void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) });
+    const asks = latest?.asks ?? [];
+    if (asks.some(ask => ask.imagesOmitted)) return;
+    // Messages with a video or files go again one by one, as each names its own; one that lacks some pictures waits for the owner.
+    if (asks.some(ask => { const { video, files: named } = splitNotes(ask.text); return !!video || named.length > 0; })) for (const { text: words, images = [] } of asks) {
+      const again: Draft = { ...blankDraft(), ...apart({ text: words, images: [...images] }) };
+      if (again.missing) setAside(terminalId, [again]); else void tellLead(again);
+    } else void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) });
   }), resendPrompt = useSteady(resend);
   const whyCard = useSteady((id: string) => returnedWords(keptReason(model.reasons[id]), agent) ?? unexplained(agent));
   // A member quotes the room's record of the owner's message. Where the lead got that message as well its bubble goes by the runtime's id, so the quote is told
@@ -899,19 +967,27 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // its working line's clock waits, and then not until it shows.
   const conversation = useHeld(paused, () => conversationOf(view), [...Object.values(view), currentLanguage()]);
 
+  // What is being read for the drafts, begun or ended: its progress is the chips' own to draw.
+  useSyncExternalStore(watchReads, readsNow, readsNow);
+  const filming = videoRead(box.id), adding = readsOf(box.id).filter(({ kind }) => kind === 'files');
   // That somebody may have got it already is said in the list and in the box alike.
   const unsure = (draft: Draft) => isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复');
   // One that waits to go by itself says what for.
-  const waitsFor = ({ id }: Draft) => waits.current.has(id) && (reads.current.has(id) ? t('正在读取图片，读完后自动发送。') : t('等前一条消息发出后自动发送。'));
-  const boxNotes = [unsure(box), picturesLost(box, t)].filter(Boolean);
+  const waitsFor = ({ id, waits }: Draft) => {
+    const film = videoRead(id), file = readsOf(id).some(({ kind }) => kind === 'files');
+    if (!waits) return film ? t('正在读取视频…') : file && t('正在添加文件…');
+    return film ? t('正在读取视频，读完后自动发送。') : file ? t('正在添加文件，完成后自动发送。') : readsOf(id).length ? t('正在读取图片，读完后自动发送。') : t('等前一条消息发出后自动发送。');
+  };
+  const boxNotes = [unsure(box), picturesLost(box, t), readsLost(box, t)].filter(Boolean);
   // A reason is never left out: words told in full above the list are pointed to.
-  const unsentWords: UnsentWords = { t, lead: speaker.name, wayOf, unsure, labelOf: target => memberLabel(target, t),
+  const unsentWords: UnsentWords = { t, lead: speaker.name, alerts: true, wayOf, unsure, labelOf: target => memberLabel(target, t),
     missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
     reasonOf: (kept, { name, lead, unknown }) => {
       const words = returnedWords(kept, lead ? agent : name);
       return unknown ? words : toldAtEnd(words) || !words && lead && startLine ? t('原因见上方提示。') : words ?? unexplained(lead ? agent : '');
     } };
-  const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: aboutUnsent(item, unsentWords),
+  const about = (item: Draft) => [aboutUnsent(item, unsentWords), attachedWords(item, t)].filter(Boolean).join(' · ');
+  const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: about(item),
     waiting: waitsFor(item), unread: item.unread, why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
   const takeMoved = async (sending: Sent) => {
     const result = await nativeBridge()?.interrupt(terminalId, sessionId, { takeBack: sending.messageId }).catch(failure);
@@ -920,7 +996,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   rows.push(...heldSends(terminalId).map((sending): UnsentRow => {
     const { draft, messageId, move: to } = sending, lead = draft.targets.filter(target => target.lead);
-    return { id: messageId, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, speaker.lead, speaker.members), about: aboutUnsent({ ...draft, targets: lead }, unsentWords),
+    return { id: messageId, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, speaker.lead, speaker.members), about: about({ ...draft, targets: lead }),
       waiting: t('等切换到 {agent} 后自动发送。', { agent: adapterOf(to!.agent)?.manifest.label ?? to!.agent }), why: '', take: () => void takeMoved(sending) };
   }));
   const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing || actions.reopening}
@@ -954,6 +1030,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       {!cutOff && renew}</NativeCutOff> : over && <div className="native-ended"><span>{endLine}</span>{renew}</div>}
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}
       <UserImages images={carried} onRemove={index => write({ images: carried.filter((_, at) => at !== index) })} /></div>}
+    <VideoChip clip={clip} reading={filming} offer={offeredFile(box.id)?.name} onStop={() => { if (filming) stopRead(box.id, filming); input.current?.focus(); }}
+      onRemove={() => { write({ clip: null }); input.current?.focus(); }} onAttach={() => answerOffer(true)} onDismiss={() => answerOffer(false)} />
+    <FileChips files={files} adding={adding} onStop={read => { stopRead(box.id, read); input.current?.focus(); }}
+      onRemove={file => { write({ files: files.filter(each => each !== file) }); input.current?.focus(); }} />
     {unsentList(rows, t, Warning)}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
     {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
@@ -966,12 +1046,16 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <MentionPalette mentions={mentions} />
       {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { mark(targets.filter(member => member.seat !== seat)); input.current?.focus(); }} />}
       {words}
+      <input ref={picker} type="file" hidden multiple onChange={picked} />
+      <button type="button" className="icon-button" disabled={!writable} title={t('附加图片、视频或文件')} aria-label={t('附加图片、视频或文件')}
+        onClick={() => picker.current?.click()}><Paperclip size={16} /></button>
       <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={16} disabled={!writable} onError={setError} />
       {listener}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
       {stoppable && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
         aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={16} className="loading-spinner" /> : <Stop size={16} weight="fill" />}</button>}
-      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} aria-describedby={move ? moveId : undefined} disabled={!sendable || !(text.trim() || carried.length)}
+      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} aria-describedby={move ? moveId : undefined} 
+        disabled={!sendable || !(text.trim() || carried.length || clip || files.length)}
         onClick={event => { pressAt.current = event.timeStamp; void send(); }}><PaperPlaneRight size={16} weight="fill" /></button>
     </div>
   </div>;

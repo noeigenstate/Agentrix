@@ -8,7 +8,7 @@ const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote } = require('./room-send.cjs');
 const { hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
-const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
+const { createRoomLaunch, saveBesideRole, uploadToServer, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomTargetHandoff, roomTargetRevocation, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
@@ -1301,6 +1301,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const receiptReader = room => async (cwd, id) => room?.project?.kind === 'ssh' ? readRemoteReceipt?.(room, cwd, id) ?? null : readReceipt(cwd, id);
   const { hasPending, controlOwner, refuseDelivery, loseDelivery, ...api } = createRoomSend({
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
+    saveFile: (room, run, name, data) => room.project.kind === 'ssh' ? uploadToServer(room.session?.remoteConnection, name, data) : saveBesideRole(integrationDir, run, name, data),
     blockedWriter: (room, prior) => blockedWriter(room, prior, remoteWriters),
     sent, saved, recovered: notes.delivered, latest: storage.latest,
     record: messages.record, authorize: messages.authorize, revoke: messages.revoke, settled: messages.settled,

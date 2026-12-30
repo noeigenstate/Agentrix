@@ -56,7 +56,7 @@ function sessionView(t, terminalId, stream, sends, now = () => model.fromSnapsho
 // Pictures are read when the test lets them be.
 function heldReader(t) {
   const held = [], saved = globalThis.FileReader;
-  globalThis.FileReader = class { readAsDataURL(file) { held.push(() => { this.result = `data:${file.type};base64,AAAA`; this.onload(); }); } };
+  globalThis.FileReader = class { readAsDataURL(file) { held.push((ok = true) => { this.result = `data:${file.type};base64,AAAA`; if (ok) this.onload(); else this.onerror(); }); } };
   t.after(() => { globalThis.FileReader = saved; });
   return held;
 }
@@ -72,9 +72,9 @@ test('Enter while a pasted picture is still being read empties the box and sends
   held.shift()(); await settle();
   assert.deepEqual(sends.map(([, , , text, images]) => [text, images]), [['look at this', ['data:image/png;base64,AAAA']]]);
   assert.deepEqual([view.box().value, view.unsent()], ['typed since', []], 'what is typed meanwhile is no part of it');
-  view.type('and this'); view.paste('image/png'); view.paste('image/gif'); view.enter(); await settle();
-  held.shift()(); await settle();
-  assert.deepEqual([sends.length, view.unsent(), view.error()], [1, ['and this'], '只能附加 PNG、JPEG 或 WebP 图片。']);
+  view.type('and this'); view.paste('image/png'); view.paste('image/png'); view.enter(); await settle();
+  held.shift()(); await settle(); held.shift()(false); await settle();
+  assert.deepEqual([sends.length, view.unsent(), view.error()], [1, ['and this'], '无法读取这张图片。']);
   view.takeBack(); view.enter(); await settle();
   assert.deepEqual(sends[1].slice(3), ['and this', ['data:image/png;base64,AAAA']], 'taken back, it goes with what was read');
 });

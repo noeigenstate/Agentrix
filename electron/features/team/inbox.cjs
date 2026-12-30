@@ -92,6 +92,9 @@ function inboxFile(team, id, create = false) {
   return file;
 }
 
+// The bytes a run's inbox still takes. It holds every message of the run, read ones too.
+const inboxLeft = (team, id) => MAX_INBOX - fs.statSync(inboxFile(team, id)).size;
+
 // How far a run has read its inbox, written before the messages are handed on, so it outlives a helper that is killed:
 // what stands past the mark was never taken. A run without a mark (an older helper, a write cut short) proves nothing.
 const markOf = file => file.replace(/\.jsonl$/, '.taken');
@@ -166,9 +169,9 @@ async function queueControl(team, id, input, notify, record) {
     if (!worker?.controls || worker.closing) {
       throw Object.assign(new Error('工作者已结束或收件箱不可用。'), { code: 'worker_unavailable', closing: worker?.closing === true });
     }
-    const file = inboxFile(team, id), size = fs.statSync(file).size;
+    const file = inboxFile(team, id);
     const bytes = Buffer.byteLength(inboxLine(control)), rollbackBytes = Buffer.byteLength(inboxLine(withdrawalOf(control))) + 1;
-    if (size + bytes + rollbackBytes > MAX_INBOX) throw new Error('工作者收件箱已满，请稍后再试。');
+    if (bytes + rollbackBytes > inboxLeft(team, id)) throw new Error('工作者收件箱已满，请稍后再试。');
     if (control.noResume) updateWorker(team, id, { closing: true });
     const admit = control.room && notify ? () => notify(worker) : notify;
     try { return await recordControl(id, control, admit, record, file); }
@@ -262,4 +265,4 @@ class RunInbox {
   }
 }
 
-module.exports = { RunInbox, neverTaken, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };
+module.exports = { RunInbox, inboxLeft, neverTaken, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };

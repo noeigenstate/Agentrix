@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PromptQueue, promptKey, promptText } = require('../electron/prompt-queue.cjs');
+const { PromptQueue, promptKey, promptSummary, promptText } = require('../electron/prompt-queue.cjs');
 const { deliveryTitle } = require('../electron/delivery-summary.mjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
@@ -263,4 +263,16 @@ test('a late start overwriting a prior round drops the previous round reply whil
   later.reply({ at: 2500, text: '【交付】\n优化：后续轮次' });
   later.start('任务A', 1000, 'idA');
   assert.equal(later.task.summary, '任务A');
+});
+
+// The notes are written by the page (src/shared/message-notes.ts): what it writes is what is left out here.
+test('a summary has the owner\'s words alone, without the notes of a video and files, and names a message that has nothing else', async () => {
+  const { withNotes } = await import('../src/shared/message-notes.ts');
+  const files = [{ name: 'plan "b".pdf', size: 3, path: 'C:\\work\\plan "b".pdf' }];
+  const clip = { name: 'demo [1].mp4', seconds: 42.4, width: 1920, height: 1080, path: null, said: 'Hello.', quiet: 'none', sheets: ['a', 'b'] };
+  const summary = (words, notes) => promptSummary(withNotes(words, { clip: null, files: [], ...notes }, 1));
+  assert.equal(summary('Compare these', { clip, files }), 'Compare these');
+  assert.equal(summary('', { files }), '（附件）');
+  assert.equal(summary('', { clip, files }), '（视频）');
+  assert.equal(summary('What does [Attached files. Open each one at its path.] mean?', {}), 'What does [Attached files.', 'words that only name the note stay');
 });

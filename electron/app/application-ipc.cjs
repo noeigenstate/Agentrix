@@ -60,7 +60,8 @@ function registerApplicationIpc(host) {
   registerReadingIpc(host, handle);
   registerNativeIpc({ handle });
   if (host.typedDrafts) {
-    handle('drafts:typed', () => host.typedDrafts.all(undefined, t));
+    host.heldMessages?.readAttaching?.(host.typedDrafts.attaching);
+    handle('drafts:typed', terminalId => host.typedDrafts.all(terminalId, t));
     const { keep, next } = watchKeeps(host.typedDrafts.keep);
     listen('drafts:keep', keep);
     host.nextKeep = next;
@@ -148,7 +149,7 @@ async function unsentIn(host, panes) {
   const onPage = await draftsOnPage(host, panes), { typedDrafts, heldMessages, nativeSessions, roomHost, t } = host;
   const kept = new Map(typedDrafts?.all().kept), justTyped = new Set(nativeSessions?.draftPanes?.()), found = [];
   let toMembers = false;
-  const holds = ({ text, pictures, quote }) => !!(text?.trim() || pictures?.length || quote);
+  const holds = ({ text, pictures, quote, clip, files, reading, notRead }) => !!(text?.trim() || pictures?.length || quote || clip || files?.length || reading || notRead);
   for (const id of panes) {
     const { returned = [], ...box } = kept.get(id) ?? {}, { drafts: [shown = {}, ...unsent] = [], sameAs } = onPage.get(id) ?? {}, byId = new Map(), mail = [];
     const waits = roomHost?.hasWaitingMail?.(id, message => mail.push(message));
@@ -163,9 +164,9 @@ async function unsentIn(host, panes) {
     // The page says the words a moment after they are typed, and at once that there are some.
     if (justTyped.has(id) && !kept.has(id) && ![shown, ...unsent].some(holds)) found.push({});
   }
-  const nameOf = ({ text = '', pictures, quote }) => {
+  const nameOf = ({ text = '', pictures, quote, clip, files }) => {
     const words = [...text.replace(/\s+/g, ' ').trim()];
-    if (!words.length) return pictures?.length ? t('图片') : quote ? t('引用') : t('未发送的消息');
+    if (!words.length) return pictures?.length ? t('图片') : clip ? t('一段视频') : files?.length ? t('附加的文件') : quote ? t('引用') : t('未发送的消息');
     return `“${words.slice(0, NAMED_LENGTH).join('')}${words.length > NAMED_LENGTH ? '…' : ''}”`;
   };
   return [...found.slice(0, MOST_NAMED).map(nameOf), ...(found.length > MOST_NAMED ? [t('还有 {count} 条', { count: found.length - MOST_NAMED })] : []),
@@ -184,7 +185,7 @@ async function draftsOnPage({ window, report }, panes) {
       const sameAs = new Map([...sends.map(({ roomId, messageId }) => [roomId, messageId]), ...drafts.flatMap(({ id, from }) => from ? [[id, sends[from.send].messageId]] : [])]);
       return [id, { sameAs, drafts: drafts.map(({ images, ...draft }) => ({ ...draft, pictures: images })) }];
     }));
-  } catch (error) { report(error); return new Map(); }
+  } catch (error) { report?.(error); return new Map(); }
 }
 
 function registerAppWorkspace(host, handle) {
@@ -328,12 +329,14 @@ async function askPage(window, script, ms = PAGE_LOOK_MS) {
   try { return await Promise.race([window.webContents.executeJavaScript(script), late]); } finally { clearTimeout(timer); }
 }
 
-// Whether the next start of the app has every unsent word: those main was given, and those the page shows, are all in the file, with their pictures.
+// Whether the next start of the app has every unsent word: those main was given, and those the page shows, are all in the file, with their pictures, and nothing
+// attached to one is still being read: that would be cut off.
 function draftsKept({ typedDrafts, draftsFile, nativeSessions, report }, words) {
   const { kept } = typedDrafts.all(), saved = savedDrafts(draftsFile, report);
-  const drafts = [...saved.values()].flatMap(({ returned = [], ...box }) => [box, ...returned]), texts = new Set(drafts.map(({ text }) => text));
+  const draftsIn = ({ returned = [], ...box }) => [box, ...returned], drafts = [...saved.values()].flatMap(draftsIn), texts = new Set(drafts.map(({ text }) => text));
   return kept.every(([id, { text, returned }]) => saved.get(id)?.text === text && saved.get(id).returned?.length === returned?.length)
-    && !drafts.some(({ missing }) => missing) && (nativeSessions?.draftPanes() ?? []).every(id => saved.has(id)) && words.every(text => texts.has(text));
+    && ![...drafts, ...kept.flatMap(([, typed]) => draftsIn(typed))].some(({ missing, reading }) => missing || reading)
+    && (nativeSessions?.draftPanes() ?? []).every(id => saved.has(id)) && words.every(text => texts.has(text));
 }
 
 // Whether a text field of the settings holds something else than what is saved: it is saved only as the field is left.
@@ -345,6 +348,11 @@ function unsavedField({ settings }, fields) {
 // The same for what takes a moment to find out: the programs and roles that would end, and what the page has open. Words typed just now are on the disk a moment
 // later, so the page is looked at again once it has said them.
 const DRAFT_LOOKS = 4;
+// The page's own copy has also the drafts main is not given.
+async function attachingOnPage(host) {
+  const copies = await draftsOnPage(host, host.store.projects.flatMap(projectTerminalIds));
+  return [...copies.values()].some(({ drafts }) => drafts.some(({ reading }) => reading));
+}
 async function laterRestartBlocker(host) {
   if ((await host.endingNotes()).length) return 'programs';
   if (await host.openRoles(host.store.projects.flatMap(projectTerminalIds))) return 'roles';
@@ -353,7 +361,7 @@ async function laterRestartBlocker(host) {
     if (open) return 'dialog';
     if (dictating) return 'dictation';
     if (unsavedField(host.store, fields)) return 'field';
-    if (draftsKept(host, words)) return null;
+    if (draftsKept(host, words) && !await attachingOnPage(host)) return null;
     if (!more || look === DRAFT_LOOKS) return 'draft';
     more = await host.nextKeep();
   }

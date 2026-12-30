@@ -12,7 +12,7 @@ const OLD_NAME = /(?<![A-Za-z])Agentrix(?![A-Za-z])/;
 // Chinese texts that keep the former name, each with its file.
 const KEPT = [
   // The mark of an owner's message to a role: roles and saved conversations recognise it.
-  'electron/app/room-send.cjs: [Agentrix] 主人 @你（message_id=',
+  'electron/app/room-launch.cjs: [Agentrix] 主人 @你（message_id=',
 ];
 
 test('no English entry and no key of one names the app by its former name', () => {

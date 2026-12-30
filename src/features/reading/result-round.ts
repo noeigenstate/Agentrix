@@ -1,4 +1,5 @@
 import type { ConversationEntry, GitChange } from '../../shared/types';
+import { splitNotes } from '../../shared/message-notes.ts';
 import { cutOff, wentWrong } from './step-end.ts';
 
 // The steps that check work, by the phrase the activity text gives a command: what was run, and whether it passed.
@@ -60,7 +61,7 @@ const replyOf = (round: readonly ConversationEntry[]) => lastWhere(round, entry 
 // What the round was asked: the message that opened it and those that joined it. A message main sent is left out: its words are not the owner's to show or
 // send again.
 const requestOf = (entries: readonly ConversationEntry[], start: number) =>
-  start < 0 ? '' : entries.slice(start).flatMap(entry => asked(entry) && entry.text ? [entry.text] : []).join('\n\n');
+  start < 0 ? '' : entries.slice(start).flatMap(entry => asked(entry) && splitNotes(entry.text ?? '').text || []).join('\n\n');
 
 // What the round did, from the agent's own conversation: the last thing you asked, the answer it ended on, and the
 // files its steps wrote.

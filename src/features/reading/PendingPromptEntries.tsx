@@ -1,8 +1,11 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { TimelineStep } from './Timeline';
 import type { PendingPrompt } from './pending-prompts';
 import { withPictures } from './pasted-pictures';
 import { placePictures, splitQuote } from './message-quote';
+import { apartNotes } from '../../shared/message-notes.ts';
+import { videoLength, type VideoNote } from '../../shared/message-video.ts';
+import { AttachedFiles, type OpensFiles } from './AttachedFiles';
 import { Markdown } from './Markdown';
 import './reading-quote.css';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
@@ -12,7 +15,7 @@ import { shownName } from '../../shared/app-name.ts';
 import { dayClock } from '../../shared/time';
 import { resourceWords } from '../../shared/project-state.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
-import { Image as ImageIcon, X } from '@phosphor-icons/react';
+import { CaretDown, FilmStrip, Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
 import { leadingMark, markedWords, memberLabel, shippedLabel, type DeliveryNote, type RoomSent, type TeamName } from './room-mentions.ts';
 import { quotedSpeaker } from './quoted-speaker.ts';
@@ -20,6 +23,7 @@ import { isStart, type RoomDeliveryStatus } from '../../shared/room-types.ts';
 import type { FeedInsert } from './ConversationFeed';
 import './pending-prompts.css';
 import './room-mentions.css';
+import './attached-card.css';
 
 // What the user wrote, folded to three lines when it runs longer (a pasted log, a long brief), with a button to read
 // all of it. Whether it runs longer is measured on the laid-out text, so a long line that wraps counts too. It is read
@@ -55,6 +59,8 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
 // A message's quote (the "> " lines it began with, under whose words they are), words and pictures; the path of a picture pasted for an SSH project
 // shows as that picture. Only the words fold: the quote is bounded when it is made.
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
+// The note a video travels with and the sheets of its frames are drawn as one card, and each file of the files' note as one that opens it (projectId, onError:
+// where that is, and what is told when it cannot).
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
 // to: the team members a message to the room went to, by name (@后端); deliveries: main's receipt for each, as the room's record keeps it.
 export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[]; deliveries?: Receipts };
@@ -65,26 +71,47 @@ const showable = (src: string) => !!src && src !== omittedPicture && src !== una
 // to: whom a message to the room went to; lead: the lead's name, whose mark the owner's words to it begin with ("@总指挥 帮我看下"), followed by the
 // marks of the members (members: the team's names) the same message went to ("@总指挥 @测试 帮我看下"). All are drawn as marks at the start of the
 // words, under the quote, with the number after a name only where to names that copy; a message of pictures alone shows its marks on a line of their own.
-export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members }: {
+export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members, ...opens }: {
   text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly TeamName[];
-}) {
-  const { quote, who, rest } = splitQuote(text), shown = withPictures(rest, images);
+} & OpensFiles) {
+  const { video, sheets, files, ...said } = apartNotes(text, images), { quote, who, rest } = splitQuote(said.text), shown = withPictures(rest, said.images);
   const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members, to);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
   return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
     <Markdown text={markedWords(quote, lead, members)} cards={false} /></blockquote>}
     {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
-    {imagesOmitted && <OmittedPictures some={shown.images.length > 0} />}</>;
+    {video && <VideoCard video={video} sheets={sheets}><UserImages images={sheets} sheets /></VideoCard>}
+    <AttachedFiles files={files} {...opens} />{imagesOmitted && <OmittedPictures some={shown.images.length + sheets.length > 0} />}</>;
 }
+const isShown = (src: string | undefined) => !!src?.startsWith('data:');
+
+// The video of a sent message: a frame sheet as its picture (the message keeps no other), its name and its length. A click opens the sheets the agent got
+// under it (children), and each of those opens large as any picture does. sheets: those the record still has; with none there is nothing to open, and it says so.
+function VideoCard({ video, sheets, children }: { video: VideoNote; sheets: readonly string[]; children: ReactNode }) {
+  const [open, setOpen] = useState(false), id = useId(), poster = sheets.find(isShown), length = videoLength(video.seconds);
+  return <div className="attached-card">
+    <button type="button" className="attached-face" disabled={!sheets.length} aria-expanded={sheets.length ? open : undefined} aria-controls={open ? id : undefined}
+      title={sheets.length ? t(open ? '收起视频画面' : '查看视频画面') : undefined} aria-label={t('视频 {name}，时长 {length}', { name: video.name, length })} onClick={() => setOpen(!open)}>
+      <span className="video-poster">{poster ? <img src={poster} alt="" loading="lazy" decoding="async" /> : <FilmStrip size={20} aria-hidden="true" />}</span>
+      <span className="attached-words"><b title={video.name}>{video.name}</b><small>{length}{!sheets.length && ` · ${t('画面未保留')}`}</small></span>
+      {sheets.length > 0 && <CaretDown size={12} className="attached-caret" aria-hidden="true" />}
+    </button>
+    {open && <div id={id}>{children}</div>}
+  </div>;
+}
+
 // some: others of the same message or step are shown.
 export const OmittedPictures = ({ some }: { some: boolean }) =>
   <small className="reading-user-note" role="note">{some ? t('部分图片已省略。') : t('图片已省略，文字仍然保留。')}</small>;
 
 // A click shows the picture larger, in the popup over the conversation.
-export function UserImages({ images, numbers, onRemove }: { images: readonly string[]; numbers?: readonly number[]; onRemove?: (index: number) => void }) {
+// sheets: they are the sheets of a video's frames, and named so.
+export function UserImages({ images, numbers, sheets = false, onRemove }: {
+  images: readonly string[]; numbers?: readonly number[]; sheets?: boolean; onRemove?: (index: number) => void;
+}) {
   return <div className="reading-user-images">{images.map((src, index) => {
-    const name = t('附加的图片 {n}', { n: numbers?.[index] ?? index + 1 });
+    const name = t(sheets ? '视频画面 {n}' : '附加的图片 {n}', { n: numbers?.[index] ?? index + 1 });
     const unavailable = src === omittedPicture || src === unavailablePicture;
     const reason = unavailable ? t(src === omittedPicture ? '图片较大，未在此显示' : '图片文件已不存在或无法读取') : '';
     return <span key={index} className="reading-user-image"><button type="button" className={`reading-user-image-zoom${unavailable ? ' is-unavailable' : ''}`} disabled={!src || unavailable} title={reason || t('点击放大')} aria-label={reason ? `${name}：${reason}` : t('放大 {name}', { name })} onClick={() => { if (src && !unavailable) showPopup({ kind: 'picture', src, path: name }); }}>
@@ -103,17 +130,17 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
 // while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false, missing = () => undefined,
-  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members, receipts = () => undefined }: {
+  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members, receipts = () => undefined, ...opens }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
   members?: readonly TeamName[];
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; missing?: (prompt: PendingPrompt) => number | undefined; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
   onOpenTerminal?: () => void; receipts?: (prompt: PendingPrompt) => Receipts | undefined;
-}) {
+} & OpensFiles) {
   return prompts.map(prompt => {
     const lost = undelivered(prompt), gone = lost && missing(prompt), waiting = queued(prompt), said = receipts(prompt), words = said?.withLead?.shown?.(prompt.text) ?? { text: prompt.text };
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
-      <UserMessage {...words} images={prompt.images} lead={lead} members={members} />
+      <UserMessage {...words} images={prompt.images} lead={lead} members={members} {...opens} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
       {said && <DeliveryNotes deliveries={said} members={members} />}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
@@ -201,13 +228,13 @@ export function DeliveryNotes({ deliveries, onWithdraw = deliveries.withLead?.on
 // drafts (it was sent from this window), so it is sent again from there only, never from the bubble. entryIds: the room's ids of the messages, by the
 // window's, where a member's answer quotes them: the bubble stands under it, so a click on that quote finds it (ReplyQuote).
 export type SentActions = { withdraw: (message: RoomSent, delivery: DeliveryNote) => void };
-export function RoomSentEntries({ messages, actions, entryIds }: { messages: readonly RoomSent[]; actions?: SentActions; entryIds?: ReadonlyMap<string, string> }) {
+export function RoomSentEntries({ messages, actions, entryIds, ...opens }: { messages: readonly RoomSent[]; actions?: SentActions; entryIds?: ReadonlyMap<string, string> } & OpensFiles) {
   return messages.map(message => {
     const sending = message.state === 'sending' && !message.deliveries.length, lost = !sending && message.deliveries.every(delivery => delivery.status === 'failed');
     const can = actions ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery) } : {};
     return <TimelineStep key={message.messageId} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div data-reading-entry={entryIds?.get(message.messageId) ?? message.messageId} className={`reading-user reading-pending reading-room-sent${sending ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
-        <UserMessage text={message.text} images={message.images} to={message.to.map((name, index) => noteName({ name, seat: message.seats?.[index] }))} />
+        <UserMessage text={message.text} images={message.images} to={message.to.map((name, index) => noteName({ name, seat: message.seats?.[index] }))} {...opens} />
         {sending && <small role="status">{t('发送中')}</small>}
         <DeliveryNotes deliveries={message.deliveries} {...can} />
       </div>
@@ -220,7 +247,7 @@ export function RoomSentEntries({ messages, actions, entryIds }: { messages: rea
 // switch line draws (`above`, by message id) is the history's to draw, and one the lead got as well is the lead's bubble (RoomSent.lead), unless the lead
 // refused it (`alone`): no bubble of the lead's is there then.
 export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
-  actions?: SentActions, alone?: ReadonlySet<string>, entryIds?: ReadonlyMap<string, string>): readonly FeedInsert[] {
+  actions?: SentActions, alone?: ReadonlySet<string>, entryIds?: ReadonlyMap<string, string>, opens?: OpensFiles): readonly FeedInsert[] {
   return [...inserts, ...messages.filter(message => (!message.lead || alone?.has(message.messageId)) && !above.has(message.messageId))
-    .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} entryIds={entryIds} /> }))];
+    .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} entryIds={entryIds} {...opens} /> }))];
 }

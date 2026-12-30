@@ -16,6 +16,7 @@ const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const en = require('../electron/locales/en.json');
+const { withNotes } = require('../src/shared/message-notes.ts');
 const outboxLocales = path.join(__dirname, '../locale-additions-outbox.json');
 if (fs.existsSync(outboxLocales)) Object.assign(en, JSON.parse(fs.readFileSync(outboxLocales, 'utf8')));
 // Transpile only these UI modules. No Electron, DOM, terminal or production parser is started.
@@ -48,6 +49,9 @@ function loadUI(name, overrides = {}) {
     if (key === './MemoryLine') return loadUI('features/reading/MemoryLine.tsx', overrides);
     if (key === './useLongMarkdown') return loadUI('features/reading/useLongMarkdown.ts', overrides);
     if (key === './useVisibleTail') return loadUI('features/reading/useVisibleTail.ts', overrides);
+    if (key === './AttachedFiles') return loadUI('features/reading/AttachedFiles.tsx', overrides);
+    if (key === './file-icons') return loadUI('features/files/file-icons.tsx', overrides);
+    if (key === './open-attached') return { openAttached: async () => {} };
     if (key === './PendingPromptEntries') return loadUI('features/reading/PendingPromptEntries.tsx', overrides);
     if (key === './ReadingQuote') return loadUI('features/reading/ReadingQuote.tsx', overrides);
     if (key === './MessageMenu') return loadUI('features/reading/MessageMenu.tsx', overrides);
@@ -319,6 +323,15 @@ test('composer thumbnails each have the decision page remove label and 12px bold
   nodes.find(element => element.props.className === 'reading-user-image-zoom').props.onClick();
   assert.equal(opened[0].src, images[0]);
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(UserImages, { images })), /reading-user-image-remove|Remove this picture/);
+});
+
+test('pictures beside the card of a video or a file take the small size they have above the message box; alone, and as the sheets of a video, they stay large', () => {
+  const css = readCss('src/features/reading/pending-prompts.css'), small = { 'max-width': '64px', 'max-height': '40px' };
+  assertRule(css, ':is(.reading-attachments .reading-user-images, .reading-user-images:has(~ :is(.attached-card, .attached-files))) img', small);
+  assertRule(css, '.reading-user-images img', { 'max-width': '220px', 'max-height': '140px' });
+  const { UserMessage } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text } });
+  const text = withNotes('look', { clip: null, files: [{ name: 'a.pdf', size: 1, path: 'C:\\a.pdf' }] }, 1);
+  assert.match(renderToStaticMarkup(React.createElement(UserMessage, { text, images: thumbnails(['AA', 'BB']) })), /<div class="reading-user-images">.*<\/div><ul class="attached-files"/, 'the card follows as a sibling');
 });
 
 test('a generated picture shows its prompt as a two-line summary and a toggle appears only when the summary is cut off', t => {

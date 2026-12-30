@@ -1,6 +1,10 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 // Pending reads outlive explorer mounts so remounts and FilePopup share the same IPC request.
 const pendingDirectoryReads = new Map();
+const filePath = file => {
+  try { return webUtils.getPathForFile(file) || ''; }
+  catch { return ''; }
+};
 // Main answers a refused earlier conversation as a value, so that its code reaches the page.
 const historyResult = result => result.ok && result.value?.ok === false ? result.value : result;
 // One ipcRenderer listener per channel, added with its first callback and removed with its last. Main sends every terminal's packets on one
@@ -319,10 +323,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   revealEntry: (id, path) => ipcRenderer.invoke('project:reveal-entry', id, path),
   revealPath: (id, path) => ipcRenderer.invoke('project:reveal-path', id, path),
   downloadRemoteFile: (id, relativePath) => ipcRenderer.invoke('project:download-entry', id, relativePath),
-  getFilePath: file => {
-    try { return webUtils.getPathForFile(file) || ''; }
-    catch { return ''; }
-  },
+  getFilePath: filePath,
   pickUploadLocal: (id, kind) => ipcRenderer.invoke('project:upload-pick', id, kind),
   uploadRemoteEntries: (id, directory, localPaths, options) => ipcRenderer.invoke('project:upload-entries', id, directory, localPaths, options),
   downloadRemoteEntries: (id, relativePaths, options) => ipcRenderer.invoke('project:download-entries', id, relativePaths, options),
@@ -414,6 +415,10 @@ contextBridge.exposeInMainWorld('agentrix', {
   agentImage: (file, projectId) => ipcRenderer.invoke('agent:image', file, projectId),
   saveImageAs: (file, projectId) => ipcRenderer.invoke('agent:saveImageAs', file, projectId),
   agentDocument: (id, file) => ipcRenderer.invoke('agent:document', id, file),
+  // The path is read here, from the File the owner handed over: the page cannot name one.
+  attachFile: (terminalId, id, file, pasted) => ipcRenderer.invoke('agent:attachFile', terminalId, id, filePath(file), pasted),
+  cancelAttach: id => ipcRenderer.invoke('agent:cancelAttach', id),
+  onAttachProgress: callback => listen('attached-file:progress', callback),
   saveImage: (id, bytes, type) => ipcRenderer.invoke('agent:saveImage', id, bytes, type),
   clipboardImage: id => ipcRenderer.invoke('agent:clipboardImage', id),
   fileCard: (id, file) => ipcRenderer.invoke('project:card', id, file),

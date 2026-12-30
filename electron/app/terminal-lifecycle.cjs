@@ -173,6 +173,8 @@ function localShell(deps, shellCache, fresh = false) {
 }
 
 function restoreTerminal(deps, id) {
+  // The app closed too long ago, or Setup closed it (carry-on.cjs): the turn it cut off waits for the owner, at every later start too.
+  if (deps.goesOn?.() === false && deps.store.findTerminal(id)?.record.restore?.interrupted) deps.store.setRestore(id, { interrupted: false });
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
   // A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the orchestrator seat's
@@ -636,4 +638,4 @@ function createTerminalLifecycle(deps) {
   };
 }
 
-module.exports = { createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals, restartPane };
+module.exports = { ...require('./abnormal-exit.cjs'), createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals, restartPane };

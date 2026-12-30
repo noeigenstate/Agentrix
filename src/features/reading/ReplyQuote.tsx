@@ -7,6 +7,8 @@ import { jumpToMessage } from '../../shared/message-jump.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
 import { ownWords, placePictures, quoteExcerpt } from './message-quote';
+import { apartNotes, splitNotes } from '../../shared/message-notes.ts';
+import { attachedName } from './attached-words.ts';
 import { withPictures } from './pasted-pictures';
 import { stepTime } from './Timeline';
 import { markedWords, type TeamName } from './room-mentions.ts';
@@ -18,9 +20,9 @@ import './reading-quote.css';
 const SHOWN = 4, FLASH_MS = 1200;
 // A cell with no picture to show, and why: left out for size, gone from disk, or never kept by the record ('').
 const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [unavailablePicture, '图片文件已不存在或无法读取'], ['', '图片未保留']]);
-// The messages a quote has something to show of: words of their own (one that opens with a quote may hold nothing else) or pictures.
+// The messages a quote has something to show of: words of their own (one that opens with a quote may hold nothing else), pictures, a video or files.
 const saysAny = (text: string) => text.startsWith('>') ? !!quoteExcerpt(ownWords(text)) : !!text.trim();
-export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.images?.length || saysAny(ask.text));
+export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.images?.length || !!attachedName(splitNotes(ask.text), 0, t) || saysAny(ask.text));
 
 // The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it. With motion reduced it is there at
 // once, still lit: the light is a background that does not move. One above what a long conversation draws is brought in first, page by page, as its
@@ -71,7 +73,7 @@ function Thumbs({ cells }: { cells: string[] }) {
 // One message of the quote as "<who>：<words>": its pictures where its "[Image #N]" words stood, and its words (a quote it carried left out), as many as a quote may hold.
 // lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words).
 function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string; many: boolean; lead: string | null; members: readonly TeamName[] }) {
-  const shown = withPictures(ask.text, ask.images), placed = placePictures(shown.text, shown.images, () => true);
+  const own = apartNotes(ask.text, ask.images), shown = withPictures(own.text, own.images), placed = placePictures(shown.text, shown.images, () => true);
   const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], said = ask.sender?.kind === 'system' ? shownMarks(placed.text) : placed.text;
   const words = markedWords(quoteExcerpt(ownWords(said)), lead, members);
   return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
@@ -79,7 +81,8 @@ function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string;
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>
       {cells.length > 0 && <Thumbs cells={cells} />}
       <button type="button" className="reply-quote-text" title={t('跳到原消息')}>
-        <span><b className="reply-quote-who">{who}{t('：')}</b>{words || <span className="is-quiet">{cells.length === 1 ? t('1 张图片') : t('{count} 张图片', { count: cells.length })}</span>}</span>
+        <span><b className="reply-quote-who">{who}{t('：')}</b>{words
+          || <span className="is-quiet">{attachedName(own, cells.length, t)}</span>}</span>
       </button>
     </span>
   </div>;

@@ -13,6 +13,7 @@ const { readLeadRoles } = require('../electron/features/agents/lead-runs.cjs');
 const { handback, reconcileRoster } = require('../electron/app/room-runs.cjs');
 const { roomRecord } = require('../electron/features/memory/room-records.cjs');
 const dispatch = require('../integration/dispatch.cjs');
+const roleArtifacts = require('../integration/role-artifacts.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'claude-opus-5-5', modelVerified: true, runId: null };
 const INTEGRATION_DIR = path.resolve(__dirname, '../integration');
@@ -379,11 +380,14 @@ test('regression 2: failed follow-up joinRun delivery never poisons an unrelated
     dispatch: true, key: leadRunId, seat: 'backend', title: '查问题', sourceAgent: 'claude',
     model: 'sonnet', cwd: f.cwd, startedAt: 100, done: false,
   });
-  // Owner sends M2 with >2 MB image -> joinRun fails with { status: 'failed', runId: leadRunId }.
+  // Owner sends M2 with >2 MB image, which goes as a file that cannot be saved -> joinRun fails with { status: 'failed', runId: leadRunId }.
+  const folder = t.mock.method(roleArtifacts, 'createRoleArtifacts', async () => { throw new Error('ENOSPC: no space left'); });
   const bigImage = `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024 + 100)}`;
   const m2 = await host.send(f.project.id, f.terminalId, { text: '附大图', images: [bigImage], targets: [{ seat: 'backend' }] });
   assert.equal(m2.deliveries[0].status, 'failed');
   assert.equal(m2.deliveries[0].runId, leadRunId);
+  assert.equal(folder.mock.callCount(), 1);
+  folder.mock.restore();
 
   // Observing R's dispatch-declared and dispatch-end must still record dispatch + handback.
   const { call: endCall, event: endEvent } = failedCall(leadRunId, { title: '查问题', cwd: f.cwd, reason: 'error', detail: 'boom' });

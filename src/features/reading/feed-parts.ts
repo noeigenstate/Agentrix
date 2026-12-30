@@ -17,7 +17,7 @@ export { withoutDelivery } from '../home/delivery.ts';
 export { Markdown } from './Markdown';
 export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from './PendingPromptEntries';
-export { pastedPicture } from './image-input';
+export { localFilePath, pastedPicture } from './image-input';
 export { CheckTags, OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 export { ReplyQuote, ResultLead } from './ReplyQuote';
 export { latestResult, opensRound, turnOpen, type ResultFacts } from './result-round';
@@ -25,6 +25,7 @@ export { useStickToBottom } from './useStickToBottom';
 export { blocks, useVisibleTail } from './useVisibleTail';
 export type { PendingPrompt } from './pending-prompts';
 export { QuoteChip } from './ReadingQuote';
+export { attachedName } from './attached-words.ts';
 export { ownWords, quoteExcerpt, splitQuote, withQuote, type MessageQuote } from './message-quote';
 export { useComposerHistory } from './useComposerHistory';
 export { isCommandDraft, useCommandPalette } from './useCommandPalette';

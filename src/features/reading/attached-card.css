@@ -1,0 +1,21 @@
+/* What is attached to a sent message, on quiet cards: a picture of it or its icon, its name (cut with an ellipsis) and one fact. A video's sheets open under its card. */
+.attached-card { margin-top: var(--space-2); }
+.attached-files { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.attached-files > li { min-width: 0; max-width: 100%; }
+.attached-card:first-child, .attached-files:first-child { margin-top: 0; }
+.attached-face { display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box;
+  width: 260px; max-width: 100%; min-height: 48px; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-card); color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
+.attached-face:hover:not(:disabled) { border-color: var(--border-hover); }
+.attached-face:disabled { opacity: 1; cursor: default; }
+.attached-face:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.attached-caret { flex: none; color: var(--text-3); }
+.attached-face[aria-expanded="true"] .attached-caret { transform: rotate(180deg); }
+/* Shared with the chips above the message box (native-session/VideoChip.tsx and FileChips.tsx). */
+.video-poster { display: grid; place-items: center; flex: none; width: 64px; height: 40px; overflow: hidden; border-radius: 4px; background: var(--bg-app); color: var(--text-3); }
+.video-poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attached-icon { display: grid; place-items: center; flex: none; width: var(--h-control); height: 40px; color: var(--text-2); }
+.attached-words { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.attached-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attached-words b { font-size: calc(var(--fs-ui) * var(--reading-text)); font-weight: var(--fw-strong); color: var(--text-1); }
+.attached-words small { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }

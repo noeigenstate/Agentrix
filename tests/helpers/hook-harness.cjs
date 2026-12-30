@@ -3,6 +3,10 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 
+// What reads a video needs a browser's video and canvas. A view gets this in its place unless its test brings another: a video by its type, never read.
+// What takes and opens files needs main; none ever comes back.
+const READERS = { './video-frames.ts': { VIDEO_ACCEPT: 'video/*', isVideo: ({ type }) => !!type?.startsWith('video/'), readVideo: () => new Promise(() => {}) },
+  './open-attached': { openAttached: async () => {} }, './attached-files': { MAX_FILES: 10, takeFiles: () => new Promise(() => {}) } };
 function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
   const modules = new Map();
   const resolve = (from, name) => ['', '.ts', '.tsx'].map(ext => path.resolve(path.dirname(from), name + ext))
@@ -14,7 +18,10 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
     mod.filename = full; mod.paths = Module._nodeModulePaths(path.dirname(full));
     const original = mod.require.bind(mod);
     const key = name => name.startsWith('.') ? './' + path.basename(name) : name;
-    mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)] : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark)$/.test(name)) ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
+    mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)]
+      : Object.hasOwn(READERS, key(name)) ? READERS[key(name)]
+      : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons)$/.test(name))
+        ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
     const compilerOptions = { module: ts.ModuleKind.CommonJS, esModuleInterop, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
     const { outputText } = ts.transpileModule(fs.readFileSync(full, 'utf8'), { compilerOptions });
     mod._compile(outputText, full);

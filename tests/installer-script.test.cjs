@@ -12,7 +12,7 @@ const { build, version, description } = require('../package.json');
 const root = path.join(__dirname, '..'), windows = process.platform === 'win32';
 const guid = `agentrix-test-${randomUUID()}`, key = `HKCU\\Software\\${guid}`;
 const BIN = '\\resources\\integration\\bin';
-let folder, target, missing = windows ? '' : 'Windows only';
+let folder, modules, target, missing = windows ? '' : 'Windows only';
 
 // The program around the macros: MODE in the environment names the one to run, the last line it writes is what the test reads.
 const HARNESS = `
@@ -23,7 +23,7 @@ Var appExe
 Var launchLink
 !include "common.nsh"
 !if "\${APP_EXECUTABLE_FILENAME}" == "${build.executableName}.exe"
-  !error "Where PowerShell does not answer, the check ends every program of this name: the harness needs one of its own."
+  !error "The macros end programs: the harness needs a name of its own, so that none of them can ever reach the app."
 !endif
 !include "MUI2.nsh"
 !include "multiUser.nsh"
@@ -52,6 +52,7 @@ Function .onInit
   StrCpy $installMode all
   \${if} $0 == init
     !insertmacro customInit
+    ReadEnvStr $launchLink PSModulePath
   \${else}
     !insertmacro setInstallModePerUser
     StrCpy $appExe "$INSTDIR\\Agentrix.exe"
@@ -65,6 +66,9 @@ Function .onInit
     !insertmacro customUnInstall
   \${elseif} $0 == running
     !insertmacro CHECK_APP_RUNNING
+  \${elseif} $0 == look ; the last 0: it ends nothing, whatever folder it takes ALLUSERS for
+    !insertmacro agentrixProcesses "$perMachineInstallationFolder" 0 0
+    StrCpy $launchLink $R0
   \${elseif} $0 == desktop
     !insertmacro agentrixDesktopLink
   \${elseif} $0 == failed
@@ -112,7 +116,12 @@ before(async () => {
   // Only a computer that never built Setup has to fetch the compiler.
   try { await require(path.join(lib, 'out/toolsets/windows.js')).getMakeNsisPath(); } catch (error) { missing = `no makensis: ${error.message}`; return; }
   target.header = await target.computeCommonInstallerScriptHeader();
-  target.harness = await compile('harness.exe', target.header + HARNESS, { PRODUCT_FILENAME: guid, AGENTRIX_ENVIRONMENT_KEY: `Software\\${guid}\\Environment` });
+  target.harness = await compile('harness.exe', target.header + HARNESS, { PRODUCT_FILENAME: guid, APP_FILENAME: guid,
+    AGENTRIX_ENVIRONMENT_KEY: `Software\\${guid}\\Environment` });
+  // As in a terminal of PowerShell 7, whose own module folder comes first: Windows PowerShell finds a module there it cannot load.
+  modules = at('modules of PowerShell 7');
+  fs.writeFileSync(path.join(at('modules of PowerShell 7/Microsoft.PowerShell.Security'), 'Microsoft.PowerShell.Security.psd1'),
+    `@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '99.0'; GUID = '${randomUUID()}'; CmdletsToExport = @('Get-ExecutionPolicy') }`);
 }, { timeout: 240000 });
 after(async () => {
   if (!folder) return;
@@ -125,18 +134,26 @@ const setPath = value => reg('add', `${key}\\Environment`, '/v', 'Path', '/t', '
 const readPath = () => /Path\s+(REG_\w+)\s+(.*?)\r?\n/.exec(reg('query', `${key}\\Environment`, '/v', 'Path')).slice(1);
 const setOwn = value => reg('add', key, '/v', 'InstallLocation', '/d', value, '/f');
 const at = name => { const dir = path.join(folder, name); fs.mkdirSync(dir, { recursive: true }); return dir; };
-function run(MODE, allUsers, args = ['--updated', '/S', '--force-run']) {
+function run(MODE, allUsers, args = ['--updated', '/S', '--force-run'], cwd = folder) {
   const result = path.join(folder, 'result.txt');
   fs.rmSync(result, { force: true });
-  const { status } = spawnSync(target.harness, args, { env: { ...process.env, MODE, ALLUSERS: allUsers }, windowsHide: true, timeout: 90000 });
+  const env = { ...process.env, PSModulePath: `${modules};${process.env.PSModulePath}`, MODE, ALLUSERS: allUsers };
+  const { status } = spawnSync(target.harness, args, { cwd, env, windowsHide: true, timeout: 90000 });
   return { status, seen: fs.existsSync(result) ? fs.readFileSync(result, 'utf16le').split('|') : null };
 }
 // A program that runs from `dir` for `seconds` at most.
-function program(dir, seconds, name = `${guid}.exe`) {
+async function program(t, dir, seconds, name = `${guid}.exe`) {
   const file = path.join(at(dir), name);
   fs.copyFileSync(path.join(process.env.SystemRoot, 'System32/PING.EXE'), file);
   const child = spawn(file, ['-n', String(seconds + 1), '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
-  return { child, ended: () => child.exitCode !== null || child.signalCode !== null, exit: new Promise(resolve => child.once('exit', resolve)) };
+  const exit = new Promise(resolve => child.once('exit', resolve));
+  t.after(() => { child.kill(); return exit; });
+  await new Promise((resolve, reject) => child.once('spawn', resolve).once('error', reject));
+  return { pid: child.pid, exit };
+}
+// Asks Windows: node hears of an exit only later.
+function runs({ pid }) {
+  try { return process.kill(pid, 0); } catch (error) { return error.code !== 'ESRCH'; }
 }
 
 test('Setup and its uninstaller compile without a warning', async t => {
@@ -179,26 +196,81 @@ test('the PATH trades the all-users entry for the new one, keeps every other, an
 test('the new copy starts only after the programs of the all-users copy have ended by themselves', async t => {
   if (missing) return t.skip(missing);
   setOwn(at('own'));
-  const old = program('all users', 6);
-  t.after(() => old.child.kill());
-  await new Promise(resolve => old.child.once('spawn', resolve));
+  const old = await program(t, 'all users', 6);
   assert.equal(run('install', at('all users')).status, 0);
-  assert.throws(() => process.kill(old.child.pid, 0), { code: 'ESRCH' }, 'Setup came to its end only after the old program');
+  assert.equal(runs(old), false, 'Setup came to its end only after the old program');
   assert.equal(await old.exit, 0, 'nothing ended it');
 });
 
-// Setup goes by the program's name where PowerShell does not answer in time; the update itself has another name than the app.
-test('replacing ...\\Agentrix ends its programs and none of ...\\agentrix-updater', async t => {
+test('replacing ...\\Agentrix ends its programs and none of another folder, whatever their name', async t => {
   if (missing) return t.skip(missing);
+  setOwn(path.join(folder, 'not there yet'));
+  const app = await program(t, 'Agentrix', 60), copy = await program(t, 'another copy', 60);
+  const updater = await program(t, 'agentrix-updater', 60, 'installer.exe');
+  assert.equal(run('running', '').status, 0);
+  assert.deepEqual([app, copy, updater].map(runs), [true, true, true], 'a first install ends nothing');
   setOwn(at('Agentrix'));
-  const app = program('Agentrix', 60), updater = program('agentrix-updater', 60, 'installer.exe');
-  t.after(async () => { app.child.kill(); updater.child.kill(); await Promise.all([app.exit, updater.exit]); });
-  await Promise.all([app, updater].map(({ child }) => new Promise(resolve => child.once('spawn', resolve))));
   const { status, seen } = run('running', '');
   assert.equal(status, 0);
   assert.notEqual(seen[4], 'desktop', 'the check decides on the desktop link too');
-  await app.exit;
-  assert.equal(updater.ended(), false);
+  assert.deepEqual([app, copy, updater].map(runs), [false, true, true]);
+});
+
+test('a folder given by its short name or a link is the same folder', async t => {
+  if (missing) return t.skip(missing);
+  const real = 'Agentrix long name', query = `for %I in ("${at(real)}") do @echo %~snxI`;
+  const short = execFileSync('cmd', ['/d', '/c', query], { encoding: 'utf8', windowsVerbatimArguments: true, windowsHide: true }).trim();
+  fs.symlinkSync(at(real), path.join(folder, 'link'), 'junction');
+  for (const [own, start] of [[short, real], [real, short], ['link', real], [real, 'link']]) {
+    const app = await program(t, start, 60);
+    setOwn(at(own));
+    assert.equal(run('running', '', ['/S']).status, 0);
+    assert.equal(runs(app), false, `${own} <- ${start}`);
+    await app.exit;
+  }
+});
+
+test('a folder Windows does not open counts as one with a program and stops an update, one that is not there does not', async t => {
+  if (missing) return t.skip(missing);
+  const locked = at('locked'), everyone = '*S-1-1-0', icacls = (...args) => execFileSync('icacls', [locked, ...args], { windowsHide: true });
+  setOwn(locked);
+  const app = await program(t, 'locked', 60);
+  t.after(() => icacls('/remove:d', everyone));
+  icacls('/deny', `${everyone}:(S)`);
+  assert.equal(run('look', locked).seen[3], '1');
+  assert.equal(run('running', '').status, 2);
+  assert.equal(runs(app), true);
+  assert.equal(run('look', path.join(folder, 'nowhere', 'Agentrix')).seen[3], '0');
+});
+
+// These could mean folders outside the test's own: only `look`, which ends nothing, may be given them.
+test('only a full path below the root of a drive is compared with the programs that run', async t => {
+  if (missing) return t.skip(missing);
+  const dir = at('Agentrix'), drive = path.parse(dir).root;
+  setOwn(dir);
+  const app = await program(t, 'Agentrix', 60);
+  const found = given => run('look', given, undefined, dir).seen[3];
+  for (const given of [dir, `${dir}\\`]) assert.equal(found(given), '1', given);
+  const vague = ['', '.', '..', drive.slice(0, 2), `${drive.slice(0, 2)}..\\Agentrix`, '\\', dir.slice(2), drive, `${drive}.`, `${drive}nowhere\\..`];
+  assert.deepEqual(vague.filter(given => found(given) !== '0'), []);
+  assert.equal(runs(app), true);
+});
+
+test('a program Windows lets nobody open stops Setup with 2 before anything is replaced, unless an administrator runs it', async t => {
+  if (missing) return t.skip(missing);
+  setOwn(at('Agentrix'));
+  const app = await program(t, 'Agentrix', 60);
+  const whoami = path.join(process.env.SystemRoot, 'System32/whoami.exe');
+  const administrator = execFileSync(whoami, ['/priv'], { encoding: 'utf8', windowsHide: true }).includes('SeDebugPrivilege');
+  // Its access list leaves everyone the right to wait for it only.
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$api = Add-Type -PassThru -Name Api -MemberDefinition '
+    [DllImport("kernel32")] public static extern IntPtr OpenProcess(int access, bool inherit, int id);
+    [DllImport("advapi32")] public static extern bool SetKernelObjectSecurity(IntPtr handle, int what, byte[] descriptor);'
+    $list = New-Object Security.AccessControl.RawSecurityDescriptor 'D:(A;;0x100000;;;WD)'
+    $bytes = New-Object byte[] $list.BinaryLength; $list.GetBinaryForm($bytes, 0)
+    if (-not $api::SetKernelObjectSecurity($api::OpenProcess(0x60000, $false, ${app.pid}), 4, $bytes)) { exit 9 }`], { windowsHide: true });
+  assert.equal(run('running', '').status, administrator ? 0 : 2);
+  assert.equal(runs(app), !administrator);
 });
 
 test('an update makes a desktop link only where the user has one, their own or the common one', t => {

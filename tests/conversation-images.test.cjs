@@ -259,7 +259,7 @@ test('image placeholders have readable labels and cannot open broken image popup
   const originalRequire = mod.require.bind(mod);
   mod.require = name => name === '@phosphor-icons/react' ? { Image: () => null, X: () => null }
     : name === './Timeline' || name === './pasted-pictures' || name.endsWith('/UserAvatar') || name.endsWith('.css') ? {}
-    : name === './Markdown' ? { Markdown: ({ text }) => text }
+    : name === './Markdown' ? { Markdown: ({ text }) => text } : name === './AttachedFiles' ? { AttachedFiles: () => null }
     : name.endsWith('/file-popup') ? { showPopup: target => opened.push(target) } : name.endsWith('/shared/time') ? {}
     : name === './message-quote' ? require('../src/features/reading/message-quote.ts')
     : name.endsWith('/i18n') ? { t: (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]) } : originalRequire(name);

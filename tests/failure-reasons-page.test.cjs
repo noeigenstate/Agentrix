@@ -160,12 +160,12 @@ test('a message whose picture is still being read says so, and those sent after 
   await view.send('fourth'); assert.equal(view.sends.length, 4, 'nothing waits any more');
 });
 
-test('a picture that cannot be read keeps its message unsent with the reason on it, also back in the box, and the next message goes', async t => {
+test('a picture that cannot be read keeps its message unsent with the reason on it, also back in the box, and the next message is held behind it', async t => {
   const view = card(t, 'read-2'), read = heldReader(t);
   view.paste('image/png'); await settle(); await view.send('first').catch(() => {}); await view.send('second').catch(() => {});
   await read(false);
   const [first, ...more] = view.unsent();
-  assert.deepEqual([view.sends.map(send => send[3]), more, view.alerts()], [['second'], [], []]);
+  assert.deepEqual([view.sends.map(send => send[3]), more, view.alerts()], [[], [['second', '前一条消息没有发出，这条也没有发送。请取回后再发。', '取回']], []]);
   assert.ok(first.includes('first') && first.includes(UNREADABLE) && !first.includes(READING), first.join());
   const alerts = () => view.nodes().filter(node => node.props.role === 'alert').map(node => node.props.children);
   view.takeBack(0); assert.deepEqual([view.box().value, alerts()], ['first', [UNREADABLE]]);

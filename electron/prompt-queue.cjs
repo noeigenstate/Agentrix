@@ -73,10 +73,14 @@ function promptText(content, record = {}) {
   return content.some(block => ['file', 'input_file'].includes(block?.type)) ? '[File]' : null;
 }
 
+// The notes of attached files and of a video that end a message (src/shared/message-notes.ts) are none of the owner's words.
+const NOTES = /(?:^|\n\n)(?:\[Attached files\. Open each one at its path\.\](?=\r?\n|$)|\[Video "(?:[^"\\\n]|\\.)*", [\d.]+ s, \d+x\d+\](?=\r?\n|$))[^]*$/;
+
 function promptSummary(prompt, { spoken = false, maxChars = spoken ? 28 : 60, maxWords = spoken ? 12 : Infinity, keepFollowUp = false } = {}) {
   const original = promptText(prompt);
   if (original === null) return '';
   let text = promptCommand(original) || original
+    .replace(NOTES, ' ')
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, ' ')
     .replace(/<[a-z][\w:.-]*\b[^>]*\/>/gi, ' ')
     .replace(/<([a-z][\w:.-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
@@ -108,7 +112,7 @@ function promptSummary(prompt, { spoken = false, maxChars = spoken ? 28 : 60, ma
   if (/\[Image|<image\b|!\[|\.(?:png|jpe?g|gif|webp|svg|bmp|heic)\b/i.test(original)) return '（图片）';
   if (/<pasted_content\b|\[Pasted /i.test(original)) return '（粘贴的内容）';
   if (/```|~~~/.test(original)) return '（代码）';
-  return '（附件）';
+  return original.startsWith('[Video "') ? '（视频）' : '（附件）';
 }
 
 class PromptQueue {

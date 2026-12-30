@@ -242,10 +242,11 @@ export const runOf = (terminalId: string, messageId: string, person: string) =>
 export const ROOM_TOLD = 'agentrix:room-told';
 export type RoomTold = { terminalId: string; messages: ReadonlyArray<{ messageId: string; deliveries: readonly RoomDelivery[] }> };
 // A message of the owner's that cannot go out again by itself, as the room recorded it, told in the window (the event ROOM_RETURNED) for their unsent drafts:
-// its pictures are gone (missing: how many), or nobody knows who refused it. refused: who refused it (personOf), as the team has them (null: nobody it knows),
+// its pictures are gone, or nobody knows who refused it. text: its words with the notes under them, its quote apart; images: its pictures where this window still
+// has them, missing: how many it has not; unread: what to say of a video that lost its own. refused: who refused it (personOf), as the team has them (null: nobody it knows),
 // with main's reason.
 export const ROOM_RETURNED = 'agentrix:room-returned';
-export type RoomReturned = { terminalId: string; messageId: string; text: string; quote: { who: string; excerpt: string } | null; missing: number;
+export type RoomReturned = { terminalId: string; messageId: string; text: string; images?: readonly string[]; quote: { who: string; excerpt: string } | null; missing: number; unread?: string;
   refused: ReadonlyArray<{ person: string; member: RoomMember & { copy?: RoomCopy } | null; reason?: string }> };
 // A member the team does not list, or cannot be read for, goes by its seat.
 export const unlisted = (seat: string): RoomMember => ({ seat, name: seat, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' });

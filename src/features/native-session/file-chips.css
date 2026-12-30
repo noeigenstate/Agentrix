@@ -1,0 +1,13 @@
+/* The files the next message carries, above the message box: one small chip each, side by side as far as they fit. More than three rows of them scroll. */
+.file-chips { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); box-sizing: border-box; max-height: 112px; overflow-y: auto;
+  margin: 0 var(--reading-edge-right) var(--space-2) var(--reading-edge-left); padding: 0; list-style: none; }
+.file-chip { position: relative; display: flex; align-items: center; gap: var(--space-1); box-sizing: border-box; min-width: 0; max-width: min(260px, 100%); height: var(--h-control);
+  padding-left: var(--space-2); overflow: hidden; border-radius: var(--radius-control); background: var(--soft); }
+.file-chip-icon { display: grid; flex: none; place-items: center; color: var(--text-2); }
+.file-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs-ui) * var(--reading-text)); font-weight: var(--fw-strong); color: var(--text-1); }
+.file-chip small { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.file-chip > .icon-button { flex: none; width: var(--h-control); height: var(--h-control); }
+.file-chip > .icon-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.file-chip progress { appearance: none; position: absolute; right: 0; bottom: 0; left: 0; display: block; width: 100%; height: 2px; border: 0; background: var(--bg-selected); }
+.file-chip progress::-webkit-progress-bar { background: var(--bg-selected); }
+.file-chip progress::-webkit-progress-value { background: var(--accent-fill); }

@@ -2,11 +2,12 @@
 // it and reads it; here it is only written, shortly after typing pauses or every 2 seconds while it goes on, and at once for anything else, never at a key. The
 // words and each picture have an entry of their own, so a pause in typing writes no picture again, and LIST names them all by terminal, with each picture's
 // length: what belongs to a terminal is found without its card. Whatever the storage refuses is left out: a picture then counts as missing.
-// The box and the refused messages, both whole, go to main with it, for a start of the app: that has no sessionStorage of before, and
+// The box and the messages that were refused or wait (kept), all whole, go to main with it, for a start of the app: that has no sessionStorage of before, and
 // localStorage is on disk only later. What main kept before is there until this page has taken it: main hears nothing of a terminal before that (told).
 import { wayTo, wordsOn } from '../../shared/room-types.ts';
-import type { KeptPicture, KeptTarget, ReturnedDraft, TypedDraft } from '../../shared/types';
+import type { AttachedFile, KeptPicture, KeptTarget, ReturnedDraft, TypedDraft } from '../../shared/types';
 import type { MessageQuote } from '../reading/feed-parts';
+import type { KeptClip } from './draft-clip.ts';
 import type { NativeBridge } from './native-bridge.ts';
 
 const LIST = 'agentrix:drafts', WORDS = 'agentrix:drafts:', PICTURE = 'agentrix:draft-picture:';
@@ -17,11 +18,14 @@ const PICTURE_ROOM = 32_000_000;
 
 type Listed = Record<string, Record<string, number>>;
 type Pictured = { images: string[]; missing?: number };
-type Kept = { id: string; text: string; quote: MessageQuote | null; images: string[]; targets: readonly KeptTarget[]; missing?: number; nobody?: true; gone?: string[];
-  from?: { send: number; ways: readonly string[] }; why?: Readonly<Record<string, string>>; kept?: true };
+type Kept = { id: string; text: string; quote: MessageQuote | null; images: string[]; clip?: KeptClip; files?: AttachedFile[];
+  targets: readonly KeptTarget[]; missing?: number; nobody?: true; gone?: string[];
+  from?: { send: number; ways: readonly string[] }; why?: Readonly<Record<string, string>>; kept?: true } & Pick<ReturnedDraft, 'reading' | 'notRead' | 'unread' | 'stands'>;
+// What main has of a draft's video: its facts, and its pictures as those of the draft are (KeptPicture), the cover first.
+export type WithClip = { clip?: Omit<KeptClip, 'images'> & { pictures: KeptPicture[] } };
 // typed: what main kept of the box, until it finds its place (draft-handoff.ts placeTyped).
 // Its pictures are here as every draft's are.
-export type TypedWords = Omit<TypedDraft, 'returned' | 'pictures'> & { images: string[] };
+export type TypedWords = Omit<TypedDraft, 'returned' | 'pictures'> & { images: string[]; clip?: KeptClip };
 type Copy = { box: Kept; unsent: readonly Kept[]; sends: readonly { roomId: string }[]; revision: number; typed?: TypedWords };
 type Read = (terminalId: string) => Copy;
 // The entry of each picture of a terminal's drafts, by the picture; one with no room has a name here and none in LIST.
@@ -39,9 +43,9 @@ function list(storage: Storage, all: Listed) {
 }
 const roomLeft = (all: Listed) => PICTURE_ROOM - Object.values(all).flatMap(Object.values<number>).reduce((sum, length) => sum + length, 0);
 
-// What main has for a start of the app (electron/app/typed-drafts.cjs): the box and the refused messages, with their pictures and whom they are for.
-// MESSAGE_ROOM: the longest message there is, with the `!` of a command. One an earlier start left (kept) may be that long, and main keeps it whole.
-const TYPED_ROOM = 100_000, MESSAGE_ROOM = 262_145, MOST_RETURNED = 10;
+// What main has for a start of the app (electron/app/typed-drafts.cjs): the box and the refused or waiting messages, with their pictures and whom they are for.
+// MESSAGE_ROOM: the longest message there is, with the `!` of a command. One an earlier start left, or one that was sent and waits (kept), may be that long, and main keeps it whole.
+const TYPED_ROOM = 100_000, MESSAGE_ROOM = 262_145;
 // The reasons a refused message is kept with, by who refused it ('': the lead). None unless everybody it stands for refused it outright: only main's word, gone by
 // the next start, tells whether the others have it. A "!" line may have run before its call failed, so it is not kept. What the room recorded for its members is offered there again, so it is kept for the lead alone.
 function refusals(terminalId: string, { text, from, why = {}, targets }: Kept, sends: Copy['sends']) {
@@ -54,17 +58,19 @@ function refusals(terminalId: string, { text, from, why = {}, targets }: Kept, s
 export const wayOf = ({ lead, seat, copy }: KeptTarget) => lead ? '' : wayTo(copy ?? { seat });
 // The pictures main has of each terminal's drafts, by the picture: it gets each whole once. One it is told nothing of any more it drops.
 const given = new Map<string, Map<string, string>>();
-type Waiting = Omit<ReturnedDraft, 'pictures'> & { images: string[] };
+type Waiting = Omit<ReturnedDraft, 'pictures'> & { images: string[]; clip?: KeptClip };
 type Words = Omit<Waiting, 'id'>;
-const saysAny = ({ text, quote, images, missing, targets }: { text: string; quote: unknown; images: readonly string[]; missing?: number; targets?: readonly unknown[] }) =>
-  !!(text || quote || images.length || missing || targets?.length);
-// A draft with all that is kept of it; a refused message for whoever refused it. None where it is not kept.
+const saysAny = ({ text, quote, images, clip, files, missing, reading, notRead, targets }: { text: string; quote: unknown; images: readonly string[]; clip?: unknown; files?: readonly unknown[];
+  missing?: number; reading?: number; notRead?: number; targets?: readonly unknown[] }) =>
+  !!(text || quote || images.length || clip || files?.length || missing || reading || notRead || targets?.length);
+// A draft with all that is kept of it, what it lacks and why it stands among that; a refused message for whoever refused it. None where it is not kept.
 function whole(terminalId: string, draft: Kept, sends: Copy['sends']): Waiting | null {
-  const { id, text, quote, images, missing, nobody, gone } = draft, why = draft.from || draft.why ? refusals(terminalId, draft, sends) : undefined;
-  if (why === null || !saysAny(draft) || text.length + (quote ? quote.who.length + quote.excerpt.length : 0) > (draft.kept ? MESSAGE_ROOM : TYPED_ROOM)) return null;
+  const { id, text, quote, images, clip, files, missing, reading, notRead, unread, stands, nobody, gone } = draft, why = draft.from || draft.why ? refusals(terminalId, draft, sends) : undefined;
+  if (why === null || !saysAny(draft) && !(draft.kept && unread) || text.length + (quote ? quote.who.length + quote.excerpt.length : 0) > (draft.kept ? MESSAGE_ROOM : TYPED_ROOM)) return null;
   const targets = draft.targets.filter(target => !why || Object.hasOwn(why, wayOf(target)))
     .map(({ seat, name, lead, copy }): KeptTarget => ({ seat, name, ...(lead && { lead }), ...(copy && { copy }) }));
-  return { id, text, quote, images, ...(missing && { missing }), ...(nobody && { nobody }), ...(gone && { gone }), ...(targets.length && { targets }), ...(why && { why }) };
+  return { id, text, quote, images, ...(clip && { clip }), ...(files && { files }), ...(missing && { missing }), ...(reading && { reading }), ...(notRead && { notRead }), ...(unread && { unread }),
+    ...(stands && { stands }), ...(nobody && { nobody }), ...(gone && { gone }), ...(targets.length && { targets }), ...(why && { why }) };
 }
 function named(terminalId: string, box: Words, messages: readonly Waiting[]) {
   const had = given.get(terminalId), now = new Map<string, string>();
@@ -73,23 +79,26 @@ function named(terminalId: string, box: Words, messages: readonly Waiting[]) {
     now.set(data, name);
     return known ? { name } : { name, data };
   };
-  const filed = <T extends Words>({ images, ...draft }: T) => ({ ...draft, ...(images.length && { pictures: images.map(pictureOf) }) });
+  const filed = <T extends Words>({ images, clip, ...draft }: T) => ({ ...draft, ...(images.length && { pictures: images.map(pictureOf) }), ...(clip && { clip: clipFile(clip) }) });
+  const clipFile = ({ images, ...facts }: KeptClip) => ({ ...facts, pictures: images.map(pictureOf) });
   const kept = { ...filed(box), ...(messages.length && { returned: messages.map(message => filed(message)) }) };
   given.set(terminalId, now);
   return kept;
 }
 // The pictures main brought are its own, unless this page told it of others meanwhile.
-export function hasPictures(terminalId: string, drafts: ReadonlyArray<{ pictures?: KeptPicture[] }>) {
-  if (!given.has(terminalId)) given.set(terminalId, new Map(drafts.flatMap(({ pictures = [] }) => pictures.flatMap(({ name, data }) => data ? [[data, name] as const] : []))));
+export function hasPictures(terminalId: string, drafts: ReadonlyArray<{ pictures?: KeptPicture[] } & WithClip>) {
+  if (!given.has(terminalId)) given.set(terminalId, new Map(drafts.flatMap(({ pictures = [], clip }) => [...pictures, ...clip?.pictures ?? []]
+    .flatMap(({ name, data }) => data ? [[data, name] as const] : []))));
 }
 function typedIn(terminalId: string, { box, unsent, sends, revision, typed: before }: Copy): TypedDraft | null {
   const said = whole(terminalId, box, sends), returned = unsent.flatMap((draft): Waiting | [] => (draft.why || draft.kept) && whole(terminalId, draft, sends) || []);
-  const wordsOf = ({ text, quote, images, missing, nobody, gone, targets, why }: Words): Words => ({ text, quote, images, missing, nobody, gone, targets, why });
+  const wordsOf = ({ text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why }: Words): Words =>
+    ({ text, quote, images, clip, files, missing, reading, notRead, unread, nobody, gone, targets, why });
   const waits = before && saysAny(before) ? wordsOf(before) : null;
   if (said && waits) returned.push({ id: crypto.randomUUID(), ...waits });
-  const words = said ? wordsOf(said) : waits, last = returned.slice(-MOST_RETURNED);
-  if (!words && !last.length) return null;
-  return { ...named(terminalId, words ?? { text: '', quote: null, images: [] }, last), revision, ...(!said && waits && { at: before!.at }) };
+  const words = said ? wordsOf(said) : waits;
+  if (!words && !returned.length) return null;
+  return { ...named(terminalId, words ?? { text: '', quote: null, images: [] }, returned), revision, ...(!said && waits && { at: before!.at }) };
 }
 let main: Pick<NativeBridge, 'keepTyped'> | null = null;
 // told: the terminals main may hear of, all of them once its answer is in (toldAll); untold: what waits for that, null for one that is gone.

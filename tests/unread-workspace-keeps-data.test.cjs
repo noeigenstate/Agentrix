@@ -118,6 +118,21 @@ test('a write that fails while the list is unread leaves the words of the other 
   assert.deepEqual([errors, read(file).map(([, { text }]) => text)], [['ENOSPC'], ['old']]);
 });
 
+// The record's own damage and the unread list at once: the next start finds a record that is whole and names none of the pictures.
+test('pictures of a damaged record are set aside also while the list is unread, and those of a row that is kept stay by their name', t => {
+  for (const [record, stay] of [[() => '[["p",', []], [rows => JSON.stringify([5, ...rows]), [uuid(1)]]]) {
+    const app = fixture(t), store = app.open(), { project } = store.add(app.folder), file = path.join(app.data, 'typed-drafts.json');
+    app.drafts(store).keep(project.id, { text: 'old', quote: null, pictures: [picture(1)] });
+    fs.writeFileSync(path.join(app.data, 'typed-draft-pictures', uuid(2)), picture(2).data);
+    fs.writeFileSync(file, record(read(file)));
+    const drafts = createTypedDrafts({ file, has: id => id === 't1', loaded: () => false, report() {} });
+    drafts.keep('t1', { text: 'typed meanwhile', quote: null });
+    createTypedDrafts({ file, has: () => true, report() {} }).all();
+    const whole = [uuid(1), uuid(2)].map(name => stay.includes(name) ? name : `${name}.corrupt`);
+    assert.deepEqual(app.pictures(), whole);
+  }
+});
+
 test('words and pictures of a project really removed are gone at the next start', t => {
   const app = fixture(t), store = app.open(), { project } = store.add(app.folder);
   app.drafts(store).keep(project.id, { text: 'old', quote: null, pictures: [picture(1)] });

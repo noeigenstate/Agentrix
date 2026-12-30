@@ -759,7 +759,8 @@ const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check i
   // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.',
-  '\\[Agentrix\\] (?:Kapelo was updated from [\\w.+-]+ to [\\w.+-]+ and reopened|An update of Kapelo was not installed, so it reopened as [\\w.+-]+)\\. '
+  '\\[Agentrix\\] (?:Kapelo was updated from [\\w.+-]+ to [\\w.+-]+ and reopened|An update of Kapelo was not installed, so it reopened as [\\w.+-]+'
+    + '|Kapelo closed unexpectedly and is open again(?:\\. Roles cut off: [^\\r\\n.[\\]]+)?)\\. '
     + 'Go on with the unfinished work (?:(?!\\[Agentrix\\])[^\\r\\n])+? '
     + 'say so in one line\\.'].join('|');
 // A handback notice (roleEndText) is its head line, its seat (validSeat, or Role), run and outcome, then the role's own words:

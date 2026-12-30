@@ -245,6 +245,7 @@ function mainStubs(env) {
     },
     './app/window-events.cjs': { registerWindowContents: options => { env.contents = options; }, registerWindowLifecycle, setShortcutRecording: noop },
     './app/terminal-lifecycle.cjs': {
+      createAbnormalExit: () => ({ enabled: false, ended: false, closedAt: null, notice: null, leave: noop, watch: asyncNoop }), REOPENED_FLAG: '--reopened',
       createCloseGuards, createStartupRestores: () => ({ pending: () => null }), restoreTerminals: () => env.ready.resolve(),
       createTerminalLifecycle: () => ({ firstLooksSettled: asyncNoop, remoteFor: noop, localShell: noop, restoreTerminal: noop, startTerminal: noop, disposeTerminal: noop }),
     },

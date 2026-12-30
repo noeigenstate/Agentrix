@@ -25,9 +25,11 @@ import { useTeam } from '../../shared/useSeatNames.ts';
 import { failureText } from '../agents/AgentCalls';
 import { leftOpenStep } from '../agents/member-window.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, ownWords, quoteExcerpt, ReplyQuote, roomSent,
+import { AgentMark, attachedName, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, ownWords, quoteExcerpt, ReplyQuote, roomSent,
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from '../reading/feed-parts';
+import { excerptShown, splitNotes } from '../../shared/message-notes.ts';
+import { videoLength } from '../../shared/message-video.ts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
 import { begunRuns, failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type TeamItem, type WakeItem } from './room-live';
@@ -300,8 +302,8 @@ function withWaits(deliveries: readonly DeliveryNote[], waits: ReturnType<typeof
 }
 
 type At = Pick<Props, 'projectId' | 'terminalId'>;
-// A message with pictures goes back to the owner's unsent drafts (ROOM_RETURNED), its quote apart from its words again: the room keeps previews of them at
-// most, so none goes along and the draft says so. A team that cannot be read loses no words: its members go by their seats, and a run nobody knows by itself.
+// A message with pictures goes back to the owner's unsent drafts (ROOM_RETURNED), its quote apart from its words again. The room keeps previews of them at
+// most, so only those of a message this window sent go along, and the draft says what it lacks, its video by name. A team that cannot be read loses no words: its members go by their seats, and a run nobody knows by itself.
 async function giveBack({ key, text, imageCount }: SayItem, { projectId, terminalId }: At) {
   const conversation = roomConversation(terminalId), room = window.agentrix.room as Partial<RoomHistoryApi> | undefined;
   const answer = await room?.members?.(projectId, terminalId).catch(() => null), team = answer?.ok ? answer.value : [];
@@ -309,10 +311,11 @@ async function giveBack({ key, text, imageCount }: SayItem, { projectId, termina
   const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said), runId = said.copy?.runId ?? runOf(terminalId, roomKey(key), person);
     if (runId && !isStranger(person)) return { person: wayTo({ runId }), member: copyTarget(team, { runId }), reason: said.reason };
     return { person, member: isStranger(person) ? null : team.find(member => member.seat === person) ?? unlisted(person), reason: said.reason }; });
-  const { quote, who, rest } = splitQuote(text);
+  const { quote, who, rest } = splitQuote(text), { video } = splitNotes(text), images = roomSent(terminalId).find(({ messageId }) => messageId === roomKey(key))?.images ?? [];
+  const missing = Math.max(0, imageCount - images.length);
   // A quote of the owner's names who said it; one that names nobody is a line they wrote by hand.
-  const detail: RoomReturned = { terminalId, messageId: roomKey(key), ...quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text, quote: null },
-    missing: imageCount, refused };
+  const detail: RoomReturned = { terminalId, messageId: roomKey(key), ...quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text, quote: null }, images, missing,
+    ...(video && missing && { unread: t('视频“{name}”（{length}）的画面没有保留，请重新附加。', { name: video.name, length: videoLength(video.seconds) }) }), refused };
   if (refused.length) window.dispatchEvent(new CustomEvent(ROOM_RETURNED, { detail }));
 }
 // The owner's click on it: words alone go out at once (to whom nobody can tell, they wait as a draft too: the view's resend). Who gets it is read anew once the
@@ -323,7 +326,7 @@ const sendAgain = (item: SayItem, failed: readonly DeliveryNote[], resend: Resen
 // Who refused a message that is drawn elsewhere (useSaidElsewhere), with 重新发送: the message is only quoted, so it is not drawn a second time.
 function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; resend: Resend } & Omit<Props, 'onError'>) {
   const team = useTeam(projectId), enter = useInsertEnter(), refused = notesOf(team, refusedBy(item, resend));
-  const words = quoteExcerpt(ownWords(item.text)) || (item.imageCount === 1 ? t('1 张图片') : t('{count} 张图片', { count: item.imageCount }));
+  const words = quoteExcerpt(ownWords(item.text)) || attachedName(splitNotes(item.text), item.imageCount, t);
   return <div className="room-live is-say" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
     <TimelineStep at={item.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className="reading-user room-said">
       <UserMessage text={withQuote(words, '')} to={refused.map(({ name }) => name)} />
@@ -339,14 +342,15 @@ function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayI
   const owner = speaker.kind === 'owner', said = notesOf(team, item.deliveries), notes = withWaits(said, useRunWaits(mayWait(said))), again = notesOf(team, refusedBy(item, resend));
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未核实的消息')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
-      <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
+      <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} projectId={projectId} onError={onError} />
       {item.deliveries.length > 0 && <DeliveryNotes deliveries={notes}
         onWithdraw={owner && canWithdraw() ? delivery => withdraw(roomKey(item.key), delivery) : undefined}
         onResend={again.length ? () => sendAgain(item, again, resend!, { projectId, terminalId }, team) : undefined} />}
     </div>
   </TimelineStep>;
   const name = nameOf(team, speaker.seatId, speaker), model = verified(speaker), agent: AgentProvider = speaker.agent ?? 'claude';
-  const asks = item.replyTo ? [{ id: item.replyTo.entryId, text: item.replyTo.excerpt, at: item.replyTo.at ?? 0, sender: { kind: 'owner' as const }, inserted: false }] : [];
+  const asks = item.replyTo ? [{ id: item.replyTo.entryId, text: excerptShown(item.replyTo.excerpt, t),
+    at: item.replyTo.at ?? 0, sender: { kind: 'owner' as const }, inserted: false }] : [];
   return <TimelineStep at={item.at} kind="agent" agent={speaker.agent} who={name} detail={model && modelName(model)} mark={markOf(speaker, <Robot size={18} />)}>
     <div className="reading-turn">
       {asks.length > 0 && <ReplyQuote asks={asks} projectId={projectId} />}
@@ -448,7 +452,7 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
       language={language} /> })),
-  sent, above, actions, alone, quoted),
+  sent, above, actions, alone, quoted, { projectId, onError: tell }),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
   [items, quoted, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);

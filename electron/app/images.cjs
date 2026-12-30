@@ -134,19 +134,22 @@ const ATTACHMENT_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const ATTACHMENT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 const ATTACHMENT_PRUNE_CONCURRENCY = 16;
 
-function createAttachmentPruner() {
+// namedIn: those of the names a message still holds, which stay whatever their age.
+function createAttachmentPruner({ maxAge = ATTACHMENT_MAX_AGE_MS, namedIn = async () => [] } = {}) {
   const running = new Set(), lastSweepAt = new Map();
   async function sweep(folder, keepName, now) {
+    // A folder that leads elsewhere is somebody else's: nothing in it is removed.
+    if ((await fs.promises.lstat(folder)).isSymbolicLink()) return;
     const names = await fs.promises.readdir(folder).catch(() => []);
-    const old = now - ATTACHMENT_MAX_AGE_MS;
+    const old = now - maxAge, kept = new Set([keepName, ...await namedIn(names)]);
     let index = 0;
     const worker = async () => {
       while (index < names.length) {
         const name = names[index++];
-        if (name === keepName) continue;
+        if (kept.has(name)) continue;
         const file = path.join(folder, name);
         const info = await fs.promises.stat(file).catch(() => null);
-        if (info && info.mtimeMs < old) await fs.promises.rm(file, { force: true }).catch(() => {});
+        if (info?.isFile() && info.mtimeMs < old) await fs.promises.rm(file, { force: true }).catch(() => {});
       }
     };
     await Promise.all(Array.from({ length: Math.min(ATTACHMENT_PRUNE_CONCURRENCY, names.length) }, worker));
@@ -229,4 +232,4 @@ function registerImageIpc({ handle, app, findProject, getSession, clipboard, nat
   });
 }
 
-module.exports = { createImageTools, registerImageIpc };
+module.exports = { createImageTools, createAttachmentPruner, registerImageIpc };

@@ -81,6 +81,10 @@ ROOM_IMAGE_ORPHAN_SECONDS = 24 * 60 * 60
 # Open file transfers of one channel: the desktop sends one at a time and cancels a failed one; one left idle this long is dropped.
 UPLOAD_LIMIT = 16
 UPLOAD_IDLE_SECONDS = 15 * 60
+# As LIMIT in electron/app/attached-files.cjs.
+ATTACHED_FILE_BYTES = 100 * 1024 * 1024
+# How the name of an attached file begins (_start_attachment): a picture's has its extension in place of the last dash.
+ATTACHED_FILE_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{8}-")
 COPY_SELECTION_LIMIT = 2000
 COPY_FILE_LIMIT = 5000
 COPY_DEPTH_LIMIT = 64
@@ -1768,16 +1772,28 @@ class Worker:
     def start_image(self, extension, size):
         if extension not in ("png", "jpg", "webp", "gif"): raise ValueError("只能附加 PNG、JPEG、WebP 或 GIF 图片。")
         if type(size) is not int or size <= 0 or size > 25 * 1024 * 1024: raise ValueError("图片太大（超过 25 MB），请压缩后再粘贴。")
+        return self._start_attachment("." + extension, size)
+
+    # Any other file the owner attached: it lies beside the pictures, the time before its own name. It is never cleared
+    # away here: a message not sent yet may name it, which only the desktop knows and no age tells.
+    def start_file(self, name, size):
+        name = self.name(name)
+        if type(size) is not int or size < 0: raise ValueError("无效的文件大小。")
+        if size > ATTACHED_FILE_BYTES: raise ValueError("文件太大（超过 100 MB），请压缩后再附加。")
+        return self._start_attachment("-" + name, size)
+
+    def _start_attachment(self, ending, size):
         folder = os.path.join(tempfile.gettempdir(), "agentrix-images-" + str(os.getuid()))
         os.makedirs(folder, mode=0o700, exist_ok=True)
         if os.path.islink(folder) or os.stat(folder).st_uid != os.getuid(): raise ValueError("临时图片目录不安全。")
         cutoff = time.time() - 7 * 86400
         for name in os.listdir(folder):
+            if ATTACHED_FILE_NAME.match(name): continue
             try:
                 existing = os.path.join(folder, name)
                 if os.lstat(existing).st_mtime < cutoff: os.unlink(existing)
             except OSError: pass
-        target = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(4).hex() + "." + extension)
+        target = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(4).hex() + ending)
         self.admit_upload()
         descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=folder)
         identity = os.urandom(16).hex()
@@ -3590,6 +3606,7 @@ class Channel:
                 value = worker.start_upload(message.get("directory", message.get("path", "")), message["name"], message["size"], message.get("overwrite", False))
             elif op == "replace-start": value = worker.start_replacement(message["path"], message["size"], message.get("revision"), message.get("mode"))
             elif op == "image-start": value = worker.start_image(message.get("extension"), message.get("size"))
+            elif op == "file-start": value = worker.start_file(message.get("name"), message.get("size"))
             elif op == "room-image-start": value = worker.start_room_image(message.get("extension"), message.get("size"))
             elif op == "upload-chunk": value = worker.upload_chunk(message["transfer"], message["offset"], message["data"])
             elif op == "upload-finish": value = worker.finish_upload(message["transfer"])

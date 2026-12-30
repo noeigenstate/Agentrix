@@ -1,0 +1,10 @@
+/* The video the next message carries, above the message box: the quote chip's soft well, with the video's picture, name and state (reading/attached-card.css). */
+.video-chip { position: relative; align-self: flex-start; display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box;
+  width: 320px; max-width: calc(100% - var(--reading-edge-left) - var(--reading-edge-right));
+  margin: 0 var(--reading-edge-right) var(--space-2) var(--reading-edge-left); padding: var(--space-1); border-radius: var(--radius-control); background: var(--soft); }
+.video-chip > .button { flex: none; }
+.video-chip > .icon-button { flex: none; width: var(--h-control); height: var(--h-control); }
+.video-chip > .icon-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.video-chip progress { appearance: none; display: block; width: 100%; height: 2px; margin-top: 2px; border: 0; border-radius: 1px; overflow: hidden; background: var(--bg-selected); }
+.video-chip progress::-webkit-progress-bar { background: var(--bg-selected); }
+.video-chip progress::-webkit-progress-value { background: var(--accent-fill); }

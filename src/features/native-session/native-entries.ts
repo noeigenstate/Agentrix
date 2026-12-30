@@ -7,6 +7,7 @@ import { roleCallOf, roleLines, type RoleCall } from '../../shared/role-steps.ts
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { copyTarget, unlisted, type RoomMember } from '../../shared/room-types.ts';
 import { leadingMark, memberLabel, opensRound, splitQuote, type DeliveryNote, type MentionTarget, type MessageEntry, type PendingPrompt, type RoomSent } from '../reading/feed-parts';
+import { splitNotes } from '../../shared/message-notes.ts';
 import type { FeedInsert } from '../reading/ConversationFeed';
 import type { RoomLiveItem } from '../room/RoomLive';
 import type { Draft } from './draft-handoff.ts';
@@ -341,7 +342,7 @@ export function requestImages(entries: readonly ConversationEntry[]): string[] {
 export const runningStep = (entries: readonly ConversationEntry[]) => entries.filter(entry => entry.tool && !entry.tool.done).at(-1)?.tool ?? null;
 
 // What the owner has sent in this conversation, oldest first, for ↑ in the message box: the messages of the conversation (the history replayed after a
-// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote it carried,
+// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote and the video it carried,
 // as the reading view keeps what was typed (a "> " line that names nobody is words they wrote). The last 50.
 export const SENT_KEPT = 50;
 // What the owner typed for an entry: a message, or the command of a "!" line (its card is the item shell:<id> main publishes), written with its "!" as it was typed.
@@ -356,7 +357,7 @@ export type Sent = { at: number; text: string; to: readonly SentTo[] };
 // lead, members: the names the marks are read by, as the bubbles read them; room: the messages that went to members alone (roomMessages), each in its place by time;
 // receipts: those of the members a message not in the conversation yet went to as well.
 type Marks = { lead?: string | null; members?: Parameters<typeof leadingMark>[2]; room?: readonly Sent[]; receipts?: ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>> };
-const wordsAlone = (text: string) => { const { who, rest } = splitQuote(text); return (who ? rest : text).trim(); };
+const wordsAlone = (message: string) => { const { text } = splitNotes(message), { who, rest } = splitQuote(text); return (who ? rest : text).trim(); };
 function marksApart(at: number, text: string, { lead, members = [] }: Marks, copies?: readonly string[], notes: readonly DeliveryNote[] = []): Sent {
   const words = wordsAlone(text);
   if (!lead || !words.startsWith('@')) return { at, text: words, to: [] };
