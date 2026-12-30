@@ -1465,7 +1465,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the briefs dropped what is said twice).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['c08c7d8a388aeb49e0a0b126b343bc080b625e5f0af155e7684bb84b31afbb62', 'a0b63c6c6f81fa9334c72616b007a012882b86a11d0f49a27a99d6be74ffa1ef']);
+    ['dc0ad3f9dcc43b4246404695961d05fe9169dcc269e77664b0e67f697d6e10a9', 'a9c250a15ec7309075c93c1a2da1c4be1754febd399e9c40c0b5161e9d6e870d']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1492,6 +1492,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Plain replies))/
     .exec(briefOf({ cwd: directory, allow: [], ...options }, Buffer.from('任务。')).toString())[0];
   const scoped = section({ allow: ['src/**'] });
+  assert.match(scoped, /^- Data files: write beside, rename over \(Windows: retry EPERM\/EACCES\/EBUSY for 1 s\); refuse as output path\.$/m);
   for (const small of [false, true]) {
     const codex = section({ agent: 'codex', readOnly: true, small });
     const claude = section({ agent: 'claude', permission: 'plan', small });
@@ -1505,7 +1506,8 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, /^- Code and comments follow the project\.$/m);
       // A small brief drops what guides a wider task.
       assert.equal(/^- Take the smaller option, note the other; add nothing unasked\. /m.test(text), !small);
-      assert.equal(/^- Skip a named skill only if it is neither installed nor in the repository's skills\/ folder\.$/m.test(text), !small);
+      assert.equal(/^- Skip a named skill only if neither installed nor in the repository's skills\/\.$/m.test(text), !small);
+      assert.doesNotMatch(text, /^- Data files:/m, 'only who writes code is told');
       assert.equal(/^- Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
       if (small) assert.match(text, /^- Run only the tests the task touches\.$/m);
       // How to hand back and which tools hold memory are said elsewhere, and only where they apply.

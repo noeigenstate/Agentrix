@@ -293,7 +293,9 @@ function workerRules(rules) {
       // Roles that added abstractions and refactors nobody asked for cost the lead a review round each.
       `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval and never work around them.',
-      ...(short ? [] : ['Skip a named skill only if it is neither installed nor in the repository\'s skills/ folder.']),
+      // Without it two of three products lost a save when a scanner held the file, and an export overwrote the program's own data.
+      ...(short || readOnly ? [] : ['Data files: write beside, rename over (Windows: retry EPERM/EACCES/EBUSY for 1 s); refuse as output path.']),
+      ...(short ? [] : ['Skip a named skill only if neither installed nor in the repository\'s skills/.']),
       'Code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };
