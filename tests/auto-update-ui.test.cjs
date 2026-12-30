@@ -7,7 +7,8 @@ const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const ready = { supported: true, currentVersion: '1.7.5', distribution: 'installed', status: 'ready', version: '1.7.6', percent: 100, error: null,
   channel: 'stable', agreementVersion: '1', agreed: false };
-const common = { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Select': {}, './i18n': { t: (text, values) => text.replace('{version}', values?.version) } };
+const common = { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Select': {}, './i18n': { currentLanguage: () => 'zh',
+  t: (text, values) => text.replace('{version}', values?.version).replace('{time}', values?.time) } };
 
 function about(t, props) {
   const view = hookHarness('src/features/settings/AboutSettings.tsx', { ...common, './ReleaseNotes': {}, './BetaAgreementDialog': {}, './beta-agreement': {} });
@@ -33,10 +34,11 @@ test('the row is a labelled switch that shows the setting and saves the new valu
 });
 
 test('a downloaded version says how it is installed, a failed automatic install first, and always keeps the restart button', t => {
-  const failed = { ...ready, autoFailed: true };
+  const failed = { ...ready, autoFailed: true }, waits = { ...failed, autoRetryAt: new Date(2026, 11, 30, 2, 30).getTime() };
   for (const [updates, autoUpdate, line] of [
     [ready, false, 'v1.7.6 已下载，可在方便时重启安装。'], [ready, true, 'v1.7.6 已下载，软件空闲时会自动重启并安装。'],
     [failed, true, 'v1.7.6 没能自动装上，请手动重启安装。'], [failed, false, 'v1.7.6 没能自动装上，请手动重启安装。'],
+    [waits, true, 'v1.7.6 没能自动装上，12月30日 02:30 后会再自动安装，也可以现在手动重启安装。'], [waits, false, 'v1.7.6 没能自动装上，请手动重启安装。'],
   ]) {
     const view = about(t, { updates, autoUpdate });
     assert.equal(view.line, line);

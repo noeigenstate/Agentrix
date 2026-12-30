@@ -19,9 +19,10 @@ const workCount = work => work.reduce((sum, { roles, answering }) => sum + roles
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [],
   endingNotes = () => [], setQuitting, holdTurns = () => () => {}, coverMs = 0, unsettled = () => false }) {
   let installingUpdate = false, markedQuitting = false, installEpoch = 0, releaseTurns = null;
-  // The lock. restarting: the window was told to cover itself, covered: it has. starting: the installer was asked to start, launched: it runs.
-  let restarting = false, covered = false, starting = false, launched = false, answerCover = null, givenUp = null, toldWork = 0;
-  // From the last look on no turn begins, until the app has closed or the install is given up: a launched installer cannot be called back.
+  // The lock. restarting: the window was told to cover itself, covered: it has. starting: the installer was asked to start. leaving: the app closes for good.
+  // stayed: tells the automatic install that the app is still here after its installer was ready.
+  let restarting = false, covered = false, starting = false, leaving = false, answerCover = null, givenUp = null, stayed = null, toldWork = 0;
+  // From the last look on no turn begins, until the app has closed or stays after all.
   function hold() { releaseTurns ??= holdTurns(); return true; }
   // Covers the window for the last look; coverMs is how long it may take, 0 for no window to cover. True once all the owner did before is with main.
   async function cover() {
@@ -40,17 +41,20 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     updateManager.setRestarting(false);
   }
   function clearInstall() {
+    // The installer waits for the app to be gone: in a good quit nothing calls it off any more.
+    if (leaving) return;
     installingUpdate = false;
-    // The installer runs and will end the app: only giveUp lets the window and the turns go.
-    if (launched) return;
+    updateManager.endWatcher?.();
     if (markedQuitting) { markedQuitting = false; setQuitting?.(false); }
     const release = releaseTurns;
     releaseTurns = null; release?.();
     if (restarting) uncover();
+    const tell = stayed;
+    stayed = null; tell?.();
   }
   // The app is still here long after its installer was asked to start.
   function giveUp() {
-    starting = launched = false;
+    starting = false;
     installEpoch++;
     updateManager.cancelInstall?.();
     clearInstall();
@@ -122,15 +126,11 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
       throw new Error('刚刚有新的任务、未保存的文件或打开的对话框，这次没有安装更新。处理好后请再点更新。');
     return holdNow();
   }
+  function countToGiveUp() { clearTimeout(givenUp); givenUp = setTimeout(giveUp, GIVEN_UP_MS); givenUp.unref?.(); }
   function startInstaller() {
-    if (covered) {
-      starting = true;
-      clearTimeout(givenUp); givenUp = setTimeout(giveUp, GIVEN_UP_MS); givenUp.unref?.();
-    }
-    return updateManager.install(runs => {
-      starting = false; launched ||= covered && runs === true;
-      markedQuitting = true; setQuitting?.(true);
-    });
+    if (covered) { starting = true; countToGiveUp(); }
+    // Ready: the time it took does not shorten the time to close, or the watcher could be ended while the window goes.
+    return updateManager.install(() => { starting = false; markedQuitting = true; setQuitting?.(true); if (covered) countToGiveUp(); });
   }
   // The one way to install. `agree` says whether it may go ahead: the owner's button asks, the automatic install looks (auto-install.cjs). Either covers the window,
   // looks a last time and holds the turns in the same step.
@@ -156,17 +156,17 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     }
   }
   const installUpdate = () => install(agreeAsked);
-  // The automatic install gives up by itself, at its own time.
-  async function installUnasked(agree) {
-    const started = await install(agree);
-    if (started) clearTimeout(givenUp);
-    return started;
+  // The automatic install gives up by itself, at its own time. False too when the close was refused at once; refused later, or given up, `stays` is told.
+  async function installUnasked(agree, stays) {
+    if (!await install(agree) || !installingUpdate) return false;
+    clearTimeout(givenUp); stayed = stays;
+    return true;
   }
   handle('updates:install', installUpdate);
   function onStateChange(state) {
     if (installingUpdate && state?.status !== 'ready') resetInstall();
   }
-  return { installUpdate, installUnasked, onStateChange, cancelInstall: resetInstall, giveUp };
+  return { installUpdate, installUnasked, onStateChange, cancelInstall: resetInstall, giveUp, leave() { leaving = true; } };
 }
 
 module.exports = { registerUpdatesIpc };

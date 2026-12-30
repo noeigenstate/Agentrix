@@ -254,7 +254,7 @@ test('beta tags and default beta dispatches run Windows only; full_matrix restor
   ]) {
     assert.equal(evaluate(windowsBetaCondition, context), windowsOnly, JSON.stringify(context));
     const jobs = JSON.parse(evaluate(required, context));
-    assert.equal(jobs.length, windowsOnly ? 10 : 14);
+    assert.equal(jobs.length, windowsOnly ? 11 : 15);
     for (const id of ['windows', 'windows-tests', 'windows-desktop']) assert.equal(evaluate(parsed.jobs[id].if, context), true);
     for (const id of ['macos', 'linux', 'remote-linux']) assert.equal(evaluate(parsed.jobs[id].if, context), !windowsOnly);
     for (const id of ['windows', 'windows-tests', 'windows-desktop', 'macos', 'linux', 'remote-linux']) {
@@ -349,7 +349,7 @@ test('build-only is confined to beta dispatches and a beta tag can publish reuse
 test('the upgrade check updates each older version on its own runner, for a new, a reused and a build-only installer', async () => {
   const job = (await workflow()).jobs['upgrade-check'];
   assert.deepEqual(job.needs, ['reuse', 'windows']);
-  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: { include: [{ from: 'v1.7.4' }, { from: 'v1.7.5-beta.2' }] } });
+  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: { include: [{ from: 'v1.7.4' }, { from: 'v1.7.5-beta.2' }, { from: 'v1.7.5-beta.5', mode: '--all-users' }] } });
   assert.equal(job['runs-on'], 'windows-latest');
   assert.deepEqual(job.continues, ["needs.reuse.result == 'success'"]);
   const beta = { ref: 'refs/heads/beta', event: 'workflow_dispatch' };
@@ -359,7 +359,7 @@ test('the upgrade check updates each older version on its own runner, for a new,
   assert.equal(download.name, 'Agentrix-windows-x64');
   assert.equal(download['run-id'], "${{ needs.reuse.outputs['run-id'] || github.run_id }}");
   assert.ok(job.steps.some(step => step.run?.startsWith('npm ci --ignore-scripts')), 'the script needs js-yaml and playwright-core');
-  assert.match(job.steps.at(-1).run, /^node scripts\/upgrade-check\.mjs --installer "release\/Agentrix-Setup-\$version-x64\.exe" --from \$\{\{ matrix\.from \}\}$/m);
+  assert.match(job.steps.at(-1).run, /^node scripts\/upgrade-check\.mjs --installer "release\/Agentrix-Setup-\$version-x64\.exe" --from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
 });
 
 test('release downloads the four pinned artifact IDs in one step and verifies their hashes and version', async () => {

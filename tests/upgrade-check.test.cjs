@@ -1,8 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const load = () => import('../scripts/upgrade-check/points.mjs');
+const loadAllUsers = () => import('../scripts/upgrade-check/all-users.mjs');
 
 const folder = 'C:\\Users\\made-up\\AppData\\Local\\Programs\\agentrix', exe = `${folder}\\Agentrix.exe`;
 const bin = `${folder}\\resources\\integration\\bin`;
@@ -97,4 +100,96 @@ test('the run is proven only when every point of every round was judged and hold
   assert.equal(early.proven, false);
   assert.equal(early.points.length, all.length);
   assert.match(early.points.at(-1).evidence, /not reached: Timed out/);
+});
+
+const programFiles = 'C:\\Program Files', shared = `${programFiles}\\agentrix`, key = 'HKLM:\\Software';
+const sharedEntry = { name: 'Kapelo 1.9.0', version: '1.9.0', command: `"${shared}\\Uninstall Agentrix.exe" /allusers`, shared: true };
+const before = { [`${key}\\made-up\\InstallLocation`]: shared, [`${key}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\made-up\\UninstallString`]: sharedEntry.command,
+  [`${shared}\\Agentrix.exe`]: '10 bytes, 1', 'C:\\Users\\Public\\Desktop\\Kapelo.lnk': '5 bytes, 1' };
+const plain = { admin: false, integrity: 8192 };
+const movedExpected = { ...expected, programs: 'C:\\Users\\made-up\\AppData\\Local\\Programs', before };
+const movedFacts = (changes = {}) => facts({ entries: [sharedEntry, { ...entry, shared: false }], machine: { ...before }, appRights: [plain], terminal: `${bin}\\agentrix.cmd`,
+  links: [...facts().links, ...facts().links.map(link => ({ ...link, shared: true, target: `${shared}\\Agentrix.exe` }))], ...changes });
+
+test('only an installation in Program Files with its entry in HKLM counts as one for all users', async () => {
+  const { readArguments, sharedFolder, userFolder } = await load(), own = { ...entry, shared: false };
+  assert.equal(sharedFolder([sharedEntry], programFiles), shared);
+  for (const entries of [[], [own], [sharedEntry, own], [{ ...sharedEntry, shared: false }], [{ ...entry, shared: true }]]) assert.equal(sharedFolder(entries, programFiles), null);
+  assert.equal(userFolder([sharedEntry, own]), folder);
+  assert.equal(userFolder([sharedEntry]), null);
+  const args = ['--installer', 'Agentrix-Setup-2.0.0-x64.exe', '--from', 'v1.9.0'];
+  assert.equal(readArguments(args).allUsers, false);
+  assert.equal(readArguments([...args, '--all-users']).allUsers, true);
+});
+
+test('the update proves nothing unless the check has no administrator rights and is refused them', async () => {
+  const { ALL_USERS_ROUNDS, judge } = await load();
+  const passed = facts => judge(ALL_USERS_ROUNDS.restricted, facts).map(point => point.passed);
+  assert.deepEqual(passed({ rights: plain, refused: 1058 }), [true, true]);
+  assert.deepEqual(passed({ rights: { ...plain, admin: true }, refused: 0 }), [false, false]);
+  assert.deepEqual(passed({ rights: { ...plain, integrity: 12288 }, refused: undefined }), [false, false]);
+});
+
+test('all points hold after a good move to the user, and each broken state fails exactly its own point', async () => {
+  const { ALL_USERS_ROUNDS, judge, verdict } = await load(), links = movedFacts().links, [start, desktop] = links;
+  const judged = changes => judge(ALL_USERS_ROUNDS.moved, movedFacts(changes), movedExpected);
+  assert.deepEqual(judged().filter(point => !point.passed), []);
+  const without = name => Object.fromEntries(Object.entries(before).filter(([item]) => !item.includes(name)));
+  const broken = [
+    [/all-users copy/, { machine: { ...before, [`${shared}\\Agentrix.exe`]: '11 bytes, 2' } }], [/all-users copy/, { machine: without('InstallLocation') }],
+    [/all-users copy/, { machine: { ...before, [`${shared}\\new.dll`]: '1 bytes, 1' } }], [/all-users copy/, { machine: without('Desktop') }],
+    [/One entry/, { entries: [sharedEntry] }], [/One entry/, { executable: false }],
+    [/One entry/, { entries: [{ ...sharedEntry, version: '2.0.0' }, { ...entry, version: '1.9.0' }] }],
+    [/One window/, { processes: [root, { ...root, pid: 20, path: `${shared}\\Agentrix.exe` }] }], [/One window/, { processes: [] }],
+    [/One window/, { appRights: [{ admin: true, integrity: 12288 }] }],
+    [/Start menu/, { links: links.filter(link => link !== start) }], [/desktop link/, { links: links.map(link => link === desktop ? { ...link, target: `${shared}\\Agentrix.exe` } : link) }],
+    [/new terminal/, { terminal: `${shared}\\resources\\integration\\bin\\agentrix.cmd` }], [/new terminal/, { terminal: '' }],
+    [/project and settings/, { workspace: { projects: [], settings: { fontSize: 17 } } }], [/encrypted/, { opened: { version: '2.0.0', error: 'cannot decrypt' } }],
+  ];
+  for (const [name, changes] of broken) {
+    const names = judged(changes).filter(point => !point.passed).map(point => point.name);
+    assert.equal(names.length, 1, JSON.stringify({ changes, names }));
+    assert.match(names[0], name);
+  }
+  // A look that found nothing before the update cannot show that nothing changed.
+  assert.equal(judge(ALL_USERS_ROUNDS.moved, movedFacts({ machine: {} }), { ...movedExpected, before: {} })[0].passed, false);
+  const early = verdict(judged(), null, ALL_USERS_ROUNDS);
+  assert.equal(early.proven, false);
+  assert.match(early.points[0].evidence, /not reached/);
+});
+
+test('the all-users job is one more upgrade job, and both lists of required jobs name it', async () => {
+  const { parseWorkflow } = await import('../scripts/ci-preflight-core.mjs');
+  const { jobs } = parseWorkflow(fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8')), check = jobs['upgrade-check'];
+  assert.deepEqual(check.strategy.matrix.include.at(-1), { from: 'v1.7.5-beta.5', mode: '--all-users' });
+  assert.match(check.steps.at(-1).run, /--from \$\{\{ matrix\.from \}\} \$\{\{ matrix\.mode \}\}$/m);
+  const lists = jobs.reuse.steps.find(step => step.id === 'select').env.REQUIRED_JOBS.match(/\[[^\]]+\]/g).map(list => JSON.parse(list));
+  assert.equal(lists.length, 2);
+  for (const list of lists) for (const { from } of check.strategy.matrix.include) assert.ok(list.includes(`Windows upgrade from ${from}`), from);
+});
+
+// `elevate` and stopElevation are never called here: on a user's computer they open a dialog and stop a service.
+test('the helper runs a program without administrator rights, and the look at the computer sees a changed file', { skip: process.platform !== 'win32' }, async t => {
+  const { buildHelper, readMachine, rightsOf, runRestricted } = await loadAllUsers();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade check 检查-'));
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+  const helper = await buildHelper(directory), script = path.join(directory, 'child.cjs'), seen = path.join(directory, 'seen.json');
+  // The program looks at itself from a child of its own, as the check does, and leaves a file and an exit code.
+  fs.writeFileSync(script, `const [, , helper, seen] = process.argv;
+    require('node:fs').writeFileSync(seen, require('node:child_process').execFileSync(helper, ['rights', String(process.pid)]));
+    process.exitCode = 7;`);
+  assert.equal(await runRestricted(helper, [process.execPath, script, helper, seen]), 7);
+  assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), plain);
+  await assert.rejects(rightsOf(helper, 0));
+
+  const copy = path.join(directory, 'copy'), nested = path.join(copy, 'resources', 'app.asar'), link = path.join(directory, 'Kapelo.lnk');
+  fs.mkdirSync(path.dirname(nested), { recursive: true });
+  for (const file of [nested, link]) fs.writeFileSync(file, 'old');
+  const look = () => readMachine(copy, [{ file: link, shared: true }, { file: 'not looked at', shared: false }], 'made-up-guid');
+  const first = await look();
+  assert.deepEqual(Object.keys(first).sort(), [link, nested].sort());
+  fs.writeFileSync(nested, 'newer');
+  const second = await look();
+  assert.notEqual(second[nested], first[nested]);
+  assert.equal(second[link], first[link]);
 });

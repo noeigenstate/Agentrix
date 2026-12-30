@@ -4476,7 +4476,7 @@
   "自动安装更新": "Install updates automatically",
   "v{version} 已下载，软件空闲时会自动重启并安装。": "v{version} is downloaded. The app restarts and installs it when idle.",
   "v{version} 没能自动装上，请手动重启安装。": "v{version} could not be installed automatically. Restart to install it yourself.",
-  "Kapelo 已从 {from} 更新到 {to}，“{name}”里上次的对话正在接着做。": "Kapelo was updated from {from} to {to}. The last conversation in “{name}” is going on with its work.",
+  "v{version} 没能自动装上，{time} 后会再自动安装，也可以现在手动重启安装。": "v{version} could not be installed automatically. It will be tried again after {time}, or you can restart to install it now.",
   "回答主人": "Reply to you",
   "命令行窗口": "a command-line window",
   "还在运行的会停下：{names}。": "What is still running will stop: {names}.",
@@ -4507,6 +4507,7 @@
   "这段对话已经找不到了，当前对话已保留。": "That conversation can no longer be found. Your current conversation is still here.",
   "开始新的对话，当前对话保留在“以前的对话”里": "Start a new conversation; this one stays under “Earlier conversations”",
   "上一段对话保留在“以前的对话”里": "The previous conversation stays under “Earlier conversations”",
+  "更新没有装上，Kapelo 仍是 {version}，接着做": "The update was not installed. Kapelo is still {version} and is carrying on",
   "Kapelo 已从 {from} 更新到 {to}，接着做": "Kapelo was updated from {from} to {to} and is carrying on",
   "变更较多，仅显示前 {count} 项。": "Many changes; showing the first {count}.",
   " · 仅显示前 {count} 项": " · showing the first {count}",
@@ -4672,5 +4673,13 @@
   "对话里的四处修正": "Four repairs in conversations",
   "连续提问的顺序不再错乱；按 ↑ 找回的消息会发给原来的成员；跨消息复制得到的就是选中的文字；一次可以粘贴多张图片。": "Questions sent in a row keep their order, a message recalled with ↑ goes to its original recipients, copying across messages gives exactly the selected text, and several pictures can be pasted at once.",
   "团队窗口更稳当": "A steadier team window",
-  "恢复默认团队后可以撤销；导入的团队里有用不了的模型时会指出来，并可以换掉。": "Restoring the default team can be undone. If an imported team has models that cannot start, they are named and can be replaced."
+  "恢复默认团队后可以撤销；导入的团队里有用不了的模型时会指出来，并可以换掉。": "Restoring the default team can be undone. If an imported team has models that cannot start, they are named and can be replaced.",
+  "磁盘空间不足，更新没有安装。请在系统临时文件夹和 Kapelo 所在的磁盘上腾出至少 2 GB，再重试更新。": "Not enough disk space, so the update was not installed. Free at least 2 GB on the disks that hold the system's temp folder and Kapelo, then try the update again.",
+  "另一个更新正在安装，这次没有安装。请稍后再重试更新。": "Another update is being installed, so this one was not. Try the update again later.",
+  "更新时不再需要批准": "Updates no longer need approval",
+  "软件移到你自己的用户文件夹，之后更新不再弹出 Windows 的管理员确认，没人在电脑前也能装好。C 盘程序文件夹里的旧版本会留着，可以在 Windows 设置里卸载版本号较旧的那一个。": "Kapelo moves into your own user folder. From then on updates need no Windows administrator approval and install with nobody at the computer. The old copy under Program Files stays; you can uninstall the entry with the older version number in Windows Settings.",
+  "更新失败也会重新打开": "The app reopens after a failed update",
+  "安装中断、卡住或失败时，软件会自己重新打开，并接着做没做完的工作。": "If an installation breaks off, hangs or fails, the app reopens by itself and goes on with unfinished work.",
+  "失败的更新会再试": "A failed update is tried again",
+  "没装上的更新会在 1、6 和 24 小时后再试，“更新与关于”里写明下一次的时间；磁盘空间不够时会提前告诉你。": "An update that was not installed is tried again after 1, 6 and 24 hours; Updates and about shows the next time. Too little disk space is reported before the app closes."
 }

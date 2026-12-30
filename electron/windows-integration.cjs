@@ -85,31 +85,30 @@ function refreshSearchIcons({ localAppData, userData, iconSource }) {
   return { changes, warnings };
 }
 
+// A copy installed for one user changes only that user's links. The common ones lead to the program of an all-users copy, so
+// they are repaired only by that copy.
 function repairShortcuts({ shell, executable, iconSource, userData, programs, commonPrograms, desktop, commonDesktop, createDesktop = false }) {
   const changes = [], warnings = [];
   const icon = materializeIcon(iconSource, userData);
   const read = filename => { try { return shell.readShortcutLink(filename); } catch { return null; } };
   const same = (a, b) => typeof a === 'string' && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  const ours = link => !!link && (link.appUserModelId === APP_ID || same(link.target, executable));
+  const toThisCopy = link => !!link && same(link.target, executable);
+  const ours = link => !!link && (link.appUserModelId === APP_ID || toThisCopy(link));
   // Setup renames the old link during an update. This covers one it could not rename, or a new link made beside it.
-  const adoptOld = (old, filename) => {
-    if (!fs.existsSync(old) || !ours(read(old))) return;
+  const adoptOld = (old, filename, owned) => {
+    if (!fs.existsSync(old) || !owned(read(old))) return;
     if (!fs.existsSync(filename)) {
       fs.renameSync(old, filename);
       changes.push({ action: 'rename-shortcut', path: filename });
-    } else if (ours(read(filename))) {
+    } else if (owned(read(filename))) {
       fs.unlinkSync(old);
       changes.push({ action: 'remove-old-shortcut', path: old });
     }
   };
-  const ensure = (folder, create) => {
-    const filename = path.join(folder, `${APP_NAME}.lnk`);
-    // An old link that cannot be renamed now stays the only one until the next start.
-    try { adoptOld(path.join(folder, OLD_SHORTCUT), filename); }
-    catch (error) { warnings.push(String(error.message)); return; }
+  const repair = (filename, create, owned) => {
     const exists = fs.existsSync(filename), previous = exists ? read(filename) : null;
     if (!exists && !create) return;
-    if (exists && !ours(previous)) return;
+    if (exists && !owned(previous)) return;
     const wanted = { target: executable, cwd: path.dirname(executable), description: `${APP_NAME} · 面向未来的 AI 编辑器`, icon, iconIndex: 0, appUserModelId: APP_ID };
     if (previous && Object.entries(wanted).every(([key, value]) => previous[key] === value)) return;
     try {
@@ -118,11 +117,28 @@ function repairShortcuts({ shell, executable, iconSource, userData, programs, co
       changes.push({ action: exists ? 'repair-shortcut' : 'create-shortcut', path: filename });
     } catch (error) { warnings.push(String(error.message)); }
   };
+  const ensure = (folder, create, owned = ours) => {
+    const filename = path.join(folder, `${APP_NAME}.lnk`);
+    // An old link that cannot be renamed now stays the only one until the next start.
+    try { adoptOld(path.join(folder, OLD_SHORTCUT), filename, owned); }
+    catch (error) { warnings.push(String(error.message)); return; }
+    repair(filename, create, owned);
+  };
   ensure(programs, true);
-  if (commonPrograms) ensure(commonPrograms, false);
+  if (commonPrograms) ensure(commonPrograms, false, toThisCopy);
   if (desktop) ensure(desktop, createDesktop);
-  if (commonDesktop) ensure(commonDesktop, false);
+  if (commonDesktop) ensure(commonDesktop, false, toThisCopy);
+  for (const link of pinnedLinks(programs)) repair(link, false, ours);
   return { icon, changes, warnings };
+}
+
+// The user's links pinned to the taskbar and to Start. Windows finds a pin again by its file name, so none is renamed.
+function pinnedLinks(programs) {
+  const pinned = path.resolve(programs, '../../../Internet Explorer/Quick Launch/User Pinned');
+  return ['TaskBar', 'StartMenu'].flatMap(name => {
+    const folder = path.join(pinned, name);
+    try { return fs.readdirSync(folder).filter(file => /\.lnk$/i.test(file)).map(file => path.join(folder, file)); } catch { return []; }
+  });
 }
 
 module.exports = { APP_ID, windowsAppId, windowsDisplayName, registerNotificationIdentity, materializeIcon, repairShortcuts, refreshSearchIcons };

@@ -1,5 +1,5 @@
 // After an update the conversation whose work ended last goes on by itself: which one it was is on the disk before the app closes,
-// and the next start tells that conversation, once, that the app was updated.
+// and the next start tells that conversation, once, that the app was updated, or that the update was not installed.
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -12,18 +12,27 @@ const LOOK_MS = 1000, OPEN_MS = 5 * 60_000;
 const isWhole = saved => ['projectId', 'terminalId', 'threadId', 'version'].every(key => typeof saved?.[key] === 'string' && saved[key]);
 // The app's own versions, 1.7.5 or 1.7.5-beta.3: a release comes after its betas.
 const rank = version => version.includes('-') ? version : version + '-zzz';
-const isNewer = (version, than) => rank(version).localeCompare(rank(than), 'en', { numeric: true }) > 0;
+const isOlder = (version, than) => rank(version).localeCompare(rank(than), 'en', { numeric: true }) < 0;
 // One line that starts as every notice of the app does: lead-runs.cjs knows such lines again in a conversation's history. It may follow words of the owner
-// that ended the work, so those come first.
-const noticeText = (from, to) => `[Agentrix] Kapelo was updated from ${from} to ${to} and reopened. Go on with the unfinished work and the standing orders `
-  + "of this conversation. The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. "
+// that ended the work, so those come first. reason: why an update was not installed, null when nobody said.
+const noticeText = (from, to, reason) => (from === to ? `[Agentrix] An update of Kapelo was not installed, so it reopened as ${to}. `
+  : `[Agentrix] Kapelo was updated from ${from} to ${to} and reopened. `)
+  + 'Go on with the unfinished work and the standing orders of this conversation. ' + (reason ? `Why the update failed: ${reason}. ` : '')
+  + "The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. "
   + 'Check your scheduled jobs: some may be gone, so set again those still wanted. If nothing is left to do, say so in one line.';
 
 // The input an event belongs to: a message's or a `!` command's receipt, or the card of a command, which one that was cut off has alone.
 const inputOf = ({ type, itemId, payload }) => type === 'input.receipt' ? payload.clientMessageId : itemId?.startsWith('shell:') ? itemId.slice('shell:'.length) : null;
 
-// host: main's, read on every call. show: tells the owner, in the window, that the conversation goes on.
-function createCarryOn({ host, file, version, show = () => {}, report = error => console.error('Carry on after an update:', error),
+// `--update-failed=<code>` says why the update the app closed for was not installed; the code comes from outside, so only a short plain word is passed on.
+const FAILED_FLAG = '--update-failed=';
+function failureReason(argv) {
+  const code = argv.find(arg => arg.startsWith(FAILED_FLAG))?.slice(FAILED_FLAG.length);
+  return code === undefined ? null : /^[a-z0-9-]{1,32}$/.test(code) ? code : 'failed';
+}
+
+// host: main's, read on every call.
+function createCarryOn({ host, file, version, argv = process.argv, report = error => console.error('Carry on after an update:', error),
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   // kept: the ids of what the owner sent there as the app closed, which goes first; null for nothing. The record stays on the disk meanwhile, so an app
   // that ends before the notice tells it at its next start. heard: the messages that went to the conversation in this start.
@@ -34,7 +43,8 @@ function createCarryOn({ host, file, version, show = () => {}, report = error =>
     let saved = null;
     try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; report(error); }
-    if (isWhole(saved) && isNewer(version, saved.version)) return saved;
+    // One of this same version is there only when the app closed for an update that was not installed, whoever opened the app again.
+    if (isWhole(saved) && !isOlder(version, saved.version)) return saved;
     removeFile();
     return null;
   }
@@ -101,12 +111,10 @@ function createCarryOn({ host, file, version, show = () => {}, report = error =>
     if (!removeFile()) { pending = null; return; }
     // Work like any other: the owner hears when it is done.
     if (!armed) host.store.expectCompletion(project.id);
-    const receipt = await host.nativeSessions.send(id, nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: noticeText(from, version) }, 'system')
+    const text = noticeText(from, version, from === version ? failureReason(argv) : null);
+    const receipt = await host.nativeSessions.send(id, nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'system')
       .catch(error => { report(error); return null; });
-    if (['queued', 'delivered', 'consumed'].includes(receipt?.status)) {
-      pending = null;
-      return show(host.t('Kapelo 已从 {from} 更新到 {to}，“{name}”里上次的对话正在接着做。', { from, to: version, name: project.name }), id);
-    }
+    if (['queued', 'delivered', 'consumed'].includes(receipt?.status)) { pending = null; return; }
     if (!armed) host.store.expectCompletion(project.id, false);
     // Refused, the session never had it. After any other failure it may have.
     if (receipt?.status === 'rejected' && pending && now() < until) later(); else pending = null;

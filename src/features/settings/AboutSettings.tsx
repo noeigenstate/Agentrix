@@ -35,8 +35,9 @@ function waitLine(auto: NonNullable<AppUpdateState['auto']>, values: { version: 
   }
 }
 
-function readyLine({ version, autoFailed, auto }: AppUpdateState, autoUpdate: boolean) {
+function readyLine({ version, autoFailed, autoRetryAt, auto }: AppUpdateState, autoUpdate: boolean) {
   const values = { version: version || '' };
+  if (autoFailed && autoUpdate && autoRetryAt) return t('v{version} 没能自动装上，{time} 后会再自动安装，也可以现在手动重启安装。', { ...values, time: moment(autoRetryAt) });
   if (autoFailed) return t('v{version} 没能自动装上，请手动重启安装。', values);
   if (!autoUpdate) return t('v{version} 已下载，可在方便时重启安装。', values);
   return auto ? waitLine(auto, values) : t('v{version} 已下载，软件空闲时会自动重启并安装。', values);

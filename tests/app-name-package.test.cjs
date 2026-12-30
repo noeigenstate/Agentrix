@@ -32,6 +32,11 @@ test('what an installed copy is found and updated by keeps its old name', () => 
   });
 });
 
+test('no update can ask Windows for an administrator through a packed helper', () => {
+  assert.equal(build.nsis.packElevateHelper, false);
+  assert.equal(build.nsis.perMachine, false);
+});
+
 test('the release title says the app name', () => {
   const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8');
   assert.deepEqual(workflow.match(/--title "[^"]*"/g), Array(2).fill(`--title "${APP_NAME} $RELEASE_TAG"`));

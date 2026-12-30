@@ -32,16 +32,22 @@ const userText = (item: NativeItem) => ownerWords(messageText(item));
 // A message main sent the agent on its own (a wake-up or self-check after a role or a CI run ended): never the owner's words, so no bubble, no pending
 // card and no line of the ↑↓ history. It stays an entry marked internal, as in a terminal conversation, because it may begin a round of its own (opensRound).
 const internal = (item: NativeItem) => item.content.internal === true;
-// The one of them the owner is told of, since the reply to it would come without a reason: the app was updated and the work goes on (electron/app/carry-on.cjs
-// noticeText). Its line stands under the hidden message, live and replayed alike, and is a notice, so no part of the round's result (isNotice).
+// The one of them the owner is told of, since the reply to it would come without a reason: the app was updated, or the update was not installed, and the work goes on
+// (electron/app/carry-on.cjs noticeText). Its line stands under the hidden message, live and replayed alike, and is a notice, so no part of the round's result (isNotice).
 const UPDATED = /^\[Agentrix\] Kapelo was updated from ([\w.+-]+) to ([\w.+-]+) and reopened\./;
+const NOT_INSTALLED = /^\[Agentrix\] An update of Kapelo was not installed, so it reopened as ([\w.+-]+)\. /;
+function updateLine(text: string): string | null {
+  const [, from, to] = UPDATED.exec(text) ?? [], [, version] = NOT_INSTALLED.exec(text) ?? [];
+  if (from) return t('Kapelo 已从 {from} 更新到 {to}，接着做', { from, to });
+  return version ? t('更新没有装上，Kapelo 仍是 {version}，接着做', { version }) : null;
+}
 const updateLines = new WeakMap<MessageEntry, MessageEntry[]>();
 function withUpdateLine(entry: MessageEntry): MessageEntry[] {
-  const [, from, to] = entry.internal && UPDATED.exec(entry.text ?? '') || [];
-  if (!from) return [entry];
+  const line = entry.internal ? updateLine(entry.text ?? '') : null;
+  if (!line) return [entry];
   const known = updateLines.get(entry);
   if (known) return known;
-  const lines = [entry, { id: `notice:${entry.id}`, at: entry.at, role: 'assistant' as const, text: t('Kapelo 已从 {from} 更新到 {to}，接着做', { from, to }), notice: true as const }];
+  const lines = [entry, { id: `notice:${entry.id}`, at: entry.at, role: 'assistant' as const, text: line, notice: true as const }];
   updateLines.set(entry, lines);
   return lines;
 }

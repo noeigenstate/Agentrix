@@ -11,6 +11,9 @@ const HELD_MS = 5000, HELD_LATER_MS = 15_000, POSTPONED_MS = 60_000, RETRY_MS = 
 // An app that is still here this long after it was told to quit did not install.
 const GIVEN_UP_MS = 60_000;
 const HOUR = 60 * 60_000, HOURS = [0, 1, 2, 6, 12];
+// How long after each try that failed the next one waits; after the last the version is left to the owner.
+const RETRY_HOURS = [1, 6, 24];
+const retryAfter = (tries, now) => tries > RETRY_HOURS.length ? null : now + RETRY_HOURS[tries - 1] * HOUR;
 // What the owner is told of each blocker; every other one is work.
 const WAITS = { question: 'question', dialog: 'dialog', editor: 'unsaved', draft: 'unsaved', field: 'unsaved', dictation: 'unsaved', workspace: 'unsaved' };
 const waitFor = kind => ({ waitingFor: WAITS[kind] ?? 'work' });
@@ -26,24 +29,38 @@ function countDialogs(dialog) {
     showErrorBox: (...args) => dialog.showErrorBox(...args), anyOpen: () => open > 0 };
 }
 
-// What the last start left: version, the one the last automatic install was for, and window, how the window stood then, are written before the install begins, so
-// a crash at any moment after it still counts as the one try. postponedUntil: how long the owner put it off; earlier versions do not read it.
+// What the last start left: version, the one the last automatic install was for, tries, how many it had, retryAt, when the next one is due, and window, how the
+// window stood then, are written before the install begins, so a crash at any moment after it still counts as a try. postponedUntil: how long the owner put it off.
+// Earlier versions wrote no tries: theirs was the first.
 function readRecord(file, report) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') report(error); return null; }
 }
 
 function createRecord(file, report) {
-  const last = readRecord(file, report), record = { version: last?.version ?? null, postponedUntil: Number.isFinite(last?.postponedUntil) ? last.postponedUntil : null };
+  const last = readRecord(file, report), time = value => Number.isFinite(value) ? value : null;
+  const record = { version: last?.version ?? null, tries: Number.isInteger(last?.tries) && last.tries > 0 ? last.tries : 1, retryAt: time(last?.retryAt), postponedUntil: time(last?.postponedUntil) };
   return Object.assign(record, {
     last,
     save(window) {
-      const { version, postponedUntil } = record;
-      const kept = { ...(version !== null && { version }), ...(window && { window }), ...(postponedUntil !== null && { postponedUntil }) };
+      const { version, tries, retryAt, postponedUntil } = record;
+      const kept = { ...(version !== null && { version, tries, ...(retryAt !== null && { retryAt }) }), ...(window && { window }), ...(postponedUntil !== null && { postponedUntil }) };
       try {
         if (Object.keys(kept).length) writeFileAtomic(file, JSON.stringify(kept), undefined, { flush: true }); else fs.rmSync(file, { force: true });
         return true;
       } catch (error) { report(error); return false; }
+    },
+    count(version, now) {
+      record.tries = version === record.version ? record.tries + 1 : 1;
+      record.version = version; record.retryAt = retryAfter(record.tries, now);
+    },
+    // When the version that failed is tried again, null for never. A clock set back does not make the wait longer.
+    nextTry(now) {
+      const most = retryAfter(record.tries, now), { retryAt } = record;
+      if (retryAt !== null && most !== null && retryAt <= most || retryAt === most) return retryAt;
+      record.retryAt = most;
+      record.save();
+      return most;
     },
     // Until when it is put off, null for not. A clock set back does not make it longer than the longest delay there is.
     delay(now) {
@@ -66,12 +83,17 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
   let watched = null, cancelled = null, seconds = 0, round = 0, timer = null, launching = false;
 
   function forget() { record.version = null; record.save(); }
+  // Whether the version that failed still waits for its next try, or for the owner.
+  function waitsToRetry() {
+    const retryAt = record.nextTry(now()), waits = retryAt === null || retryAt > now();
+    updateManager.setAutoFailed(waits ? record.version : null, waits ? retryAt : null);
+    return waits;
+  }
   // The owner's own install of it later opens the window as usual, so how it stood is dropped.
-  function fail(version) {
-    record.version = version;
+  function fail() {
     record.save();
-    updateManager.setAutoFailed(version);
-    // An installer that did not start took the update with it: it is fetched again for the owner to start.
+    waitsToRetry();
+    // An installer that did not start took the update with it: it is fetched again for the owner or the next try to start.
     if (updateManager.getState().status === 'error') void updateManager.check();
   }
 
@@ -84,11 +106,11 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
   }
   function plan() {
     if (launching) return;
-    const { status, version } = updateManager.getState(), ready = enabled() && status === 'ready', tried = ready && version === record.version;
-    if (tried) updateManager.setAutoFailed(version);
-    const next = ready && !tried ? version : null;
+    const { status, version } = updateManager.getState(), ready = enabled() && status === 'ready', waits = ready && version === record.version && waitsToRetry();
+    const next = ready && !waits ? version : null;
     if (next !== null && next === watched) return;
     watched = next; restart();
+    if (waits && record.retryAt !== null) later(plan, Math.min(POSTPONED_MS, record.retryAt - now()));
   }
 
   function blockedBy() { try { return blocker(); } catch (error) { report(error); return 'work'; } }
@@ -137,7 +159,7 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
   }
   function begin(version) {
     round++;
-    record.version = version;
+    record.count(version, now());
     if (!record.save(windowPlace())) return false;
     updateManager.setAuto(null);
     return true;
@@ -150,7 +172,7 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
   }
   async function launch() {
     const version = watched, { channel } = updateManager.getState();
-    let started = false, failed = false, after = null;
+    let started = false, failed = false, counted = false, after = null;
     launching = true; round++;
     try {
       started = await updatesIpc.installUnasked(async (current, holdTurns, cover) => {
@@ -159,28 +181,40 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
         if (!await cover()) return false;
         const kind = await lookCovered();
         if (kind) after = waitFor(kind);
-        return !kind && current() && mayInstall(version) && begin(version) && holdTurns();
-      });
+        if (kind || !current() || !mayInstall(version)) return false;
+        counted = true;
+        return begin(version) && holdTurns();
+      }, stays);
     } catch (error) { report(error); failed = true; }
-    if (started) return later(() => { updatesIpc.giveUp(); launching = false; watched = null; fail(version); plan(); }, GIVEN_UP_MS);
+    if (started) return later(updatesIpc.giveUp, GIVEN_UP_MS);
     launching = false;
-    if (!failed && record.version !== version) {
+    if (!failed && !counted) {
       // Something came in the last moment: the next look says what, or goes on if it is over. Once the window was covered it all starts again.
       if (after) hold(held() ?? after, HELD_LATER_MS); else wait(RETRY_MS);
       return plan();
     }
     watched = null;
-    if (enabled() && updateManager.getState().channel === channel) fail(version); else forget();
+    if (enabled() && updateManager.getState().channel === channel) {
+      if (!counted) record.count(version, now());
+      fail();
+    } else forget();
     plan();
   }
 
-  // An installer that was started cannot be called back.
+  // The close was refused, or the app is still here long after its installer was ready.
+  function stays() {
+    clearTimer(timer);
+    launching = false; watched = null;
+    fail(); plan();
+  }
+
+  // An install that has begun is called back only by the app that stays.
   function assertNotBegun() { if (launching || updateManager.getState().restarting) throw new Error('已经开始安装更新，不能再取消或推迟。'); }
 
   if (record.version === updateManager.getState().currentVersion) forget();
   else if (record.version) {
     if (last.window) record.save();
-    updateManager.setAutoFailed(record.version);
+    waitsToRetry();
   }
   plan();
   return {
@@ -201,7 +235,7 @@ function createAutoInstall({ file, updateManager, updatesIpc, enabled, blocker, 
       assertNotBegun();
       cancelled = null; record.postponedUntil = hours ? now() + hours * HOUR : null;
       const saved = record.save();
-      restart();
+      if (watched === null) plan(); else restart();
       if (!saved) throw new Error('这个选择没能保存，重新打开软件后会失效。');
     },
   };

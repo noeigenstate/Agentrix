@@ -628,7 +628,7 @@ app.whenReady()
       updater: isInstalledBuild(app.isPackaged, process.execPath) ? require('electron-updater').autoUpdater : null,
       channel: store.settings.updateChannel, betaAgreement: store.settings.betaAgreement, autoUpdate: store.settings.autoUpdate,
       version: app.getVersion(), distribution: distributionOf({ isPackaged: app.isPackaged, platform: process.platform, installed }), onChange: updateListener(),
-      startOutside: processJob.startOutside,
+      startOutside: (installer, version) => processJob.startUpdate({ installer, version, profile: app.getPath('userData') }), endOutside: processJob.endUpdate,
     });
     registerAppProtocols({ protocol, root, electronNet, previewResources, t });
     const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });

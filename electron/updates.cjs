@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { createRequire } = require('node:module');
 // Use the updater's runtime dependency, which is also present in packaged builds.
 const semver = createRequire(require.resolve('electron-updater/package.json'))('semver');
@@ -11,6 +12,8 @@ const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const MISSING_INSTALLER = '更新安装包缺失或无法读取，请点击“检查更新”重新下载。';
 const REFUSED_INSTALLER = '更新安装程序被拒绝启动，请检查权限或安全软件后重试。';
+const NO_ROOM = '磁盘空间不足，更新没有安装。请在系统临时文件夹和 Kapelo 所在的磁盘上腾出至少 2 GB，再重试更新。';
+const UPDATE_RUNNING = '另一个更新正在安装，这次没有安装。请稍后再重试更新。';
 const START_FAILED_GENERIC = '无法启动更新安装程序，请重试更新。';
 const ERROR_CODE = /^[A-Z0-9_-]+$/i;
 
@@ -22,15 +25,22 @@ function readableInstaller(file) {
   } catch { return false; }
 }
 
+async function sha512Of(file) {
+  const hash = createHash('sha512');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('base64');
+}
+
 function installErrorMessage(error, file) {
   if (!readableInstaller(file)) return MISSING_INSTALLER;
   const code = typeof error?.code === 'string' && ERROR_CODE.test(error.code) ? error.code : '';
   if (code === 'EPERM' || code === 'EACCES') return REFUSED_INSTALLER;
+  if (code === 'ENOSPC') return NO_ROOM;
+  if (code === 'UPDATE_RUNNING') return UPDATE_RUNNING;
   return code ? `无法启动更新安装程序：${code}。请重试更新。` : START_FAILED_GENERIC;
 }
 
-const isWindowsUpdater = updater =>
-  updater?.constructor?.name === 'NsisUpdater' && typeof updater.spawnLog === 'function' && typeof updater.app?.quit === 'function';
+const isWindowsUpdater = updater => updater?.constructor?.name === 'NsisUpdater' && typeof updater.app?.quit === 'function';
 
 function assertUpdateChannel(channel) {
   if (!['stable', 'beta'].includes(channel)) throw new Error('未知的更新通道。');
@@ -50,18 +60,20 @@ function distributionOf({ isPackaged, platform, installed }) {
   return installed ? 'installed' : 'portable';
 }
 
+// startOutside(installer, version): on Windows starts what installs the update once the app is gone, and answers with its pid when it is ready; endOutside(pid)
+// calls it off (app/process-job.cjs).
 class UpdateManager {
-  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, autoUpdate = false, onChange = () => {}, startOutside = null,
+  constructor({ updater, version, distribution = 'portable', channel = 'stable', betaAgreement = null, autoUpdate = false, onChange = () => {}, startOutside = null, endOutside = () => {},
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS, intervalMs = DEFAULT_CHECK_INTERVAL_MS }) {
     assertUpdateChannel(channel);
     this.updater = updater;
     this.onChange = onChange;
-    this.startOutside = startOutside;
+    this.startOutside = startOutside; this.endOutside = endOutside;
     this.initialDelayMs = initialDelayMs;
     this.calmIntervalMs = intervalMs;
     this.intervalMs = autoUpdate ? AUTO_CHECK_INTERVAL_MS : intervalMs;
-    // The version whose automatic install did not work (features/updates/auto-install.cjs).
-    this.autoFailedVersion = null;
+    // The version whose automatic install did not work, and when it is tried again, null for never (features/updates/auto-install.cjs).
+    this.autoFailedVersion = this.autoRetryAt = null;
     this.state = { supported: !!updater, currentVersion: version, distribution, ...this.configure(channel, betaAgreement), status: updater ? 'idle' : 'unavailable', version: null, percent: 0,
       error: null, checkedAt: null, auto: null, restarting: false };
     this.request = null;
@@ -70,7 +82,7 @@ class UpdateManager {
     this.active = null;
     this.installing = false;
     this.installAttempt = null;
-    this.appQuitHook = null;
+    this.watcher = null;
     this.started = false;
     this.disposed = false;
     if (!updater) return;
@@ -87,10 +99,10 @@ class UpdateManager {
       this.downloadedFile = info.downloadedFile;
       this.update({ status: 'ready', version: info.version, percent: 100, error: null });
     });
-    // Check/download rejections belong to their operation; only installation errors have no promise. Keep this listener through shutdown.
-    updater.on('error', error => {
-      if (this.installAttempt) { this.installAttempt.fail(error); return; }
-      if (this.installing) { this.installing = false; this.update({ status: 'error', error: '检查或下载更新失败，请检查网络后重试。' }); }
+    // Check/download rejections belong to their operation; only installation errors have no promise, and none come where the watcher installs.
+    // Keep this listener through shutdown.
+    updater.on('error', () => {
+      if (this.installing && !isWindowsUpdater(updater)) { this.installing = false; this.update({ status: 'error', error: '检查或下载更新失败，请检查网络后重试。' }); }
     });
   }
 
@@ -121,11 +133,12 @@ class UpdateManager {
   }
 
   autoFailed() { return this.autoFailedVersion !== null && this.state.version === this.autoFailedVersion; }
-  getState() { return { ...this.state, ...(this.autoFailed() && { autoFailed: true }) }; }
-  setAutoFailed(version) {
-    if (this.autoFailedVersion === version) return;
-    this.autoFailedVersion = version;
-    if (this.autoFailed()) this.update({});
+  getState() { return { ...this.state, ...(this.autoFailed() && { autoFailed: true, ...(this.autoRetryAt !== null && { autoRetryAt: this.autoRetryAt }) }) }; }
+  setAutoFailed(version, retryAt = null) {
+    if (this.autoFailedVersion === version && this.autoRetryAt === retryAt) return;
+    const shown = this.autoFailed();
+    this.autoFailedVersion = version; this.autoRetryAt = retryAt;
+    if (shown || this.autoFailed()) this.update({});
   }
   // What the automatic install does or waits for (features/updates/auto-install.cjs).
   setAuto(auto) { if (JSON.stringify(auto) !== JSON.stringify(this.state.auto)) this.update({ auto }); }
@@ -256,91 +269,43 @@ class UpdateManager {
     return new Error(message);
   }
 
-  quitHook() {
-    if (this.appQuitHook) return this.appQuitHook;
-    const app = this.updater.app, own = Object.hasOwn(app, 'quit'), orig = app.quit;
-    const hook = {
-      app, orig, active: null, suppressed: 0,
-      restore: () => {
-        if (hook.active || hook.suppressed > 0 || this.appQuitHook !== hook) return;
-        if (own) app.quit = orig; else delete app.quit;
-        this.appQuitHook = null;
-      },
-    };
-    app.quit = () => {
-      if (hook.suppressed > 0) { hook.suppressed--; hook.restore(); return; }
-      if (hook.active) { hook.active.onQuit(); return; }
-      orig.call(app);
-    };
-    return (this.appQuitHook = hook);
-  }
-
-  // Guards Windows NsisUpdater.quitAndInstall so the app quits only once spawnLog (or its elevation fallback) succeeds.
-  installWindows(beforeQuit) {
-    if (this.installAttempt) return Promise.resolve({ ok: false });
-    const updater = this.updater, hook = this.quitHook();
-    const ownSpawn = Object.hasOwn(updater, 'spawnLog'), origSpawn = updater.spawnLog;
-    let spawns = 0, started = false, quitRequested = false, settled = false, inCall = false, firstError = null, lastError = null;
-    const { promise, resolve } = Promise.withResolvers();
-    const detach = () => {
-      if (ownSpawn) updater.spawnLog = origSpawn; else delete updater.spawnLog;
-      if (this.installAttempt === attempt) this.installAttempt = null;
-      if (hook.active === attempt) { hook.active = null; if (!inCall) hook.restore(); }
-    };
-    const finishPendingQuit = () => {
-      if (inCall) return;
-      if (updater.quitAndInstallCalled && !quitRequested) hook.suppressed++;
-      updater.quitAndInstallCalled = false;
-    };
-    const stop = getOutcome => {
-      if (settled) return;
-      settled = true; finishPendingQuit(); detach(); resolve(getOutcome());
-    };
-    const completeQuit = () => {
-      if (settled) return;
-      settled = true; detach(); beforeQuit?.(true);
-      try { hook.orig.call(hook.app); resolve({ ok: true }); }
-      catch (error) { updater.quitAndInstallCalled = false; resolve({ ok: false, error: this.failInstall(error) }); }
-    };
-    const attempt = {
-      onQuit: () => { quitRequested = true; if (started) completeQuit(); },
-      cancel: () => stop(() => ({ ok: false })),
-      fail: error => stop(() => ({ ok: false, error: this.failInstall(
-        error?.code === 'ENOENT' && ['EPERM', 'EACCES'].includes(firstError?.code) && readableInstaller(this.installerFile()) ? firstError : error,
-      ) })),
-    };
-    this.installAttempt = hook.active = attempt;
-    updater.spawnLog = (...args) => {
-      spawns++;
-      let pending;
-      // The installer must outlive the app it replaces.
-      try { pending = Promise.resolve(this.startOutside ? this.startOutside(...args) : origSpawn.apply(updater, args)); }
-      catch (error) { pending = Promise.reject(error); }
-      pending.then(() => {
-        spawns--;
-        if (!settled) { started = true; if (quitRequested) completeQuit(); }
-      }, error => {
-        spawns--; firstError ??= error; lastError = error;
-        // Wait a microtask so NsisUpdater's EACCES/UNKNOWN elevation fallback can start its own spawnLog first.
-        queueMicrotask(() => { if (!settled && !started && spawns === 0) attempt.fail(lastError); });
-      });
-      return pending;
-    };
-    this.installing = true;
-    inCall = true;
-    try { updater.quitAndInstall(true, true); }
-    catch (error) {
-      inCall = false; this.installing = false; updater.quitAndInstallCalled = false;
-      if (!settled) { settled = true; detach(); resolve({ ok: false, error }); }
-      throw error;
+  // The file was checked as it was downloaded, which can be days ago.
+  async startWatcher(calledOff) {
+    const file = this.installerFile(), helper = this.updater.downloadedUpdateHelper, sha512 = helper?.downloadedFileInfo?.sha512;
+    if (sha512 && await sha512Of(file) !== sha512) {
+      // Left in the updater's cache it would be taken for the next download.
+      if (!calledOff()) await helper.clear();
+      throw new Error('The installer is not the one published.');
     }
-    inCall = false;
-    if (settled) { finishPendingQuit(); hook.restore(); }
-    else if (!updater.quitAndInstallCalled && spawns === 0) { if (started) completeQuit(); else attempt.fail(lastError); }
-    return promise;
+    return calledOff() ? null : this.startOutside(file, this.state.version);
   }
 
-  // beforeQuit is told whether the installer runs already: only Windows starts it before the app quits.
+  // The updater's own quitAndInstall is not used: it answers a refusal with elevate.exe or the setup window, which wait for somebody at the computer.
+  async installWindows(beforeQuit) {
+    if (this.installAttempt) return { ok: false };
+    const { promise: cancelled, resolve } = Promise.withResolvers();
+    const attempt = this.installAttempt = { cancel: () => { this.installAttempt = null; resolve(); } }, calledOff = () => this.installAttempt !== attempt;
+    this.installing = true;
+    const starting = this.startWatcher(calledOff);
+    try {
+      const pid = await Promise.race([cancelled, starting]);
+      if (calledOff()) {
+        void starting.then(late => { if (late !== null) this.endOutside(late); }, () => {});
+        return { ok: false };
+      }
+      this.watcher = pid;
+      beforeQuit?.();
+      this.updater.app.quit();
+      if (!calledOff()) this.installAttempt = null;
+      return { ok: true };
+    } catch (error) {
+      if (calledOff()) return { ok: false };
+      this.installAttempt = null;
+      this.endWatcher();
+      return { ok: false, error: this.failInstall(error) };
+    }
+  }
+
   install(beforeQuit) {
     this.assertCanInstall();
     if (isWindowsUpdater(this.updater)) return this.installWindows(beforeQuit);
@@ -354,7 +319,13 @@ class UpdateManager {
     }
   }
   cancelInstall() { this.installAttempt?.cancel(); this.installing = false; if (this.updater && 'quitAndInstallCalled' in this.updater) this.updater.quitAndInstallCalled = false; }
-  dispose() { this.disposed = true; this.started = false; this.cancelInstall(); this.appQuitHook?.restore(); this.active?.cancellationToken?.cancel(); this.clearTimers(); }
+  // For an app that stays after all. Not part of cancelInstall, which every good quit calls through dispose.
+  endWatcher() {
+    const pid = this.watcher;
+    this.watcher = null;
+    if (pid !== null) this.endOutside(pid);
+  }
+  dispose() { this.disposed = true; this.started = false; this.cancelInstall(); this.active?.cancellationToken?.cancel(); this.clearTimers(); }
 }
 
 module.exports = { BETA_AGREEMENT_VERSION, assertUpdateChannel, UpdateManager, isInstalledBuild, distributionOf };

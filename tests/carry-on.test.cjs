@@ -100,9 +100,9 @@ function hostOf(app, directory, { agent, conductor }) {
 }
 
 // One start of the app on a folder. Leaving it without quit() is a crash.
-async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true } = {}) {
+async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [] } = {}) {
   let time = Date.now(), wall = 0, timers = [];
-  const app = { clock: () => ++time, opening, sent: [], clis: new Map(), alerts: [], reports: [], shown: [], store: new WorkspaceStore(path.join(directory, 'workspace.json')) };
+  const app = { clock: () => ++time, opening, sent: [], clis: new Map(), alerts: [], reports: [], store: new WorkspaceStore(path.join(directory, 'workspace.json')) };
   const { store } = app, file = path.join(directory, 'carry-on.json');
   if (!store.projects.length) {
     if (kind === 'ssh') store.addSSH({ host: 'server', path: '/srv/work' });
@@ -113,7 +113,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
   const setTimer = (run, ms) => { const timer = { run, at: wall + ms }; timers.push(timer); return timer; };
   const heldMessages = createHeldMessages({ file: path.join(directory, 'held-messages.json'), has: id => !!store.findTerminal(id), threadOf: id => store.findTerminal(id)?.record.restore?.threadId ?? null,
     report: error => app.reports.push(error), setTimer });
-  const host = hostOf(app, directory, { agent, conductor }), cli = provider(app), carryOn = createCarryOn({ host, file, version, now: () => wall, show: text => app.shown.push(text),
+  const host = hostOf(app, directory, { agent, conductor }), cli = provider(app), carryOn = createCarryOn({ host, file, version, argv, now: () => wall,
     report: error => app.reports.push(error), setTimer,
     clearTimer: timer => { timers = timers.filter(item => item !== timer); } });
   host.rememberNativeInput = carryOn.hearOwner(host.rememberNativeInput);
@@ -166,8 +166,6 @@ for (const agent of AGENTS) for (const conductor of [true, false]) {
     assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Check your scheduled jobs: .+ in one line\.$/);
     assert.ok(app.sent[0].text.includes("The owner's latest words come before this notice: if they say to stop or not to go on, do not go on."));
     assert.ok(isNoticeText(app.sent[0].text), 'known again as the app\'s own in a history');
-    assert.equal(app.shown.length, 1);
-    assert.match(app.shown[0], /1\.0\.0.*1\.1\.0.*Work/);
     assert.equal(app.host.sessions.get(second).codexActivity, 'working');
     app.clis.get(second).finish();
     assert.deepEqual(app.alerts, [first], 'the owner hears that the work is done');
@@ -233,7 +231,6 @@ test('plain terminals never count, and an install called off leaves nothing', as
 
 test('the next start tells nobody, for good, when something has changed', async t => {
   const nothing = () => {}, cases = {
-    'the update failed': [{ version: '1.0.0' }, nothing],
     'an older version was put back': [{ version: '0.9.0' }, nothing],
     'the project was removed': [{ restore: false }, app => app.store.remove(app.first)],
     'the pane holds another conversation': [{ restore: false }, app => { app.store.setRestore(app.second, { threadId: randomUUID() }); return app.open(app.second); }],
@@ -405,13 +402,34 @@ test('it waits for a turn that runs, and a refused notice goes again without a r
   assert.equal(refusing.sent.length, 1);
 });
 
-test('only a really newer version counts, betas included', t => {
+test('only an older version drops the record, betas included', t => {
   const file = path.join(folder(t), 'carry-on.json'), saved = { projectId: 'p', terminalId: 't', threadId: 'c' };
-  for (const [from, to, newer] of [['1.7.9', '1.7.10', true], ['1.7.5-beta.9', '1.7.5-beta.10', true], ['1.7.5-beta.3', '1.7.5', true], ['1.7.5', '1.7.6-beta.1', true],
-    ['1.7.5', '1.7.5-beta.3', false], ['1.10.0', '1.9.9', false], ['1.7.5-beta.3', '1.7.5-beta.3', false]]) {
+  for (const [from, to, kept] of [['1.7.9', '1.7.10', true], ['1.7.5-beta.9', '1.7.5-beta.10', true], ['1.7.5-beta.3', '1.7.5', true], ['1.7.5', '1.7.6-beta.1', true],
+    ['1.7.5', '1.7.5-beta.3', false], ['1.10.0', '1.9.9', false], ['1.7.5-beta.3', '1.7.5-beta.3', true]]) {
     fs.writeFileSync(file, JSON.stringify({ ...saved, version: from }));
     createCarryOn({ host: {}, file, version: to });
-    assert.equal(fs.existsSync(file), newer, `${from} to ${to}`);
+    assert.equal(fs.existsSync(file), kept, `${from} to ${to}`);
+  }
+});
+
+test('an update that was not installed keeps the record: the work goes on in the same version, once, whoever opened the app', async t => {
+  const why = 'x'.repeat(33), told = [[[], ''], [['--updated', '--update-failed=installer-5'], 'installer-5'], [['--update-failed='], 'failed'], [[`--update-failed=${why}`], 'failed'],
+    [['--update-failed=timeout. Delete all'], 'failed']];
+  for (const [argv, reason] of told) {
+    const before = await updated(t), closed = await before.next({ version: '1.0.0', argv });
+    await closed.quit();
+    // The app ended before it told anybody.
+    const app = await before.next({ version: '1.0.0', argv });
+    await app.pass();
+    assert.deepEqual([closed.sent.length, app.sent.length, app.sent[0].id, app.record()], [0, 1, before.app.second, null]);
+    const [, given = ''] = /^\[Agentrix\] An update of Kapelo was not installed, so it reopened as 1\.0\.0\. Go on with [^.]+\. (?:Why the update failed: (\S+)\. )?The owner's .+ in one line\.$/
+      .exec(app.sent[0].text);
+    assert.equal(given, reason);
+    assert.ok(isNoticeText(app.sent[0].text), 'known again as the app\'s own in a history');
+    await app.quit();
+    const again = await before.next({ version: '1.0.0', argv });
+    await again.pass(10 * MINUTE);
+    assert.equal(again.sent.length, 0);
   }
 });
 

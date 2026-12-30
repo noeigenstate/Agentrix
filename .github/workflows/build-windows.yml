@@ -70,11 +70,11 @@ jobs:
             ${{ env.WINDOWS_ONLY == 'true' && '["Select tested build", "Windows x64 build",
             "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
             "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading",
-            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2"]' ||
+            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2", "Windows upgrade from v1.7.5-beta.5"]' ||
             '["Select tested build", "Linux SSH integration", "Windows x64 build",
             "Windows tests 1 of 3", "Windows tests 2 of 3", "Windows tests 3 of 3",
             "Windows desktop interaction", "Windows desktop terminals", "Windows desktop reading",
-            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2",
+            "Windows upgrade from v1.7.4", "Windows upgrade from v1.7.5-beta.2", "Windows upgrade from v1.7.5-beta.5",
             "macOS Apple silicon build and desktop test", "Linux x64 build and desktop tests", "Linux arm64 build and desktop tests"]' }}
         shell: bash
         run: node scripts/ci-select-build.mjs
@@ -576,6 +576,9 @@ jobs:
         include:
           - from: v1.7.4
           - from: v1.7.5-beta.2
+          # Installed for all users, then updated by a user who cannot get administrator rights.
+          - from: v1.7.5-beta.5
+            mode: --all-users
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -611,7 +614,7 @@ jobs:
       - name: Update the older installation in place
         run: |
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
-          node scripts/upgrade-check.mjs --installer "release/Agentrix-Setup-$version-x64.exe" --from ${{ matrix.from }}
+          node scripts/upgrade-check.mjs --installer "release/Agentrix-Setup-$version-x64.exe" --from ${{ matrix.from }} ${{ matrix.mode }}
 
   macos:
     needs: reuse

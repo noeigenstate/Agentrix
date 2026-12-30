@@ -71,7 +71,7 @@ test('off by default, and then nothing is planned; on, it waits 30 seconds silen
   await on.pass(10 * SECOND - 1);
   assert.equal(on.state.installs, 0);
   await on.pass(1);
-  assert.deepEqual([on.state.installs, on.dialogs, on.record(), on.auto()], [1, [], { version: '1.1.0', window: PLACE }, null]);
+  assert.deepEqual([on.state.installs, on.dialogs, on.record(), on.auto()], [1, [], { version: '1.1.0', tries: 1, retryAt: 40 * SECOND + HOUR, window: PLACE }, null]);
   assert.ok(on.state.looks <= 10, 'the page is not looked at every second');
 });
 
@@ -162,7 +162,7 @@ test('a delay on the disk is kept beside the one try, and never lasts longer tha
   const f = start(t, directory);
   assert.equal(f.manager.autoFailedVersion, '1.1.0');
   f.ready('1.2.0');
-  assert.deepEqual([f.auto(), f.record()], [{ waitingFor: 'postponed', until: 12 * HOUR }, { version: '1.1.0', postponedUntil: 12 * HOUR }]);
+  assert.deepEqual([f.auto(), f.record()], [{ waitingFor: 'postponed', until: 12 * HOUR }, { version: '1.1.0', tries: 1, retryAt: HOUR, postponedUntil: 12 * HOUR }]);
   fs.writeFileSync(file, JSON.stringify({ postponedUntil: 'soon' }));
   const damaged = start(t, directory);
   damaged.ready('1.2.0'); await settle();
@@ -209,16 +209,16 @@ test('the state says when the last check got its answer, and the last one told i
   assert.equal(f.told.at(-1).auto, null);
 });
 
-test('a version is tried once, also when the app ended in between; a newer one is tried again', async t => {
+test('a version that failed waits for its next try, also when the app ended in between; a newer one is tried at once', async t => {
   const directory = folder(t), first = start(t, directory);
   // As much as a crash right as the installer starts leaves: the record is on the disk by then.
   first.state.onInstall = () => assert.equal(first.record().version, '1.1.0');
   first.ready('1.1.0');
   await first.pass(5 * MINUTE);
-  const old = start(t, directory, { argv: ['--updated'] });
+  const old = start(t, directory, { argv: ['--updated'], at: first.now() });
   old.ready('1.1.0');
-  await old.pass(60 * MINUTE);
-  assert.deepEqual([old.state.installs, old.manager.getState().autoFailed, old.record()], [0, true, { version: '1.1.0' }]);
+  await old.pass(50 * MINUTE);
+  assert.deepEqual([old.state.installs, old.manager.getState().autoFailed, old.record()], [0, true, { version: '1.1.0', tries: 1, retryAt: 40 * SECOND + HOUR }]);
   old.ready('1.2.0');
   assert.equal(old.manager.getState().autoFailed, undefined);
   await old.pass(COUNTED);
@@ -232,17 +232,79 @@ test('an installer that does not start, an app that does not quit and a record t
   const broken = start(t, folder(t), { broken: true });
   broken.ready('1.1.0');
   await broken.pass(60 * MINUTE);
-  assert.deepEqual([broken.state.installs, broken.manager.getState().autoFailed, broken.record()], [1, true, { version: '1.1.0' }]);
+  assert.deepEqual([broken.state.installs, broken.manager.getState().autoFailed, broken.record()], [1, true, { version: '1.1.0', tries: 1, retryAt: 40 * SECOND + HOUR }]);
   const stays = start(t, folder(t));
   stays.ready('1.1.0');
   await stays.pass(60 * MINUTE);
-  assert.deepEqual([stays.state.installs, stays.manager.getState().autoFailed, stays.record()], [1, true, { version: '1.1.0' }]);
+  assert.deepEqual([stays.state.installs, stays.manager.getState().autoFailed, stays.record()], [1, true, { version: '1.1.0', tries: 1, retryAt: 40 * SECOND + HOUR }]);
   const directory = folder(t);
   fs.mkdirSync(path.join(directory, 'auto-install.json'));
   const unwritten = start(t, directory);
   unwritten.ready('1.1.0');
   await unwritten.pass(60 * MINUTE);
   assert.deepEqual([unwritten.state.installs, unwritten.manager.getState().autoFailed], [0, true]);
+});
+
+test('a failed install is tried again after 1, 6 and 24 hours, then left to the owner; a newer version starts afresh', async t => {
+  const f = start(t, folder(t), { broken: true }), failed = () => { const { autoFailed, autoRetryAt } = f.manager.getState(); return [autoFailed, autoRetryAt]; };
+  f.ready('1.1.0');
+  await f.pass(COUNTED);
+  for (const [index, hours] of [1, 6, 24].entries()) {
+    const tries = index + 1, retryAt = f.now() + hours * HOUR;
+    assert.deepEqual([f.state.installs, failed(), f.record()], [tries, [true, retryAt], { version: '1.1.0', tries, retryAt }]);
+    await f.pass(hours * HOUR - 1);
+    assert.deepEqual([f.state.installs, failed()], [tries, [true, retryAt]]);
+    await f.pass(1);
+    assert.deepEqual([failed(), f.auto()], [[undefined, undefined], { waitingFor: 'idle' }], 'it waits and counts down like the first');
+    await f.pass(COUNTED);
+  }
+  await f.pass(100 * HOUR);
+  assert.deepEqual([f.state.installs, failed(), f.record(), f.planned()], [4, [true, undefined], { version: '1.1.0', tries: 4 }, 0]);
+  f.ready('1.2.0');
+  await f.pass(COUNTED);
+  assert.deepEqual([f.state.installs, f.record().version, f.record().tries], [5, '1.2.0', 1]);
+});
+
+test('each start that ended in an install counts as a try, and a record of an earlier version as the first one', async t => {
+  const directory = folder(t);
+  let at = 0;
+  for (const [tries, wait] of [[1, 0], [2, HOUR], [3, 6 * HOUR], [4, 24 * HOUR]]) {
+    const f = start(t, directory, { at, argv: ['--updated', '--update-failed=1'] });
+    f.state.onInstall = () => assert.equal(f.record().tries, tries, 'on the disk before the installer starts');
+    f.ready('1.1.0');
+    // The wait runs from the try, not from this start.
+    await f.pass(wait + COUNTED);
+    assert.equal(f.state.installs, 1, String(tries));
+    at = f.now();
+  }
+  const last = start(t, directory, { at });
+  last.ready('1.1.0');
+  await last.pass(100 * HOUR);
+  assert.deepEqual([last.state.installs, last.manager.getState().autoFailed], [0, true]);
+  // Without a time, or with one a clock set back made too long, the wait is the full one from now.
+  for (const saved of [{ version: '1.1.0' }, { version: '1.1.0', window: PLACE }, { version: '1.1.0', tries: 1, retryAt: 1000 * HOUR }, { version: '1.1.0', tries: 'x', retryAt: 'x' }]) {
+    fs.writeFileSync(path.join(directory, 'auto-install.json'), JSON.stringify(saved));
+    const old = start(t, directory);
+    old.ready('1.1.0');
+    await old.pass(HOUR + COUNTED - 1);
+    assert.deepEqual([old.state.installs, old.auto()], [0, { installAt: HOUR + COUNTED }], JSON.stringify(saved));
+    await old.pass(1);
+    assert.deepEqual([old.state.installs, old.record().tries], [1, 2]);
+  }
+});
+
+test('a delay and a cancel hold a new try like the first', async t => {
+  const f = start(t, folder(t), { broken: true });
+  f.ready('1.1.0');
+  await f.pass(COUNTED);
+  f.postpone(2);
+  await f.pass(HOUR);
+  assert.equal(f.auto().waitingFor, 'postponed');
+  await f.pass(HOUR + 10 * SECOND);
+  assert.deepEqual([f.state.installs, f.auto()], [1, { waitingFor: 'idle' }]);
+  f.cancel();
+  await f.pass(48 * HOUR);
+  assert.deepEqual([f.state.installs, f.auto(), f.record().tries], [1, { waitingFor: 'cancelled' }, 1]);
 });
 
 test('switching it off or changing the channel cancels a planned install; the button asks as before', async t => {

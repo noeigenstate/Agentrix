@@ -299,12 +299,12 @@ type TextPage = { index: number; count: number; byteStart: number; byteEnd: numb
 export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 'linux';
 // What the automatic install of a downloaded version does or waits for. installAt: only during the last 10 seconds, when it installs; 'idle': the 30 seconds before.
 export type AutoUpdateState = { installAt: number } | { waitingFor: 'idle' | 'work' | 'question' | 'unsaved' | 'dialog' | 'cancelled' } | { waitingFor: 'postponed'; until: number };
-// autoFailed: the automatic install of this version did not work, so the owner has to start it. checkedAt: when the last check got its answer.
+// autoFailed: the automatic install of this version did not work. autoRetryAt: when it is tried again; without it the owner has to start it. checkedAt: when the last check got its answer.
 // restarting: the app is about to close for the update, so the window covers itself.
 export type AppUpdateState = {
   supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean;
   status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null;
-  autoFailed?: boolean; checkedAt: number | null; auto: AutoUpdateState | null; restarting: boolean;
+  autoFailed?: boolean; autoRetryAt?: number; checkedAt: number | null; auto: AutoUpdateState | null; restarting: boolean;
 };
 // Worker seats follow accepted routing. The lead uses its launch seat.
 export type SeatId = string;

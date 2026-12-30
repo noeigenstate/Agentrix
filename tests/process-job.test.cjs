@@ -1,6 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createProcessJob, installsCli } = require('../electron/app/process-job.cjs');
 
 const INSTALLER = 'C:\\Users\\<user>\\AppData\\up date\\setup.exe';
@@ -79,7 +83,7 @@ test('a missing file is reported by the shell, and only addresses and full paths
 });
 
 test('an installer Windows refuses keeps the code spawn gives it', async () => {
-  for (const [windowsError, code] of [[2, 'ENOENT'], [5, 'EPERM'], [740, 'EACCES'], [1260, 'UNKNOWN']]) {
+  for (const [windowsError, code] of [[2, 'ENOENT'], [5, 'EPERM'], [740, 'EACCES'], [1455, 'UNKNOWN'], [225, 'EPERM'], [226, 'EPERM'], [1260, 'EPERM']]) {
     const { job, calls } = fixture({ answers: { start: helperError(2, String(windowsError)) } });
     job.attach();
     await assert.rejects(job.startOutside(INSTALLER, ['/S']), { code, path: INSTALLER, windowsError });
@@ -89,6 +93,9 @@ test('an installer Windows refuses keeps the code spawn gives it', async () => {
   const started = job.startOutside(INSTALLER);
   refused.emit('error', Object.assign(new Error('refused'), { code: 'EACCES' }));
   await assert.rejects(started, { code: 'EACCES' });
+  // Without the job Node starts it, and calls every one of these refusals UNKNOWN.
+  const unknown = () => { throw Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' }); };
+  await assert.rejects(fixture({ start: unknown }).job.startOutside(INSTALLER), { code: 'EPERM' });
 });
 
 test('an installer that cannot start outside the job is refused without a code, never started inside it', async () => {
@@ -120,4 +127,66 @@ test('npm and the CLIs\' own updaters count as installing, other npm and CLI com
   for (const line of ['cmd.exe /d /s /c "npm install -g @anthropic-ai/claude-code"', 'C:\\bin\\claude.exe update', '"C:\\b in\\claude.exe" update',
     '"C:\\nodejs\\node.exe" "C:\\nodejs\\node_modules\\npm\\bin\\npm-cli.js" install -g @anthropic-ai/claude-code@latest']) assert.ok(installing(line), line);
   for (const line of ['', 'npm install left-pad', 'npm ls -g @anthropic-ai/claude-code', 'claude.exe --print updates', 'agy.exe update']) assert.ok(!installing(line), line);
+});
+
+// The helper is a file of the test, and what it answers as the watcher is `update`: its stdout, in pieces, or an error. It stays until it is told to go on.
+// free: bytes left on the disk.
+function updateFixture(t, update, { free = 1e12, attached = true, ...options } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-watcher-')), folder = path.join(root, 'agentrix-updater'), installer = path.join(root, 'setup.exe');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'process-job.exe'), 'helper'); fs.writeFileSync(installer, 'x'.repeat(1000));
+  const runs = [], ended = [], told = [];
+  const { job } = fixture({ integrationDir: root, localAppData: root, temp: root, program: path.join(root, 'Agentrix.exe'), startedAt: () => 1700000000000,
+    statfs: async () => ({ bavail: free, bsize: 1 }), kill: pid => ended.push(pid),
+    runHelper: (file, args, settings, done) => {
+      runs.push([file, args, settings]);
+      const child = { stdin: Object.assign(new EventEmitter(), { write: text => told.push(text) }), stdout: new EventEmitter() };
+      queueMicrotask(() => {
+        if (update instanceof Error) return done(update, '', update.sent);
+        for (const piece of [update].flat()) child.stdout.emit('data', piece);
+        if (!told.length) done(null, [update].flat().join(''), '');
+      });
+      return child;
+    }, ...options });
+  if (attached) job.attach();
+  const name = `watcher-${createHash('sha256').update('helper').digest('hex').slice(0, 16)}.exe`;
+  return { job, root, folder, installer, runs, ended, told, copy: path.join(folder, name), start: () => job.startUpdate({ installer, version: '1.1.0', profile: 'C:\\pro file' }) };
+}
+
+test('an update starts through a copy of the helper named by its content, and answers with the watcher\'s pid', async t => {
+  const f = updateFixture(t, ['42', '42\r\n']);
+  fs.mkdirSync(path.join(f.folder, 'watcher-inuse.exe', 'x'), { recursive: true });
+  for (const name of ['watcher-0123456789abcdef.exe', 'other.exe']) fs.writeFileSync(path.join(f.folder, name), 'old');
+  fs.writeFileSync(f.copy, 'half');
+  assert.equal(await f.start(), 4242);
+  assert.deepEqual(f.told, ['go\n'], 'told once, when the whole pid is there');
+  assert.deepEqual(fs.readdirSync(f.folder).sort(), ['other.exe', path.basename(f.copy), 'watcher-inuse.exe'].sort(), 'one that cannot be removed stays');
+  assert.equal(fs.readFileSync(f.copy, 'utf8'), 'helper');
+  const [[file, args, settings]] = f.runs;
+  assert.deepEqual([file, args], [f.copy, ['update', String(process.pid), '1700000000000', 'C:\\pro file', path.join(f.root, 'Agentrix.exe'), '4c36fd9b-6339-55d3-a15f-1fe727e80e08',
+    '1.1.0', f.installer, '--updated', '/S', '--force-run']]);
+  assert.ok(settings.timeout > 50_000 && settings.timeout < 60_000 && settings.cwd === f.folder);
+  f.job.endUpdate(4242);
+  assert.deepEqual(f.ended, [4242]);
+});
+
+test('an update whose watcher is not ready says why; whatever Windows refuses is refused', async t => {
+  const refused = windowsError => [helperError(2, String(windowsError)), { code: 'EPERM', windowsError }];
+  for (const [answer, expected] of [...[2, 5, 193, 225, 740, 1260, 4551].map(refused), [helperError(3, ''), { code: 'UPDATE_RUNNING' }], [helperError(1, 'no access'), { code: 1 }],
+    [Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN', syscall: 'spawn' }), { code: 'EPERM' }], [helperError(null, ''), { code: null }], ['', /no pid/], ['42', /no pid/]]) {
+    const f = updateFixture(t, answer);
+    await assert.rejects(f.start(), expected);
+    assert.deepEqual([f.runs.length, f.told], [1, []], 'a watcher that is not told to go on ends by itself');
+  }
+});
+
+test('without a job, a copy or enough room nothing is started', async t => {
+  const outside = updateFixture(t, '1', { attached: false }), blocked = updateFixture(t, '1');
+  await assert.rejects(outside.start(), /process job/);
+  fs.writeFileSync(blocked.folder, 'a file');
+  await assert.rejects(blocked.start(), { code: 'EEXIST' });
+  // One disk for both folders: nine times the installer and the reserve.
+  const needed = 9 * 1000 + 256 * 1024 * 1024, full = updateFixture(t, '1', { free: needed - 1 }), enough = updateFixture(t, '1\n', { free: needed });
+  await assert.rejects(full.start(), { code: 'ENOSPC' });
+  assert.deepEqual([await enough.start(), outside.runs, blocked.runs, full.runs], [1, [], [], []]);
 });

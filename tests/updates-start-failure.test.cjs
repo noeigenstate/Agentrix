@@ -4,8 +4,10 @@ const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { CancellationToken } = require('builder-util-runtime');
 const { ElectronAppAdapter } = require('electron-updater/out/ElectronAppAdapter');
+const { DownloadedUpdateHelper } = require('electron-updater/out/DownloadedUpdateHelper');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { UpdateManager } = require('../electron/updates.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
@@ -85,7 +87,8 @@ function createFakeAppShell({ platform = 'win32', preventUnload = false } = {}) 
   };
 }
 
-function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path', terminals = 1, dialogResponse = 1, admin = false, preventUnload = false, startOutside } = {}) {
+// start: what stands for the watcher; it answers with its pid. spawns: what the updater itself would start or open, which is never anything.
+function appHostFixture(t, { start = async () => 4242, terminals = 1, dialogResponse = 1, admin = false, preventUnload = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-update-start-'));
   const previousResourcesPath = process.resourcesPath;
   process.resourcesPath = dir;
@@ -96,10 +99,10 @@ function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path
   });
   const installer = path.join(dir, 'Agentrix-Setup-1.1.0-x64.exe');
   fs.writeFileSync(installer, 'stub-installer');
-  const shell = createFakeAppShell({ preventUnload }), dialogs = [], spawns = [], handlers = new Map();
-  const electron = { autoUpdater: new EventEmitter(), shell: { openPath: async () => openPathResult } };
-  let currentSpawn = spawnHandler, controller;
-  const spawn = (cmd, args, options) => { spawns.push({ cmd, args, options }); return currentSpawn(cmd, args, options); };
+  const shell = createFakeAppShell({ preventUnload }), dialogs = [], spawns = [], starts = [], ended = [], handlers = new Map();
+  const electron = { autoUpdater: new EventEmitter(), shell: { openPath: async file => { spawns.push(file); return ''; } } };
+  let currentStart = start, controller;
+  const spawn = file => { spawns.push(file); return Object.assign(new EventEmitter(), { pid: 1, unref() {} }); };
   const NsisUpdater = loadUpdater('NsisUpdater', { spawn, electron });
   const adapter = new ElectronAppAdapter(shell.app);
   const updater = new NsisUpdater(null, adapter);
@@ -107,7 +110,8 @@ function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path
   updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' }, cancellationToken: new CancellationToken() });
   updater.downloadUpdate = async () => { updater.emit('update-downloaded', { version: '1.1.0', downloadedFile: installer }); return [installer]; };
   const manager = new UpdateManager({
-    updater, version: '1.0.0', distribution: 'installed', startOutside,
+    updater, version: '1.0.0', distribution: 'installed', endOutside: pid => ended.push(pid),
+    startOutside: (...args) => { starts.push(args); return currentStart(...args); },
     onChange: state => controller?.onStateChange(state),
   });
   t.after(() => manager.dispose());
@@ -124,144 +128,79 @@ function appHostFixture(t, { spawnHandler, openPathResult = 'Failed to open path
   registerQuit(shell.host);
   return {
     installer, app: shell.app, window: shell.window, adapter, electron, updater, manager, host: shell.host,
-    sessions: shell.sessions, disposed: shell.disposed, dialogs, spawns,
-    setSpawn: fn => { currentSpawn = fn; },
+    sessions: shell.sessions, disposed: shell.disposed, dialogs, spawns, starts, ended,
+    setStart: fn => { currentStart = fn; },
     setBlockUnload: shell.setBlockUnload,
     invoke: (name, ...args) => handlers.get(name)(ipcEvent, ...args),
     get exited() { return shell.exited; },
   };
 }
 
-function failingChild(code, message = `spawn ${code}`) {
-  const child = new EventEmitter();
-  child.pid = undefined;
-  child.unref = () => {};
-  queueMicrotask(() => child.emit('error', Object.assign(new Error(message), code ? { code } : {})));
-  return child;
-}
+const refuse = code => async () => { throw Object.assign(new Error('refused'), code && { code }); };
 
-function pendingChild() {
-  const child = new EventEmitter();
-  child.pid = undefined;
-  child.unref = () => {};
-  return child;
-}
-
-function startedChild(pid = 4242) {
-  const child = new EventEmitter();
-  child.pid = pid;
-  child.unref = () => {};
-  return child;
-}
-
-test('refused installer start (EPERM) keeps the app open, reports why and allows retry to install', async t => {
-  const f = appHostFixture(t, { spawnHandler: () => failingChild('EPERM') });
+test('a start that fails keeps the app open, says why without any path, and never leads to elevate.exe or the setup window', async t => {
+  const f = appHostFixture(t, { admin: true });
+  for (const [code, message] of [['EPERM', /被拒绝启动/], ['EACCES', /被拒绝启动/], ['ENOSPC', /磁盘空间不足/], ['UPDATE_RUNNING', /另一个更新正在安装/], ['UNKNOWN', /：UNKNOWN。/], ['ENOENT', /：ENOENT。/],
+    [null, /^无法启动更新安装程序，请重试更新。$/]]) {
+    f.setStart(refuse(code));
+    await f.invoke('updates:check');
+    const failed = await f.invoke('updates:install');
+    assert.match(failed.error, message);
+    assert.doesNotMatch(failed.error, /agx-update-start-/);
+    assert.deepEqual([f.exited, f.host.quitting, f.manager.getState().status], [0, false, 'error']);
+  }
+  f.setStart(async () => { fs.rmSync(f.installer); await refuse('EPERM')(); });
   await f.invoke('updates:check');
-  const quitTick = once(f.electron.autoUpdater, 'before-quit-for-update');
-  const failed = await f.invoke('updates:install');
-  await quitTick;
-  assert.equal(failed.ok, false);
-  assert.match(failed.error, /被拒绝启动|权限/);
-  assert.equal(f.exited, 0);
-  assert.equal(f.host.quitting, false);
-  assert.equal(f.updater.quitAndInstallCalled, false);
-  assert.equal(Object.hasOwn(f.adapter, 'quit'), false);
-
-  f.setSpawn(() => startedChild(9001));
-  await f.invoke('updates:check');
-  const exited = once(f.app, 'test-exited');
-  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
-  await exited;
-  assert.equal(f.exited, 1);
-  assert.deepEqual(f.disposed, ['p1']);
-});
-
-test('the installer and its elevation start outside the app, and a refused start keeps the app open', async t => {
-  const outside = [], refuse = code => async file => { outside.push(path.basename(file)); throw Object.assign(new Error('refused'), code && { code }); };
-  let start = refuse();
-  const f = appHostFixture(t, { startOutside: (...args) => start(...args) });
-  await f.invoke('updates:check');
-  assert.match((await f.invoke('updates:install')).error, /无法启动更新安装程序/);
-  assert.equal(f.exited, 0);
-  start = file => file.endsWith('elevate.exe') ? (outside.push('elevate.exe'), Promise.resolve(true)) : refuse('EACCES')(file);
-  await f.invoke('updates:check');
-  const exited = once(f.app, 'test-exited');
-  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
-  await exited;
-  assert.deepEqual(outside, [path.basename(f.installer), path.basename(f.installer), 'elevate.exe']);
-  assert.deepEqual(f.spawns, []);
-});
-
-test('EACCES elevation fallback holds quit until elevate.exe fails or starts', async t => {
-  const elevateGate = Promise.withResolvers();
-  const f = appHostFixture(t, {
-    spawnHandler: cmd => {
-      if (!cmd.endsWith('elevate.exe')) return failingChild('EACCES');
-      const child = pendingChild();
-      elevateGate.promise.then(() => child.emit('error', Object.assign(new Error('spawn elevate.exe ENOENT'), { code: 'ENOENT' })));
-      return child;
-    },
-  });
-  await f.invoke('updates:check');
-  f.electron.autoUpdater.once('before-quit-for-update', () => elevateGate.resolve());
-  const failed = await f.invoke('updates:install');
-  assert.equal(failed.ok, false);
-  assert.match(failed.error, /被拒绝启动|权限/);
-  assert.equal(f.spawns.length, 2);
-  assert.equal(f.exited, 0);
-
-  f.setSpawn(cmd => cmd.endsWith('elevate.exe') ? startedChild(7777) : failingChild('EACCES'));
-  await f.invoke('updates:check');
-  const exited = once(f.app, 'test-exited');
-  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
-  await exited;
-  assert.equal(f.exited, 1);
-});
-
-test('missing installer or code-less spawn error stays open without leaking any path', async t => {
-  const f = appHostFixture(t, {
-    spawnHandler: () => { fs.rmSync(f.installer, { force: true }); return failingChild('ENOENT'); },
-  });
-  await f.invoke('updates:check');
-  const quitTick = once(f.electron.autoUpdater, 'before-quit-for-update');
-  const vanished = await f.invoke('updates:install');
-  await quitTick;
-  assert.equal(vanished.ok, false);
-  assert.match(vanished.error, /缺失或无法读取/);
-  assert.equal(f.exited, 0);
-  assert.equal(f.host.quitting, false);
-
-  // Code-less error reports only the plain generic sentence, never a local path.
+  assert.match((await f.invoke('updates:install')).error, /缺失或无法读取/);
   fs.writeFileSync(f.installer, 'fresh');
-  f.setSpawn(() => { throw new Error(`cannot run ${f.installer}`); });
+  f.setStart(async () => 9001);
   await f.invoke('updates:check');
-  const plainQuit = once(f.electron.autoUpdater, 'before-quit-for-update');
-  const plain = await f.invoke('updates:install');
-  await plainQuit;
-  assert.deepEqual(plain, { ok: false, error: '无法启动更新安装程序，请重试更新。' });
-  assert.doesNotMatch(plain.error, /agx-update-start-/);
-  assert.equal(f.exited, 0);
-  assert.equal(f.host.quitting, false);
+  const exited = once(f.app, 'test-exited');
+  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
+  await exited;
+  assert.deepEqual([f.exited, f.disposed, f.spawns, f.ended], [1, ['p1'], [], []], 'a good quit leaves its watcher alone');
+  assert.deepEqual(f.starts.at(-1), [f.installer, '1.1.0']);
+});
 
-  // Code-bearing error while installer exists reports only the code.
-  f.setSpawn(() => failingChild('EBUSY', `locked ${f.installer}`));
+test('an installer that is not the one published starts nothing and is downloaded anew; one that cannot be read is kept', async t => {
+  const f = appHostFixture(t), helper = f.updater.downloadedUpdateHelper = new DownloadedUpdateHelper(path.dirname(f.installer));
+  const file = path.join(helper.cacheDirForPendingUpdate, 'setup.exe'), sha512 = createHash('sha512').update('published').digest('base64');
+  const download = async content => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    await helper.setDownloadedFile(file, null, { version: '1.1.0' }, { info: { sha512 } }, 'setup.exe', false);
+    await f.invoke('updates:check');
+  };
+  await download('damaged');
+  assert.match((await f.invoke('updates:install')).error, /重新下载/);
+  assert.deepEqual([f.starts, f.exited, f.host.quitting, f.manager.getState().status], [[], 0, false, 'error']);
+  assert.deepEqual([helper.file, fs.existsSync(file)], [null, false], 'the updater would take the same file again');
+  await download('published');
+  const { createReadStream } = fs, reading = t.mock.method(fs, 'createReadStream', name => {
+    const stream = createReadStream(name);
+    stream.destroy(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+    return stream;
+  });
+  assert.match((await f.invoke('updates:install')).error, /：EBUSY。/);
+  reading.mock.restore();
+  assert.deepEqual([f.starts, helper.file, fs.readFileSync(file, 'utf8')], [[], file, 'published']);
   await f.invoke('updates:check');
-  const codedQuit = once(f.electron.autoUpdater, 'before-quit-for-update');
-  const coded = await f.invoke('updates:install');
-  await codedQuit;
-  assert.deepEqual(coded, { ok: false, error: '无法启动更新安装程序：EBUSY。请重试更新。' });
-  assert.equal(f.exited, 0);
-  assert.equal(f.host.quitting, false);
+  const called = f.manager.install();
+  f.manager.cancelInstall();
+  assert.deepEqual([await called, f.starts.length], [{ ok: false }, 0], 'called off while it was looked at');
+  const exited = once(f.app, 'test-exited');
+  assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
+  await exited;
+  assert.deepEqual([f.starts.length, f.exited], [1, 1]);
 });
 
 test('manual quit and OS logout while start is pending proceed undisturbed and never clear quitting', async t => {
-  const f = appHostFixture(t, { spawnHandler: () => pendingChild() });
+  const watcher = Promise.withResolvers(), asked = Promise.withResolvers(), f = appHostFixture(t, { start: () => { asked.resolve(); return watcher.promise; } });
   const nativeGate = Promise.withResolvers();
   f.host.nativeSessions = { close: () => nativeGate.promise };
   await f.invoke('updates:check');
-  const installQuit = once(f.electron.autoUpdater, 'before-quit-for-update');
   const installPending = f.invoke('updates:install');
-  await installQuit;
+  await asked.promise;
   assert.equal(f.host.quitting, false);
   const exited = once(f.app, 'test-exited');
   f.host.quitting = true;
@@ -269,40 +208,25 @@ test('manual quit and OS logout while start is pending proceed undisturbed and n
   assert.deepEqual(await installPending, { ok: true, value: false });
   assert.equal(f.host.quitting, true, 'dispose during pending install must not reset host.quitting mid-drain');
   assert.equal(f.exited, 0);
+  watcher.resolve(77);
   nativeGate.resolve();
   await exited;
-  assert.equal(f.exited, 1);
-
-  // Manual quit immediately after a failed spawn before BaseUpdater's setImmediate still exits once.
-  const f2 = appHostFixture(t, { spawnHandler: () => failingChild('EPERM') });
-  await f2.invoke('updates:check');
-  const staleQuit = once(f2.electron.autoUpdater, 'before-quit-for-update');
-  assert.equal((await f2.invoke('updates:install')).ok, false);
-  const exited2 = once(f2.app, 'test-exited');
-  await f2.host.requestQuit();
-  await exited2;
-  await staleQuit;
-  assert.equal(f2.exited, 1);
-  assert.equal(Object.hasOwn(f2.adapter, 'quit'), false);
+  assert.deepEqual([f.exited, f.ended], [1, [77]], 'the owner quit, so nothing installs');
 });
 
-test('vetoed close after guarded Windows install leaves the update ready and retryable', async t => {
-  const f = appHostFixture(t, { spawnHandler: () => startedChild(5000), preventUnload: true });
+test('vetoed close after guarded Windows install ends the watcher and leaves the update ready and retryable', async t => {
+  const f = appHostFixture(t, { start: async () => 5000, preventUnload: true });
   await f.invoke('updates:check');
   const vetoed = once(f.window.webContents, 'will-prevent-unload');
   assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
   await vetoed;
-  assert.equal(f.exited, 0);
-  assert.equal(f.host.quitting, false);
-  assert.equal(f.manager.getState().status, 'ready');
-  assert.equal(f.updater.quitAndInstallCalled, false);
+  assert.deepEqual([f.exited, f.host.quitting, f.manager.getState().status, f.ended], [0, false, 'ready', [5000]]);
 
   f.setBlockUnload(false);
   const exited = once(f.app, 'test-exited');
   assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: true });
   await exited;
-  assert.equal(f.exited, 1);
-  assert.equal(f.spawns.length, 2);
+  assert.deepEqual([f.exited, f.starts.length, f.ended], [1, 2, [5000]]);
 });
 
 test('macOS and Linux updaters keep HEAD behaviour without aborting quits or hanging on sync installs', async t => {
@@ -388,10 +312,10 @@ test('Linux DebUpdater validates and installs packages whose path contains space
 });
 
 test('owner confirmation choice is preserved: choosing Later keeps the update ready without starting it', async t => {
-  const f = appHostFixture(t, { spawnHandler: () => startedChild(1234), dialogResponse: 0 });
+  const f = appHostFixture(t, { dialogResponse: 0 });
   await f.invoke('updates:check');
   assert.deepEqual(await f.invoke('updates:install'), { ok: true, value: false });
-  assert.equal(f.spawns.length, 0);
+  assert.equal(f.starts.length, 0);
   assert.equal(f.exited, 0);
   assert.equal(f.manager.getState().status, 'ready');
 });

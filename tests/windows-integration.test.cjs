@@ -180,3 +180,24 @@ test('an old shortcut that cannot be renamed gives a warning and gets no duplica
   repairShortcuts(options);
   assert.deepEqual(fs.readdirSync(folders.programs), ['Kapelo.lnk']);
 });
+
+test('a copy installed for one user repairs its own links, pinned ones included, and leaves those of the all-users copy alone', t => {
+  const { root, folders, executable, shell, link, options } = shortcutFixture(t), allUsers = 'C:/Program Files/Agentrix/Agentrix.exe';
+  const roaming = path.join(root, 'Roaming/Microsoft'), programs = path.join(roaming, 'Windows/Start Menu/Programs');
+  const taskbar = path.join(roaming, 'Internet Explorer/Quick Launch/User Pinned/TaskBar');
+  for (const folder of [programs, taskbar]) fs.mkdirSync(folder, { recursive: true });
+  const old = { target: allUsers, appUserModelId: APP_ID }, other = { target: 'C:/other/other.exe', appUserModelId: 'another.application' };
+  link('commonPrograms', 'Kapelo.lnk', old); link('commonDesktop', 'Agentrix.lnk', old); link('desktop', 'Kapelo.lnk', old);
+  fs.writeFileSync(path.join(taskbar, 'Agentrix.lnk'), JSON.stringify({ ...old, args: '--mine' }));
+  fs.writeFileSync(path.join(taskbar, 'Other.lnk'), JSON.stringify(other));
+  assert.deepEqual(repairShortcuts({ ...options, programs }).warnings, []);
+  assert.deepEqual(shell.readShortcutLink(link('commonPrograms', 'Kapelo.lnk')), old);
+  assert.deepEqual(fs.readdirSync(folders.commonDesktop), ['Agentrix.lnk']);
+  assert.deepEqual(shell.readShortcutLink(link('commonDesktop', 'Agentrix.lnk')), old);
+  assert.equal(shell.readShortcutLink(link('desktop', 'Kapelo.lnk')).target, executable);
+  assert.deepEqual(fs.readdirSync(taskbar).sort(), ['Agentrix.lnk', 'Other.lnk'], 'a pin keeps its file name');
+  const pin = shell.readShortcutLink(path.join(taskbar, 'Agentrix.lnk'));
+  assert.deepEqual([pin.target, pin.args], [executable, '--mine']);
+  assert.deepEqual(shell.readShortcutLink(path.join(taskbar, 'Other.lnk')), other);
+  assert.deepEqual(repairShortcuts({ ...options, programs }).changes, []);
+});

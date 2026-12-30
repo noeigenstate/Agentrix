@@ -159,6 +159,7 @@ function registerQuit(host) {
     const { app, report, quitTimeout = QUIT_TIMEOUT } = host;
     if (phase === 'draining' || phase === 'done') return;
     phase = 'draining';
+    host.updatesIpc?.leave?.();
     // Once the deadline has reported the timeout, a late role rejection must not report it again.
     const drains = quitSteps(host, error => { if (phase === 'draining') report(error); });
     let timer;

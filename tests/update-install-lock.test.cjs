@@ -16,28 +16,29 @@ const SECOND = 1000, MINUTE = 60_000, COUNTED = 40 * SECOND;
 const settle = async () => { for (let step = 0; step < 80; step++) await Promise.resolve(); };
 
 class NsisUpdater extends EventEmitter {
-  constructor(app) { super(); this.app = app; this.installerPath = __filename; this.quitAndInstallCalled = false; }
+  constructor(app) { super(); this.app = app; this.installerPath = __filename; }
   async checkForUpdates() { return { isUpdateAvailable: false }; }
   downloadUpdate() { return new Promise(() => {}); }
-  async spawnLog() {}
-  quitAndInstall() { this.quitAndInstallCalled = true; this.spawnLog('setup.exe', []).catch(() => {}); queueMicrotask(() => this.app.quit()); }
 }
 
 // The app with a downloaded update, whose installer starts only as the test says so. onCover: what happens as the window is told to cover itself; it answers then.
 function start(t, { onCover = () => {}, answers = true, enabled = true, response = 1 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-install-lock-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const f = { starts: [], held: 0, released: 0, covers: 0, exits: 0, saved: [], request: null, dialogOpen: false, editorFile: null, work: [], unsaved: false, at: 0, later: async () => null };
+  const f = { starts: [], ended: [], held: 0, released: 0, covers: 0, exits: 0, saved: [], request: null, dialogOpen: false, editorFile: null, work: [], unsaved: false, at: 0, later: async () => null };
   const session = f.session = { terminalId: 't1', status: 'running', ready: true, inputDirty: false }, handlers = new Map();
   const contents = new EventEmitter(), window = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false,
-    close() { if (f.unsaved) contents.emit('will-prevent-unload'); else f.exits++; } });
+    close() { if (f.hangs) return; if (f.unsaved) contents.emit('will-prevent-unload'); else { f.exits++; window.emit('closed'); } } });
   const app = Object.assign(new EventEmitter(), { quit() { app.emit('before-quit', { preventDefault() {} }); } });
   const host = f.host = { app, window, platform: 'win32', quitting: false, store: { readOnly: false, projects: [], settings: {} }, sessions: new Map([['t1', session]]),
-    dialog: { anyOpen: () => f.dialogOpen }, getEditorFile: () => f.editorFile, ciWatch: { list: () => [] }, roomHost: {} };
+    dialog: { anyOpen: () => f.dialogOpen }, getEditorFile: () => f.editorFile, ciWatch: { list: () => [], dispose() {} }, roomHost: {}, report() {},
+    projectAccounts: { close() {} }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} }, disposeTerminal() {}, dashboard: { waitForQuit() {} } };
   registerQuit(host);
+  Object.defineProperty(host, 'updateManager', { get: () => manager });
   let timers = [], auto;
   const manager = f.manager = new UpdateManager({ updater: new NsisUpdater(app), version: '1.0.0', autoUpdate: true,
     startOutside: () => { const asked = Promise.withResolvers(); f.starts.push(asked); return asked.promise; },
+    endOutside: pid => f.ended.push([pid, manager.getState().restarting, f.released]),
     onChange: state => {
       host.updatesIpc?.onStateChange(state); auto?.stateChanged();
       if (!state.restarting || f.told) { f.told = state.restarting; return; }
@@ -131,23 +132,57 @@ test('while the installer starts, a channel switch, a cancel and a delay are ref
   await refusals(f);
   f.host.updatesIpc.cancelInstall();
   assert.deepEqual([f.restarting(), f.held, f.released], [true, 1, 0]);
-  f.starts[0].resolve(true); await settle();
+  f.starts[0].resolve(4242); await settle();
   assert.deepEqual([f.exits, f.manager.getState().channel, f.released], [1, 'stable', 0], 'it goes on and closes the app');
 });
 
-test('a close refused once the installer runs releases no turn, until the install is given up', async t => {
-  const f = start(t);
-  await f.pass(COUNTED);
-  f.unsaved = true;
-  f.starts[0].resolve(true); await settle();
-  assert.deepEqual([f.exits, f.held, f.released, f.restarting(), f.host.quitting], [0, 1, 0, true, false]);
-  await refusals(f);
-  await f.pass(MINUTE - 1);
-  assert.deepEqual([f.released, f.restarting()], [0, true]);
-  await f.pass(1);
-  assert.deepEqual([f.released, f.restarting(), f.manager.getState().autoFailed], [1, false, true]);
-  await f.call('updates:set-channel', 'stable');
-  assert.deepEqual(f.saved, [{ updateChannel: 'stable' }]);
+test('a close refused once the installer is ready ends its watcher, then lets the window and the turns go', async t => {
+  for (const later of [false, true]) {
+    const f = start(t);
+    await f.pass(COUNTED);
+    Object.assign(f, { hangs: later, unsaved: true });
+    f.starts[0].resolve(4242); await settle();
+    if (later) {
+      assert.deepEqual([f.ended, f.released, f.restarting()], [[], 0, true]);
+      f.host.window.webContents.emit('will-prevent-unload'); await settle();
+    }
+    assert.deepEqual([f.exits, f.ended, f.released, f.restarting(), f.host.quitting, f.manager.getState().autoFailed], [0, [[4242, true, 0]], 1, false, false, true]);
+    // Nothing of that install is left to give up the owner's own, which follows.
+    Object.assign(f, { hangs: true });
+    const install = f.call('updates:install'); await settle();
+    f.starts[1].resolve(4343);
+    assert.equal(await install, true);
+    await f.pass(MINUTE);
+    assert.deepEqual([f.ended.length, f.restarting()], [1, true]);
+  }
+});
+
+test('an app that hangs before its window is closed gives the install up; one that closes for good never does', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const byHand of [false, true]) for (const hangs of [true, false]) {
+    const f = start(t, { enabled: !byHand }), install = byHand && f.call('updates:install');
+    await f.pass(byHand ? 0 : COUNTED);
+    f.hangs = hangs;
+    // Cleaning up takes longer than the time to give up.
+    f.host.quitTimeout = 10 * MINUTE; f.host.nativeSessions = { close: () => new Promise(() => {}) };
+    f.starts[0].resolve(4242); await settle(); await install;
+    await f.pass(MINUTE); t.mock.timers.tick(MINUTE); await settle();
+    assert.deepEqual([f.exits, f.ended.length, f.released, f.host.quitting], hangs ? [0, 1, 1, false] : [1, 0, 0, true], `${byHand} ${hangs}`);
+  }
+});
+
+test('a watcher that was slow to be ready is not ended while the window closes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = start(t, { enabled: false }), install = f.call('updates:install');
+  await settle();
+  t.mock.timers.tick(MINUTE - 1000); await settle();
+  f.hangs = true;
+  f.starts[0].resolve(4242); await install;
+  t.mock.timers.tick(30_000); await settle();
+  assert.deepEqual([f.ended, f.restarting()], [[], true], 'the watcher stays while it may still end the app');
+  f.host.window.emit('closed'); await settle();
+  t.mock.timers.tick(MINUTE); await settle();
+  assert.deepEqual([f.ended, f.released, f.host.quitting], [[], 0, true]);
 });
 
 test('an installer that fails to start unlocks everything and leaves the version to the owner', async t => {
@@ -177,10 +212,8 @@ test('the owner’s button covers the window after its questions; what came afte
   f.work = [{ name: 'A', roles: 1, answering: 0 }]; f.unsaved = true;
   const install = f.call('updates:install'); await settle();
   await refusals(f);
-  f.starts[0].resolve(true); await settle();
-  assert.deepEqual([await install, f.released, f.restarting()], [true, 0, true]);
-  t.mock.timers.tick(MINUTE);
-  assert.deepEqual([f.released, f.restarting()], [1, false]);
+  f.starts[0].resolve(4242); await settle();
+  assert.deepEqual([await install, f.ended, f.released, f.restarting()], [true, [[4242, true, 0]], 1, false]);
 });
 
 test('an installer that never says whether it started is given up as well', async t => {
@@ -190,6 +223,8 @@ test('an installer that never says whether it started is given up as well', asyn
   assert.equal(f.restarting(), true);
   t.mock.timers.tick(MINUTE); await settle();
   assert.deepEqual([f.released, f.restarting(), f.manager.getState().autoFailed], [1, false, true]);
+  f.starts[0].resolve(4242); await settle();
+  assert.deepEqual([f.ended, f.exits], [[[4242, false, 1]], 0], 'one that is ready too late is called off');
 });
 
 test('the owner’s own quit refused while the window is covered ends the install, and no turn stays held', async t => {

@@ -88,6 +88,8 @@
   "notStandIns": {
     "tests/fixtures/claude-sdk.cjs": "an in-process fake of the Agent SDK's query(), not a program the product starts",
     "tests/fixtures/claude-sdk-launcher.cjs": "C# source of a launcher that forwards every argument, --version and --settings included, to AGENTRIX_FAKE_CLI, which is claude-sdk-cli.cjs",
-    "tests/fixtures/lead-switch-launcher.cs": "C# source of a launcher that forwards every argument, --version included, to AGENTRIX_FAKE_CLI under its own file name, which is lead-switch-cli.mjs"
+    "tests/fixtures/lead-switch-launcher.cs": "C# source of a launcher that forwards every argument, --version included, to AGENTRIX_FAKE_CLI under its own file name, which is lead-switch-cli.mjs",
+    "tests/fixtures/upgrade-restricted.cs": "runs the upgrade check without administrator rights on a GitHub runner; it answers for no CLI",
+    "tests/fixtures/watch-program.cs": "stands in for the app and its installer in the tests of the update watcher; it answers for no CLI"
   }
 }

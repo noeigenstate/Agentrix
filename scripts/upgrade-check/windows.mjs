@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { waitFor } from '../wait.mjs';
 import { appRoots } from './points.mjs';
 
-const exec = promisify(execFile);
+export const exec = promisify(execFile);
 const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
 const INSTALL_LIMIT = 120_000, STATE_LIMIT = 45_000;
 
@@ -14,7 +14,7 @@ const INSTALL_LIMIT = 120_000, STATE_LIMIT = 45_000;
 const appEnvironment = () => Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !/^(?:AGENTRIX_|ELECTRON_|NODE_OPTIONS$)/i.test(key)));
 
-async function powershell(script, variables = {}) {
+export async function powershell(script, variables = {}) {
   const { stdout } = await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command',
     `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`],
   { env: { ...process.env, ...variables }, windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
@@ -24,12 +24,14 @@ async function powershell(script, variables = {}) {
 export const readSystem = () => powershell(`
   $keys = 'HKCU:\\Software', 'HKLM:\\Software', 'HKLM:\\Software\\WOW6432Node' | ForEach-Object { $_ + '\\Microsoft\\Windows\\CurrentVersion\\Uninstall' }
   $entries = @($keys | Where-Object { Test-Path -LiteralPath $_ } | Get-ChildItem | Where-Object { $_.GetValue('DisplayName') } | ForEach-Object {
-    @{ name = [string]$_.GetValue('DisplayName'); version = [string]$_.GetValue('DisplayVersion'); command = [string]$_.GetValue('UninstallString') } })
+    @{ name = [string]$_.GetValue('DisplayName'); version = [string]$_.GetValue('DisplayVersion'); command = [string]$_.GetValue('UninstallString')
+      shared = $_.Name.StartsWith('HKEY_LOCAL_MACHINE') } })
   $shell = New-Object -ComObject WScript.Shell
   $places = @{ Programs = 'start menu'; CommonPrograms = 'start menu'; DesktopDirectory = 'desktop'; CommonDesktopDirectory = 'desktop' }
   $links = @(foreach ($place in $places.Keys) { foreach ($name in 'Agentrix.lnk', 'Kapelo.lnk') {
     $file = Join-Path ([Environment]::GetFolderPath($place)) $name
-    if (Test-Path -LiteralPath $file) { @{ place = $places[$place]; name = $name; file = $file; target = [string]$shell.CreateShortcut($file).TargetPath } }
+    if (Test-Path -LiteralPath $file) { @{ place = $places[$place]; name = $name; file = $file
+      target = [string]$shell.CreateShortcut($file).TargetPath; shared = $place.StartsWith('Common') } }
   } })
   @{ entries = $entries; links = $links; userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User') } | ConvertTo-Json -Depth 4 -Compress`);
 
