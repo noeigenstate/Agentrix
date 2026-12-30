@@ -18,6 +18,24 @@ function setShortcutRecording(contents, active) {
   if (active) recording.add(contents); else recording.delete(contents);
 }
 
+// Runs in the page. Chromium keeps one undo history and one selection for the whole page, so an edit command also changes a
+// box without the focus and moves the focus there. Each command says so first: outside a text box it is stopped, and an undo
+// or redo that turns out to belong to another box is put back.
+function editOnlyWhereTyping() {
+  const steps = { historyUndo: ['undo', 'redo'], historyRedo: ['redo', 'undo'] };
+  addEventListener('beforeinput', event => {
+    const box = document.activeElement, step = steps[event.inputType];
+    if (!step && !['deleteByCut', 'insertFromPaste'].includes(event.inputType)) return;
+    const typing = box?.matches(':read-write');
+    if (step || !typing) event.preventDefault();
+    if (!step || !typing) return;
+    document.execCommand(step[0]);
+    if (document.activeElement === box) return;
+    document.execCommand(step[1]);
+    box.focus();
+  }, true);
+}
+
 function registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t, getActiveTerminal, getActiveFileTree, getShortcuts,
   isRestarting = () => false }) {
   const contents = window.webContents;
@@ -42,6 +60,7 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
     ] : [{ label: t('复制'), role: 'copy' }];
     Menu.buildFromTemplate(items).popup({ window });
   });
+  contents.on('dom-ready', () => contents.executeJavaScript(`(${editOnlyWhereTyping})()`).catch(error => console.error('Edit keys not guarded:', error)));
   // A frameless window has no Edit menu accelerators. Explicitly retain
   // standard editing shortcuts for inputs, including SSH password fields.
   for (const reset of ['did-navigate', 'render-process-gone']) contents.on(reset, () => recording.delete(contents));

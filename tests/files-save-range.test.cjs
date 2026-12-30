@@ -113,8 +113,8 @@ test('only one nonnegative byte anchor is accepted and stale offsets read the sh
   assert.equal((await read({ byteStart: P })).content, 'latest');
   const page = await read({ byteEnd: P });
   await assert.rejects(saveProjectFile(project, 'big.txt', -1, page.revision, 'x'), /页码/);
-  await assert.rejects(saveProjectFile(project, 'big.txt', 0, page.revision, 'x'.repeat(4 * P + 1)), /1 MB/);
-  assert.equal((await saveProjectFile(project, 'big.txt', 0, page.revision, 'x'.repeat(4 * P))).size, 4 * P);
+  await assert.rejects(saveProjectFile(project, 'big.txt', 0, page.revision, 'x'.repeat(16 * P + 1)), /4 MB/);
+  assert.equal((await saveProjectFile(project, 'big.txt', 0, page.revision, 'x'.repeat(16 * P))).size, 16 * P);
 });
 
 test('BM text stays editable on repeated saves and an extensionless bitmap is still an image', async t => {

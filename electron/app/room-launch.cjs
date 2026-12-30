@@ -351,7 +351,7 @@ const remoteWritesAll = (room, { id, origin, readOnly }) => readOnly === false
 async function launchRemoteRole(room, role, request, deps) {
   const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now, translate } = deps;
   const { previous: prev, messageId, text, images = [], imageIds, includeBackground } = request;
-  if (!remoteLaunch || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
+  if (!remoteLaunch || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
   if (!workerOf(role.agent)?.sshImages) return { reason: '这个角色使用的工具暂不支持远程启动。' };
   const readOnly = request.readOnly === true || role.access !== 'all';
   if (prev && (prev.agent !== role.agent || typeof prev.session !== 'string' || !RESUME_SESSION.test(prev.session))) {
@@ -441,7 +441,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     const { session, project } = room;
     if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages,
       stashBrokerImages, clearBrokerImages, now, translate });
-    if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
+    if (!session?.bootstrapFile || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
     const { previous, messageId, includeBackground } = request;
     const cwd = previous?.cwd ?? room.cwd;
     let readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : EVERY_FILE;

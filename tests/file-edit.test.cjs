@@ -77,6 +77,20 @@ test('saving an edited page preserves the rest of a large Unicode file and origi
   }
 });
 
+// Needs an account that belongs to a second group.
+const group = process.getgroups?.().find(id => id !== process.getgid());
+test('a saved file stays with its group and its permissions', { skip: group === undefined }, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pg-edit-group-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, 'shared.conf'), project = { path: directory };
+  await fs.writeFile(filename, 'original');
+  await fs.chown(filename, -1, group); await fs.chmod(filename, 0o664);
+  const preview = await readProjectFile(project, 'shared.conf');
+  await saveProjectFile(project, 'shared.conf', 0, preview.revision, 'saved');
+  const saved = await fs.stat(filename);
+  assert.deepEqual([await fs.readFile(filename, 'utf8'), saved.gid, saved.mode & 0o777], ['saved', group, 0o664]);
+});
+
 test('a changed file cannot be overwritten by an old editor revision', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pg-edit-conflict-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -99,6 +113,10 @@ test('path copy preserves selections and uses host-specific absolute paths', () 
   assert.equal(projectPaths(local, ['src/main.ts', 'README.md'], 'relative'), 'src/main.ts\nREADME.md');
   assert.equal(projectPaths(local, ['src/main.ts'], 'absolute'), path.join(local.path, 'src', 'main.ts'));
   assert.equal(projectPaths({ kind: 'ssh' }, ['src/中文.py'], 'absolute', '/srv/my project'), '/srv/my project/src/中文.py');
+  assert.equal(projectPaths({ kind: 'ssh' }, ['logs/12:30.txt'], 'absolute', '/srv/my project'), '/srv/my project/logs/12:30.txt');
+  assert.throws(() => projectPaths({ kind: 'ssh' }, ['C:/secret'], 'absolute', '/srv/my project'), /路径/);
+  if (process.platform === 'win32') assert.throws(() => projectPaths(local, ['12:30.txt'], 'absolute'), /路径/);
+  else assert.equal(projectPaths(local, ['12:30.txt'], 'relative'), '12:30.txt');
   assert.equal(projectPaths(local, [''], 'relative'), '.');
   assert.throws(() => projectPaths(local, ['../secret'], 'absolute'), /路径/);
 });

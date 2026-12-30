@@ -45,7 +45,7 @@ export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {
   };
   const wait = act('wait', async () => {
     const reply = await window.agentrix.waitStuckRole?.(projectId, stuck.stuck.runId);
-    return reply ? reply.ok ? null : reply.error : t('这次运行已变化，请重新打开。');
+    return reply ? reply.ok ? null : reply.error : t('这项任务的状态已经变了，请重新打开看看。');
   });
   const settle = (resume: boolean) => act(resume ? 'restart' : 'stop', () => settleStuck({ projectId, row: stuck.row, runId: stuck.stuck.runId, resume }));
   // While an action runs the dialog stays: its answer closes it or says why not, and Esc or the close button would leave that answer to no one.

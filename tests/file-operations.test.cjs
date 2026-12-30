@@ -34,7 +34,7 @@ test('file creation and rename preserve existing content and accept Chinese name
   await service.create(project, '素材', 'existing.txt', 'file');
   await assert.rejects(service.rename(project, '素材/说明 新版.txt', 'existing.txt'), /已存在/);
   assert.equal(await fs.readFile(path.join(project.path, '素材/说明 新版.txt'), 'utf8'), '保留内容');
-  for (const name of ['..', '../outside', 'name.', 'name ', 'CON', 'bad:name', 'bad\0name']) assert.throws(() => cleanName(name));
+  for (const name of ['..', '../outside', 'name.', 'name ', 'CON', 'bad?name', 'bad\0name']) assert.throws(() => cleanName(name));
 });
 
 test('file clipboard copy uses actual files; paste chooses a fresh name and keeps source data', async t => {

@@ -19,13 +19,15 @@ function lead(t, { agent = 'claude', kind = 'local' } = {}) {
     ...(kind === 'local' && { roleDeliveryId: 'conversation' }) });
   const deps = { directory, sessions: new Map([['pane', open()]]), randomUUID, report: assert.ifError, routing: { seatsInfo: () => ({ conductor: true }) },
     store: { projects: [project], findTerminal: () => ({ project, record: {} }) },
-    nativeSessions: { isOwnerStopped: () => app.stopped, switchState: () => ({ phase: app.phase }), async send(_id, _runtime, { clientMessageId, text }) { sent.push(clientMessageId); texts.push(text); return { clientMessageId, status: 'queued' }; },
+    nativeSessions: { isOwnerStopped: () => app.stopped, stopTookBack: (_id, clientMessageId) => app.took.has(clientMessageId),
+      switchState: () => ({ phase: app.phase }),
+      async send(_id, _runtime, { clientMessageId, text }) { sent.push(clientMessageId); texts.push(text); return { clientMessageId, status: 'queued' }; },
       savedInputs: async (_id, ids) => new Set(ids.filter(id => saved.has(id))) } };
   const start = () => Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
   start();
   t.after(() => deps.discardRoleEnds('pane'));
   const emit = (type, payload, turnId) => deps.roleInputEvent(deps.sessions.get('pane'), { type, payload, turnId, transport: 'claude-sdk' });
-  const app = { deps, sent, texts, saved, emit, stopped: false, phase: 'stable',
+  const app = { deps, sent, texts, saved, emit, took: new Set(), stopped: false, phase: 'stable',
     notify: system => deps.deliverSystemNotice(deps.sessions.get('pane'), project, { text: '[Agentrix] Notice.', ...system }),
     heard: key => deps.hasRoleNotice('pane', { id: key, kind: 'system' }),
     receipt: (status, clientMessageId = sent.at(-1)) => emit('input.receipt', { clientMessageId, status }),
@@ -415,6 +417,47 @@ test('a CI result is kept from the moment it is accepted, and told once after a 
     if (same) { app.receipt('delivered'); app.receipt('consumed'); }
     await app.restart();
     assert.deepEqual([app.sent.length - before, app.heard('ci:1'), app.stored()], [same ? 1 : 0, same, 0], `${name}, ${conversation}: once`);
+  }
+});
+
+test('Codex and Antigravity: a CI result is on the disk until the CLI has it, and told once after a restart to the same conversation alone', async t => {
+  for (const agent of ['codex', 'agy']) for (const kind of ['local', 'ssh']) for (const step of ['stopped', 'queued', 'refused', 'delivered']) for (const same of [true, false]) {
+    const app = lead(t, { agent, kind }), name = `${agent}, ${kind}, ${step}, ${same ? 'same' : 'another'} conversation`;
+    app.stopped = step === 'stopped';
+    await app.notify({ key: 'ci:1', lasts: true });
+    if (['refused', 'delivered'].includes(step)) app.receipt('delivered');
+    if (step === 'refused') app.receipt('rejected');
+    const before = app.sent.length, goes = same && step !== 'delivered';
+    assert.equal(app.stored(), step === 'delivered' ? 0 : 1, name);
+    app.stopped = false;
+    await app.restart(same ? {} : { roleDeliveryId: 'another', sessionId: randomUUID() });
+    assert.equal(app.sent.length - before, goes ? 1 : 0, name);
+    if (goes) { app.receipt('delivered'); app.receipt('consumed'); }
+    await app.restart();
+    assert.deepEqual([app.sent.length - before, app.heard('ci:1'), app.stored()], [goes ? 1 : 0, goes, 0], `${name}: once`);
+  }
+});
+
+test('what a stop of the owner took back waits for the owner or a start, and a result that ends after the stop goes at once, alone', async t => {
+  for (const agent of ['claude', 'codex']) for (const next of ['owner', 'joined', 'back', 'restart']) {
+    const app = lead(t, { agent }), [id, later] = [randomUUID(), randomUUID()], name = `${agent}, ${next}`;
+    await app.ended(id); await app.notify({ key: 'ci:1', lasts: true });
+    app.took = new Set(app.sent);
+    for (const input of [...app.sent]) app.receipt('rejected', input);
+    const idle = async () => { app.emit('session.state', { state: 'idle' }); await app.deps.flushRoleEnds('pane'); };
+    await idle(); await app.ended(id); await idle();
+    assert.equal(app.sent.length, 2, `${name}: not after a stop`);
+    await app.ended(later);
+    assert.deepEqual([app.sent.length, app.sent.at(-1)], [3, later], name);
+    app.receipt('delivered'); app.receipt('consumed'); await idle();
+    assert.equal(app.sent.length, 3, `${name}: nor with that later one`);
+    if (next !== 'owner') app.took.clear();
+    if (next === 'joined') await idle(); else await app[next]();
+    if (next === 'restart') await app.ended(id);
+    assert.equal(app.sent.length, 5, name);
+    for (const input of app.sent.slice(-2)) { app.receipt('delivered', input); app.receipt('consumed', input); }
+    await app.owner();
+    assert.deepEqual([app.sent.length, app.told(id), app.heard('ci:1'), app.stored()], [5, true, true, 0], name);
   }
 });
 

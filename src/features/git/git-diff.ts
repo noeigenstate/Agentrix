@@ -4,7 +4,8 @@ import type { GitDiff, GitHunk, GitStatus } from '../../shared/types';
 export type GitDiffMode = 'worktree' | 'staged' | 'untracked';
 // truncated: too long to be read whole, so the last hunk lacks its end. originalPath: the name a renamed file had.
 // submodule: the change is a submodule's: whether its commit moved, and whether changes inside it are not committed.
-export type FileDiff = GitDiff & { truncated?: boolean; originalPath?: string; submodule?: { moved: boolean; dirty: boolean } };
+// remote: a binary file on a server, where main has no step for it.
+export type FileDiff = GitDiff & { remote?: boolean; truncated?: boolean; originalPath?: string; submodule?: { moved: boolean; dirty: boolean } };
 
 // A file opened as new is new only while git lists it as untracked. Once in the index it is a staged change that can
 // only be unstaged: reverting it as new would delete it from disk and leave the staged copy behind.
@@ -38,6 +39,13 @@ function sectionNames(section: string) {
 // A change without lines (an empty file added or deleted, a file mode) is decided as a whole; git's own line names it.
 function wholeFile(section: string): GitHunk {
   return { header: /^diff --git [^\n]*\n([^\n]*)/.exec(section)?.[1] as string, oldStart: 0, oldLines: 0, newStart: 0, newLines: 0, lines: [], patch: section };
+}
+
+// The changes the view decides: a binary file has no hunks, so its whole change, a change of type included, stands as one.
+export function decidedHunks(diff: FileDiff): GitHunk[] {
+  if (!diff.binary || !diff.patch) return diff.hunks;
+  const whole = wholeFile(diff.patch);
+  return [diff.patch.includes('\ndiff --git ') ? { ...whole, header: 'type changed' } : whole];
 }
 
 // Git's output cut down to this file. Every patch the view applies comes from here, so none can reach another file.

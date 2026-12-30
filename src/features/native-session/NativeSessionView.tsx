@@ -269,7 +269,11 @@ function conversationOf(view: ConversationView) {
     sendNow={prompt => oneMessagePerTurn(view.transport) && working && !waitingFor && open && prompt.id === nextQueued(pending)} /> }))];
   const asked = model.requests.length > 0 || asksChoice(change) || asksMode(model.modeChange);
   const tail = switchLine(change) || errorLine || denial || startLine || noticeLine || view.checkNotice || unanswered || asked;
+  // Where the room already shows something the line stands under it, in the space at the end (room-live.css): over it, it pushed the room down and let it go again.
+  const under = view.roomInserts.length > 0, openingLine = view.restoring && !entries.length && !pending.prompts.length
+    && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>;
   const afterFeed = <>
+    {under && openingLine}
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail}
       state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}
     {tail && <div className="native-tail">
@@ -287,7 +291,7 @@ function conversationOf(view: ConversationView) {
       <ModeQuestion terminalId={terminalId} sessionId={sessionId} state={model.modeChange} />
     </div>}
   </>;
-  const pages = model.history, opening = view.restoring && !entries.length && !pending.prompts.length;
+  const pages = model.history;
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
     status: statusInTurn ? status : null, running: working && !wakes, anchor: result?.anchor, ended: resultStatus,
     unfinished: view.stopped || view.unknown || result?.kind === 'failed',
@@ -296,7 +300,7 @@ function conversationOf(view: ConversationView) {
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
       {pages.error && <p role="status">{pages.error}</p>}
-      {opening && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>}</> } }}>
+      {!under && openingLine}</> } }}>
     <ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} live={!view.settled} model={view.firstModel} inserts={inserts} onError={view.onError}
       onOpenLink={view.onOpenLink} paused={view.paused}>{afterFeed}</ConversationFeed>
   </ConversationDecorations.Provider>;

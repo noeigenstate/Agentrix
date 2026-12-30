@@ -20,7 +20,7 @@ function makeEvent(spec, seq, providerSessionId, type, payload) {
   };
 }
 
-function makeNoticeHarness(t, { kind = 'local', startHook, switchTarget, onReadHandback, beforeSend } = {}) {
+function makeNoticeHarness(t, { kind = 'local', startHook, switchTarget, onReadHandback, beforeSend, queues = false } = {}) {
   let pathAllowed = true, seq = 0, runtimeCount = 0;
   const emits = [], delivered = [], receipts = [], marked = new Set(), created = [];
   const sessions = new Map(), project = { id: 'p1', kind, path: os.tmpdir() };
@@ -35,6 +35,7 @@ function makeNoticeHarness(t, { kind = 'local', startHook, switchTarget, onReadH
     usage: { summary: () => ({}) },
     create(spec, emit) {
       let state = 'starting', closes = 0;
+      const queue = [];
       const num = ++runtimeCount, pid = `${providerAgent}-1`;
       const pub = (type, payload) => emit(makeEvent(spec, ++seq, pid, type, payload));
       const open = async () => {
@@ -45,11 +46,18 @@ function makeNoticeHarness(t, { kind = 'local', startHook, switchTarget, onReadH
       };
       const rt = {
         spec, get closes() { return closes; },
-        start: open, resume: open,
+        start: open, resume: open, ...(queues && { prepareResume: open }),
         async send(input) {
           delivered.push({ runtime: spec.runtimeSessionId, id: input.clientMessageId, text: input.text });
+          if (queues) { queue.push(input.clientMessageId); return { clientMessageId: input.clientMessageId, status: 'queued' }; }
           pub('input.receipt', { clientMessageId: input.clientMessageId, status: 'consumed' });
           return { clientMessageId: input.clientMessageId, status: 'consumed' };
+        },
+        // A plain stop gives back what waits; one that keeps the queue does not.
+        async interrupt({ keepQueue }) {
+          if (!keepQueue) for (const id of queue.splice(0)) pub('input.receipt', { clientMessageId: id, status: 'rejected' });
+          state = 'idle';
+          pub('session.state', { state, reason: null });
         },
         async close() { closes++; state = 'stopped'; },
         status: () => ({ state, reason: null, requests: [] }),
@@ -198,6 +206,29 @@ for (const [mode, agent, expectedReason] of REFUSAL_MODES) {
     assert.deepEqual(releases, [true], `${mode}: recovery must not re-trigger completion release`);
   });
 }
+
+test('a result queued behind a turn the owner stops waits for the next message of the owner; a change of the model by the app sends it again', async t => {
+  for (const by of ['owner', 'app']) {
+    const h = makeNoticeHarness(t, { queues: true }), id = randomUUID(), later = randomUUID();
+    const { runtimeSessionId } = await h.router.start('t1', { agent: 'claude' }), [rt] = h.created, told = role => h.delivered.filter(item => item.text.includes(role)).length;
+    rt.setState('running');
+    await h.endRole(id);
+    if (by === 'app') {
+      await h.router.applyRouting('t1', { model: 'm2' });
+      await h.router.settled(); await h.host.flushRoleEnds('t1');
+      assert.equal(told(id), 2, by);
+      continue;
+    }
+    await h.router.interrupt('t1', runtimeSessionId, {});
+    await h.host.flushRoleEnds('t1');
+    assert.equal(told(id), 1, by);
+    await h.endRole(later); await h.host.flushRoleEnds('t1');
+    assert.deepEqual([told(id), told(later)], [1, 1], 'a result that ended after the stop goes');
+    await h.router.send('t1', runtimeSessionId, { clientMessageId: randomUUID(), text: 'go on' }, 'owner');
+    await h.host.flushRoleEnds('t1');
+    assert.deepEqual([told(id), told(later)], [2, 1], 'the owner goes on');
+  }
+});
 
 test('a notice reopens a pane left down once: a failed reopening or a lead moved to another CLI keeps it for the owner', async t => {
   let fail = true, target = null;

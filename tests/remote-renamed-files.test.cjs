@@ -123,17 +123,17 @@ function moved(t, from, to, sub) {
   return { ...f, at };
 }
 
-for (const [name, from, to, block] of [
+for (const [name, from, to, block, refused = TAKEN] of [
   ['a folder stands at the old name', 'build', 'build.sh', at => { fs.mkdirSync(at('build')); fs.writeFileSync(at('build/out.o'), 'mine'); }],
   ['a file stands where the old folder was', 'docs/a.txt', 'b.txt', at => { fs.rmdirSync(at('docs')); fs.writeFileSync(at('docs'), 'mine'); }],
-  ['a link stands where the old folder was', 'docs/a.txt', 'b.txt', at => { fs.rmdirSync(at('docs')); fs.mkdirSync(at('else')); fs.symlinkSync(at('else'), at('docs'), 'dir'); }],
+  ['a link stands where the old folder was', 'docs/a.txt', 'b.txt', at => { fs.rmdirSync(at('docs')); fs.mkdirSync(at('else')); fs.symlinkSync(at('else'), at('docs'), 'dir'); }, /是一个链接/],
 ]) test(`a renamed file is not reverted when ${name}, and nothing changes`, { skip }, async t => {
   const f = moved(t, from, to);
   try { block(f.at); } catch (error) { if (error.code !== 'EPERM') throw error; return t.skip('this account may not make links'); }
   const { patch } = await f.diff(to), list = await f.list();
   assert.match(patch, /^rename from /m);
   const before = fs.readdirSync(f.dir).sort();
-  await assert.rejects(f.apply(to, patch, REVERT), TAKEN);
+  await assert.rejects(f.apply(to, patch, REVERT), refused);
   assert.deepEqual([fs.readdirSync(f.dir).sort(), await f.list()], [before, list]);
   assert.equal(fs.readFileSync(f.at(to), 'utf8'), EDITED);
 });

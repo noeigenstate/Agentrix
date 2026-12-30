@@ -68,7 +68,7 @@ test('a chosen copy that ended goes on in its own conversation, a run that goes 
 
 test('a copy is no number to main, and a run nobody knows gets nothing: both are refused, and no other copy has the message', async () => {
   const { main, send, inbox, launched } = room(both()), [gone] = (await send([{ runId: 'gone' }])).deliveries;
-  assert.equal(gone.status, 'failed'); assert.match(gone.reason, /不可用/);
+  assert.equal(gone.status, 'failed'); assert.match(gone.reason, /找不到接收这条消息的任务/);
   await assert.rejects(send([{ seat: 'developer#2' }]), /至少选择/);
   await assert.rejects(main.withdraw('p', 't', randomUUID(), { seat: 'developer#2' }), /无效的撤回请求/);
   assert.deepEqual([inbox, launched], [[], []]);

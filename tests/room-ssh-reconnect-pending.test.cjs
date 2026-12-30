@@ -439,7 +439,7 @@ test('owner starting a new conversation still fails old waiting mail with transl
   assert.equal(f.pushed.findLast(entry => entry.id === sent.messageId).deliveries[0].status, 'waiting');
   const updated = await f.savedEntry(sent.messageId);
   assert.equal(updated?.deliveries?.[0]?.status, 'failed');
-  assert.equal(updated?.deliveries?.[0]?.reason, en['窗格已切换到新的对话。']);
+  assert.equal(updated?.deliveries?.[0]?.reason, en['这里已经换成新的对话，消息没有发出。']);
   assert.doesNotMatch(updated?.deliveries?.[0]?.reason, /[\u4e00-\u9fff]/);
 
   // Live /new after an empty reconnect must retire the single original segment cleanly (one seam, not two).
@@ -492,7 +492,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   // 1. room-send failure reasons translate to English.
   const sender = makeSender();
   const missingSeat = await sender.send('p', 't', { text: 'hi', targets: [{ seat: 'ghost' }] });
-  assert.equal(missingSeat.deliveries[0].reason, en['这个席位或运行在本窗格中不可用。']);
+  assert.equal(missingSeat.deliveries[0].reason, en['这个角色已停用或不在团队里了。请先在团队里启用它，再发一次。']);
   const noImages = await sender.send('p', 't', { text: 'hi', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'noimg' }] });
   assert.equal(noImages.deliveries[0].reason, en['这个角色收不了图片：当前使用的工具没有图片输入。']);
   const launchFailed = await sender.send('p', 't', { text: 'hi', targets: [{ seat: 'noimg' }] });
@@ -513,7 +513,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   await sender.refreshRoom('p', 't');
   const switched = changes.findLast(item => item.id === waitingSwitch.messageId).deliveries[0];
   assert.equal(switched.status, 'failed');
-  assert.equal(switched.reason, en['窗格已切换到新的对话。']);
+  assert.equal(switched.reason, en['这里已经换成新的对话，消息没有发出。']);
   assert.doesNotMatch(switched.reason, /[\u4e00-\u9fff]/);
 
   const waitingInterrupted = await sender.send('p', 't', { text: 'interrupt me', targets: [{ seat: 'dev' }] });
@@ -530,8 +530,15 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   for (const phrase of [
     '上次投递中断，无法确认是否送达。',
     '等了 24 小时仍未上线',
-    '窗格已切换到新的对话。',
-    '这个席位或运行在本窗格中不可用。',
+    '这里已经换成新的对话，消息没有发出。',
+    '这个角色已停用或不在团队里了。请先在团队里启用它，再发一次。',
+    '这个角色现在是总指挥。直接发消息给它就行，不用 @。',
+    '接收这条消息的任务已经结束，消息没有送到，请再发一次。',
+    '找不到接收这条消息的任务，它可能已经结束。请重新 @ 角色再发。',
+    '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。',
+    '这里还没有开始对话。请先启动总指挥，再发消息。',
+    '这个对话已经关闭，消息没有发出。',
+    '暂时读不到团队信息，消息没有发出，请稍后再发。',
     '角色离线',
     '发给运行中角色的附件合计不得超过 2 MB。',
     '项目记录暂时无法保存投递凭据。',
@@ -539,7 +546,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
     '角色结束前未收到消息。',
     '角色启动失败。',
     '角色未能收到消息。',
-    '请在这个窗格启动总指挥后再发送给角色。',
+    '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。',
     '这个角色使用的工具暂不支持远程启动。',
     '找不到这个角色需要的 CLI，请先安装。',
     '角色未能启动。',
@@ -601,7 +608,7 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
   assert.equal(app4.pushed.some(entry => entry.id === oldWaiting.messageId), false);
   const failedOwner = await app4.savedEntry(oldWaiting.messageId);
   assert.equal(failedOwner?.deliveries?.[0]?.status, 'failed');
-  assert.equal(failedOwner?.deliveries?.[0]?.reason, '窗格已切换到新的对话。');
+  assert.equal(failedOwner?.deliveries?.[0]?.reason, '这里已经换成新的对话，消息没有发出。');
   await assertCleanNewConversation(app4);
   await app4.shutdown();
 });

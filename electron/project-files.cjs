@@ -166,8 +166,12 @@ function isWithin(root, candidate) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
+// On a Windows disk what follows a colon names a hidden stream of the file; anywhere else it is part of a name.
+const namesStream = name => process.platform === 'win32' && name.includes(':');
+
 function checkRelative(relativePath) {
-  if (typeof relativePath !== 'string' || relativePath.length > 4096 || /[\0:]/.test(relativePath) || path.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes('..')) {
+  if (typeof relativePath !== 'string' || relativePath.length > 4096 || relativePath.includes('\0') || namesStream(relativePath)
+    || path.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes('..')) {
     throw new Error('无效的项目文件路径。');
   }
 }
@@ -354,6 +358,25 @@ async function lockedRange(project, relativePath, revision) {
   } finally { await handle.close(); }
 }
 
+// The most text one save takes, counted as sent and as the file gets it: a longer part could not be saved a second time.
+function checkEditSize(bytes) {
+  if (bytes > LOCKED_BYTES) throw new Error('这次保存的内容超过 4 MB，没有保存，文件没有改动，你的内容还在编辑器里。请删减一些，或分几次保存。');
+}
+
+const SERVER_CODES = { 1: 'EPERM', 2: 'ENOENT', 13: 'EACCES', 16: 'EBUSY', 17: 'EEXIST', 20: 'ENOTDIR', 28: 'ENOSPC', 30: 'EROFS', 36: 'ENAMETOOLONG' };
+const NOT_FOUND = '未找到此路径。', DENIED = '文件或文件夹正被其他程序占用，或没有权限，没有完成。请关闭正在使用它的程序后再试。';
+const REFUSALS = { EEXIST: '已存在同名文件。', ENOENT: NOT_FOUND, ENOTDIR: NOT_FOUND, EPERM: DENIED, EACCES: DENIED, EBUSY: DENIED, ENOSPC: '磁盘已满，没有完成。',
+  EROFS: '所在的磁盘是只读的，没有完成。', ENAMETOOLONG: '文件名或路径太长，请换短一些的。' };
+// What this computer or a server refused on a file or folder, in words, with its code and without the full path. A server's worker tells the number: [Errno 17].
+function fileRefusal(error) {
+  const number = /^\[Errno (\d+)\]/.exec(error?.message)?.[1], code = number ? SERVER_CODES[number] : error?.code;
+  // A helper program that is missing says nothing of the file.
+  if (!Object.hasOwn(REFUSALS, code) || error.syscall?.startsWith('spawn')) return error;
+  const words = number && REFUSALS[code] === DENIED ? '你在服务器上没有权限操作这个文件或文件夹，或它正被占用，没有完成。' : REFUSALS[code];
+  return Object.assign(new Error(words), { code, ...(error.remoteError && { remoteError: true }) });
+}
+const inWords = promise => promise.catch(error => { throw fileRefusal(error); });
+
 const canWrite = file => fs.access(file, fs.constants.W_OK).then(() => true, () => false);
 
 // What a write the system refused means, in words. Nothing was written: the text is still in the editor.
@@ -456,7 +479,7 @@ async function replaceProjectFile(project, relativePath, expected, from, keepAcc
     await fs.access(resolved, fs.constants.W_OK);
     const { temporary, destination } = await openBeside(resolved, stat, await lengthOf(from));
     try {
-      try { await destination.writeFile(contents(from)); await destination.chmod(stat.mode); await destination.sync(); } finally { await destination.close(); }
+      try { await destination.writeFile(contents(from)); await keepAccessRights(destination, stat); await destination.sync(); } finally { await destination.close(); }
       await putInPlace(temporary, resolved, expected, keepAccess);
     } finally { await removeTemporary(temporary); }
   } catch (error) { throw error.code === 'ENOENT' ? changed() : await plainRefusal(error, project, relativePath); }
@@ -488,13 +511,20 @@ async function createProjectFile(project, relativePath, from, mode) {
 }
 
 // keepAccess(from, to) gives the new file the permissions of the one it replaces, where creating it with the same mode does not.
+// A save puts a new file in the old one's place: it stays with the same user and group as far as the account may, with the same permissions.
+async function keepAccessRights(handle, stat) {
+  await handle.chown(stat.uid, stat.gid).catch(() => handle.chown(-1, stat.gid)).catch(() => {});
+  await handle.chmod(stat.mode);
+}
+
 async function saveProjectFile(project, relativePath, ...rest) {
   try { return await saveRange(project, relativePath, ...rest); }
   catch (error) { throw await plainRefusal(error, project, relativePath); }
 }
 
 async function saveRange(project, relativePath, pageIndex, revision, content, keepAccess = async () => {}) {
-  if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
+  if (typeof content !== 'string') throw new Error('此文件不支持文本编辑。');
+  checkEditSize(Buffer.byteLength(content, 'utf8'));
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
   checkPageNumber(pageIndex);
   const locked = await lockedRange(project, relativePath, revision);
@@ -517,6 +547,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     await source.read(head, 0, head.length, 0);
     await source.read(tail, 0, tail.length, byteEnd);
     const bytes = Buffer.from(normalized, encoding === 'utf-8' ? 'utf8' : 'utf16le');
+    checkEditSize(bytes.length);
     if (encoding === 'utf-16be') bytes.swap16();
     // The BOM of the file as written: text saved at the start of the file can add or remove one.
     bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
@@ -532,7 +563,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     await copyRange(0, byteStart);
     await destination.writeFile(bytes);
     await copyRange(byteEnd, stat.size);
-    await destination.chmod(stat.mode); await destination.sync();
+    await keepAccessRights(destination, stat); await destination.sync();
     written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length };
     await destination.close(); destination = null;
     await source.close(); source = null;
@@ -550,5 +581,6 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
-module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, replaceProjectFile, createProjectFile, editLeftovers, dropLeftover, resolveProjectPath,
+module.exports = { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, inWords, checkEditSize, namesStream, NOT_FOUND,
+  replaceProjectFile, createProjectFile, editLeftovers, dropLeftover, resolveProjectPath,
   fileRevision, changed, textEncoding, splitsText, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES, LOCKED_BYTES };

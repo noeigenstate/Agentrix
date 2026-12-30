@@ -490,6 +490,8 @@ function createRouter({
     return !!(record && (!runtimeSessionId || record.spec.runtimeSessionId === runtimeSessionId)
       && !record.stopping && !record.disposed && record.ownerInterrupted);
   }
+  // Whether this notice was given to the session before the owner's stop, and the owner has sent it nothing since: one that came back is the stop's.
+  const stopTookBack = (id, clientMessageId) => sessions.get(id)?.stopTook?.has(clientMessageId) === true;
   function canFlushRecord(id, record) {
     return !closed && !!record && sessions.get(id) === record && !record.retiring && !record.releasing
       && !record.stopping && !record.disposed && !record.ownerInterrupted
@@ -2598,6 +2600,7 @@ function createRouter({
     const resumed = clearInterrupted && !!record.ownerInterrupted;
     if (clearInterrupted) {
       record.ownerInterrupted = false;
+      record.stopTook = null;
       record.leadInputs?.clear();
     } else if (!waiting) return;
     switches.input(id, runtimeSessionId);
@@ -3245,6 +3248,7 @@ function createRouter({
       if (ordered) {
         if (ordered.wait) await ordered.wait;
         const early = await ensureAwakeForSend(item, record, observation);
+        if (early && automatic && record.stops !== item.arrived.stops) record.stopTook?.add(clientMessageId);
         if (early) return early;
       }
       const broken = submission && brokenTerms(item, record);
@@ -3661,6 +3665,7 @@ function createRouter({
       if (options?.keepQueue !== true) {
         record.stops++;
         record.stoppedWork = { laterTurn: false, count: 0 };
+        record.stopTook = new Set(record.internalInputs?.keys());
         // A new chat, a reopening or a reconnect waits for room in a record of its own.
         for (const { spec, roomWait } of roomWaits) if (spec.terminalId === id) roomWait.abort();
         returnHeld(id, 'interrupted');
@@ -3826,7 +3831,7 @@ function createRouter({
     settled: () => Promise.resolve(reconcileQueued)
       .then(() => Promise.allSettled([...reconnecting.values()].map(entry => entry.task)))
       .then(() => switches.settled()),
-    reconcile, reconcileLead, isOwnerStopped, savedInputs,
+    reconcile, reconcileLead, isOwnerStopped, stopTookBack, savedInputs,
     awaitingLeadInput: (id, runtime) => startingPane(id) || reconnectingPane(id)
       || switches.awaitingLeadInput(id, runtime) || isOwnerStopped(id, runtime),
     deferReconnectRouting(id, refresh, checkRouting) {

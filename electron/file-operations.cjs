@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { fileClipboard } = require('./file-clipboard.cjs');
 const { ClipboardWrites } = require('./clipboard-writes.cjs');
+const { inWords, namesStream, NOT_FOUND } = require('./project-files.cjs');
 
 const TRANSFER_LIMITS = Object.freeze({
   maxSelections: 2000, maxFiles: 5000, maxDepth: 64,
@@ -13,20 +14,22 @@ const CHUNK_BYTES = 256 * 1024;
 const TOO_MANY = '待传输的文件数量超过上限。';
 const UNSUPPORTED = '无法传输符号链接或非常规文件。';
 const BAD_LISTING = '远程目录列表异常，已停止下载。';
-const NOT_FOUND = '未找到此路径。';
 const BUSY = '正在处理文件，请稍后再试。';
 
 function inside(root, filename) { const relative = path.relative(root, filename); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 function cleanRelative(value, root = false) {
-  if (typeof value !== 'string' || value.length > 4096 || /[\0-\x1f:]/.test(value) || path.win32.isAbsolute(value) || value.startsWith('/') || value.split(/[\\/]/).includes('..')) {
+  if (typeof value !== 'string' || value.length > 4096 || /[\0-\x1f]/.test(value) || namesStream(value)
+    || path.win32.isAbsolute(value) || value.startsWith('/') || value.split(/[\\/]/).includes('..')) {
     throw new Error('无效的项目文件路径。');
   }
   const normalized = value.split(/[\\/]/).filter(part => part && part !== '.').join('/');
   if (!root && !normalized) throw new Error('无效的项目文件路径。');
   return normalized;
 }
-function cleanName(name) {
-  if (typeof name !== 'string' || !name || name.length > 255 || /[\x00-\x1f<>:"/\\|?*]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) throw new Error('文件名不能包含路径分隔符或系统保留字符。');
+// server: the name is for a server's disk and not for one of this computer.
+function cleanName(name, server = false) {
+  if (typeof name !== 'string' || !name || name.length > 255 || !server && namesStream(name) || /[\x00-\x1f<>"/\\|?*]/.test(name)
+    || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) throw new Error('文件名不能包含路径分隔符或系统保留字符。');
   return name;
 }
 function selections(paths, allowRoot = true) {
@@ -43,7 +46,7 @@ function topLevelPaths(paths) {
 }
 function remotePath(value, allowRoot = false) {
   if (allowRoot && value === '') return value;
-  if (typeof value !== 'string' || Buffer.byteLength(value) > 4096 || /[\x00-\x1f\x7f\\:]/.test(value)
+  if (typeof value !== 'string' || Buffer.byteLength(value) > 4096 || /[\x00-\x1f\x7f\\]/.test(value) || path.win32.isAbsolute(value)
     || value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('无效的远程文件路径。');
   return value;
 }
@@ -199,6 +202,12 @@ async function checkRemoteRename(remote, relative, name) {
   const revision = file => remote.request('stat', { path: file }).then(stat => stat.revision, () => null);
   if (old.toLowerCase() !== name.toLowerCase() || await revision(relative) !== await revision(path.posix.join(directory, name))) throw new Error('已存在同名文件。');
 }
+// The Windows helper hands on the system's words, in its language and without a code: what stands at both places by now tells the reasons apart.
+async function movedRefusal(error, source, target) {
+  if (error.code) return error;
+  const stands = file => fs.lstat(file).then(() => true, () => false);
+  return Object.assign(error, { code: await stands(target) ? 'EEXIST' : await stands(source) ? 'EPERM' : 'ENOENT' });
+}
 async function checkPresent(project, remote, paths) {
   if (project.kind !== 'ssh') {
     for (const relative of paths) {
@@ -217,7 +226,10 @@ class FileOperations {
   constructor({ integrationDir, cacheRoot, remote, trash, confirmDelete, progress = () => {}, clipboard, clipboardWrites = new ClipboardWrites() }) {
     Object.assign(this, { integrationDir, cacheRoot, remote, trash, confirmDelete, progress, clipboardWrites });
     this.clipboard = clipboard || ((action, paths) => fileClipboard(integrationDir, action, paths));
-    this.move = (source, target) => process.platform === 'win32' ? fileClipboard(integrationDir, 'move', [source, target]) : fs.rename(source, target);
+    this.move = async (source, target) => {
+      if (process.platform !== 'win32') return fs.rename(source, target);
+      return fileClipboard(integrationDir, 'move', [source, target]).catch(async error => { throw await movedRefusal(error, source, target); });
+    };
     // On Windows a file written to take another's place has the folder's permissions: it is given those of the other.
     this.keepAccess = async (source, target) => { if (process.platform === 'win32') await fileClipboard(integrationDir, 'access', [source, target]); };
     // Downloads left by an earlier run (one that ended without cleaning up) go at startup, before any new download starts.
@@ -245,30 +257,28 @@ class FileOperations {
     };
     try {
       update(text);
-      const result = await callback({ progress, check, update, request, remote, signal });
+      const result = await inWords(callback({ progress, check, update, request, remote, signal }));
       check();
       return result;
     } catch (error) { check(); throw error; }
     finally { this.busy = null; this.progress(null); }
   }
   cancel() { this.busy?.controller.abort(); }
-  async create(project, directory, name, kind) {
-    const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
-    const normalized = validate(directory, true); cleanName(name);
+  create(...args) { return inWords(this.createEntry(...args)); }
+  async createEntry(project, directory, name, kind) {
+    const ssh = project.kind === 'ssh', normalized = (ssh ? remotePath : cleanRelative)(directory, true); cleanName(name, ssh);
     if (!['file', 'directory'].includes(kind)) throw new Error('无效的文件类型。');
-    if (project.kind === 'ssh') return this.remote(project.id).request('create', { path: normalized, name, kind });
+    if (ssh) return this.remote(project.id).request('create', { path: normalized, name, kind });
     const parent = await directoryPath(project, normalized);
     const filename = path.join(parent, name);
-    try {
-      if (kind === 'directory') await fs.mkdir(filename);
-      else await fs.writeFile(filename, '', { flag: 'wx' });
-    } catch (error) { throw error.code === 'EEXIST' ? new Error('已存在同名文件。') : error; }
+    await (kind === 'directory' ? fs.mkdir(filename) : fs.writeFile(filename, '', { flag: 'wx' }));
     return { path: path.posix.join(normalized, name), kind };
   }
   // beforeRename asks about text the rename would lose, once nothing known stands in its way.
-  async rename(project, relative, name, beforeRename) {
+  rename(...args) { return inWords(this.renameEntry(...args)); }
+  async renameEntry(project, relative, name, beforeRename) {
     const ssh = project.kind === 'ssh';
-    const normalized = (ssh ? remotePath : cleanRelative)(relative); cleanName(name);
+    const normalized = (ssh ? remotePath : cleanRelative)(relative); cleanName(name, ssh);
     if (path.posix.basename(normalized) === name) return { path: normalized };
     if (beforeRename) {
       await (ssh ? checkRemoteRename(this.remote(project.id), normalized, name) : localRename(project, normalized, name));

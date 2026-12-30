@@ -243,7 +243,9 @@ test('batch downloads validate SSH selections before the native directory picker
   const project = { id: 'remote', kind: 'ssh' }, shown = [];
   const dialog = { showOpenDialog: async options => { shown.push(options); return { canceled: true }; } };
   const download = (relativePaths, options) => downloadRemoteEntries({ project, relativePaths, options, dialog, app: { getPath: name => name } });
-  for (const paths of [[], ['../escape'], ['C:/secret'], ['a', 'b\\c'], ['src/bad:name'], Array(2001).fill('a')]) await assert.rejects(download(paths));
+  // A colon is a plain character in a name on the server; only a Windows disk cannot take it.
+  const unfit = process.platform === 'win32' ? [['src/bad:name']] : [];
+  for (const paths of [[], ['../escape'], ['C:/secret'], ['a', 'b\\c'], ...unfit, Array(2001).fill('a')]) await assert.rejects(download(paths));
   await assert.rejects(download(['dir'], { conflict: 'invalid' }), /无效的运行选项/);
   assert.deepEqual(await download(['dir']), { cancelled: true });
   project.kind = 'local';

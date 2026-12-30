@@ -1304,6 +1304,29 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(file.read_bytes(), b"old\n" + b"-\n" * 12 + b"new\n")
         with self.assertRaisesRegex(ValueError, "无效的补丁"): self.worker.git("apply", dict(path="notes", patch=first, cached=True))
 
+    def test_the_text_a_revert_is_to_write_is_what_git_writes(self):
+        name, lines = "notes", [b"%d\n" % at for at in range(30)]
+        old = b"".join(lines)
+        git = self.git_fixture(name, content=old)
+        file, kind = self.root / name, remote.stat.S_IFREG
+        for before, now in ((old, b"new\n" + old[:-1]), (old[:-1], old + b"new"), (old, b"".join(lines[1:14] + lines[17:])), (old, b""), (b"", old), (old, None),
+                            (old.replace(b"\n", b"\r\n"), old.replace(b"\n", b"\r\n").replace(b"9\r\n", b"-\r\n\r\n"))):
+            file.write_bytes(before)
+            git("add", name)
+            if now is None: file.unlink()
+            else: file.write_bytes(now)
+            patch, found = self.worker.git("diff", dict(path=name))["output"], remote.text_at(str(file))
+            self.worker.git("apply", dict(path=name, patch=patch, reverse=True))
+            self.assertEqual(file.read_bytes(), before)
+            self.assertEqual(remote.reverted_text(found, patch), remote.text_at(str(file)))
+        end = "\n\\ No newline at end of file\n"
+        link = "diff --git a/n b/n\nindex 1..2 120000\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-one" + end + "+two" + end
+        self.assertEqual(remote.reverted_text((remote.stat.S_IFLNK, b"two"), link), (remote.stat.S_IFLNK, b"one"))
+        added = "diff --git a/n b/n\nnew file mode 120000\nindex 0..2\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+two" + end
+        gone = "diff --git a/n b/n\ndeleted file mode 100644\nindex 1..0\n--- a/n\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n"
+        self.assertIsNone(remote.reverted_text((remote.stat.S_IFLNK, b"two"), added))
+        self.assertEqual(remote.reverted_text((remote.stat.S_IFLNK, b"two"), gone + added), (kind, b"text\n"))
+
     def test_git_untracked_diff_excludes_tracked_ignored_and_missing_paths(self):
         self.git_fixture("tracked")
         (self.root / ".gitignore").write_bytes(b"ignored\n")
@@ -1609,8 +1632,24 @@ class RemoteFilesTest(unittest.TestCase):
                 self.worker.preview(path.name, request)
         page = self.worker.preview(path.name, {"byteStart": remote.PAGE_BYTES})
         self.assertEqual(page["content"], "latest")
-        with self.assertRaisesRegex(ValueError, "1 MB"):
-            self.worker.save_file(path.name, 0, page["revision"], base64.b64encode(b"x" * (1024 * 1024 + 1)))
+        with self.assertRaisesRegex(ValueError, "4 MB"):
+            self.worker.save_file(path.name, 0, page["revision"], base64.b64encode(b"x" * (4 * 1024 * 1024 + 1)))
+
+    def test_a_save_leaves_the_file_with_its_user_and_group(self):
+        path = self.root / "shared.txt"
+        path.write_bytes(b"old")
+        info = path.stat()
+        for refused, wanted in ((False, [info.st_uid]), (True, [info.st_uid, -1])):
+            asked = []
+            def chown(_, owner, group):
+                asked.append(owner)
+                self.assertEqual(group, info.st_gid)
+                if refused: raise PermissionError(errno.EPERM, "refused")
+            page = self.worker.preview("shared.txt", 0)
+            with mock.patch.object(remote.os, "chown", chown, create=True):
+                self.worker.save_file("shared.txt", 0, page["revision"], base64.b64encode(b"new"))
+            self.assertEqual(asked, wanted)
+            self.assertEqual(path.read_bytes(), b"new")
 
     def test_bm_text_stays_editable_and_bitmaps_are_images(self):
         path = self.root / "sample"

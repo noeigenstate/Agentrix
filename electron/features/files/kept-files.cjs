@@ -41,8 +41,13 @@ async function digest(from) {
   return hash.digest('hex');
 }
 
+// What the versions of a file are named after. key: its project and its path there.
+const nameOf = key => createHash('sha256').update(key).digest('hex').slice(0, 32);
+
 // A file as the versions need it. look: the version there now, null for none, an error when that cannot be told. copy: the bytes of exactly this version.
 // mode: the permissions the file had, for one that is made again. leftovers: the finished texts that cut-off saves left beside it and it does not hold.
+// below: the files that went with it when it was renamed from the one with the key was: '' for itself, or for a folder what follows its path for each file
+// in it. names: those versions stand under, so that a server answers only files with some.
 const localDisk = (project, relative, { mode, keepAccess } = {}) => {
   const look = async () => {
     try { const stat = await fs.stat(await resolveProjectPath(project, relative)); return { revision: fileRevision(stat), size: stat.size }; }
@@ -60,6 +65,18 @@ const localDisk = (project, relative, { mode, keepAccess } = {}) => {
     create: from => createProjectFile(project, relative, from, mode),
     leftovers: async () => (await editLeftovers(project, relative)).map(left => ({
       copy: target => localDisk(project, left.path).copy(left.revision, target), drop: () => dropLeftover(project, left) })),
+    async below() {
+      const top = await resolveProjectPath(project, relative), found = [];
+      if (!(await fs.stat(top)).isDirectory()) return [''];
+      // A link in it leads to a file that goes by its own name. A folder that cannot be read hides only itself.
+      for (const folders = ['']; folders.length;) {
+        const folder = folders.pop();
+        for (const entry of await fs.readdir(path.join(top, folder), { withFileTypes: true }).catch(() => [])) {
+          if (entry.isDirectory()) folders.push(`${folder}/${entry.name}`); else if (entry.isFile()) found.push(`${folder}/${entry.name}`);
+        }
+      }
+      return found;
+    },
   };
 };
 
@@ -99,6 +116,8 @@ const remoteDisk = (remote, relative, mode = null) => {
     create: from => write(null, from),
     leftovers: async () => (await remote.request('edit-leftovers', { path: relative })).map(left => ({
       copy: target => remoteDisk(remote, left.path).copy(left.revision, target), drop: () => remote.request('edit-leftover-drop', left) })),
+    below: async (was, names) => (await remote.request('stat', { path: relative })).directory
+      ? remote.request('kept-below', { path: relative, key: was, names }, { timeout: 120_000 }) : [''],
   };
 };
 
@@ -144,7 +163,6 @@ function createKeptFiles({ folder, now = Date.now }) {
     }
     return false;
   }
-  const nameOf = key => createHash('sha256').update(key).digest('hex').slice(0, 32);
   const names = () => fs.readdir(folder()).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
   const expired = at => now() - at > KEPT_MS;
   // The newest first. id is what a version holds, so it names the same text for as long as that is kept.
@@ -221,6 +239,18 @@ function createKeptFiles({ folder, now = Date.now }) {
       const there = await disk.look().catch(() => null), sizes = there ? await Promise.all(versions.map(async ({ file }) => (await fs.stat(file)).size)) : [];
       const held = there && sizes.includes(there.size) ? await disk.digest().catch(() => null) : null;
       return versions.filter(({ id }) => id !== held).map(({ id, mine, at }) => ({ id, mine, at }));
+    },
+    // A renamed file's versions go by its new name, beside any that has, and so do those of every file in a renamed folder. was, is: the keys before and
+    // after; below: of its disk. One that cannot be moved stays as it is.
+    async follow(was, is, below) {
+      const all = await names(), kept = [...new Set(all.flatMap(name => VERSION.exec(name)?.[1] ?? []))];
+      if (!kept.length) return;
+      const moves = new Map((await below(was, kept)).map(rest => [nameOf(was + rest), nameOf(is + rest)]));
+      for (const name of all) {
+        const own = VERSION.exec(name)?.[1], moved = moves.has(own) && name.replace(own, moves.get(own));
+        if (!moved || all.includes(moved)) continue;
+        try { retryFileOperation(() => renameSync(path.join(folder(), name), path.join(folder(), moved))); } catch {}
+      }
     },
     keepText: async (key, text) => { const bytes = textBytes(text); await put(key, target => fs.writeFile(target, bytes, { mode: 0o600, flag: 'wx' }), () => true); },
     async overwrite(key, disk, revision, text) {

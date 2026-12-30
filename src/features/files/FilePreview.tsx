@@ -1,5 +1,5 @@
 import { commandShortcut, isWindows } from '../../shared/platform';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ArrowClockwise, CaretLeft, CaretRight, Check, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus,
@@ -20,30 +20,92 @@ const MarkdownPreview = readyView(() => import('./MarkdownPreview'), module => m
 const SaveConflict = readyView(() => import('./SaveConflict'), module => module.SaveConflict, { place: 'overlay', close: ({ onAnswer }) => onAnswer('cancel') });
 const RestoreVersions = readyView(() => import('./RestoreVersions'), module => module.RestoreVersions, { place: 'inline' });
 
+// Only the rows around those in view are drawn, and the browser's selection cannot reach past them. So what is selected is kept as two places in the
+// whole text: the drawn rows are marked with their part of it, and a copy takes it from the text. An end of the browser's selection that has not moved
+// since it was last looked at keeps its place. One beside the rows, or at the very edge of those drawn (always out of sight), is the text's own start or end.
+// Answers the look at the selection, which has to be made before the drawn rows change.
+type Ends = { anchor: number; focus: number };
+function useTextSelection(rows: RefObject<HTMLElement | null>, content: string, start: number, end: number) {
+  const picked = useRef<Ends | null>(null), drawnFrom = useRef(start), looked = useRef<[Node | null, number, Node | null, number]>([null, 0, null, 0]);
+  const note = ({ anchorNode, anchorOffset, focusNode, focusOffset }: Selection) => { looked.current = [anchorNode, anchorOffset, focusNode, focusOffset]; };
+  const look = () => {
+    const box = rows.current, text = box?.firstChild as Text | null | undefined, selection = text && getSelection();
+    if (!box || !text || !selection) return;
+    const { anchorNode, focusNode } = selection, [wasAnchor, anchorAt, wasFocus, focusAt] = looked.current, was = picked.current;
+    const placeOf = (node: Node, offset: number, own: keyof Ends) => {
+      const isAnchor = node === wasAnchor && offset === anchorAt, isFocus = node === wasFocus && offset === focusAt;
+      if (was && (isAnchor || isFocus)) return was[isAnchor && isFocus ? own : isAnchor ? 'anchor' : 'focus'];
+      const range = document.createRange(); range.selectNodeContents(text);
+      const at = node === text ? offset : range.comparePoint(node, offset) < 0 ? 0 : text.length;
+      return at === 0 ? 0 : at === text.length ? content.length : drawnFrom.current + at;
+    };
+    picked.current = null;
+    if (anchorNode && focusNode) {
+      const ends = { anchor: placeOf(anchorNode, selection.anchorOffset, 'anchor'), focus: placeOf(focusNode, selection.focusOffset, 'focus') };
+      // With both ends beside the rows it is theirs only when it goes over them and the keys go to their view: a "select all" of the whole page.
+      const inRows = box.contains(anchorNode) || box.contains(focusNode);
+      if (inRows || ends.anchor !== ends.focus && hasKeys(box)) picked.current = ends;
+    }
+    note(selection);
+  };
+  const mark = () => {
+    const text = rows.current?.firstChild as Text | null | undefined, selection = text && picked.current && getSelection();
+    if (!text || !selection) return;
+    const [anchor, focus] = [picked.current!.anchor, picked.current!.focus].map(place => Math.max(0, Math.min(text.length, place - drawnFrom.current)));
+    selection.setBaseAndExtent(text, anchor, text, focus); note(selection);
+  };
+  useLayoutEffect(() => { drawnFrom.current = start; mark(); }, [content, start, end]);
+  useEffect(() => {
+    if (!rows.current) return;
+    const copy = (event: ClipboardEvent) => {
+      look();
+      const ends = picked.current;
+      if (!ends || ends.anchor === ends.focus || event.defaultPrevented) return;
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', content.slice(Math.min(ends.anchor, ends.focus), Math.max(ends.anchor, ends.focus)));
+    };
+    // Ctrl+A reaches the page as this event on its body, sent by the main process, and not as a key.
+    const selectAll = (event: Event) => {
+      if (event.target !== document.body || !rows.current || !hasKeys(rows.current)) return;
+      event.preventDefault(); picked.current = { anchor: 0, focus: content.length }; mark();
+    };
+    document.addEventListener('selectionchange', look); document.addEventListener('copy', copy); document.addEventListener('selectstart', selectAll);
+    return () => { document.removeEventListener('selectionchange', look); document.removeEventListener('copy', copy); document.removeEventListener('selectstart', selectAll); };
+  }, [content]);
+  return look;
+}
+// Whether the keys go to the view the rows are in.
+const hasKeys = (rows: Element) => !!rows.closest('.file-popup, .file-preview, .file-code-scroll')?.contains(document.activeElement);
+
 export function TextContent({ content }: { content: string }) {
-  const viewport = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null), code = useRef<HTMLElement>(null);
   const [scroll, setScroll] = useState({ top: 0, height: 700 }), frame = useRef(0);
   const lines = useMemo(() => content.split('\n'), [content]);
+  const starts = useMemo(() => textLines(content).starts, [content]);
   const width = useMemo(() => lines.reduce((max, line) => Math.max(max, Math.min(line.length, 2000)), 0), [lines]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
-    const resize = new ResizeObserver(() => setScroll(value => ({ ...value, height: node.clientHeight })));
+    const resize = new ResizeObserver(() => redraw.current({ height: node.clientHeight }));
     resize.observe(node);
     return () => { resize.disconnect(); cancelAnimationFrame(frame.current); };
   }, []);
   // One redraw a frame however many scroll events arrive in it; the rows shown move by a transform, which lays nothing out again.
   const onScroll = () => {
-    frame.current ||= requestAnimationFrame(() => { frame.current = 0; const top = viewport.current?.scrollTop ?? 0; setScroll(value => ({ ...value, top })); });
+    frame.current ||= requestAnimationFrame(() => { frame.current = 0; redraw.current({ top: viewport.current?.scrollTop ?? 0 }); });
   };
   const first = Math.max(0, Math.floor((scroll.top - 16) / 22) - 8);
   const last = Math.min(lines.length, first + Math.ceil(scroll.height / 22) + 20);
   const visible = lines.slice(first, last);
+  const look = useTextSelection(code, content, starts[first] ?? 0, last);
+  // At once after the look: a selection moved between the two would be lost with the rows it is in.
+  const redraw = useRef((_change: Partial<typeof scroll>) => {});
+  redraw.current = change => { look(); flushSync(() => setScroll(value => ({ ...value, ...change }))); };
   return <div className="file-code-scroll" ref={viewport} onScroll={onScroll}>
     <div className="file-code-page" style={{ height: lines.length * 22 + 44, minWidth: width * 7.3 + 90 }}>
       <div className="file-code" style={{ transform: `translateY(${first * 22}px)` }}>
         <div className="line-numbers" aria-hidden="true">{visible.map((_, index) => <span key={first + index}>{first + index + 1}</span>)}</div>
-        <pre tabIndex={0} aria-label={t('文件文本内容')}><code>{visible.join('\n') || ' '}</code></pre></div>
+        <pre tabIndex={0} aria-label={t('文件文本内容')}><code ref={code}>{visible.join('\n') || ' '}</code></pre></div>
     </div>
   </div>;
 }
@@ -200,6 +262,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   // each save), and conflicts left in the text.
   const [diff, setDiff] = useState<GitDiff | null>(null);
   const conflicts = useMemo(() => editing ? findConflicts(draft) : [], [editing, draft]), conflictCount = conflicts.length;
+  const unsureLines = conflicts.filter(conflict => conflict.unsure).map(conflict => conflict.start + 1).join(', ');
 
   // No text is taken while the file is read again or the window goes.
   const readOnly = isReadOnly(preview);
@@ -499,7 +562,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     node.focus(); node.setSelectionRange(from, to);
     if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) edit(node.value.slice(0, from) + replacement + node.value.slice(to));
   };
-  const editorField = <CodeEditor key={sheet} editor={editor} text={draft} diff={diff} conflicts={conflicts} locked={loading || readOnly} onResolve={resolve}
+  const editorField = <CodeEditor key={sheet} editor={editor} text={draft} diff={diff} conflicts={conflicts.filter(conflict => !conflict.unsure)} locked={loading || readOnly} onResolve={resolve}
     part={paged ? { find: findElsewhere, words: words.current } : null}>
     <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving} readOnly={loading || readOnly} aria-busy={loading}
     onChange={event => edit(event.target.value)} onCompositionStart={beginComposing} onCompositionEnd={event => endComposing(event.currentTarget.value)}
@@ -581,6 +644,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       : notice && (notice === t('已保存') || notice === t('已自动保存')
       ? <div className="editor-message" role="status">{notice}</div>
       : <div className="editor-message editor-error" role="status">{notice}{choose || <button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button>}</div>)}
+    {unsureLines && <div className="editor-message" role="status">
+      {t('第 {lines} 行的冲突里，有内容和冲突标记长得一样，分不清两边从哪里分开，所以没有一键按钮，请手动修改。', { lines: unsureLines })}</div>}
     {readOnly && editing && <div className="editor-message" role="status">{t(READ_ONLY)}</div>}
     {question && <SaveConflict name={filePath.split('/').at(-1)!} question={question} onAnswer={choice => session.answer?.(choice)}
       onCopy={async () => (await window.agentrix.copy(session.draft)).ok} />}

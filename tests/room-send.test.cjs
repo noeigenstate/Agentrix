@@ -69,7 +69,7 @@ test('stop and resume waits for exact exit proof and resumes the same conversati
   confirmation.resolve({ started: { session: 'old-conversation' } });
   await result;
   assert.deepEqual(api.launched.map(({ options }) => options.previous.session), ['old-conversation']);
-  await assert.rejects(api.stopAndResume('project', 'pane', runId), /运行已变化/);
+  await assert.rejects(api.stopAndResume('project', 'pane', runId), /这项任务的状态已经变了/);
 });
 
 test('a pending or unproved stop leaves the previous conversation alone', async () => {
@@ -140,7 +140,7 @@ test('a send binds its conversation before the pending directory loads', async t
   const sending = api.send('p', 't', { text: '旧对话', targets: [{ seat: 'review' }] });
   room.segmentId = 'new';
   files.resolve([]);
-  await assert.rejects(sending, /窗格已切换到新的对话/);
+  await assert.rejects(sending, /这里已经换成新的对话/);
   assert.deepEqual([api.stored.length, api.sent.length, api.launched.length], [0, 0, 0]);
 });
 
@@ -207,7 +207,7 @@ for (const change of ['timeout', 'close', 'new conversation']) test(`a stuck Web
   if (change === 'close') await api.forgetTerminal('t');
   room.segmentId = 'new';
   const fresh = send('新');
-  const error = change === 'close' ? '项目或窗格已关闭。' : '窗格已切换到新的对话。';
+  const error = change === 'close' ? '项目或窗格已关闭。' : '这里已经换成新的对话，消息没有发出。';
   assert.deepEqual((await results).map(result => result.reason?.message), [error, error, error]);
   assert.deepEqual([(await fresh).deliveries[0].status, api.stored.map(entry => entry.segmentId), api.sent.length], ['delivered', ['new'], 1]);
 });

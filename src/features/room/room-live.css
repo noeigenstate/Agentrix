@@ -19,6 +19,11 @@
 .room-last-label { margin: var(--space-1) 0 0; font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); }
 .room-last-words { color: var(--text-2); }
 
+/* The line of a conversation on its way stands under the room in the space the end has anyway (--reading-foot) and takes none of its own, so nothing moves
+   as it comes or goes; over the fade there (reading.css .reading-scroll-area). */
+.room-live ~ .reading-status.is-opening { --drop: min(4px, var(--reading-foot) - 1lh); position: relative; z-index: 1;
+  margin: calc(var(--drop) - var(--step-space)) 0 calc(-1lh - var(--drop)); }
+
 /* A role at work: a dot, "正在处理 任务标题 · 跑检查" and its clock, borderless; a click opens the member window on the run. */
 .room-run-line { align-self: flex-start; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: calc(100% + 8px); min-height: var(--h-control); margin-left: -8px;
   padding: 0 8px; border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text, 1)); color: var(--text-2);

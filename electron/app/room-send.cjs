@@ -8,15 +8,23 @@ const { replicaOfSeat, formatSeatReplica } = require('../features/routing/seat-r
 const { seatOf, roomSeatName, ownerText, fitMessage, inboxRoom, SERVER_ROOM } = require('./room-launch.cjs');
 
 const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
-const switched = '窗格已切换到新的对话。';
+const switched = '这里已经换成新的对话，消息没有发出。';
 const RESUMING = '角色正在结束并继续，请稍后重试。';
 const SEAT_TAKEN = '这个角色正在做另一项任务，没能接着上次的对话。';
 const RESUME_GONE = '上一段对话已无法继续，请重新 @ 该角色。';
+const RUN_ENDED = '接收这条消息的任务已经结束，消息没有送到，请再发一次。';
+const RUN_LOST = '找不到接收这条消息的任务，它可能已经结束。请重新 @ 角色再发。';
+const NO_LEAD = '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。';
 const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 // The roster seat a run holds: the lead may have named it by an alias such as developer/frontend.
 const seatIn = (room, seat) => seatOf(seat, room.roles.map(role => role.id));
 const roleRuns = (room, seat, runs = room.runs) => runs.filter(run => seatIn(room, run.seat) === seat)
   .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+// Why nobody holds a seat for the owner's message, or null when a member does.
+function seatRefusal(room, seat) {
+  if (seat === room.leadSeat) return '这个角色现在是总指挥。直接发消息给它就行，不用 @。';
+  return room.roles.some(role => role.id === seat) ? null : '这个角色已停用或不在团队里了。请先在团队里启用它，再发一次。';
+}
 // The copies of a seat at work (开发, 开发 #2). First the one a plain "@开发" goes to: the copy with the plain name, else the newest.
 const copiesAtWork = (room, seat, runs) => roleRuns(room, seat, runs).filter(active)
   .filter((run, i, all) => all.findIndex(other => other.seat === run.seat) === i)
@@ -158,9 +166,8 @@ async function joinRun(deps, room, run, target, message, batch, upload) {
     room = await submissionRoom(room.project.id, room.terminalId, room.submittedSegmentId);
     checkTarget?.(room, seat);
     const latest = room.runs.find(item => item.id === run.id);
-    if (!latest || !active(latest) || seatIn(room, latest.seat) !== seat) {
-      throw Object.assign(new Error('这个席位或运行在本窗格中不可用。'), { runEnded: !!latest && !active(latest) });
-    }
+    const runEnded = !!latest && !active(latest);
+    if (!latest || runEnded || seatIn(room, latest.seat) !== seat) throw Object.assign(new Error(runEnded ? RUN_ENDED : RUN_LOST), { runEnded });
     run = latest;
   }
   let written = false, keepProof = false;
@@ -229,8 +236,10 @@ function createRoomDelivery(deps) {
     const strictResume = batch.stopped;
     const wait = reason => ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
     if (!room.conductor) return batch.item ? null : wait(conductorOff);
-    const role = room.roles.find(role => role.id === (prior ? seatIn(room, prior.seat) : target.seat));
-    if (!role || role.id === room.leadSeat) return fail(target, '这个席位或运行在本窗格中不可用。');
+    if (!prior && target.runId) return fail(target, RUN_LOST);
+    const seat = prior ? seatIn(room, prior.seat) : target.seat, refusal = seatRefusal(room, seat);
+    if (refusal) return fail(target, refusal);
+    const role = room.roles.find(role => role.id === seat);
     const running = prior && active(prior), ssh = room.project.kind === 'ssh';
     let message = { text: ownerText(messageId, text), messageId, images };
     try {
@@ -440,8 +449,11 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   async function deliverOnce(room, target, text, messageId, images, batch) {
     const { ended } = batch;
     // Even an empty queue can have had a launch finish during a preview or a record write.
-    const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
-    if (!latest) return batch.item ? null : failed(target, translate('这个席位或运行在本窗格中不可用。'));
+    let closed = false;
+    const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(error => { closed = error?.roomClosed === true; });
+    if (!latest) {
+      return batch.item ? null : failed(target, translate(closed ? '这个对话已经关闭，消息没有发出。' : '暂时读不到团队信息，消息没有发出，请稍后再发。'));
+    }
     if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
     if (ended) {
       // Only a run seen to have ended frees its seat. A closing one still has its process.
@@ -560,7 +572,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   async function stopAndResume(projectId, terminalId, runId) {
-    const changed = '这次运行已变化，请重新打开。', unconfirmed = '未能确认角色已经停止，请稍后重试。', nothing = '找不到可以继续的上一段对话。';
+    const changed = '这项任务的状态已经变了，请重新打开看看。', unconfirmed = '未能确认角色已经停止，请稍后重试。', nothing = '找不到可以继续的上一段对话。';
     if (!token(runId)) throw new Error(changed);
     const room = await getScope(projectId, terminalId), prior = room.runs.find(run => run.id === runId);
     const role = prior && room.roles.find(role => role.id === seatIn(room, prior.seat));
@@ -636,4 +648,4 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   };
 }
 
-module.exports = { createRoomSend, submitRemote };
+module.exports = { createRoomSend, submitRemote, seatRefusal, RUN_ENDED, RUN_LOST, NO_LEAD };

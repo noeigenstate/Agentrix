@@ -1,6 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, resolveProjectPath, VIDEO_TYPES } = require('../../project-files.cjs');
+const { findFiles, listDirectory, readProjectFile, projectFileState, saveProjectFile, writtenPreview, plainRefusal, inWords, checkEditSize, resolveProjectPath,
+  VIDEO_TYPES } = require('../../project-files.cjs');
 const { projectPaths } = require('../../project-paths.cjs');
 const { FILE_POSITION, withoutPosition, resolveTerminalLink, resolveRevealPath } = require('../../terminal-links.cjs');
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
@@ -23,7 +24,7 @@ function registerFilesIpc(deps) {
     const key = `${project.id}\0${project.kind}\0${project.path}\0${typeof relativePath}:${String(relativePath)}\0${typeof offset}:${String(offset)}`;
     let read = directoryReads.get(key);
     if (read?.remote !== remote) {
-      const run = async () => remote ? enrichRemoteDirectory(remote, await remote.request('directory', { path: relativePath, offset }))
+      const run = async () => remote ? enrichRemoteDirectory(remote, await inWords(remote.request('directory', { path: relativePath, offset })))
         : listDirectory(project, relativePath, offset);
       const started = { remote, listing: run().finally(() => { if (directoryReads.get(key) === started) directoryReads.delete(key); }) };
       directoryReads.set(key, read = started);
@@ -32,7 +33,7 @@ function registerFilesIpc(deps) {
   });
   handle('project:download-entry', (id, relativePath) => {
     const project = findProject(id);
-    return downloadRemoteFile({ project, relativePath, remote: project.kind === 'ssh' ? remoteFor(id) : null, dialog, app, getWindow });
+    return inWords(downloadRemoteFile({ project, relativePath, remote: project.kind === 'ssh' ? remoteFor(id) : null, dialog, app, getWindow }));
   });
   handle('project:upload-pick', (id, kind) => pickLocalForUpload({ project: findProject(id), kind, dialog, getWindow }));
   handle('project:upload-entries', (id, directory, localPaths, options) => {
@@ -50,7 +51,7 @@ function registerFilesIpc(deps) {
     const project = findProject(id);
     return !affectsEditor(project.id, paths, project.kind !== 'ssh') || await allowEditorClose() && !!findProject(id);
   }
-  handle('project:rename-entry', (id, relative, name) => fileOperations.rename(findProject(id), relative, name, () => leaveEditor(id, [relative])));
+  handle('project:rename-entry', (id, relative, name) => keptFollow(id, relative, () => fileOperations.rename(findProject(id), relative, name, () => leaveEditor(id, [relative]))));
   handle('project:delete-entries', (id, paths) => fileOperations.remove(findProject(id), paths, chosen => leaveEditor(id, chosen)));
   handle('project:copy-entries', (id, paths) => fileOperations.copy(findProject(id), paths));
   handle('project:copy-paths', async (id, paths, format) => {
@@ -69,7 +70,7 @@ function registerFilesIpc(deps) {
   handle('files:progress', () => fileProgress);
   handle('files:cancel', () => fileOperations.cancel());
   listen('files:focus', (id, focused) => { if (focused) { findProject(id); setActiveFileTree(id); setActiveTerminal(null); } else if (getActiveFileTree() === id) setActiveFileTree(null); });
-  registerFilePreviews(deps);
+  const keptFollow = registerFilePreviews(deps);
   registerFileLinks(deps);
   function setProgress(value) { fileProgress = value; send('files:progress', value); }
   return { setProgress };
@@ -88,7 +89,8 @@ async function saveRemoteFile(remote, path, page, revision, content) {
   const request = { path, page, revision, data: bytes.toString('base64') };
   if (remote.ready) await remote.ready;
   if (remote.info?.saveMetadata) request.metadataOnly = true;
-  const result = await remote.request('save-file', request).catch(error => { throw plainRemoteError(error); });
+  // A large text over a slow line takes longer than other requests are given.
+  const result = await remote.request('save-file', request, bytes.length > 1024 * 1024 ? { timeout: 120_000 } : undefined).catch(error => { throw plainRemoteError(error); });
   // A replacement immediately after the write returns a fresh preview, not the range we sent.
   if (typeof result.crlf !== 'boolean') return result;
   const { crlf, ...preview } = result;
@@ -137,7 +139,8 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     ? { ...preview, ...previewResources.open(project, relative, preview.kind, preview.mimeType) } : preview;
   async function readFile(id, relativePath, page = 0) {
     const project = findProject(id), location = await locate(id, relativePath);
-    const { mode, ...preview } = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
+    const { mode, ...preview } = project.kind === 'ssh' ? await inWords(remoteFor(id).request('preview', { path: location.relative, page }))
+      : await readProjectFile(location.project, location.relative, page);
     if (mode !== undefined) known.set(placeOf(project, relativePath), { mode });
     else if ('content' in preview) await identify(project, relativePath).catch(() => {});
     return withResource(location.project, location.relative, preview);
@@ -172,7 +175,8 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   const owned = (project, relativePath, { revision }) => identify(project, relativePath).then(({ key }) => keptFiles.owned(key, revision)).catch(() => {});
   async function saveFile(id, relativePath, pageIndex, given, content) {
     const project = findProject(id), key = fileKey(project, relativePath);
-    if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
+    if (typeof content !== 'string') throw new Error('此文件不支持文本编辑。');
+    checkEditSize(Buffer.byteLength(content, 'utf8'));
     return writing(key, async () => {
       const find = () => onDisk(project, relativePath, given).catch(async error => { throw await refusal(project, relativePath, error); });
       const revision = isWritten(given) ? await find() : given;
@@ -190,10 +194,25 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   handle('project:save-file', saveFile);
   // A file changed elsewhere under unsaved text: the owner's answer to it. What an answer gives up is kept (kept-files.cjs).
   async function keptAt(project, relativePath) {
+    await following.get(project.id);
+    return diskAt(project, relativePath);
+  }
+  async function diskAt(project, relativePath) {
     const { key, relative, mode } = await identify(project, relativePath);
     // Each request takes the connection there is by then: after a drop, what became of a write is asked over the new one.
     return [key, project.kind === 'ssh' ? remoteDisk({ request: async (...args) => remoteFor(project.id).request(...args) }, relative, mode)
       : localDisk(project, relative, { mode, keepAccess: fileOperations?.keepAccess })];
+  }
+  // For each project, the kept versions on their way to a new name. Looking through a large folder for them never holds up its rename, only what asks for
+  // versions and the next rename; and nothing that fails there undoes one.
+  const following = new Map();
+  async function keptFollow(id, relativePath, rename) {
+    const project = findProject(id);
+    await following.get(project.id);
+    const was = await identify(project, relativePath).catch(() => null), renamed = await rename();
+    const follow = async () => { const [is, disk] = await diskAt(project, renamed.path); if (was && was.key !== is) await keptFiles.follow(was.key, is, disk.below); };
+    following.set(project.id, Promise.all([following.get(project.id), follow()]).catch(() => {}));
+    return renamed;
   }
   // The revision to look for or write over: one a write left unread is what the file has now, if that still is what was written.
   const onDisk = (project, relativePath, revision) => writtenVersions(placeOf(project, relativePath), async () => (await keptAt(project, relativePath))[1], revision);
@@ -230,6 +249,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
     if (project.kind === 'ssh') throw new Error('服务器上的文件只能在当前段里查找，请翻页后再查。');
     return findInFile(project, relativePath, search);
   });
+  return keptFollow;
 }
 
 function registerFileLinks({ handle, findProject, remoteFor, shell, openOutside }) {

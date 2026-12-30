@@ -32,6 +32,30 @@ test('while an update restarts the app no edit key changes the words under its c
   all(); assert.deepEqual(done, ['undo', 'redo', 'cut', 'paste']);
 });
 
+test('undo, redo, cut and paste act only in the text box with the focus, in every page the window loads', () => {
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
+  registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => null, getActiveFileTree: () => 'p', getShortcuts: () => ({}) });
+  const element = editable => ({ matches: selector => selector === ':read-write' && editable, focus() { page.activeElement = this; } });
+  const button = element(false), box = element(true), other = element(true), done = [];
+  // Chromium's one undo history: the step belongs to `edited`, and running it takes the focus there.
+  let edited = other, listener;
+  const page = { activeElement: button, execCommand: name => { done.push(name); page.activeElement = edited; } };
+  contents.executeJavaScript = async code => new Function('document', 'addEventListener', code)(page, (type, heard) => { assert.equal(type, 'beforeinput'); listener = heard; });
+  const held = inputType => { let prevented = false; listener({ inputType, preventDefault() { prevented = true; } }); return prevented; };
+  for (let load = 0; load < 2; load++) {
+    listener = null; contents.emit('dom-ready'); page.activeElement = button;
+    assert.deepEqual(['historyUndo', 'historyRedo', 'deleteByCut', 'insertFromPaste'].map(held), [true, true, true, true]);
+    assert.deepEqual(done, []); assert.equal(page.activeElement, button);
+  }
+  page.activeElement = box;
+  assert.deepEqual(['deleteByCut', 'insertFromPaste', 'insertText'].map(held), [false, false, false], 'the box takes them as before');
+  edited = box; held('historyUndo'); held('historyRedo');
+  assert.deepEqual(done.splice(0), ['undo', 'redo']);
+  edited = other; held('historyUndo'); held('historyRedo');
+  assert.deepEqual(done, ['undo', 'redo', 'redo', 'undo'], 'a step of another box is put back');
+  assert.equal(page.activeElement, box);
+});
+
 test('a failed update restores the renderer even when quitting outlasts the reload delay', t => {
   const { window, actions, crash } = renderer(t);
   window.quitting = true;

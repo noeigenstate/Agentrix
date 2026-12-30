@@ -15,8 +15,13 @@ function useSystemLoad() {
   useEffect(() => {
     const api = window.agentrix;
     if (!api) return;
-    let heard = false;
-    const take = (next: SystemLoad | null | undefined) => { heard = true; setLoad(previous => keepUnchanged(previous, next ?? null)); };
+    let heard = false, held: SystemLoad | null = null;
+    // Only a change is handed on: React keeps every update until the notice is drawn again, which may never be.
+    const take = (next: SystemLoad | null | undefined) => {
+      heard = true;
+      const kept = keepUnchanged(held, next ?? null);
+      if (kept !== held) setLoad(held = kept);
+    };
     const off = api.onState(state => take(state.systemLoad));
     // An answer that comes after a push is older than what the push said.
     void api.getState().then(result => { if (!heard && result.ok) take(result.value?.systemLoad); }, () => {});

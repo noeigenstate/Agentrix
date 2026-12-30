@@ -182,7 +182,9 @@ function createEventStream(spec, emit, now = Date.now) {
     bytes += entry.bytes - (previous?.bytes || 0);
     while (entries.size > 1000 || bytes > 4 * 1024 * 1024) {
       const keys = [...entries.keys()];
-      const removable = keys.find(key => key.startsWith('item:') || key.startsWith('notice:')) || keys.find(key => entries.get(key).event.type !== 'request.opened');
+      // The receipt of a message that arrived goes as its message does; kept, the receipts of a long conversation left no room for its talk.
+      const arrived = key => key.startsWith('input:') && !PENDING_RECEIPTS.has(entries.get(key).event.payload.status);
+      const removable = keys.find(key => key.startsWith('item:') || key.startsWith('notice:') || arrived(key)) || keys.find(key => entries.get(key).event.type !== 'request.opened');
       if (!removable) break;
       evicted ||= removable.startsWith('item:');
       remove(removable);

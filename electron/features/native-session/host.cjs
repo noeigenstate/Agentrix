@@ -45,9 +45,9 @@ function trimRoleInputs(known) {
   }
 }
 
-// given: notes a notice as written to a CLI whose saved conversation tells whether it was read (arrivals.cjs), and given(false) that this writing came back
-// unread. That a turn began with it proves nothing there.
-function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered, given) {
+// given: notes a notice as given to the CLI, and given(false) that this writing came back unread. provable: the CLI's saved conversation tells whether it was
+// read (arrivals.cjs). That a turn began with it proves nothing there.
+function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered, given, provable) {
   let state = inputs.get(s);
   if (!state) inputs.set(s, state = { byId: new Map(), active: new Set() });
   const { byId: known, active } = state;
@@ -57,7 +57,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
     callback?.(replay);
   };
   // A started turn takes over completion, but its prompt can still be refused. Keep the notice in flight until the receipt
-  // or the end of that turn. An uncertain interruption after start must never replay possibly executed work: only a saved conversation without it allows that (given).
+  // or the end of that turn. An uncertain interruption after start must never replay possibly executed work: only a saved conversation without it allows that (provable).
   const entry = {
     sessionKey: s.sessionKey,
     answered,
@@ -100,9 +100,9 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       }
     },
     // Its CLI is gone. A notice that was only written waits for the lead's return, and is looked up in the saved conversation then.
-    gone() { entry.settle(!entry.delivered ? 'unknown' : given ? 'lost' : 'consumed'); },
+    gone() { entry.settle(!entry.delivered ? 'unknown' : provable ? 'lost' : 'consumed'); },
     // An interrupted turn is over and nothing said whether the notice was read: it waits as well where the saved conversation can tell.
-    unproved() { entry.settle(given ? 'lost' : 'consumed'); return !!given; },
+    unproved() { entry.settle(provable ? 'lost' : 'consumed'); return !!provable; },
   };
   known.set(clientMessageId, finish ? entry : null);
   if (finish) active.add(entry);
@@ -247,7 +247,8 @@ function updateAnswers(pane, fresh, add) {
 
 // The notices written to a CLI and not known as read: by the id each was written with, the names of its ends (noticeName). They are on the disk, so an app that
 // ends meanwhile still looks them up in the saved conversation before it tells them again. `system`: a system notice nobody tells again after that (`lasts`),
-// kept from the moment it is accepted in a row of its own, under its name and with no names, as that is no writing.
+// kept from the moment it is accepted in a row of its own, under its name and with no names, as that is no writing. Such a row is all there is for a CLI whose
+// saved conversation proves nothing (Codex, Antigravity), and goes once that CLI says `delivered`.
 // `unsure`: the saved conversation was not read since. A row of an earlier version has no such mark, as its writing may have been refused.
 // `round`: the round (pendingFor) in which it came back with no word of having been read. An app start has none, so it may write again.
 const GIVEN_LIMIT = 256;
@@ -422,8 +423,9 @@ function createRoleDelivery(deps) {
   function pendingFor(id) {
     if (ends.has(id)) return ends.get(id);
     const directory = roleInputDirectory(deps, id);
+    // tookBack: the writing (its id) of each notice, by name, that the owner's stop took back (stopHolds).
     // round: counts the owner's turns and the session's starts, each a new occasion for a notice that waits.
-    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), given: new Map(), directory, order: 0, round: 0 };
+    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), given: new Map(), tookBack: new Map(), directory, order: 0, round: 0 };
     ends.set(id, pane);
     try { pane.given = readGiven(directory); } catch (error) { deps.report(error); }
     const { project } = deps.store?.findTerminal?.(id) ?? {};
@@ -505,7 +507,7 @@ function createRoleDelivery(deps) {
   }
   // Its sender does not tell it again after an app restart, so it is on the disk before anything else can become of it.
   function keepSystem(pane, s, notice) {
-    const saved = pane.directory && namesInputs(s.agent) && savedSystem(notice);
+    const saved = pane.directory && savedSystem(notice);
     if (saved) addGiven(pane, noticeName(notice), [], saved);
   }
   function releaseAbsent(id, pane) {
@@ -650,11 +652,19 @@ function createRoleDelivery(deps) {
     hold(id, { ...notice, release: undefined });
     return true;
   }
+  // What the owner's stop took back waits for the owner's next message or the next start, whatever goes out meanwhile.
+  function stopHolds(id, { tookBack }, name) {
+    if (!tookBack.has(name)) return false;
+    if (deps.nativeSessions?.stopTookBack?.(id, tookBack.get(name))) return true;
+    tookBack.delete(name);
+    return false;
+  }
   // Which of these ends, by name, are told by an earlier writing (`arrived`): the lead's saved conversation holds it, or cannot be read after UNREADABLE_WRITINGS.
-  // `waits`: the others that came back unread in this round already, so they go again in the next.
+  // `waits`: the others that came back unread in this round already, so they go again in the next, and those the owner's stop took back (stopHolds).
   async function arrivedEnds(id, pending, notices) {
     const { given, sending } = pending, arrived = new Set(), waits = new Set(), written = new Map();
     for (const name of notices.map(noticeName)) {
+      if (stopHolds(id, pending, name)) waits.add(name);
       const rows = sending.has(name) ? [] : [...given].filter(([, row]) => row.names.includes(name));
       if (rows.length) written.set(name, rows);
     }
@@ -734,7 +744,8 @@ function createRoleDelivery(deps) {
       if (observed?.available !== false && !deps.roomHost.needsLeadNotice(notice.event.id)) return discardPrevious(id, notice);
     }
     // A result the lead already read is recorded as told. An end of another conversation is let go.
-    const told = system ? [notice] : [], { arrived, waits } = pending.given.size ? await arrivedEnds(id, pending, members ?? [notice]) : {};
+    const told = system ? [notice] : [], { arrived, waits } = pending.given.size || pending.tookBack.size
+      ? await arrivedEnds(id, pending, members ?? [notice]) : {};
     if (arrived && changed()) return forward();
     if (system && arrived && systemOver(id, notice, arrived)) return;
     if (system && waits?.has(noticeName(notice))) return hold(id, notice);
@@ -831,9 +842,11 @@ function createRoleDelivery(deps) {
         updateAnswers(pending, fresh, true);
       } catch (error) { deps.report(error); }
     } : undefined;
-    const given = pending.directory && namesInputs(s.agent) ? written => {
+    const provable = !!pending.directory && namesInputs(s.agent);
+    const given = provable || pending.directory && system?.lasts ? written => {
       if (ends.get(id) !== pending) return;
       try {
+        if (!provable) return written ? dropGiven(pending, names) : keepSystem(pending, s, notice);
         if (!written) return dropWriting(pending, clientMessageId);
         if (system) { Object.assign(notice, boundTo(s, project)); keepSystem(pending, s, notice); }
         addGiven(pending, clientMessageId, names);
@@ -854,13 +867,14 @@ function createRoleDelivery(deps) {
         }
         if (local) updateAnswers(pending, fresh, false);
         if (replay) {
+          if (deps.nativeSessions?.stopTookBack?.(id, clientMessageId)) for (const name of names) pending.tookBack.set(name, clientMessageId);
           const row = pending.given.get(clientMessageId);
           if (row) row.round = pending.round;
           // The router remembers a rejected receipt by input id. A replay keeps the run id but needs another input id.
           return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
         }
       } catch (error) { deps.report(error); }
-    }, release, system && !given ? undefined : pending.queued, answered, given);
+    }, release, system && !provable ? undefined : pending.queued, answered, given, provable);
     try {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
       // A refusal before admission names no input and has no cached receipt.
@@ -1045,9 +1059,11 @@ function createRoleDelivery(deps) {
       }
       // After what the last start left unread was let go, so that this one may write it again.
       if (opens && !event.replay && deps.sessions.get(s.terminalId) === s && ends.has(s.terminalId)) ends.get(s.terminalId).round++;
-      if (event.type === 'session.state' && event.payload.state === 'idle' && !event.replay
-        && deps.sessions.get(s.terminalId) === s && ends.get(s.terminalId)?.retryOnIdle) {
-        ends.get(s.terminalId).retryOnIdle = false;
+      const waiting = deps.sessions.get(s.terminalId) === s && !event.replay ? ends.get(s.terminalId) : null;
+      if (event.type === 'turn.started' && event.payload.origin === 'user') waiting?.tookBack.clear();
+      // A message of the owner's that joined a running turn begins none, so what a stop took back is looked at as that turn ends too.
+      if (event.type === 'session.state' && event.payload.state === 'idle' && (waiting?.retryOnIdle || waiting?.tookBack.size)) {
+        waiting.retryOnIdle = false;
         void flushRoleEnds(s.terminalId, { batches: false });
       }
       if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId, { batches: false });
@@ -1408,7 +1424,7 @@ function createNativeStartup(deps) {
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
     snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
-    has: no, isParked: no, isUnused: no, isOwnerStopped: no, savedInputs: async () => null, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
+    has: no, isParked: no, isUnused: no, isOwnerStopped: no, stopTookBack: no, savedInputs: async () => null, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
     takesKept: no, keptFor: no, standsUnsent: no, leaveWaiting: none, waitingCount: () => 0,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
     register: nothing, observe: nothing, input: nothing, failed: nothing, holdLimits: nothing, forgetProject: nothing, policyChanged: nothing,

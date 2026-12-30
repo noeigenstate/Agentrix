@@ -1,13 +1,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { namesStream } = require('../../project-files.cjs');
 
 const DOWNLOAD_CHUNK_BYTES = 256 * 1024;
 const DIRECTORY_STAT_CONCURRENCY = 8;
 const DIRECTORY_STAT_TIMEOUT_MS = 5000;
 
 function cleanRemoteFilePath(relativePath) {
-  if (typeof relativePath !== 'string' || !relativePath || Buffer.byteLength(relativePath) > 4096 || /^[a-z]:/i.test(relativePath)
+  if (typeof relativePath !== 'string' || !relativePath || Buffer.byteLength(relativePath) > 4096 || path.win32.isAbsolute(relativePath)
     || /[\x00-\x1f\x7f\\]/.test(relativePath) || relativePath.startsWith('/')) {
     throw new Error('无效的远程文件路径。');
   }
@@ -80,7 +81,7 @@ async function downloadRemoteEntries({ project, relativePaths, options = {}, fil
   if (!Array.isArray(relativePaths) || !relativePaths.length) throw new Error('请选择要操作的文件。');
   if (relativePaths.length > 2000) throw new Error('待传输的文件数量超过上限。');
   const paths = Array.from(relativePaths, cleanRemoteFilePath);
-  if (paths.some(value => value.includes(':'))) throw new Error('无效的远程文件路径。');
+  if (paths.some(namesStream)) throw new Error('无效的远程文件路径。');
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('无效的运行选项。');
   const { token, conflict = 'ask' } = options;
   if (!['ask', 'rename', 'overwrite', 'skip'].includes(conflict)) throw new Error('无效的运行选项。');

@@ -130,7 +130,7 @@ test('files registrar serializes saves, bounds UTF-8 content and keeps preview t
     previewResources: { open: (...args) => ({ token: args.slice(1) }) }, send: () => {},
   });
   const save = h.handles.get('project:save-file');
-  await assert.rejects(save('p', 'a', 0, 'rev', '中'.repeat(350000)), /1 MB/); assert.equal(requests.length, 0);
+  await assert.rejects(save('p', 'a', 0, 'rev', '中'.repeat(1400000)), /4 MB/); assert.equal(requests.length, 0);
   const first = save('terminal', 'a', 2, 'rev', '中文');
   await assert.rejects(save('p', 'a', 2, 'rev', 'second'), /正在保存/);
   await assert.rejects(save('p', './a', 2, 'rev', 'alias'), /正在保存/);

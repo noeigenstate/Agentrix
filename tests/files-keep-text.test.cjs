@@ -32,7 +32,7 @@ test('a rename or delete that cannot work is refused before the unsaved text is 
   const { asked, call, at } = await files(t);
   await fs.writeFile(at('a.txt'), 'a'); await fs.writeFile(at('b.txt'), 'b');
   await assert.rejects(call('rename-entry', 'a.txt', 'b.txt'), /已存在同名文件/);
-  await assert.rejects(call('rename-entry', 'a.txt', 'bad:name'), /文件名/);
+  await assert.rejects(call('rename-entry', 'a.txt', 'bad?name'), /文件名/);
   await assert.rejects(call('rename-entry', 'gone.txt', 'c.txt'));
   assert.deepEqual(await call('rename-entry', 'a.txt', 'a.txt'), { path: 'a.txt' });
   await assert.rejects(call('delete-entries', ['a.txt', 'gone.txt']), /未找到此路径/);

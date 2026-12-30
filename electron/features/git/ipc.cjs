@@ -19,7 +19,9 @@ function lruSet(map, key, value, limit) {
   if (map.size > limit) map.delete(map.keys().next().value);
 }
 
-function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEditor, getEditorFile, allowEditorClose, getWindow, dialog, t }) {
+const recycle = file => require('electron').shell.trashItem(file);
+
+function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEditor, getEditorFile, allowEditorClose, getWindow, dialog, t, trash = recycle }) {
   const inFlight = new Map(), historyCache = new Map(), filesCache = new Map(), statusReads = new Map();
   // Answers from the cache while the repository's signature stays the same; without one (SSH, special layouts) every request reads.
   const readCached = async ({ cache, limit, signature, field }, project, action, value) => {
@@ -103,6 +105,7 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
     } finally { staleReads(); }
   };
   // Keeps (stages) or undoes (reverse) a hunk's patch; an editor holding the file must agree first.
+  // options.binary: the patch only names a binary file, whose whole change this is. { outdated: true }: the file has changed since the patch was read; nothing was done.
   // options.resolve, instead of a patch: 'add' or 'remove' takes the conflicted file at options.path out of the merge's conflicts.
   handle('project:git-apply', async (id, patch, options = {}) => {
     if (options?.resolve === 'add' || options?.resolve === 'remove') return resolveConflicted(id, options.path, options.resolve === 'remove');
@@ -121,16 +124,21 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
       project = findProject(id);
     }
     try {
-      return await projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true });
+      return await projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true,
+        ...(options?.binary === true && { binary: true, trash }) });
+    } catch (error) {
+      if (error.code === 'OUTDATED') return { applied: false, outdated: true };
+      throw error;
     } finally { staleReads(); }
   });
+  // count 0: a binary file, which is decided as a whole and, when Git holds no version of it, goes to the recycle bin.
   handle('project:git-confirm-revert', async (id, relative, count, deletes) => {
     findProject(id);
     const name = String(relative).slice(0, 500);
     // Reverting a file Git holds no earlier version of takes it off the disk.
     if (deletes === true) {
       const answer = await dialog.showMessageBox(getWindow(), { type: 'warning', title: t('还原更改'), message: t('还原会从磁盘删除“{name}”，要删除吗？', { name }),
-        detail: t('Git 里没有这个文件以前的版本，删除后无法找回。'), buttons: [t('取消'), t('删除这个文件')], defaultId: 0, cancelId: 0 });
+        detail: count === 0 ? t('本地文件会移入回收站。') : t('Git 里没有这个文件以前的版本，删除后无法找回。'), buttons: [t('取消'), t('删除这个文件')], defaultId: 0, cancelId: 0 });
       return answer.response === 1;
     }
     const result = await dialog.showMessageBox(getWindow(), { type: 'question', title: t('还原更改'), message: count > 1 ? t('还原“{name}”的 {count} 处更改？', { name, count }) : t('还原“{name}”的这处更改？', { name }),

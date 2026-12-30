@@ -216,8 +216,9 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   }, [paneScope, scroller]);
   useLayoutEffect(() => { placer.current?.setPaused(paused); }, [paused]);
   // The scroller says that the history shows something (lead-start.css). Its own ref is not set yet when both are drawn at once.
-  // Alone, records with nothing to draw (a message the lead's conversation holds) are no reason to take the start screen's mark away.
-  const shows = useMemo(() => standalone ? roomParts(groups).length > 0 : groups.length > 0, [standalone, groups]);
+  // Records with nothing to draw (a message the lead's conversation holds, one the live items draw) are nothing shown: no reason to take the start
+  // screen's mark away, and no space that would go as main's page takes their place.
+  const shows = useMemo(() => standalone ? roomParts(groups).length > 0 : groups.some(group => group.entries.length > 0), [standalone, groups]);
   useLayoutEffect(() => {
     const area = root.current?.parentElement;
     area?.classList.toggle('has-history', shows);
@@ -235,9 +236,11 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     lastShown.current = { projectId, terminalId, ids: shownIds };
     showInHistory(projectId, terminalId, shownIds);
   }, [projectId, terminalId, shownIds, paused]);
-  return <div ref={root} className={`room-history${shows ? ' has-history' : ''}`}>
+  // A conversation that opens in the start screen's place keeps the room as far down as that screen had it, whatever main's page then leaves to the live items.
+  const [took] = useState(!standalone && room.groups.length > 0), asks = !held && (!done || hidden > 0) && (pages > 0 || stalled);
+  return <div ref={root} className={`room-history${shows || took || asks ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
-    {!held && (!done || hidden > 0) && (pages > 0 || stalled) && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
+    {asks && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
     {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={handleError} onOpenLink={handleOpenLink} />}
   </div>;
 }

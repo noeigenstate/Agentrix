@@ -70,6 +70,22 @@ test('deltas past TEXT_LIMIT keep head prefix without rescanning or re-encoding 
   assert.ok(encodedBytes < 1024 * 1024, 'expected envelope-only O(N) encoding, got ' + encodedBytes + ' bytes');
 });
 
+test('a conversation of 1,200 messages keeps its newest talk in the snapshot, and the word on messages that may not have arrived', () => {
+  const stream = createEventStream({ agent: 'claude', transport: 'claude-sdk', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {});
+  const receipt = (id, status) => stream.publish('input.receipt', { clientMessageId: id, status });
+  receipt('lost', 'unknown'); receipt('back', 'rejected');
+  for (let n = 1; n <= 1200; n++) {
+    receipt(`c${n}`, 'delivered');
+    stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: `q${n}`, clientMessageId: `c${n}` } }, { itemId: `u${n}` });
+    stream.publish('item.upsert', { kind: 'assistant-message', status: 'completed', content: { text: `a${n}` } }, { itemId: `a${n}` });
+  }
+  const { events, hasEarlier } = stream.snapshot({ tailVisible: 20, tailRaw: 80 }), items = events.filter(event => event.type === 'item.upsert').map(event => event.itemId);
+  assert.deepEqual([items.length >= 20, items.at(-1), hasEarlier], [true, 'a1200', true]);
+  assert.ok(stream.held().items.length > 600, 'talk and its receipts leave together, oldest first');
+  const receipts = events.filter(event => event.type === 'input.receipt').map(event => event.payload.clientMessageId);
+  assert.ok(receipts.includes('lost') && receipts.includes('back') && receipts.includes('c1200'), receipts.join());
+});
+
 test('reasoning-summary deltas and upserts emit live without consuming or evicting the 4 MiB snapshot cache', () => {
   const live = [], stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => live.push(event), () => 1);
   stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'kept answer' } }, { itemId: 'keep' });

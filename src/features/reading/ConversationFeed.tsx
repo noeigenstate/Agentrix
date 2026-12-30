@@ -38,7 +38,7 @@ import { MemoryLines } from './MemoryLine';
 import { replyFiles } from './reply-files';
 import { copyTold } from './useStickToBottom.ts';
 import { blocks, conversationTurns, keepTurns, type KeptTurns } from './useVisibleTail';
-import { advance, emptyArrival, insertEnter, itemEnter, turnEnter, type ArrivalState, type ArrivalTurn } from './live-arrival.ts';
+import { advance, emptyArrival, insertEnter, itemEnter, ownInsert, turnEnter, type ArrivalState, type ArrivalTurn } from './live-arrival.ts';
 import { InsertEnter, InsertLatest } from './insert-enter.ts';
 import './reading.css';
 import './reading-flow.css';
@@ -581,11 +581,22 @@ export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: s
 // What of the feed arrived while it was shown (live-arrival.ts), from the state its last commit left: a render that is thrown away learns nothing.
 const NO_INSERTS: readonly FeedInsert[] = [];
 const blockKey = (block: Block) => block.kind === 'tools' ? block.id : block.entry.id;
+// What of the first talk a shown feed gets, and of the first items of the room, was there before the feed opened (since) is known already: a resumed session is
+// ready a moment before its earlier talk is read back, and that is no news. What stands above an old record is as old, whatever time it gives.
+function withStanding(state: ArrivalState, turns: Turns, inserts: readonly FeedInsert[], since: number): ArrivalState {
+  const old = ({ at }: { at?: number | null }) => !!at && at < since;
+  const records = state.knownIds.size ? [] : turns.flatMap(turn => turn.kind !== 'agent' ? [turn.entry]
+    : [{ id: turn.id, at: turn.at }, ...turn.blocks.map(block => ({ id: blockKey(block), at: atOf(block) }))]);
+  const talk = records.slice(0, records.map(old).lastIndexOf(true) + 1).map(({ id }) => id);
+  const items = [...state.knownInsertKeys].some(key => !ownInsert(key)) ? [] : inserts.filter(insert => !ownInsert(insert.key) && old(insert)).map(({ key }) => key);
+  if (!talk.length && !items.length) return state;
+  return { ...state, knownIds: new Set([...state.knownIds, ...talk]), knownInsertKeys: new Set([...state.knownInsertKeys, ...items]) };
+}
 function useArrival(live: boolean, restoring: boolean, turns: Turns, inserts: readonly FeedInsert[]) {
-  const committed = useRef(emptyArrival());
+  const committed = useRef(emptyArrival()), [since] = useState(Date.now);
   const shown = useMemo(() => turns.map((turn): ArrivalTurn => turn.kind === 'user' ? { id: turn.entry.id, kind: 'user', text: turn.entry.text }
     : turn.kind === 'notice' ? { id: turn.entry.id, kind: 'agent' } : { id: turn.id, kind: 'agent', blocks: turn.blocks.map(blockKey) }), [turns]);
-  const next = useMemo(() => advance(committed.current, { live, restoring, turns: shown, inserts }), [live, restoring, shown, inserts]);
+  const next = useMemo(() => advance(withStanding(committed.current, turns, inserts, since), { live, restoring, turns: shown, inserts }), [live, restoring, shown, inserts]);
   useLayoutEffect(() => { committed.current = next; }, [next]);
   return next;
 }

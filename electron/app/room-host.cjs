@@ -6,7 +6,7 @@ const roleBegins = require('node:diagnostics_channel').channel('agentrix.role.be
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
-const { createRoomSend, submitRemote } = require('./room-send.cjs');
+const { createRoomSend, submitRemote, seatRefusal, RUN_ENDED, RUN_LOST, NO_LEAD } = require('./room-send.cjs');
 const { hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
 const { createRoomLaunch, saveBesideRole, uploadToServer, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
@@ -1048,7 +1048,7 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
       return proof?.available === true ? proof.proved === true : null;
     },
     async record(room, entry, waiting = [], original) {
-      if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
+      if (!room.segmentId) throw new Error('这里还没有开始对话。请先启动总指挥，再发消息。');
       const release = notes.reserve(room, entry, waiting);
       let saved = false;
       try { saved = await feed.put(room, entry, undefined, original); }
@@ -1171,14 +1171,15 @@ function createTrackedLaunch(deps) {
 function createTargetCheck(context) {
   return (room, seat, runId) => {
     const latest = context(room.project.id, room.terminalId);
-    if (!hasSegment(latest, room.submittedSegmentId ?? room.segmentId)) throw new Error('窗格已切换到新的对话。');
+    if (!hasSegment(latest, room.submittedSegmentId ?? room.segmentId)) throw new Error('这里已经换成新的对话，消息没有发出。');
     if (!latest.conductor) throw Object.assign(new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。'), { conductorOff: true });
     const call = runId && latest.session?.calls?.calls?.get(runId);
     const ids = latest.roles.map(role => role.id);
     seat = seatOf(seat, ids);
-    const lostRun = runId && (!latest.includesRun({ id: runId }) || latest.project.kind === 'ssh' && !call);
-    const gone = latest.leadSeat === seat || !ids.includes(seat) || lostRun || call && seatOf(call.seat ?? call.declaredSpelling, ids) !== seat;
-    if (gone || call?.done) throw Object.assign(new Error('这个席位或运行在本窗格中不可用。'), { runEnded: !gone });
+    const unknown = runId && latest.project.kind === 'ssh' && !call;
+    const lost = runId && !latest.includesRun({ id: runId }) || unknown || call && seatOf(call.seat ?? call.declaredSpelling, ids) !== seat;
+    const refusal = seatRefusal(latest, seat) ?? (unknown && !latest.session ? NO_LEAD : lost ? RUN_LOST : null);
+    if (refusal || call?.done) throw Object.assign(new Error(refusal ?? RUN_ENDED), { runEnded: !refusal });
     return { ...room, ...latest };
   };
 }

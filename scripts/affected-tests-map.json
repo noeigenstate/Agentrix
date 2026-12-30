@@ -76,6 +76,7 @@
     "tests/fps-styles.test.cjs",
     "tests/git-conflict-resolve.test.cjs",
     "tests/git-history-refresh.test.cjs",
+    "tests/git-revert-faults.test.cjs",
     "tests/git-submodule-actions.test.cjs",
     "tests/git-under-way.test.cjs",
     "tests/grid-navigation.test.cjs",
@@ -455,6 +456,10 @@
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
     ],
+    "tests/git-remote-revert.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
     "tests/remote-renamed-files.test.cjs": [
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
@@ -640,7 +645,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "837bd38ebff50336549bf36b62b867052b188ce4b0dd33937e7464b85055aa7e",
+      "digest": "e9f76882c5d9903297f9084fbc8cd3822f29c4833f2fe7749d2bf99bcc049376",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -654,7 +659,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "6887732ef8bccc94372e25fcb0abe2b3f0b318d9e986b92c324d142618a34ded",
+      "digest": "627961d64a71eb5644e0c05374386058186f95c5fe057ba181d9466db1fb5ce8",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"

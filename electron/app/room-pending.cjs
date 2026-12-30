@@ -670,7 +670,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       if (expiresAt > now()) {
         if (!room.segmentId) return;
         if (!hasSegment(room, entry.segmentId)) {
-          delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
+          delivery = { status: 'failed', reason: translate('这里已经换成新的对话，消息没有发出。') };
         } else delivery = await retry(room, item, record, claim);
         if (claimError) throw claimError;
       }

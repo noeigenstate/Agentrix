@@ -447,9 +447,10 @@ function trackGitCommands(t, stub = null) {
     return wrapped;
   };
   const tracked = loadWithStubs(require.resolve('../electron/project-git.cjs'), (name, load) => {
-    if (name !== 'node:child_process') return load(name);
     const mod = load(name);
-    return { ...mod, execFile: wrapExec(stub || execFile) };
+    // The steps that write.
+    if (name === './features/git/binary-step.cjs') return { ...mod, runStep: (file, args, options) => { log.push(subcommand(args)); return mod.runStep(file, args, options); } };
+    return name === 'node:child_process' ? { ...mod, execFile: wrapExec(stub || execFile) } : mod;
   });
   return { tracked, log, reset: () => { log.length = 0; maxInFlight = 0; }, maxInFlight: () => maxInFlight };
 }

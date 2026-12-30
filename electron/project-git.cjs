@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const nodePath = require('node:path');
 const { promisify, TextDecoder } = require('node:util');
+const { INVALID_PATCH, LONG, PRIVATE_NAME, applyBinary, checkOut, isSameContent, lstatInfo, outdated, runStep, withAside } = require('./features/git/binary-step.cjs');
 const { readUnderWay, resolveConflict } = require('./features/git/conflicts.cjs');
 const exec = promisify(execFile);
 const realpathNative = promisify(fs.realpath.native);
@@ -17,8 +18,14 @@ const NEW_FILE_HEADER = /^(?:--- \/dev\/null|new file mode \d+)/m;
 // Lines of a patch's content start with a space, + or -, so only a header can match.
 const DELETED = /\ndeleted file mode /, RENAMED = /\nrename from ([^\r\n]*)\nrename to ([^\r\n]*)\n/;
 const PLACE_TAKEN = '原来的位置已被占用，无法恢复原文件；没有改动任何内容。';
+// A step that writes may take the server two minutes, and a revert has several. Given up on, it would still go on there.
+const WRITES = { timeout: 5 * 60_000, timeoutMessage: '服务器还没有答复，这一步可能仍在进行。请稍后刷新，看看结果。' };
+const FOLDER_IS_LINK = '这个文件现在或原来所在的文件夹是一个链接，还原会改动链接指向的地方；没有改动任何内容。';
+const NEW_FILE_KEPT = '原来的文件已经恢复；新文件刚才又有改动，所以没有删除，现在两个文件都在。';
+const NEW_FILE_STUCK = '原来的文件已经恢复；新文件正被其他程序占用，或它所在的文件夹刚才变成了链接，所以没有删除新文件。';
 const SUBMODULE_REVERT = '子模块的文件由它自己的仓库管理，请到它自己的文件夹里还原；没有改动任何内容。';
 const SUBMODULE_KEEP = '子模块还停在原来的提交，没有可以保留的更改；请先在它自己的文件夹里提交里面的修改。';
+const BINARY_REMOTE = '服务器项目不能在这里处理二进制文件，请在服务器的终端里用 git 处理。';
 const statSig = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.birthtimeMs}`;
 const normDir = value => (process.platform === 'win32' ? value.toLowerCase() : value);
 
@@ -113,14 +120,6 @@ function clearGitCommandCache(failedCommand) {
   if (!failedCommand || cachedGitCommand === failedCommand) {
     cachedGitPathKey = null;
     cachedGitCommand = null;
-  }
-}
-
-async function lstatInfo(target, options) {
-  try { return await fsp.lstat(target, options); }
-  catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-    throw error;
   }
 }
 
@@ -262,7 +261,7 @@ function validateQuery(action, value) {
   if (action === 'history' && (!Number.isInteger(value) || value < 0 || value > 100000)) throw new Error('无效的历史页码。');
   if (action === 'files' && (typeof value !== 'string' || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(value))) throw new Error('无效的提交标识。');
   if (action === 'diff' || action === 'resolve') { if (!value || typeof value !== 'object') throw new Error('无效的 Git 请求。'); validatePath(value.path); }
-  if (action === 'apply' && (!value || typeof value !== 'object' || typeof value.patch !== 'string' || !value.patch || value.patch.length > MAX_OUTPUT)) throw new Error('无效的补丁。');
+  if (action === 'apply' && (!value || typeof value !== 'object' || typeof value.patch !== 'string' || !value.patch || value.patch.length > MAX_OUTPUT)) throw new Error(INVALID_PATCH);
   if (action === 'apply' && value.path !== undefined) validatePath(value.path);
   if (action === 'apply') refuseSubmodule(value);
 }
@@ -277,7 +276,7 @@ function extractDiffBody(output, names, strictUtf8) {
     if (rest[0] !== 0) throw new Error('无效的文件路径。');
     const body = rest.subarray(1);
     if (!strictUtf8) return body.toString('utf8');
-    try { return utf8Fatal.decode(body); } catch { throw new Error('无效的补丁。'); }
+    try { return utf8Fatal.decode(body); } catch { throw outdated(); }
   }
   const first = output.indexOf('\0'), record = `\0${names.join('\0')}\0`;
   if (first < 0 || !output.startsWith(record, first)) throw new Error('无效的文件路径。');
@@ -316,15 +315,20 @@ async function findOtherName(run, top, path) {
   return null;
 }
 
-// Whether a file cannot be put at path: something stands there, or a parent of it is not a folder.
-async function isPlaceTaken(top, path) {
+// What stands on the way from top to path in place of a folder, null where nothing does.
+async function findBlockedParent(top, path) {
   const parts = path.split('/');
   for (let count = 1; count < parts.length; count++) {
     const parent = await lstatInfo(nodePath.join(top, ...parts.slice(0, count)));
-    if (!parent) return false;
-    if (!parent.isDirectory()) return true;
+    if (!parent?.isDirectory()) return parent;
   }
-  return Boolean(await lstatInfo(nodePath.join(top, path)));
+  return null;
+}
+// Whether a file cannot be put at path: something stands there, or a parent of it is not a folder.
+const isPlaceTaken = async (top, path) => Boolean(await findBlockedParent(top, path) || await lstatInfo(nodePath.join(top, path)));
+// Git on Windows walks through a junction as through a folder, so a revert would change files outside the repository.
+async function refuseLinkedFolder(top, path) {
+  if ((await findBlockedParent(top, path))?.isSymbolicLink()) throw new Error(FOLDER_IS_LINK);
 }
 
 // cut: { at: '\n' }, whose done says afterwards that the comparison was longer than MAX_OUTPUT and lacks its end.
@@ -455,12 +459,13 @@ const patchHasNewFileHeader = patch => patch.split(SECTION_START).some(section =
 
 function createGitRunner(directory) {
   // input: text for git's standard input (a patch). exitCodes: codes besides 0 whose output is still wanted.
-  // cut: { at }, output over MAX_OUTPUT ends after its last at and sets done, instead of failing. timeout: for a step that may write much.
+  // cut: { at }, output over MAX_OUTPUT ends after its last at and sets done, instead of failing. timeout: for a step that writes (runStep).
   // index: the file that stands in for the repository's index.
-  const invoke = async (command, args, env, { input, timeout = 8000 }) => {
-    const child = exec(command, ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false',
-      '-c', 'i18n.logOutputEncoding=UTF-8', '-C', directory, ...args],
-      { env, windowsHide: true, encoding: 'buffer', timeout, maxBuffer: MAX_OUTPUT });
+  const invoke = async (command, args, env, { input, timeout }) => {
+    const line = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false',
+      '-c', 'i18n.logOutputEncoding=UTF-8', '-C', directory, ...args];
+    if (timeout) return runStep(command, line, { env, input, timeout });
+    const child = exec(command, line, { env, windowsHide: true, encoding: 'buffer', timeout: 8000, maxBuffer: MAX_OUTPUT });
     if (input !== undefined) { child.child.stdin.on('error', () => {}); child.child.stdin.end(input); }
     return (await child).stdout;
   };
@@ -475,6 +480,7 @@ function createGitRunner(directory) {
         clearGitCommandCache(command); command = 'git';
         try { return await invoke('git', args, env, options); } catch (retryError) { error = retryError; }
       }
+      if (error.goesOn) throw error;
       if ((options.exitCodes || []).includes(error.code) && Buffer.isBuffer(error.stdout)) return error.stdout;
       if (options.cut && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && error.stdout?.length >= MAX_OUTPUT) {
         options.cut.done = true;
@@ -504,27 +510,47 @@ async function resolvePatchTarget(directory, patch) {
   return target;
 }
 
+const isSameFile = (one, two) => one && two ? isSameContent(one, two) && one.ctimeNs === two.ctimeNs : !one && !two;
+
 // Takes back a rename in the working tree. git apply removes the new file first and can end well without writing the old one.
-async function revertRename(run, { source, target, file, before }) {
+async function revertRename(run, { top, prefix, source, target, file, before }) {
   if (/^160000 /.test(await run(['--literal-pathspecs', 'ls-files', '-s', '--', source]))) throw new Error(SUBMODULE_REVERT);
-  await run(['checkout-index', '-u', '--', source]);
-  if (await run(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--raw', '-z', '--', source])) throw new Error(PLACE_TAKEN);
-  const now = await lstatInfo(file);
-  if (!now || !before || statSig(now) !== statSig(before)) throw new Error('无效的补丁。');
-  await run(['--literal-pathspecs', 'rm', '-f', '-q', '--', target]);
+  await checkOut(run, source);
+  if (await run(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--raw', '-z', '--', source], LONG)) throw new Error(PLACE_TAKEN);
+  // The old file is back by now, so this is no outdated view.
+  if ((await findBlockedParent(top, prefix + target))?.isSymbolicLink()) throw new Error(NEW_FILE_STUCK);
+  const now = await lstatInfo(file, { bigint: true });
+  if (now && !isSameFile(before, now)) throw new Error(NEW_FILE_KEPT);
+  // Git only lets go of the name, so a file saved there again meanwhile stays.
+  const unlist = () => run(['--literal-pathspecs', 'rm', '--cached', '-f', '-q', '--', target], LONG);
+  if (!now) return void await unlist();
+  await withAside(file, now, unlist, { moves: true, inUse: new Error(NEW_FILE_STUCK), changed: new Error(NEW_FILE_KEPT) });
+  // As git does, the folders that are empty now go too; one that holds anything refuses.
+  for (let count = target.split('/').length - 1, folder = nodePath.dirname(file); count > 0; count--, folder = nodePath.dirname(folder)) {
+    try { await fsp.rmdir(folder); } catch { return; }
+  }
 }
 
-async function applyPatch(run, repo, { path, patch, cached, reverse }) {
+// Why a patch that is not among the file's changes is refused: one that git can read was among them before.
+async function refusal(run, patch) {
+  try { await run(['apply', '--numstat', '-'], { input: patch }); } catch { return new Error(INVALID_PATCH); }
+  return outdated();
+}
+
+// binary: the whole change of a binary file, whose patch only names it. trash: what a new one is reverted with, as Git holds no copy of it.
+async function applyPatch(run, repo, { path, patch, cached, reverse, binary, trash }) {
   const target = singlePatchTarget(patch, repo.prefix);
-  if (!target || (path !== undefined && path !== target)) throw new Error('无效的补丁。');
+  if (!target || (path !== undefined && path !== target) || BINARY_DIFF.test(patch) !== Boolean(binary)) throw new Error(INVALID_PATCH);
   validatePath(target);
-  const revert = reverse && !cached, top = revert ? await repoTop(run, repo) : '', file = nodePath.join(top, repo.prefix + target);
+  const revert = reverse && !cached, top = revert || binary ? await repoTop(run, repo) : '', file = nodePath.join(top, repo.prefix + target);
   const source = revert && isRenamePatch(patch) ? scopedPath(sectionPaths(patch)[1], repo.prefix) : null;
+  if (revert) await refuseLinkedFolder(top, repo.prefix + target);
   if (source) {
     validatePath(source);
+    await refuseLinkedFolder(top, repo.prefix + source);
     if (await isPlaceTaken(top, repo.prefix + source)) throw new Error(PLACE_TAKEN);
   }
-  const before = source && await lstatInfo(file);
+  const before = (revert || binary) && await lstatInfo(file, { bigint: true });
   // Recheck the current diff first. Intent-to-add entries also produce new-file patches.
   const staged = cached && reverse, cut = { at: '\n' };
   let output, announced = false;
@@ -544,20 +570,23 @@ async function applyPatch(run, repo, { path, patch, cached, reverse }) {
   const wanted = normalizeHunk(patch), read = normalizeHunk(output), renamed = isRenamePatch(read);
   // The last hunk of a comparison that was cut lacks its end.
   const actual = cut.done ? read.slice(0, read.lastIndexOf('\n@@ ') + 1) : read;
-  if (!actual || BINARY_DIFF.test(actual)) throw new Error('无效的补丁。');
+  if (!actual || BINARY_DIFF.test(actual) !== Boolean(binary) || binary && wanted !== actual) throw await refusal(run, patch);
+  if (binary && !staged && !isSameFile(before, await lstatInfo(file, { bigint: true }))) throw outdated();
   if (wanted !== actual || cut.done) {
-    // A part of a rename would leave one of the two names behind.
-    if (renamed) throw new Error('无效的补丁。');
     const sections = actual.split(SECTION_START);
     const at = sections.findIndex(section => {
       const [header, ...hunks] = section.split(HUNK_START);
       return !cut.done && section === wanted || hunks.some(hunk => header + hunk === wanted);
     });
-    if (at < 0) throw new Error('无效的补丁。');
+    if (at < 0) throw await refusal(run, patch);
+    // A part of a rename would leave one of the two names behind.
+    if (renamed) throw new Error(INVALID_PATCH);
     // Each half of a type change needs the path free: the addition after the deletion, and the other way round in reverse.
     if (at !== (reverse ? sections.length - 1 : 0)) throw new Error('文件类型已改变，这一处不能单独处理，请对整个文件一起操作。');
   }
-  if (renamed && revert) return revertRename(run, { source, target, file, before });
+  // The comparison took a while, and a folder can have become a link since.
+  if (revert) await refuseLinkedFolder(top, repo.prefix + target);
+  if (renamed && revert) return revertRename(run, { top, prefix: repo.prefix, source, target, file, before });
   if (revert && cut.maybeRenamed) throw new Error('Git 结果过大，请缩小项目范围后重试。');
   // git apply can end well without writing the file. The new half of a type change stands at the path rightly.
   if (revert && DELETED.test(patch) && !patchHasNewFileHeader(patch) && await isPlaceTaken(top, repo.prefix + target)) throw new Error(PLACE_TAKEN);
@@ -565,12 +594,19 @@ async function applyPatch(run, repo, { path, patch, cached, reverse }) {
   if (other) {
     // The only file on disk belongs to the other name too, so it stays: at most the announced name (git add -N) is taken back.
     if (!announced) throw new Error(PLACE_TAKEN);
-    await run(['update-index', '--force-remove', '--', target]);
+    await run(['update-index', '--force-remove', '--', target], LONG);
     // Folders keep their capitals, since other files stand in them.
     await fsp.rename(file, nodePath.join(nodePath.dirname(file), nodePath.posix.basename(other)));
     return;
   }
-  await run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { input: patch });
+  const created = patchHasNewFileHeader(patch) && !DELETED.test(patch);
+  if (binary) {
+    return applyBinary(run, top, { path: repo.prefix + target, source: renamed && sectionPaths(patch)[1], cached, reverse, announced, trash, created, before });
+  }
+  const step = () => run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { ...LONG, input: patch });
+  // Git empties the file before it writes. A new file is only removed.
+  if (!revert || created || !before) return void await step();
+  await withAside(file, before, async () => { await step(); await fsp.lstat(file); });
 }
 
 async function readHistoryOutput(run, prefix, skip) {
@@ -675,7 +711,7 @@ function parseStatus(raw) {
     let file;
     if (line.startsWith('? ')) {
       const name = scopedPath(line.slice(2), raw.prefix);
-      if (name) file = change(name, '?', '?');
+      if (name && !PRIVATE_NAME.test(name)) file = change(name, '?', '?');
     } else if (/^[12u] /.test(line)) {
       const fieldCount = line[0] === '1' ? 8 : line[0] === '2' ? 9 : 10;
       let cursor = 0;
@@ -818,7 +854,7 @@ function applyOperationKey(project, value) {
     ? project.path
     : (typeof project.path === 'string' && project.path ? canonicalPath(project.path) : '');
   return JSON.stringify([project.id, scope, value.path ?? null, value.patch, Boolean(value.cached), Boolean(value.reverse),
-    Boolean(value.remove), value.agreed ?? null]);
+    Boolean(value.remove), Boolean(value.binary), value.agreed ?? null]);
 }
 
 const prefixKey = project => JSON.stringify([project.id, project.kind === 'ssh' ? 'ssh' : 'local', project.path ?? '']);
@@ -864,13 +900,22 @@ class ProjectGit {
     this.applyQueues.set(queueKey, entry);
     return entry.task;
   }
+  // A server has one refusal for every patch it does not find among the file's changes. One that is of the file asked about was right when it was read.
+  async askServer(project, action, value) {
+    try { return await this.remote(project.id).request('git', { action, value }, action === 'apply' ? WRITES : undefined); }
+    catch (error) {
+      const prefix = this.prefixes.get(prefixKey(project))?.prefix || '';
+      throw action === 'apply' && error.message === INVALID_PATCH && parsePatchPaths(value.patch, prefix).includes(value.path) ? outdated() : error;
+    }
+  }
   async read(project, action, value) {
     validateQuery(action, value);
     if (action === 'resolve' && project.kind === 'ssh') throw new Error('服务器项目不能在这里处理合并冲突，请在服务器的终端里用 git add 或 git rm 标记。');
+    if (action === 'apply' && value.binary && project.kind === 'ssh') throw new Error(BINARY_REMOTE);
     const execute = async () => {
       const seq = ++this.prefixSeq;
       const raw = project.kind === 'ssh'
-        ? await this.remote(project.id).request('git', { action, value })
+        ? await this.askServer(project, action, value)
         : await readGitRaw(project.path, action, value);
       this.recordPrefix(project, raw, seq);
       switch (action) {
@@ -878,7 +923,10 @@ class ProjectGit {
         case 'status': return project.kind === 'ssh' ? { ...parseStatus(raw), remote: true } : parseStatus(raw);
         case 'history': return parseHistory(raw, value);
         case 'files': return parseFiles(raw);
-        case 'diff': return parseDiff(raw);
+        case 'diff': {
+          const diff = parseDiff(raw);
+          return diff.binary && project.kind === 'ssh' ? { ...diff, remote: true } : diff;
+        }
         case 'resolve': return { applied: raw.repository && !raw.question, question: raw.question };
         default: return { applied: raw.repository };
       }

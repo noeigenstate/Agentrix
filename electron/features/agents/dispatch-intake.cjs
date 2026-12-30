@@ -868,7 +868,7 @@ function createDispatchIntake(deps) {
       const calls = session.calls;
       if (calls?.waitStuckRole(id)) return;
     }
-    throw new Error('这次运行已变化，请重新打开。');
+    throw new Error('这项任务的状态已经变了，请重新打开看看。');
   }
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }

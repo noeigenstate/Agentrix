@@ -43,14 +43,24 @@ function baseline(prev: ArrivalState, input: ArrivalInput, armed: boolean): Arri
   const { turns, inserts } = input;
   if (!showsNew(prev, input) && prev.armed === armed && (armed || !prev.entered.size)) return prev;
   const next = copy(prev);
-  for (const turn of turns) { next.knownIds.add(turn.id); turn.blocks?.forEach(id => next.knownIds.add(id)); }
-  for (const insert of inserts) next.knownInsertKeys.add(insert.key);
+  for (const turn of turns) {
+    if (turn.kind === 'user' && !prev.knownIds.has(turn.id)) echoed(next, turn.text);
+    next.knownIds.add(turn.id); turn.blocks?.forEach(id => next.knownIds.add(id));
+  }
+  // A message sent as the conversation opened stands there already: its bubble is only learned, and its echo must know its words all the same.
+  for (const insert of inserts) if (!prev.knownInsertKeys.has(insert.key)) { next.knownInsertKeys.add(insert.key); if (ownInsert(insert.key)) awaitEcho(next, insert.text); }
   next.armed = armed;
   if (!armed) next.entered = new Map();
   return next;
 }
 
-// A user turn that is the conversation's copy of a bubble that entered already takes that bubble's words and enters no more.
+// The words of a bubble the owner sees, until the conversation's copy of it comes.
+function awaitEcho(next: ArrivalState, text: string | undefined) {
+  const words = normal(text);
+  if (words) next.pendingTexts.set(words, (next.pendingTexts.get(words) ?? 0) + 1);
+}
+
+// A user turn that is the conversation's copy of a bubble that is shown already takes that bubble's words and enters no more.
 function echoed(next: ArrivalState, text: string | undefined) {
   const words = normal(text), count = next.pendingTexts.get(words) ?? 0;
   if (!words || !count) return false;
@@ -85,8 +95,7 @@ function learnInserts(prev: ArrivalState, next: ArrivalState, inserts: readonly 
     next.knownInsertKeys.add(insert.key);
     if (ownInsert(insert.key)) {
       next.entered.set(insertId(insert.key), 'user');
-      const words = normal(insert.text);
-      if (words) next.pendingTexts.set(words, (next.pendingTexts.get(words) ?? 0) + 1);
+      awaitEcho(next, insert.text);
     } else if (!backlog) next.entered.set(insertId(insert.key), 'reply');
   }
 }

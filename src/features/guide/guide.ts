@@ -3,11 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "斜杠命令更精简", text: "输入“/”时只列出常用的几条命令和项目自己的技能，说明用界面语言。其他命令完整输入后照样能用。", highlight: true },
-  { title: "刷新后新模型还在", text: "Claude Code 或 Codex 更新后，刷新模型列表会询问已安装的版本，新模型不再变成“不在最新列表”。" },
-  { title: "退出前会先问", text: "团队与模型里有未保存的修改时，退出软件或安装更新会先问一次。" },
-  { title: "给成员的消息自动核对", text: "可能已送达成员的消息，重启后会自动核对：已收到的从未发送里消失，被拒绝的会写明原因。" },
-  { title: "给总指挥的通知不丢", text: "总指挥的程序中断时，还没读到的测试结果和提醒会在恢复后再告诉它一次。" },
-  { title: "语音进对的输入框", text: "小卡片里有多个终端时，菜单里的语音输入会写进卡片正在显示的输入框。" },
-  { title: "视频声音说明更准", text: "只有音乐、没有人说话的视频不再显示“没有声音”。" },
+  { title: "长对话刷新后还在", text: "一个对话超过约一千条消息后，刷新窗口不再变成空白，会直接显示最新的内容。", highlight: true },
+  { title: "撤销只管你在写的", text: "焦点在文件树或按钮上时按 Ctrl+Z，不会再改动编辑器里的文字。" },
+  { title: "图片也能还原", text: "在 Git 视图里可以保留、取消暂存或还原图片等二进制文件；新文件还原时进回收站。" },
+  { title: "冲突按钮更可靠", text: "合并冲突的一键按钮只在两边分得清时出现；分不清时会说明原因，请手动修改。" },
+  { title: "改名后仍可恢复", text: "文件或文件夹改名后，之前保留的版本仍能找到；一次保存最多 4 MB。" },
+  { title: "保存不改文件归属", text: "在服务器上保存文件后，文件仍属于原来的用户和组。" },
+  { title: "停止就是停止", text: "点停止后，成员的结果会等到你下一条消息再交给总指挥，不会让它自己又开始。" },
+  { title: "提示说得更明白", text: "消息或文件操作没成功时，会用日常的话说明原因和下一步。" },
 ];

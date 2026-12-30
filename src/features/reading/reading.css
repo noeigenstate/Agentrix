@@ -50,8 +50,8 @@
   border-radius: 10px; pointer-events: none; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
 .reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
-/* On the message box's right edge, 12px above it (its own margin is 4px of them). */
-.reading-latest { position: absolute; right: var(--reading-edge-right); bottom: var(--space-2); display: flex; align-items: center; gap: 8px; }
+/* On the message box's right edge, 12px above it (its own margin is 4px of them), over the speakers' pictures (.reading-node), which are a layer of their own. */
+.reading-latest { position: absolute; z-index: 1; right: var(--reading-edge-right); bottom: var(--space-2); display: flex; align-items: center; gap: 8px; }
 /* Back to the newest message: a round button that floats over the panel, and the count of what is new beside it. */
 .reading-jump.icon-button { width: var(--h-control); height: var(--h-control); border: 1px solid var(--hairline); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-menu);
   box-shadow: var(--raised); }
