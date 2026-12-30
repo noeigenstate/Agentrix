@@ -76,6 +76,15 @@ function loadMainWindow(host) {
   return window.loadURL(devUrl || 'agentrix://app/index.html').then(() => { captureBranches(host); });
 }
 
+// What stopped the start is shown, and the app ends. A quit in the first moments closes the window while its page still loads, which is no
+// failed start: a box about it would hold the quit back.
+function startFailed({ quitting, leave, dialog, t, app }, error) {
+  if (quitting) return;
+  leave();
+  dialog.showErrorBox(t('Kapelo 无法启动'), t(String(error?.stack || error)));
+  app.exit(1);
+}
+
 // The folder Agentrix was asked to open from a command line (`agentrix` in a terminal, or a second launch): the first
 // argument after the program (and, unpackaged, after the app path) that is an existing directory, resolved against the
 // directory the launch came from. Flags (Chromium's and Node's included) are never a folder. Unpackaged, the app path is
@@ -167,4 +176,4 @@ function registerLaunchRequests(host) {
   };
 }
 
-module.exports = { createMainWindow, openMainWindow, loadMainWindow, launchFolder, registerLaunchRequests };
+module.exports = { createMainWindow, openMainWindow, loadMainWindow, startFailed, launchFolder, registerLaunchRequests };

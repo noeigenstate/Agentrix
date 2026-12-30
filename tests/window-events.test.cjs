@@ -40,7 +40,8 @@ test('undo, redo, cut and paste act only in the text box with the focus, in ever
   // Chromium's one undo history: the step belongs to `edited`, and running it takes the focus there.
   let edited = other, listener;
   const page = { activeElement: button, execCommand: name => { done.push(name); page.activeElement = edited; } };
-  contents.executeJavaScript = async code => new Function('document', 'addEventListener', code)(page, (type, heard) => { assert.equal(type, 'beforeinput'); listener = heard; });
+  contents.executeJavaScript = async code => new Function('globalThis', code)({ document: page,
+    addEventListener(type, heard) { assert.equal(type, 'beforeinput'); listener = heard; } });
   const held = inputType => { let prevented = false; listener({ inputType, preventDefault() { prevented = true; } }); return prevented; };
   for (let load = 0; load < 2; load++) {
     listener = null; contents.emit('dom-ready'); page.activeElement = button;

@@ -9,7 +9,7 @@ const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { createCloseGuards } = require('../electron/app/terminal-lifecycle.cjs');
 const { registerQuit } = require('../electron/app/process-lifecycle.cjs');
 const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
-const { openMainWindow } = require('../electron/app/window-startup.cjs');
+const { openMainWindow, startFailed } = require('../electron/app/window-startup.cjs');
 const { registerUpdatesIpc } = require('../electron/features/updates/ipc.cjs');
 const realUpdates = require('../electron/updates.cjs');
 
@@ -115,6 +115,13 @@ function electronFixture({ platform = 'win32', closeToTray = false, preventUnloa
     get updateInstalls() { return updateInstalls; },
   };
 }
+
+test('a page that stops loading because the app is quitting is no failed start: no error box holds the quit back', () => {
+  const calls = [], fail = quitting => startFailed({ quitting, leave: () => calls.push('leave'), t: text => text,
+    dialog: { showErrorBox: title => calls.push(title) }, app: { exit: code => calls.push(code) } }, new Error('ERR_FAILED (-2)'));
+  fail(true); assert.deepEqual(calls, []);
+  fail(false); assert.deepEqual(calls, ['leave', 'Kapelo 无法启动', 1]);
+});
 
 test('typing after confirming quit stops unload, preserves running terminals, and prompts again on the next window close', async () => {
   const f = electronFixture({ preventUnload: true });

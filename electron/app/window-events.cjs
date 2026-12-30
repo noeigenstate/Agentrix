@@ -22,8 +22,8 @@ function setShortcutRecording(contents, active) {
 // box without the focus and moves the focus there. Each command says so first: outside a text box it is stopped, and an undo
 // or redo that turns out to belong to another box is put back.
 function editOnlyWhereTyping() {
-  const steps = { historyUndo: ['undo', 'redo'], historyRedo: ['redo', 'undo'] };
-  addEventListener('beforeinput', event => {
+  const { document } = globalThis, steps = { historyUndo: ['undo', 'redo'], historyRedo: ['redo', 'undo'] };
+  globalThis.addEventListener('beforeinput', event => {
     const box = document.activeElement, step = steps[event.inputType];
     if (!step && !['deleteByCut', 'insertFromPaste'].includes(event.inputType)) return;
     const typing = box?.matches(':read-write');

@@ -4831,7 +4831,7 @@
   "服务器项目不能在这里处理二进制文件，请在服务器的终端里用 git 处理。": "Binary files in server projects can’t be handled here; use git in the server’s terminal.",
   "文件正被其他程序占用，或没有写入权限，没有还原。请稍后再试。": "Another program is using the file, or you may not write to it, so it was not reverted. Try again later.",
   "没能把文件移入回收站，没有还原；文件还在原处。": "The file could not be moved to the Recycle Bin, so it was not reverted. It is still where it was.",
-  "第 {lines} 行的冲突里，有内容和冲突标记长得一样，分不清两边从哪里分开，所以没有一键按钮，请手动修改。": "The conflict at line {lines} contains text that looks just like a conflict marker, so it is unclear where the two sides part. There are no one-click buttons for it; edit it by hand.",
+  "第 {lines} 行的冲突里，有内容和冲突标记长得一样，分不清两边从哪里分开，所以没有一键按钮，请手动修改。": "At line {lines}, the conflict contains text that looks just like a conflict marker, so it is unclear where the two sides part. There are no one-click buttons for it; edit it by hand.",
   "这次保存的内容超过 4 MB，没有保存，文件没有改动，你的内容还在编辑器里。请删减一些，或分几次保存。": "This save is larger than 4 MB, so nothing was saved. The file is unchanged and your text is still in the editor. Shorten it, or save it in several steps.",
   "文件或文件夹正被其他程序占用，或没有权限，没有完成。请关闭正在使用它的程序后再试。": "The file or folder is in use by another program, or you do not have permission. The action was not completed. Close the program using it and try again.",
   "你在服务器上没有权限操作这个文件或文件夹，或它正被占用，没有完成。": "You do not have permission for this file or folder on the server, or it is in use. The action was not completed.",

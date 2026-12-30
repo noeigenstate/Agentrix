@@ -28,7 +28,7 @@ test('the call snapshot flags missing start and end records and silence, and cle
   await f.poll(); assert.deepEqual(stuck(), { runId: id, reason: 'start_failed', since: createdAt });
   const intake = createDispatchIntake({ sessions: new Map([['pane', { calls: f.calls }]]),
     store: { findTerminal: () => ({ project: { id: 'project' } }) } });
-  assert.throws(() => intake.waitStuckRole('another', id), /已变化/);
+  assert.throws(() => intake.waitStuckRole('another', id), /已经变了/);
   assert.equal(intake.waitStuckRole('project', id), undefined);
   await f.poll(); assert.equal(stuck(), undefined);
   now += START_MS;

@@ -26,7 +26,7 @@ const { stderrTail } = require('./features/agents/start-failure.cjs');
 const { createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
-const { openMainWindow, loadMainWindow, registerLaunchRequests } = require('./app/window-startup.cjs');
+const { openMainWindow, loadMainWindow, startFailed, registerLaunchRequests } = require('./app/window-startup.cjs');
 const { createProjectPreviews, autoProjectImages } = require('./app/project-previews.cjs');
 const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
@@ -741,11 +741,7 @@ app.whenReady()
     carryOn.start();
     heldMessages.start(() => nativeSessions);
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
-  }).catch(error => {
-    abnormalExit.leave();
-    dialog.showErrorBox(t('Kapelo 无法启动'), t(String(error?.stack || error)));
-    app.exit(1);
-  });
+  }).catch(error => startFailed({ quitting, leave: abnormalExit.leave, dialog, t, app }, error));
 registerQuit({
   app, platform: process.platform, showWindow, requestQuit, disposeDispatchInbox, projectAccounts, codexAccounts, claudeAccounts,
   report: error => { console.error('Shutdown cleanup:', error); report(error); },
